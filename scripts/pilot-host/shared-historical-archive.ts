@@ -49,7 +49,7 @@ async function regularFile<T>(
   }
 }
 
-async function hashFile(path: string, expectedSize?: number) {
+export async function hashFile(path: string, expectedSize?: number) {
   return regularFile(path, async (handle, size) => {
     if (expectedSize !== undefined && size !== expectedSize) throw refuse();
     const hash = createHash("sha256");
@@ -74,7 +74,10 @@ async function exactDirectory(path: string, entries: string[]) {
     throw refuse();
 }
 
-async function verifyFiles(root: string, manifest: HistoricalSharedManifest) {
+export async function verifySharedArchiveFiles(
+  root: string,
+  manifest: HistoricalSharedManifest,
+) {
   const assetsDir = await lstat(join(root, "assets"));
   if (
     !assetsDir.isDirectory() ||
@@ -208,6 +211,50 @@ export function withReverifiedBackupPublication<T>(
   return withArchive(input, true, work);
 }
 
+/** Unpack one decrypted archive and require that it agrees with itself. Whether
+ * it is the right backup is the caller's question. */
+export async function unpackSharedArchive(
+  archive: string,
+  staging: string,
+  expectedManifest?: string,
+) {
+  const extract = join(staging, "extract");
+  await mkdir(extract, { mode: 0o700 });
+  await tar("/usr/bin/tar", ["-C", extract, "-xf", archive], {
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
+  await exactDirectory(extract, ["backup"]);
+  const root = join(extract, "backup");
+  await exactDirectory(root, [
+    "assets",
+    "baseline.json",
+    "catalog.dump",
+    "manifest.json",
+  ]);
+  const raw = await jsonFile(join(root, "manifest.json"));
+  const manifestDigest = sha(raw);
+  if (expectedManifest !== undefined && manifestDigest !== expectedManifest)
+    throw refuse();
+  const manifest = JSON.parse(raw.toString("utf8")) as HistoricalSharedManifest;
+  if (
+    manifest.format !== "VERA_SHARED_BACKUP_V1" ||
+    !isDeepStrictEqual(manifest.schemas, sharedSchemas) ||
+    !commit.test(manifest.releases.research) ||
+    !commit.test(manifest.releases.authoring) ||
+    !hex.test(manifest.authorityDigest) ||
+    !hex.test(manifest.sqlDumpSha256) ||
+    digest(manifest.inventory.roleAcl) !== manifest.roleAclDigest ||
+    digest(manifest.inventory.schema) !== manifest.schemaDigest ||
+    digest(manifest.inventory.data) !== manifest.dataDigest ||
+    digest(manifest.assets) !== manifest.assetDigest
+  )
+    throw refuse();
+  const signed = JSON.parse(
+    (await jsonFile(join(root, "baseline.json"))).toString("utf8"),
+  ) as AuthenticatedBaseline;
+  return { root, manifest, manifestDigest, signed };
+}
+
 async function withArchive<T>(
   input: ArchiveInput,
   sameOperation: boolean,
@@ -261,42 +308,16 @@ async function withArchive<T>(
       throw refuse();
     // Only the exact bytes already authenticated and anchored by a verified
     // backup stage reach tar. An arbitrary encrypted tar is not trusted.
-    const extract = join(staging, "extract");
-    await mkdir(extract, { mode: 0o700 });
-    await tar("/usr/bin/tar", ["-C", extract, "-xf", archive], {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
-    await exactDirectory(extract, ["backup"]);
-    const root = join(extract, "backup");
-    await exactDirectory(root, [
-      "assets",
-      "baseline.json",
-      "catalog.dump",
-      "manifest.json",
-    ]);
-    const raw = await jsonFile(join(root, "manifest.json"));
-    if (sha(raw) !== manifestDigest) throw refuse();
-    const manifest = JSON.parse(
-      raw.toString("utf8"),
-    ) as HistoricalSharedManifest;
+    const { root, manifest, signed } = await unpackSharedArchive(
+      archive,
+      staging,
+      manifestDigest,
+    );
     if (
-      manifest.format !== "VERA_SHARED_BACKUP_V1" ||
-      !isDeepStrictEqual(manifest.schemas, sharedSchemas) ||
       !isDeepStrictEqual(manifest.fence, stage.fence) ||
-      !isDeepStrictEqual(manifest.checkpoint, stage.checkpoint) ||
-      !commit.test(manifest.releases.research) ||
-      !commit.test(manifest.releases.authoring) ||
-      !hex.test(manifest.authorityDigest) ||
-      !hex.test(manifest.sqlDumpSha256) ||
-      digest(manifest.inventory.roleAcl) !== manifest.roleAclDigest ||
-      digest(manifest.inventory.schema) !== manifest.schemaDigest ||
-      digest(manifest.inventory.data) !== manifest.dataDigest ||
-      digest(manifest.assets) !== manifest.assetDigest
+      !isDeepStrictEqual(manifest.checkpoint, stage.checkpoint)
     )
       throw refuse();
-    const signed = JSON.parse(
-      (await jsonFile(join(root, "baseline.json"))).toString("utf8"),
-    ) as AuthenticatedBaseline;
     const latest = await journal.verify();
     const baseline = await journal.verifyBaseline(
       signed,
@@ -309,7 +330,7 @@ async function withArchive<T>(
       digest(baseline.authority) !== manifest.authorityDigest
     )
       throw refuse();
-    await verifyFiles(root, manifest);
+    await verifySharedArchiveFiles(root, manifest);
     return await work({
       root,
       manifest,

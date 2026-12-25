@@ -8,6 +8,81 @@ import {
 } from "./page-review-decisions.ts";
 import { validReviewBox, type OwnPageReview } from "./page-workspace-data.ts";
 
+export function useBoxDrawing(
+  capture: { width: number; height: number },
+  enabled: boolean,
+  scope: string,
+  onDraw: (box: ReviewBox | undefined) => void,
+) {
+  const drag = useRef<
+    | { pointer: number; scope: string; start: { x: number; y: number } }
+    | undefined
+  >(undefined);
+  const [preview, setPreview] = useState<ReviewBox>();
+  useEffect(() => {
+    drag.current = undefined;
+    setPreview(undefined);
+    const cancelDrag = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !drag.current) return;
+      drag.current = undefined;
+      setPreview(undefined);
+    };
+    document.addEventListener("keydown", cancelDrag, true);
+    return () => document.removeEventListener("keydown", cancelDrag, true);
+  }, [scope, enabled]);
+
+  function point(event: PointerEvent<HTMLDivElement>) {
+    return reviewNativePoint(
+      { x: event.clientX, y: event.clientY },
+      event.currentTarget.getBoundingClientRect(),
+      capture,
+    );
+  }
+  function finish(event: PointerEvent<HTMLDivElement>, cancelled = false) {
+    const started = drag.current;
+    if (!started || started.pointer !== event.pointerId) return;
+    drag.current = undefined;
+    setPreview(undefined);
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (cancelled || !enabled || scope !== started.scope) return;
+    const end = point(event);
+    onDraw(end && reviewBox(started.start, end, capture));
+  }
+  return {
+    preview,
+    handlers: {
+      onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+        if (!enabled || !event.isPrimary || event.button !== 0) return;
+        const start = point(event);
+        if (!start) return;
+        event.preventDefault();
+        event.currentTarget
+          .closest<HTMLElement>('[data-f="page"]')
+          ?.focus({ preventScroll: true });
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = {
+          pointer: event.pointerId,
+          scope,
+          start,
+        };
+        setPreview(undefined);
+      },
+      onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
+        const started = drag.current;
+        if (!enabled || !started || started.pointer !== event.pointerId) return;
+        const end = point(event);
+        setPreview(end && reviewBox(started.start, end, capture));
+      },
+      onPointerUp: (event: PointerEvent<HTMLDivElement>) => finish(event),
+      onPointerCancel: (event: PointerEvent<HTMLDivElement>) =>
+        finish(event, true),
+      onLostPointerCapture: (event: PointerEvent<HTMLDivElement>) =>
+        finish(event, true),
+    },
+  };
+}
+
 export function ReviewRaster({
   own,
   url,
@@ -24,35 +99,15 @@ export function ReviewRaster({
   onDraw(regionId: string, box: ReviewBox | undefined): void;
 }) {
   const capture = own.review.capture;
-  const drag = useRef<
-    | { pointer: number; region: string; start: { x: number; y: number } }
-    | undefined
-  >(undefined);
-  const [preview, setPreview] = useState<ReviewBox>();
-  useEffect(() => {
-    drag.current = undefined;
-    setPreview(undefined);
-  }, [draft?.regionId, enabled, url]);
-
-  function point(event: PointerEvent<HTMLDivElement>) {
-    return reviewNativePoint(
-      { x: event.clientX, y: event.clientY },
-      event.currentTarget.getBoundingClientRect(),
-      capture,
-    );
-  }
-  function finish(event: PointerEvent<HTMLDivElement>, cancelled = false) {
-    const started = drag.current;
-    if (!started || started.pointer !== event.pointerId) return;
-    drag.current = undefined;
-    setPreview(undefined);
-    if (event.currentTarget.hasPointerCapture(event.pointerId))
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    if (cancelled || !enabled || draft?.regionId !== started.region) return;
-    const end = point(event);
-    onDraw(started.region, end && reviewBox(started.start, end, capture));
-  }
   const drawing = enabled && !!draft;
+  const { preview, handlers } = useBoxDrawing(
+    capture,
+    drawing,
+    url + ":" + (draft?.regionId ?? ""),
+    (box) => {
+      if (draft) onDraw(draft.regionId, box);
+    },
+  );
   const draftBox = preview ?? draft?.box;
   return (
     <div
@@ -64,29 +119,7 @@ export function ReviewRaster({
         cursor: drawing ? "crosshair" : "default",
         touchAction: drawing ? "none" : "auto",
       }}
-      onPointerDown={(event) => {
-        if (!drawing || !draft || !event.isPrimary || event.button !== 0)
-          return;
-        const start = point(event);
-        if (!start) return;
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = {
-          pointer: event.pointerId,
-          region: draft.regionId,
-          start,
-        };
-        setPreview(undefined);
-      }}
-      onPointerMove={(event) => {
-        const started = drag.current;
-        if (!drawing || !started || started.pointer !== event.pointerId) return;
-        const end = point(event);
-        setPreview(end && reviewBox(started.start, end, capture));
-      }}
-      onPointerUp={(event) => finish(event)}
-      onPointerCancel={(event) => finish(event, true)}
-      onLostPointerCapture={(event) => finish(event, true)}
+      {...handlers}
     >
       <img
         src={url}
@@ -165,17 +198,41 @@ export function ReviewBoxFields({
   enabled: boolean;
   onDraw(regionId: string, box: ReviewBox | undefined): void;
 }) {
-  const [values, setValues] = useState(() => fields(draft.box));
+  return (
+    <BoxFields
+      box={draft.box}
+      capture={capture}
+      enabled={enabled}
+      label="Replacement box in native pixels"
+      onDraw={(box) => onDraw(draft.regionId, box)}
+    />
+  );
+}
+
+export function BoxFields({
+  box,
+  capture,
+  enabled,
+  label,
+  onDraw,
+}: {
+  box: ReviewBox | undefined;
+  capture: { width: number; height: number };
+  enabled: boolean;
+  label: string;
+  onDraw(box: ReviewBox | undefined): void;
+}) {
+  const [values, setValues] = useState(() => fields(box));
   // A pointer draw replaces the numeric draft; partially typed invalid values
   // remain editable rather than being replaced with the previous geometry.
   useEffect(() => {
-    if (draft.box) setValues(fields(draft.box));
-  }, [draft.box]);
+    if (box) setValues(fields(box));
+  }, [box]);
   return (
     <span
       className="research-review-box-fields"
       role="group"
-      aria-label="Replacement box in native pixels"
+      aria-label={label}
     >
       {axes.map((axis) => (
         <label key={axis}>
@@ -205,7 +262,6 @@ export function ReviewBoxFields({
                 height: Number(next.height),
               };
               onDraw(
-                draft.regionId,
                 axes.every((a) => next[a].trim() !== "") &&
                   validReviewBox(box, capture)
                   ? box

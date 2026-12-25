@@ -575,7 +575,27 @@ export async function cancelOwnPageReview(
 
 // Browser-safe subset of the existing Page edit contract. The server owns
 // canonical revision hashing, authorization and the immutable history.
+export type DrawnPageRegion = {
+  id: string;
+  kind: "box";
+  shape: "box";
+  box: z.infer<typeof rect>;
+};
+
 export type DisplayPageEdit =
+  | { kind: "add_region"; groupId: string; region: DrawnPageRegion }
+  | {
+      kind: "add_group";
+      groupId: string;
+      name: string;
+      region: DrawnPageRegion;
+    }
+  | {
+      kind: "set_region_geometry";
+      groupId: string;
+      regionId: string;
+      box: z.infer<typeof rect>;
+    }
   | { kind: "rename_group"; groupId: string; name: string }
   | {
       kind: "move_region";
@@ -608,17 +628,53 @@ export async function editDisplayedPage(
   signal.throwIfAborted();
   const groups = structuredClone(active.revision.groups);
   const group = groups.find((g) => g.id === edit.groupId);
-  if (!group) throw new ResearchScopeError("Unknown Page group.");
-  if (edit.kind === "rename_group") {
+  if (!group && edit.kind !== "add_group")
+    throw new ResearchScopeError("Unknown Page group.");
+  if (edit.kind === "add_group" || edit.kind === "add_region") {
+    const ids = new Set(
+      groups.flatMap((g) => [g.id, ...g.regions.map((r) => r.id)]),
+    );
+    if (
+      !region.safeParse(edit.region).success ||
+      edit.region.kind !== "box" ||
+      !validReviewBox(edit.region.box, active.revision.capture) ||
+      ids.has(edit.region.id)
+    )
+      throw new ResearchScopeError("Invalid new drawn box.");
+    if (edit.kind === "add_group") {
+      if (
+        !validPageGroupName(edit.name) ||
+        !id.safeParse(edit.groupId).success ||
+        ids.has(edit.groupId) ||
+        edit.groupId === edit.region.id
+      )
+        throw new ResearchScopeError("Invalid new Page group.");
+      groups.push({
+        id: edit.groupId,
+        name: edit.name,
+        regions: [structuredClone(edit.region)],
+      });
+    } else {
+      group!.regions.push(structuredClone(edit.region));
+    }
+  } else if (edit.kind === "set_region_geometry") {
+    const target = group!.regions.find((r) => r.id === edit.regionId);
+    if (
+      target?.kind !== "box" ||
+      !validReviewBox(edit.box, active.revision.capture)
+    )
+      throw new ResearchScopeError("Invalid drawn box edit.");
+    target.box = structuredClone(edit.box);
+  } else if (edit.kind === "rename_group") {
     if (!validPageGroupName(edit.name))
       throw new Error("Enter a valid group name.");
-    group.name = edit.name;
+    group!.name = edit.name;
   } else if (edit.kind === "remove_group") {
-    groups.splice(groups.indexOf(group), 1);
+    groups.splice(groups.indexOf(group!), 1);
   } else {
-    const index = group.regions.findIndex((r) => r.id === edit.regionId);
+    const index = group!.regions.findIndex((r) => r.id === edit.regionId);
     if (index < 0) throw new ResearchScopeError("Unknown Page region.");
-    const [region] = group.regions.splice(index, 1);
+    const [region] = group!.regions.splice(index, 1);
     if (edit.kind === "move_region") {
       if ("newGroup" in edit) {
         if (

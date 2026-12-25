@@ -65,14 +65,14 @@ export async function lockPaidServiceMembership(
   return membership.rows[0]?.role;
 }
 
-/** Check only project policy. The selected provider's grant remains independently required. */
-export async function requirePaidServiceAllowed(
+/** Call with the project lock held. */
+export async function readPaidUseDecision(
   database: CloudDatabase,
   projectId: string,
-  accountId: string,
+  role: ProjectRole | undefined,
   service: PaidService,
-): Promise<ProjectRole | undefined> {
-  const role = await lockPaidServiceMembership(database, projectId, accountId);
+): Promise<PaidServiceDecision> {
+  // Every new paid step decides here: asking, approving, starting and running (#286).
   const project = await database.query<{ state: string }>(
     "SELECT state FROM projects WHERE id = $1",
     [projectId],
@@ -87,12 +87,28 @@ export async function requirePaidServiceAllowed(
     "SELECT id FROM language_service_providers WHERE service = $1 AND state = 'enabled' LIMIT 1",
     [service],
   );
-  const decision = decidePaidUse(
+  return decidePaidUse(
     role,
     policy.rows[0]
       ? PaidServicePolicySchema.parse(policy.rows[0].policy)
       : DEFAULT_PAID_SERVICE_POLICIES[service],
     service === "narration" || Boolean(providers.rows[0]),
+  );
+}
+
+/** Check only project policy. The selected provider's grant remains independently required. */
+export async function requirePaidServiceAllowed(
+  database: CloudDatabase,
+  projectId: string,
+  accountId: string,
+  service: PaidService,
+): Promise<ProjectRole | undefined> {
+  const role = await lockPaidServiceMembership(database, projectId, accountId);
+  const decision = await readPaidUseDecision(
+    database,
+    projectId,
+    role,
+    service,
   );
   if (decision !== "allowed") throw new PaidServiceNotAllowedError(decision);
   return role;

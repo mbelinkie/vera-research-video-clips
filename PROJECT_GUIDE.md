@@ -172,6 +172,13 @@ track/version provenance. Those preferred fields are an optional all-or-none
 group and are absent in every other case. Changing the user's preference never
 rewrites an existing logged clip.
 
+A clip may be selected from the published original, canonical English, or
+required preferred track. Resolve the exact selection against that track's
+published identity and derive the original and English evidence by source-time
+range, independently of the reading preference. The required evidence roles
+still must be available; a foreign original without published English cannot
+supply a logged transcript selection.
+
 ## 4. MVP definition
 
 ### 4.1 Included in the first usable release
@@ -1014,6 +1021,13 @@ authority.
   receive no vendor credentials; provider-specific consent and platform
   approval never transfer to another adapter. Cloud failure may retry only the
   corresponding local provider and cannot silently hop to another cloud vendor.
+- Paid work starts only from an estimate the person was shown and an explicit
+  Start. Under "Approval required" one approval covers one source, service and
+  provider up to a maximum, once, until the month ends (UTC). `readSpending`
+  derives held money from live approvals and open provider operations, so there
+  is no stored total to repair. A failure releases an operation's hold only when
+  the provider reports it, or nothing is left running there; other failures stay
+  open for Retry failed. Only Producers receive spent, held or remaining.
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
@@ -1164,13 +1178,43 @@ An item identifies its project source by `sourceId` and its kind by `clip`, `quo
 
 Quote `content.text` is the exact original text. Optional content fields include `speaker`, `speakerTitle`, `location`, `surroundingWords` (`before` and/or `after`), `highlight` (normalized `rectangles` and a one-based PDF `page` when applicable), and `citationOverride` (text). A library edit replaces the supplied quote content and preserves the most recently used display text. To record display text, PATCH with just `expectedVersion` and `latestDisplayText`. Read it from `content.latestDisplayText`, falling back to `content.text` when absent. The editor owns the display text of each individual placement.
 
+For a newly qualified native PDF page picture, explicit selection of its
+captured quote can discover a separate immutable representation through
+`GET /api/projects/:projectId/pdfs/:sourceId/quotes/:quoteId/pdf-representation`.
+The selected quote UUID names the exact read-only Page revision, original PDF,
+and registered PNG; legacy pictures and editable web Page history are
+unchanged. The negotiated exact-read contract, qualification limits and
+private authorization are documented in
+[Native Research PDF exact-page producer](docs/plans/research-pdf-exact-page-exporter-v1.md).
+
 Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
+
+Saved Pages are not items, and no list returns them unless asked, so older clients keep working. The Library asks with `includePages=true` on `GET .../items` (with `known`), `.../items/snapshot`, `.../items/:itemId` (with `known` or `locate`) and `.../item-count`. Pages then share one order, paging, search and count with the items. `kind=page` lists only them, and search also matches the group names of the current revision. A Page row carries its current revision, that revision's hash and what each group holds; the Page itself is read at `.../pages/:pageId`. Pages can be hidden like items. A source's logged counts leave them out.
 
 Hide an item from the default Library view for the whole project with `PUT /api/projects/:projectId/items/:itemId/hidden` and `{ "hidden": true }` (`false` shows it again). Only the project's Owner or a Producer (`administrator`) may hide or show an item; every member sees the result. The request is idempotent and leaves the item's `version` unchanged, so it never conflicts with an edit. Items carry `hidden`, and `GET .../items` takes `hidden=exclude` or `hidden=only` (omitted lists both). Hiding keeps the item, its source and any existing use.
 
 For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `clip`. The `clip` field takes the established clip logging request with its transcript evidence, notes, tags and idempotency key. Both clip routes return the same persisted clip UUID. Original evidence and export bounds remain available through the existing clip endpoint. Library edits to the log share its optimistic version and Topic assignments.
 
 Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.
+
+### Long saved web pages
+
+A long page saved from Chrome is a picture in strips with every visible word in place (#904). It attaches to a capture its author already saved, so the quick picture never depends on it. The rules and limits live in `packages/contracts/src/saved-page.ts`.
+
+- A point is one CSS pixel, measured from the top of the page. `scale` is the page's unrounded `devicePixelRatio`; points × `scale` = pixels in the joined picture. Strips join at whole pixels, and each keeps the 25 megapixel limit.
+- A word's place in the list is its index in reading order. Joining every word's `before` and `text` gives the page's exact text. Senders clip each word's box to the captured picture.
+- POST `/api/projects/:projectId/extension-captures/:captureId/saved-page` saves one. The paired extension uses `/extension/v1/projects/:projectId/captures/:captureId/saved-page`. Every limit and every picture is checked before anything is stored. A refusal has a `saved_page_*` code and never repeats the page's text or address.
+- GET `/api/projects/:projectId/saved-pages/:savedPageId`, then `/words` or `/strips/:index`, reads one exact version. GET `/api/projects/:projectId/sources/:sourceId/saved-pages` lists a source's pages, newest first. A capture with a page also has a `savedPage` field.
+
+The extension makes it from the save window, after the quick picture and attached to it (#905). It checks every photograph against the words read from the page, never saves words over a picture that doesn't match them, and never removes or scrolls past a box that covers the page. It is off by default; see [its README](apps/chrome-extension/README.md#whole-pages-switched-off).
+
+One transaction makes all of a page readable, and it never changes. A failed save removes the files it wrote, unless the server itself stops; those leftovers are private and nothing refers to them. A page belongs to its source: deleting the quote it was saved for keeps it, because other highlights can use its words. Backups and project exports include it.
+
+**Quotes made from its words (#865).** Page picture shows the strips with every word, invisible, in its place. A quote made there names one saved page and its first and last word (both included). It is stored in `library_saved_page_quotes`, beside the quote and not in its content, so older clients still read the item. The server takes the quote's text from the page's own words. Highlights are drawn from the word boxes and are never stored, so a quote returns to the same words at any size.
+
+- POST `/api/projects/:projectId/saved-pages/:savedPageId/quotes` with `idempotencyKey`, `words: { start, end }` and optional `speaker`, `speakerTitle`, `notes` and `topics` logs one and returns the item.
+- GET `/api/projects/:projectId/saved-page-quotes/:itemId` returns `{ itemId, savedPageId, words }`, or `null` for a quote made any other way. PATCH with `expectedVersion` and `words` moves the quote to other words on the same page.
+- The ordinary item PATCH refuses to change such a quote's text. Everything else about it can be edited as usual.
 
 ### Kept stills
 

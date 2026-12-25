@@ -64,7 +64,7 @@ const contracts = [
       "--config",
       "playwright.auth.config.ts",
       "--grep",
-      "RS-DF-22 rebuilt Capture Frame",
+      "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure",
     ],
     project: "chromium-auth",
     file: "browser-auth.spec.ts",
@@ -74,6 +74,18 @@ const contracts = [
       ],
       [
         "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
+      ],
+      [
+        "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
+      ],
+      [
+        "RS-772 an unsaved Library clip note and Topics edit come back after signing in again",
+      ],
+      [
+        "RS-772 a different person finds nothing of the earlier person's project on the page, in the address, in storage or in memory",
+      ],
+      [
+        "850 a brief connection failure keeps the range and note, and the page recovers by itself",
       ],
     ],
   },
@@ -88,9 +100,21 @@ const contracts = [
       [
         "notices a newly arrived source and dates it today for a signed-in member",
       ],
+      ["#852 no leftover interface for a member"],
+      ["#852 no leftover interface for a downtime manager"],
       ["Sources standalone toolbar is compact and responsive (Web)"],
       ["#566 web Library export at 1440x900"],
       ["#566 web Library export at 900x800"],
+      ["#820 Tab follows the header as it is on screen at 1280x800 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 1024x768 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 1600x900 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 760x768 (Web)"],
+      [
+        "#820 Tab follows the header as it is on screen at 760x768 at 125% (Web)",
+      ],
+      [
+        "#819 the header says when the project's reads fail and recovers by itself (Web)",
+      ],
       [
         "Find highlights and seeks both Cyrillic transcript occurrences",
         "video source transcript column (RS-DF-13d)",
@@ -105,6 +129,30 @@ const contracts = [
       ],
       [
         "#714 finished captions appear in the open source",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: the same transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: a later transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: no logged transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#826 View in Library opens the exact clip just logged (Web)",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 edits to a clip opened from Library survive an expired session",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web says when the clip's range no longer fits",
         "video source transcript column (RS-DF-13d)",
       ],
     ],
@@ -131,14 +179,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/10 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/6/24 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 10],
+    [1, 4, 6, 24],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
@@ -229,14 +277,14 @@ for (const contract of contracts) {
 const expiry = contracts[2];
 const expiryCheck = getNamedCheck("session-expiry");
 
-test("old retired selector zero matches and one-of-two surviving replacement fail", () => {
+test("old retired selector zero matches and partial surviving replacement fail", () => {
   const retired = {
     ...expiryCheck,
     grep: "RS-DF-22 expiry hides private data",
   };
   assert.throws(
     () => requireNamedCases(retired, listedCases(report(expiry, []))),
-    /expected 2, discovered 0; missing: .*different account.*revoked access/,
+    /expected 6, discovered 0; missing: .*different account.*revoked access/,
   );
   assert.throws(
     () =>
@@ -244,7 +292,18 @@ test("old retired selector zero matches and one-of-two surviving replacement fai
         expiryCheck,
         listedCases(report(expiry, [expiry.names[0]])),
       ),
-    /expected 2, discovered 1; missing: .*refuses revoked access/,
+    /expected 6, discovered 1; missing: .*refuses revoked access/,
+  );
+});
+
+test("772 named expiry inventory refuses the old two-case selection", () => {
+  assert.throws(
+    () =>
+      requireNamedCases(
+        expiryCheck,
+        listedCases(report(expiry, expiry.names.slice(0, 2))),
+      ),
+    /expected 6, discovered 2; missing: .*RS-772/,
   );
 });
 
@@ -253,7 +312,13 @@ test("duplicate at equal count and duplicate extra project case fail", () => {
     () =>
       requireNamedCases(
         expiryCheck,
-        listedCases(report(expiry, [expiry.names[0], expiry.names[0]])),
+        listedCases(
+          report(expiry, [
+            expiry.names[0],
+            expiry.names[0],
+            ...expiry.names.slice(2),
+          ]),
+        ),
       ),
     /missing: .*revoked access; duplicate: .*different account x2/,
   );
@@ -261,7 +326,7 @@ test("duplicate at equal count and duplicate extra project case fail", () => {
   extra.suites[0].specs[0].tests.push({ projectName: "chromium-auth" });
   assert.throws(
     () => requireNamedCases(expiryCheck, listedCases(extra)),
-    /expected 2, discovered 3; missing: none; duplicate: .*x2/,
+    /expected 6, discovered 7; missing: none; duplicate: .*x2/,
   );
 });
 

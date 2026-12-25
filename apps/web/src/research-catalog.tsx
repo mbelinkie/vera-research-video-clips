@@ -1,9 +1,14 @@
 import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
+import {
   readNotificationClip,
   type ClipNotificationTarget,
 } from "./notification-navigation.ts";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -17,10 +22,11 @@ import {
 } from "react";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
-  locateLibraryQuote,
+  locateLibraryItem,
   matchesLibraryQuote,
   matchesLocatedQuoteDetail,
-  type LibraryQuoteTarget,
+  type LibraryItemTarget,
+  type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
 import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
@@ -29,6 +35,7 @@ export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,
+  originalHelp,
   localFilePath,
   registeredFile,
   useLocalOriginal,
@@ -39,7 +46,7 @@ import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
   StillAssetManifestSchema,
-  type LibraryItem,
+  type LibraryEntry,
   type LibrarySort,
   type LibrarySource,
   LibrarySourceSchema,
@@ -54,6 +61,8 @@ import {
   type YouTubePlayerHandle,
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
+import { emptyScreen, HelpEmpty } from "./help/help-empty.tsx";
+import { useWorkMedia } from "./help/work-width.ts";
 import { useCompact } from "./video-source-head.tsx";
 import { LiftedStillDetail } from "./lifted/still-detail.generated.tsx";
 import {
@@ -62,8 +71,11 @@ import {
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
 import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
-import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
-import type { RebuiltSourceTarget } from "./source-route.ts";
+import {
+  readLibraryClipSourceTarget,
+  readLocalClipTarget,
+} from "./library-clip-metadata.ts";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -76,7 +88,12 @@ import { LiftedLibraryItemMenu } from "./lifted/library-item-menu.generated.tsx"
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
-import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import {
+  liftedLibraryRowValues,
+  pageGroupsText,
+} from "./lifted/library-row-values.ts";
+import { LiftedLibraryPageThumb } from "./lifted/library-page-thumb.generated.tsx";
+import { LiftedLibraryPagePreview } from "./lifted/library-page-preview.generated.tsx";
 import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
 import {
@@ -107,6 +124,7 @@ import {
 import {
   hideNote,
   kindQuery,
+  ADD_NEEDS_ROLE,
   liftedSourcesListValues,
   matchesKind,
 } from "./lifted/sources-list-values.ts";
@@ -177,7 +195,7 @@ type Filters = {
   page: number;
   sort: LibrarySort;
 };
-const emptyLibraryPage: LibraryItem[] = [];
+const emptyLibraryPage: LibraryEntry[] = [];
 const emptyFilters: Filters = {
   kind: "",
   topic: "",
@@ -197,8 +215,10 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onOpenSourceReceipt?(source: LibrarySource): void;
+  /** Opens a saved Page on its picture, in its source (#808). */
+  onOpenPage?(sourceId: string): void;
 };
 
 export function ResearchCatalog({
@@ -210,11 +230,14 @@ export function ResearchCatalog({
   refresh,
   onOpenSource,
   onOpenSourceReceipt,
+  onOpenPage,
   renderAddDialog,
   textSizeControl,
   localAudio,
   canWrite = false,
+  viewer = false,
   canHide = false,
+  onOpenSources,
   userId,
   libraryTarget,
   onLibraryTargetHandled,
@@ -222,14 +245,14 @@ export function ResearchCatalog({
   onNotificationHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets = false,
   webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
-  desktopClipTargets?: boolean;
+  /** Where an empty Library sends people. */
+  onOpenSources?: (() => void) | undefined;
   webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
-  libraryTarget?: LibraryQuoteTarget | undefined;
+  libraryTarget?: LibraryItemTarget | undefined;
   onLibraryTargetHandled?: () => void;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
@@ -237,6 +260,8 @@ export function ResearchCatalog({
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
   canWrite?: boolean;
+  /** The member's role is Viewer, not merely unconfirmed yet. */
+  viewer?: boolean;
   /** Hiding is the Owner's or a Producer's call (stored as "administrator"). */
   canHide?: boolean;
   active: boolean;
@@ -248,12 +273,18 @@ export function ResearchCatalog({
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
   localAudio?: { sourceId: string; file: File } | undefined;
 }) {
-  const [filters, setFilters] = useState(emptyFilters);
-  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useExpiryField(
+    `catalog:${tab}:filters`,
+    emptyFilters,
+  );
+  const [query, setQuery] = useExpiryField(`catalog:${tab}:query`, "");
   const [retry, setRetry] = useState(0);
-  const [selectedItemId, setSelectedItemId] = useState("");
+  const [selectedItemId, setSelectedItemId] = useExpiryField(
+    `catalog:${tab}:selected`,
+    "",
+  );
   const [focusId, setFocusId] = useState("");
-  const [peekId, setPeekId] = useState("");
+  const [peekId, setPeekId] = useExpiryField(`catalog:${tab}:peek`, "");
   const selectedId = useRef("");
   const sources = tab === "sources";
   const arrivalScope = useMemo(
@@ -356,7 +387,11 @@ export function ResearchCatalog({
   }>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useExpiryField(
+    `catalog:${tab}:add-open`,
+    false,
+    canWrite && active && visible,
+  );
   const [focusTarget, setFocusTarget] = useState("");
   const visibilityWrite = useRef<AbortController | null>(null);
   const quoteDeletion = useRef<AbortController | null>(null);
@@ -388,12 +423,10 @@ export function ResearchCatalog({
   const viewRef = useRef<HTMLDivElement>(null);
   const sourcesFrameRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const [thumbnailList, setThumbnailList] = useState<HTMLDivElement | null>(
-    null,
-  );
+  const [libraryList, setLibraryList] = useState<HTMLDivElement | null>(null);
   const libraryListRef = useCallback((node: HTMLDivElement | null) => {
     listRef.current = node;
-    setThumbnailList(node);
+    setLibraryList(node);
   }, []);
   const wide = useWide();
   const compact = useCompact();
@@ -401,15 +434,24 @@ export function ResearchCatalog({
   // Both shells have controls before and tools after the project.
   // Measure the actual start of the Sources frame, rather than giving the
   // whole shell a fixed height (which would squeeze those other controls).
+  // In Library the bounded frame is the list itself, less the paging under it.
+  const measureFrame = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
-    const frame = sourcesFrameRef.current;
-    if (!sources || !visible || !frame?.closest(".shell")) return;
+    const frame = sources ? sourcesFrameRef.current : libraryList;
+    if (!visible || !frame?.closest(".shell")) return;
+    const name = sources ? "--research-sources-top" : "--research-library-top";
     const update = () => {
-      const top = `${frame.getBoundingClientRect().top + window.scrollY}px`;
-      if (frame.style.getPropertyValue("--research-sources-top") !== top)
-        frame.style.setProperty("--research-sources-top", top);
+      // A full-width detail hides the list; keep its height for the way back.
+      if (!frame.getClientRects().length) return;
+      // Beside a detail the list is sticky, so measure the body around it.
+      const start = sources ? frame : frame.parentElement!;
+      const paging = sources ? null : start.nextElementSibling;
+      const top = `${start.getBoundingClientRect().top + window.scrollY + (paging?.getBoundingClientRect().height ?? 0)}px`;
+      if (frame.style.getPropertyValue(name) !== top)
+        frame.style.setProperty(name, top);
     };
     update();
+    measureFrame.current = update;
     let pending = 0;
     const schedule = () => {
       if (pending) return;
@@ -438,11 +480,12 @@ export function ResearchCatalog({
     window.addEventListener("resize", schedule);
     return () => {
       observer.disconnect();
+      measureFrame.current = undefined;
       window.removeEventListener("resize", schedule);
       window.cancelAnimationFrame(pending);
-      frame.style.removeProperty("--research-sources-top");
+      frame.style.removeProperty(name);
     };
-  }, [sources, visible]);
+  }, [sources, visible, libraryList]);
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -517,12 +560,12 @@ export function ResearchCatalog({
       : undefined;
   const loadTarget = useCallback(
     async (signal: AbortSignal) => {
-      if (!target) throw new Error("No Library quote selected.");
+      if (!target) throw new Error("No Library item selected.");
       // StrictMode mounts and immediately disposes a throwaway reader.
       // Let that cancellation settle before dispatching the one-shot locator.
       await Promise.resolve();
       signal.throwIfAborted();
-      return locateLibraryQuote(target, signal);
+      return locateLibraryItem(target, signal);
     },
     [target],
   );
@@ -877,6 +920,30 @@ export function ResearchCatalog({
     });
   };
 
+  // A Viewer's + Add source is off. The lifted button has no slot for that, so
+  // it is marked here, and says why on hover and on focus.
+  useLayoutEffect(() => {
+    const button = viewRef.current?.querySelector('[data-f="addsrc"]');
+    if (viewer) {
+      button?.setAttribute("aria-disabled", "true");
+      button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
+    } else {
+      button?.removeAttribute("aria-disabled");
+      button?.removeAttribute("aria-description");
+    }
+  }, [viewer, sources]);
+  const [addHover, setAddHover] = useState<{ right: number; top: number }>();
+  const [addFocus, setAddFocus] = useState<{ right: number; top: number }>();
+  const addTip = addHover ?? addFocus;
+  const pointToAdd = (event: SyntheticEvent) => {
+    const button =
+      viewer && (event.target as Element).closest?.('[data-f="addsrc"]');
+    const frame = viewRef.current?.getBoundingClientRect();
+    if (!button || !frame) return undefined;
+    const box = button.getBoundingClientRect();
+    return { right: frame.right - box.right, top: box.bottom - frame.top + 6 };
+  };
+
   const sourceRows = sources
     ? (data as CountedSource[] | undefined)?.filter((source) =>
         matchesKind(source, sk),
@@ -994,7 +1061,7 @@ export function ResearchCatalog({
     const verb = hide ? "hide" : "unhide";
     setItemNote(researchError(caught, `Could not ${verb} the item.`));
   }
-  async function hideItem(item: LibraryItem, hide: boolean) {
+  async function hideItem(item: LibraryEntry, hide: boolean) {
     if (
       !canWrite ||
       !active ||
@@ -1033,7 +1100,7 @@ export function ResearchCatalog({
     );
     setRetry((value) => value + 1);
   }
-  async function deleteQuote(item: LibraryItem) {
+  async function deleteQuote(item: LibraryEntry) {
     if (
       !canWrite ||
       !active ||
@@ -1123,7 +1190,7 @@ export function ResearchCatalog({
     from: string;
     to: string;
     way: 1 | -1;
-    rows: LibraryItem[];
+    rows: LibraryEntry[];
     offset: number;
     /** The page lacked the item: both reads were asked again. */
     asked?: boolean;
@@ -1139,7 +1206,7 @@ export function ResearchCatalog({
   useEffect(() => {
     if (step && !stepping) setStep(undefined);
   }, [step, stepping]);
-  const pageRows = sources ? undefined : (data as LibraryItem[] | undefined);
+  const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
   const itemRows = pageRows ?? stepping?.rows;
   const itemOffset =
     !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
@@ -1160,7 +1227,7 @@ export function ResearchCatalog({
   const targetRow =
     foundTarget && targetPageReady
       ? itemRows?.find(
-          (row): row is QuoteItem =>
+          (row): row is LibraryTargetItem =>
             matchesLibraryQuote(foundTarget.item, row) &&
             (row.hidden === true) === foundTarget.hidden,
         )
@@ -1194,7 +1261,7 @@ export function ResearchCatalog({
     if (!itemRows) return;
     if (!targetRow) {
       fail(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       return;
     }
@@ -1258,9 +1325,10 @@ export function ResearchCatalog({
     () => catalogDetailReader(request, projectId, selectedItemId),
     [request, projectId, selectedItemId, active, arrivalScope],
   );
-  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
-    undefined,
-  );
+  const lastSelected = useRef<{
+    load: typeof loadSelected;
+    item: LibraryEntry;
+  }>(undefined);
   const selectedRead = useResearchRead(
     loadSelected,
     active &&
@@ -1284,7 +1352,7 @@ export function ResearchCatalog({
     ) {
       setTargetError(
         selectedRead.error ??
-          "This quote moved or changed. Try again from the source.",
+          `This ${target.item.kind} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1295,7 +1363,9 @@ export function ResearchCatalog({
     // A parallel detail response may predate a newer destination row.
     // Never retire the intent using a body older than that verified row.
     if (!matchesLocatedQuoteDetail(targetRow, detail)) {
-      setTargetError("This quote moved or changed. Try again from the source.");
+      setTargetError(
+        `This ${target.item.kind} moved or changed. Try again from the source.`,
+      );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
       return;
@@ -1307,7 +1377,7 @@ export function ResearchCatalog({
       )
     ) {
       setTargetError(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1401,9 +1471,13 @@ export function ResearchCatalog({
     onNotificationHandled,
   ]);
   const thumbnailVisible = useLibraryThumbnailVisibility(
-    thumbnailList,
+    libraryList,
     !sources && active && visible && !(compact && selectedItem),
   );
+  // Paging comes and goes as a page loads. Give the list its new height at
+  // once, before anything below scrolls a row into view.
+  const libraryPaged = !!(filters.page || data?.length === researchPageSize);
+  useLayoutEffect(() => measureFrame.current?.(), [libraryPaged]);
   // The visible list has its own scrolling context in the design, but the
   // hosted page may also scroll. Keep a stable row at its previous viewport
   // offset on passive updates, including when the arrivals strip wraps.
@@ -1661,13 +1735,35 @@ export function ResearchCatalog({
     );
   }
 
+  // Nothing has been added at all, which is not the same as nothing matching.
+  // Help's words for it, once they are approved, replace the list (#840).
+  const nothingYet = sources
+    ? counts?.visible === 0 &&
+      counts.hidden === 0 &&
+      sourceRows?.length === 0 &&
+      !listingHidden &&
+      sk === "any" &&
+      !query &&
+      !filters.query &&
+      !filters.topic
+    : snapshot?.length === 0 &&
+      data?.length === 0 &&
+      !narrowed &&
+      !query &&
+      !arrivals.length &&
+      !targetError;
+  const emptyWords =
+    nothingYet && !error
+      ? emptyScreen(sources ? "sources-empty" : "library-empty")
+      : undefined;
+
   return (
     <section
       className="research-catalog"
       hidden={!visible}
       aria-label={sources ? "Research sources" : "Research library"}
     >
-      {sources && (
+      {sources && !emptyWords && (
         <div className="research-toolbar research-sources-toolbar">
           <label className="research-search">
             Search
@@ -1699,138 +1795,159 @@ export function ResearchCatalog({
           <div
             ref={viewRef}
             className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
+            onPointerOver={(event) => setAddHover(pointToAdd(event))}
+            onPointerLeave={() => setAddHover(undefined)}
+            onFocus={(event) => setAddFocus(pointToAdd(event))}
+            onBlur={() => setAddFocus(undefined)}
           >
-            <LiftedSourcesListWithHideStatus
-              {...liftedSourcesListValues({
-                sk,
-                hasPdf: sk === "PDF" || pdfViews.includes(pdfView),
-                shown: sourceRows?.length ?? 0,
-                visible: counts?.visible ?? 0,
-                hidden: hiddenCount,
-                filtered: sk !== "any" || !!filters.query || !!filters.topic,
-                showHidden: listingHidden,
-                note,
-                canUndo: canHide && !!undoSource,
-                wide,
-                onKind: (value) => update("kind", value === "any" ? "" : value),
-                onToggleHidden: () => {
-                  setShowHidden(!listingHidden);
-                  setFilters((current) => ({ ...current, page: 0 }));
-                  setFocusTarget("");
-                  setNote("");
-                  setUndoSource(undefined);
-                },
-                onAdd: () => setAddOpen(true),
-                onUndo: () => {
-                  if (undoSource) void toggleHidden(undoSource, true);
-                },
-              })}
-              {...(!counts
-                ? {
-                    sShownLabel: countsRead.error
-                      ? "Source counts unavailable"
-                      : "Loading source counts…",
-                    hasHidden: false,
-                  }
-                : {})}
-              hideStatus={
-                <>
-                  {!!(filters.page || data?.length === researchPageSize) && (
-                    <div
-                      className="research-pagination"
-                      aria-label="Result pages"
-                    >
-                      <button
-                        type="button"
-                        disabled={!filters.page}
-                        onClick={() => turnPage("previous")}
+            {emptyWords ? (
+              <HelpEmpty
+                words={emptyWords}
+                count="0 sources"
+                field="addsrc"
+                onAction={canWrite ? () => setAddOpen(true) : undefined}
+              />
+            ) : (
+              <LiftedSourcesListWithHideStatus
+                {...liftedSourcesListValues({
+                  sk,
+                  hasPdf: sk === "PDF" || pdfViews.includes(pdfView),
+                  shown: sourceRows?.length ?? 0,
+                  visible: counts?.visible ?? 0,
+                  hidden: hiddenCount,
+                  filtered: sk !== "any" || !!filters.query || !!filters.topic,
+                  showHidden: listingHidden,
+                  note,
+                  canUndo: canHide && !!undoSource,
+                  wide,
+                  onKind: (value) =>
+                    update("kind", value === "any" ? "" : value),
+                  onToggleHidden: () => {
+                    setShowHidden(!listingHidden);
+                    setFilters((current) => ({ ...current, page: 0 }));
+                    setFocusTarget("");
+                    setNote("");
+                    setUndoSource(undefined);
+                  },
+                  onAdd: () => {
+                    if (!viewer) setAddOpen(true);
+                  },
+                  onUndo: () => {
+                    if (undoSource) void toggleHidden(undoSource, true);
+                  },
+                })}
+                {...(!counts
+                  ? {
+                      sShownLabel: countsRead.error
+                        ? "Source counts unavailable"
+                        : "Loading source counts…",
+                      hasHidden: false,
+                    }
+                  : {})}
+                hideStatus={
+                  <>
+                    {!!(filters.page || data?.length === researchPageSize) && (
+                      <div
+                        className="research-pagination"
+                        aria-label="Result pages"
                       >
-                        Previous
-                      </button>
-                      <span>Page {filters.page + 1}</span>
-                      <button
-                        type="button"
-                        disabled={
-                          data?.length !== researchPageSize ||
-                          filters.page >= 3333
-                        }
-                        onClick={() => turnPage("next")}
-                      >
-                        Next
-                      </button>
+                        <button
+                          type="button"
+                          disabled={!filters.page}
+                          onClick={() => turnPage("previous")}
+                        >
+                          Previous
+                        </button>
+                        <span>Page {filters.page + 1}</span>
+                        <button
+                          type="button"
+                          disabled={
+                            data?.length !== researchPageSize ||
+                            filters.page >= 3333
+                          }
+                          onClick={() => turnPage("next")}
+                        >
+                          Next
+                        </button>
+                      </div>
+                    )}
+                    <LiftedSourceHideStatus
+                      {...liftedSourceHideStatusValues({
+                        note,
+                        canUndo: canHide && !!undoSource,
+                        onUndo: () => {
+                          if (undoSource) void toggleHidden(undoSource, true);
+                        },
+                      })}
+                    />
+                  </>
+                }
+                sListRef={listRef}
+                sourceRows={
+                  !sourceRows && (error || countsRead.error) ? (
+                    <div role="listitem" className="research-sources-message">
+                      <p role="alert">
+                        {error ?? countsRead.error}{" "}
+                        <button
+                          type="button"
+                          onClick={() => setRetry((value) => value + 1)}
+                        >
+                          Try again
+                        </button>
+                      </p>
                     </div>
-                  )}
-                  <LiftedSourceHideStatus
-                    {...liftedSourceHideStatusValues({
-                      note,
-                      canUndo: canHide && !!undoSource,
-                      onUndo: () => {
-                        if (undoSource) void toggleHidden(undoSource, true);
-                      },
-                    })}
-                  />
-                </>
-              }
-              sListRef={listRef}
-              sourceRows={
-                !sourceRows && (error || countsRead.error) ? (
-                  <div role="listitem" className="research-sources-message">
-                    <p role="alert">
-                      {error ?? countsRead.error}{" "}
-                      <button
-                        type="button"
-                        onClick={() => setRetry((value) => value + 1)}
-                      >
-                        Try again
-                      </button>
-                    </p>
-                  </div>
-                ) : !sourceRows ? (
-                  <div role="listitem" className="research-sources-message">
-                    <p role="status">Loading sources…</p>
-                  </div>
-                ) : sourceRows.length === 0 ? (
-                  <div role="listitem" className="research-sources-message">
-                    <p>No sources match this view.</p>
-                  </div>
-                ) : (
-                  sourceRows.map((source) => {
-                    const evidence = processing.error
-                      ? undefined
-                      : processing.data;
-                    return (
-                      <VisibleSourceRow
-                        key={source.id}
-                        source={source}
-                        projectId={projectId}
-                        request={request}
-                        userId={userId}
-                        memberList={memberList}
-                        enabled={active && visible && !error && !refused}
-                        refresh={refresh + retry}
-                        transcriptReady={
-                          evidence?.transcriptReadyIds.has(source.id) === true
-                        }
-                        item={evidence?.items.get(source.id)}
-                        wide={wide}
-                        fresh={arrivalIds?.has(source.id) ?? false}
-                        canWrite={canWrite && active && visible}
-                        onOpen={() => {
-                          if (!error && !refused && onOpenSourceReceipt)
-                            onOpenSourceReceipt(source);
-                          else onOpenSource(source.id);
-                        }}
-                        onToggleHidden={() => void toggleHidden(source)}
-                        onProcessingRefresh={() =>
-                          setProcessingRefresh((value) => value + 1)
-                        }
-                      />
-                    );
-                  })
-                )
-              }
-            />
+                  ) : !sourceRows ? (
+                    <div role="listitem" className="research-sources-message">
+                      <p role="status">Loading sources…</p>
+                    </div>
+                  ) : sourceRows.length === 0 ? (
+                    <div role="listitem" className="research-sources-message">
+                      <p>No sources match this view.</p>
+                    </div>
+                  ) : (
+                    sourceRows.map((source) => {
+                      const evidence = processing.error
+                        ? undefined
+                        : processing.data;
+                      return (
+                        <VisibleSourceRow
+                          key={source.id}
+                          source={source}
+                          projectId={projectId}
+                          request={request}
+                          userId={userId}
+                          memberList={memberList}
+                          enabled={active && visible && !error && !refused}
+                          refresh={refresh + retry}
+                          transcriptReady={
+                            evidence?.transcriptReadyIds.has(source.id) === true
+                          }
+                          item={evidence?.items.get(source.id)}
+                          wide={wide}
+                          fresh={arrivalIds?.has(source.id) ?? false}
+                          canWrite={canWrite && active && visible}
+                          onOpen={() => {
+                            if (!error && !refused && onOpenSourceReceipt)
+                              onOpenSourceReceipt(source);
+                            else onOpenSource(source.id);
+                          }}
+                          onToggleHidden={() => void toggleHidden(source)}
+                          onProcessingRefresh={() =>
+                            setProcessingRefresh((value) => value + 1)
+                          }
+                        />
+                      );
+                    })
+                  )
+                }
+              />
+            )}
             {active && visible && addOpen && renderAddDialog?.(closeAdd)}
+            {viewer && addTip && (
+              <span role="tooltip" className="not-available-tip" style={addTip}>
+                {ADD_NEEDS_ROLE}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -1843,309 +1960,320 @@ export function ResearchCatalog({
           onFocus={pointTo}
           onBlur={() => setTip(undefined)}
         >
-          <LiftedLibraryView
-            {...liftedLibraryViewValues({
-              filters: { ...filters, updatedSince },
-              previousSeenAt,
-              onNewUnavailable: () => {
-                if (!currentVisit?.error) pendingNew.current = visitScope;
-                setItemNote(
-                  currentVisit?.error
-                    ? "Unable to read Library visit. Reopen Library to try again."
-                    : "Loading Library visit…",
-                );
-              },
-              searchText: query,
-              sort: filters.sort,
-              onSort: (sort) => {
-                if (sort !== filters.sort) filterLibrary({ sort });
-              },
-              userId,
-              loggerName: (id) => memberName(id) || "a member",
-              total: itemTotal,
-              matched: itemMatched,
-              hiddenCount: hiddenItems,
-              showHidden: libHidden,
-              onShowHidden: showHiddenItems,
-              note: itemNote,
-              onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
-              onSearch: (text) => {
-                onLibraryTargetHandled?.();
-                onNotificationHandled?.();
-                setTargetError("");
-                setShowArrival(undefined);
-                setQuery(text.slice(0, 500));
-              },
-              onFilter: filterLibrary,
-              onClearSearch: () => {
-                setQuery("");
-                filterLibrary({ query: "" }, true);
-              },
-              onReset: () => {
-                pendingNew.current = undefined;
-                setQuery("");
-                setLibHidden(false);
-                filterLibrary(
-                  {
-                    kind: "",
-                    topic: "",
-                    query: "",
-                    logger: "",
-                    exportStatus: "",
-                    updatedSince: undefined,
-                  },
-                  true,
-                );
-              },
-            })}
-            arrivals={
-              <LiftedLibraryArrivals
-                hasLive={!!arrivals.length && !!memberList}
-                liveText={arrivalText(arrivals, memberName)}
-                liveShow={showNewItems}
-              />
-            }
-            libraryBody={
-              <div className="research-library-main">
-                {/* Topic and Logger have no control in r14: today's filters
+          {emptyWords ? (
+            <HelpEmpty words={emptyWords} onAction={onOpenSources} />
+          ) : (
+            <LiftedLibraryView
+              {...liftedLibraryViewValues({
+                filters: { ...filters, updatedSince },
+                previousSeenAt,
+                onNewUnavailable: () => {
+                  if (!currentVisit?.error) pendingNew.current = visitScope;
+                  setItemNote(
+                    currentVisit?.error
+                      ? "Unable to read Library visit. Reopen Library to try again."
+                      : "Loading Library visit…",
+                  );
+                },
+                searchText: query,
+                sort: filters.sort,
+                onSort: (sort) => {
+                  if (sort !== filters.sort) filterLibrary({ sort });
+                },
+                userId,
+                loggerName: (id) => memberName(id) || "a member",
+                total: itemTotal,
+                matched: itemMatched,
+                hiddenCount: hiddenItems,
+                showHidden: libHidden,
+                onShowHidden: showHiddenItems,
+                note: itemNote,
+                onUndo:
+                  canWrite && undoItem ? () => void undoHide() : undefined,
+                onSearch: (text) => {
+                  onLibraryTargetHandled?.();
+                  onNotificationHandled?.();
+                  setTargetError("");
+                  setShowArrival(undefined);
+                  setQuery(text.slice(0, 500));
+                },
+                onFilter: filterLibrary,
+                onClearSearch: () => {
+                  setQuery("");
+                  filterLibrary({ query: "" }, true);
+                },
+                onReset: () => {
+                  pendingNew.current = undefined;
+                  setQuery("");
+                  setLibHidden(false);
+                  filterLibrary(
+                    {
+                      kind: "",
+                      topic: "",
+                      query: "",
+                      logger: "",
+                      exportStatus: "",
+                      updatedSince: undefined,
+                    },
+                    true,
+                  );
+                },
+              })}
+              arrivals={
+                <LiftedLibraryArrivals
+                  hasLive={!!arrivals.length && !!memberList}
+                  liveText={arrivalText(arrivals, memberName)}
+                  liveShow={showNewItems}
+                />
+              }
+              libraryBody={
+                <div className="research-library-main">
+                  {/* Topic and Logger have no control in r14: today's filters
                     stay here, under the design's toolbar. */}
-                <div className="research-toolbar research-library-more">
-                  <label>
-                    Topic
-                    <select
-                      value={filters.topic}
-                      onChange={(event) => update("topic", event.target.value)}
-                    >
-                      <option value="">All Topics</option>
-                      {topics.map((topic) => (
-                        <option key={topic}>{topic}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Export status
-                    <select
-                      value={filters.exportStatus}
-                      onChange={(event) =>
-                        update("exportStatus", event.target.value)
-                      }
-                    >
-                      <option value="">All statuses</option>
-                      {ClipExportStatusSchema.options.map((status) => (
-                        <option key={status} value={status}>
-                          {status.replaceAll("_", " ")}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Logger
-                    <select
-                      value={filters.logger}
-                      onChange={(event) => update("logger", event.target.value)}
-                    >
-                      <option value="">All loggers</option>
-                      {members.map(({ user }) => (
-                        <option key={user.id} value={user.id}>
-                          {user.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {textSizeControl}
-                </div>
-                {error && (
-                  <p role="alert">
-                    {error}{" "}
-                    <button
-                      type="button"
-                      onClick={() => setRetry((value) => value + 1)}
-                    >
-                      Try again
-                    </button>
-                  </p>
-                )}
-                {targetError && <p role="alert">{targetError}</p>}
-                {clipNotification &&
-                  (notificationRead.error ||
-                    refused ||
-                    snapshotRead.refused ||
-                    selectedRead.refused) && (
+                  <div className="research-toolbar research-library-more">
+                    <label>
+                      Topic
+                      <select
+                        value={filters.topic}
+                        onChange={(event) =>
+                          update("topic", event.target.value)
+                        }
+                      >
+                        <option value="">All Topics</option>
+                        {topics.map((topic) => (
+                          <option key={topic}>{topic}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Export status
+                      <select
+                        value={filters.exportStatus}
+                        onChange={(event) =>
+                          update("exportStatus", event.target.value)
+                        }
+                      >
+                        <option value="">All statuses</option>
+                        {ClipExportStatusSchema.options.map((status) => (
+                          <option key={status} value={status}>
+                            {status.replaceAll("_", " ")}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Logger
+                      <select
+                        value={filters.logger}
+                        onChange={(event) =>
+                          update("logger", event.target.value)
+                        }
+                      >
+                        <option value="">All loggers</option>
+                        {members.map(({ user }) => (
+                          <option key={user.id} value={user.id}>
+                            {user.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {textSizeControl}
+                  </div>
+                  {error && (
                     <p role="alert">
-                      The notification target is no longer available.
+                      {error}{" "}
+                      <button
+                        type="button"
+                        onClick={() => setRetry((value) => value + 1)}
+                      >
+                        Try again
+                      </button>
                     </p>
                   )}
-                {clipNotification &&
-                  !notificationRead.data &&
-                  !notificationRead.error &&
-                  !refused &&
-                  !snapshotRead.refused && (
-                    <p role="status">Opening notification target…</p>
+                  {targetError && <p role="alert">{targetError}</p>}
+                  {clipNotification &&
+                    (notificationRead.error ||
+                      refused ||
+                      snapshotRead.refused ||
+                      selectedRead.refused) && (
+                      <p role="alert">
+                        The notification target is no longer available.
+                      </p>
+                    )}
+                  {clipNotification &&
+                    !notificationRead.data &&
+                    !notificationRead.error &&
+                    !refused &&
+                    !snapshotRead.refused && (
+                      <p role="status">Opening notification target…</p>
+                    )}
+                  {clipNotification &&
+                    selectedItem?.id === notificationRead.data?.item.id &&
+                    notificationRead.data &&
+                    !notificationRead.error && (
+                      <div role="status">
+                        {notificationRead.data.comment ? (
+                          <>
+                            Mentioned clip comment:{" "}
+                            {notificationRead.data.comment.body}
+                            {notificationRead.data.comment.sourceTimeMs !==
+                              undefined &&
+                              ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
+                          </>
+                        ) : (
+                          "Opened the exact export notification clip."
+                        )}
+                      </div>
+                    )}
+                  {(!itemRows || target) && !error && (
+                    <p role="status">Loading {tab}…</p>
                   )}
-                {clipNotification &&
-                  selectedItem?.id === notificationRead.data?.item.id &&
-                  notificationRead.data &&
-                  !notificationRead.error && (
-                    <div role="status">
-                      {notificationRead.data.comment ? (
-                        <>
-                          Mentioned clip comment:{" "}
-                          {notificationRead.data.comment.body}
-                          {notificationRead.data.comment.sourceTimeMs !==
-                            undefined &&
-                            ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
-                        </>
-                      ) : (
-                        "Opened the exact export notification clip."
+                  {data?.length === 0 && (
+                    <p>
+                      No {libHidden ? "hidden" : "logged"} items match this
+                      view.
+                    </p>
+                  )}
+                  {!target && (itemRows || selectedItem) && (
+                    <div
+                      className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
+                    >
+                      <div
+                        role="listbox"
+                        aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
+                        className="research-library-list"
+                        ref={libraryListRef}
+                        onKeyDown={moveInList}
+                      >
+                        {itemRows?.map((item, index) => (
+                          <LibraryRow
+                            key={JSON.stringify([projectId, userId, item.id])}
+                            thumbnailVisible={thumbnailVisible(item.id)}
+                            request={request}
+                            item={item}
+                            loggedBy={memberName(item.createdBy)}
+                            fresh={
+                              (arrivalIds?.has(item.id) ?? false) ||
+                              (!!previousSeenAt &&
+                                !!userId &&
+                                Date.parse(item.updatedAt) >
+                                  Date.parse(previousSeenAt) &&
+                                !(
+                                  item.createdBy === userId &&
+                                  item.version === 1
+                                ))
+                            }
+                            open={!target && item.id === selectedItemId}
+                            focusable={item.id === rowTabStop}
+                            peek={item.id === peekId}
+                            low={index >= itemRows.length - 2 && index > 1}
+                            onOpen={() => {
+                              onLibraryTargetHandled?.();
+                              onNotificationHandled?.();
+                              setTargetError("");
+                              setFocusId(item.id);
+                              setPeekId("");
+                              setSelectedItemId(item.id);
+                            }}
+                            onPeek={(on) => setPeekId(on ? item.id : "")}
+                          />
+                        ))}
+                      </div>
+                      {selectedItem && (
+                        <LibraryDetail
+                          key={selectedItem.id}
+                          request={request}
+                          webClipExports={webClipExports && active && visible}
+                          desktopExportAuthorization={
+                            active && visible
+                              ? desktopExportAuthorization
+                              : undefined
+                          }
+                          item={selectedItem}
+                          loggedBy={memberName(selectedItem.createdBy)}
+                          index={selectedPlace.index}
+                          count={selectedPlace.count}
+                          hasPrevious={!!selectedPlace.previous}
+                          hasNext={!!selectedPlace.next}
+                          docked={!compact}
+                          canWrite={canWrite && active && visible}
+                          renderQuotePersonEditor={renderQuotePersonEditor}
+                          canHide={canWrite}
+                          onHide={(hide) => void hideItem(selectedItem, hide)}
+                          onDelete={
+                            canWrite &&
+                            active &&
+                            visible &&
+                            selectedItem.kind === "quote" &&
+                            !deletingQuote
+                              ? () => void deleteQuote(selectedItem)
+                              : undefined
+                          }
+                          onMetadataSaved={() => setRetry((value) => value + 1)}
+                          topicSuggestions={topics}
+                          audioFile={
+                            localAudio?.sourceId === selectedItem.sourceId
+                              ? localAudio.file
+                              : undefined
+                          }
+                          onClose={closeDetail}
+                          onStep={stepItem}
+                          clipTargets={active && visible}
+                          onOpenSource={(target) => {
+                            if (selectedItem.kind === "page" && onOpenPage)
+                              return onOpenPage(selectedItem.sourceId);
+                            const comment =
+                              clipNotification?.kind === "mention" &&
+                              notificationRead.data?.item.id ===
+                                selectedItem.id &&
+                              !notificationRead.error
+                                ? notificationRead.data.comment
+                                : undefined;
+                            onOpenSource(
+                              selectedItem.sourceId,
+                              target?.kind === "clip" &&
+                                target.clipId === comment?.clipId &&
+                                comment.sourceTimeMs !== undefined
+                                ? {
+                                    ...target,
+                                    sourceTimeMs: comment.sourceTimeMs,
+                                  }
+                                : target,
+                            );
+                          }}
+                        />
                       )}
                     </div>
                   )}
-                {(!itemRows || target) && !error && (
-                  <p role="status">Loading {tab}…</p>
-                )}
-                {data?.length === 0 && (
-                  <p>
-                    No {libHidden ? "hidden" : "logged"} items match this view.
-                  </p>
-                )}
-                {!target && (itemRows || selectedItem) && (
-                  <div
-                    className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
-                  >
+                  {libraryPaged && (
                     <div
-                      role="listbox"
-                      aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
-                      className="research-library-list"
-                      ref={libraryListRef}
-                      onKeyDown={moveInList}
+                      className="research-pagination"
+                      aria-label="Result pages"
                     >
-                      {itemRows?.map((item, index) => (
-                        <LibraryRow
-                          key={JSON.stringify([projectId, userId, item.id])}
-                          thumbnailVisible={thumbnailVisible(item.id)}
-                          request={request}
-                          item={item}
-                          loggedBy={memberName(item.createdBy)}
-                          fresh={
-                            (arrivalIds?.has(item.id) ?? false) ||
-                            (!!previousSeenAt &&
-                              !!userId &&
-                              Date.parse(item.updatedAt) >
-                                Date.parse(previousSeenAt) &&
-                              !(
-                                item.createdBy === userId && item.version === 1
-                              ))
-                          }
-                          open={!target && item.id === selectedItemId}
-                          focusable={item.id === rowTabStop}
-                          peek={item.id === peekId}
-                          low={index >= itemRows.length - 2 && index > 1}
-                          onOpen={() => {
-                            onLibraryTargetHandled?.();
-                            onNotificationHandled?.();
-                            setTargetError("");
-                            setFocusId(item.id);
-                            setPeekId("");
-                            setSelectedItemId(item.id);
-                          }}
-                          onPeek={(on) => setPeekId(on ? item.id : "")}
-                        />
-                      ))}
+                      <button
+                        type="button"
+                        disabled={!filters.page}
+                        onClick={() => update("page", filters.page - 1)}
+                      >
+                        Previous
+                      </button>
+                      <span>Page {filters.page + 1}</span>
+                      <button
+                        type="button"
+                        disabled={
+                          data?.length !== researchPageSize ||
+                          filters.page >= 3333
+                        }
+                        onClick={() => update("page", filters.page + 1)}
+                      >
+                        Next
+                      </button>
                     </div>
-                    {selectedItem && (
-                      <LibraryDetail
-                        key={selectedItem.id}
-                        request={request}
-                        webClipExports={webClipExports && active && visible}
-                        desktopExportAuthorization={
-                          active && visible
-                            ? desktopExportAuthorization
-                            : undefined
-                        }
-                        item={selectedItem}
-                        loggedBy={memberName(selectedItem.createdBy)}
-                        index={selectedPlace.index}
-                        count={selectedPlace.count}
-                        hasPrevious={!!selectedPlace.previous}
-                        hasNext={!!selectedPlace.next}
-                        docked={!compact}
-                        canWrite={canWrite && active && visible}
-                        renderQuotePersonEditor={renderQuotePersonEditor}
-                        canHide={canWrite}
-                        onHide={(hide) => void hideItem(selectedItem, hide)}
-                        onDelete={
-                          canWrite &&
-                          active &&
-                          visible &&
-                          selectedItem.kind === "quote" &&
-                          !deletingQuote
-                            ? () => void deleteQuote(selectedItem)
-                            : undefined
-                        }
-                        onMetadataSaved={() => setRetry((value) => value + 1)}
-                        topicSuggestions={topics}
-                        audioFile={
-                          localAudio?.sourceId === selectedItem.sourceId
-                            ? localAudio.file
-                            : undefined
-                        }
-                        onClose={closeDetail}
-                        onStep={stepItem}
-                        desktopClipTargets={
-                          desktopClipTargets && active && visible
-                        }
-                        onOpenSource={(target) => {
-                          const comment =
-                            clipNotification?.kind === "mention" &&
-                            notificationRead.data?.item.id ===
-                              selectedItem.id &&
-                            !notificationRead.error
-                              ? notificationRead.data.comment
-                              : undefined;
-                          onOpenSource(
-                            selectedItem.sourceId,
-                            target?.kind === "clip" &&
-                              target.clipId === comment?.clipId &&
-                              comment.sourceTimeMs !== undefined
-                              ? {
-                                  ...target,
-                                  sourceTimeMs: comment.sourceTimeMs,
-                                }
-                              : target,
-                          );
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
-                {!!(filters.page || data?.length === researchPageSize) && (
-                  <div
-                    className="research-pagination"
-                    aria-label="Result pages"
-                  >
-                    <button
-                      type="button"
-                      disabled={!filters.page}
-                      onClick={() => update("page", filters.page - 1)}
-                    >
-                      Previous
-                    </button>
-                    <span>Page {filters.page + 1}</span>
-                    <button
-                      type="button"
-                      disabled={
-                        data?.length !== researchPageSize ||
-                        filters.page >= 3333
-                      }
-                      onClick={() => update("page", filters.page + 1)}
-                    >
-                      Next
-                    </button>
-                  </div>
-                )}
-              </div>
-            }
-          />
+                  )}
+                </div>
+              }
+            />
+          )}
           {tip && (
             <span
               role="tooltip"
@@ -2274,20 +2402,7 @@ function useCatalogScrollAnchor(
 
 /** The design's sWide: the window is at least 900 CSS pixels wide. */
 function useWide() {
-  const query = "(min-width: 900px)";
-  const [wide, setWide] = useState(
-    () =>
-      typeof window.matchMedia !== "function" ||
-      window.matchMedia(query).matches,
-  );
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia(query);
-    const change = () => setWide(media.matches);
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  return wide;
+  return useWorkMedia("(min-width: 900px)", true);
 }
 
 export function commentLabel(count: { total: number; unread: number }) {
@@ -2312,16 +2427,17 @@ function LibraryDetail({
   audioFile,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets,
+  clipTargets,
   webClipExports,
   onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
-  desktopClipTargets: boolean;
+  /** Open source goes to a clip's saved range, not to the video's start. */
+  clipTargets: boolean;
   webClipExports: boolean;
-  item: LibraryItem;
+  item: LibraryEntry;
   loggedBy: string;
   index: number;
   count: number | undefined;
@@ -2338,7 +2454,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(target?: RebuiltSourceTarget): void;
+  onOpenSource(target?: SourceOpenTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -2356,7 +2472,7 @@ function LibraryDetail({
       openAttempt.current = undefined;
     };
   }, [
-    desktopClipTargets,
+    clipTargets,
     request,
     item.id,
     item.version,
@@ -2365,9 +2481,11 @@ function LibraryDetail({
   ]);
   async function openSource() {
     if (
-      !desktopClipTargets ||
+      !clipTargets ||
       item.kind !== "clip" ||
-      (source && source.kind !== "youtube")
+      (source &&
+        source.kind !== "youtube" &&
+        !(source.kind === "local_video" && registeredFile(source)))
     ) {
       onOpenSource();
       return;
@@ -2381,7 +2499,11 @@ function LibraryDetail({
     openAttempt.current = controller;
     setOpenNotice("Checking the saved clip range…");
     try {
-      const target = await readLibraryClipSourceTarget(
+      const readTarget =
+        source.kind === "local_video"
+          ? readLocalClipTarget
+          : readLibraryClipSourceTarget;
+      const target = await readTarget(
         request,
         item,
         source,
@@ -2470,6 +2592,8 @@ function LibraryDetail({
     if (docked && panel && panel.getBoundingClientRect().top < 0)
       panel.scrollIntoView({ block: "start" });
   }, [docked]);
+  const expiryRegistry = useContext(ProjectDraftContext);
+  const personEditorKey = `person-editor:${item.id}:${item.version}:${source?.id}:${source?.version}`;
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;
@@ -2477,6 +2601,13 @@ function LibraryDetail({
   }>();
   const canEditPerson =
     !!renderQuotePersonEditor && canEditLibraryQuote(canWrite, item, source);
+  useLayoutEffect(() => {
+    if (!expiryRegistry || !canEditPerson || item.kind !== "quote" || !source)
+      return;
+    const reopen = expiryRegistry.peek<boolean>(personEditorKey);
+    expiryRegistry.consume(personEditorKey);
+    if (reopen?.value) setPersonEdit({ item, source, request });
+  }, [expiryRegistry, personEditorKey, canEditPerson, item, source, request]);
   const editingPerson =
     canEditPerson &&
     personEdit?.request === request &&
@@ -2484,6 +2615,22 @@ function LibraryDetail({
     personEdit.source.id === source?.id
       ? personEdit
       : undefined;
+  useLayoutEffect(() => {
+    if (
+      !expiryRegistry ||
+      !editingPerson ||
+      editingPerson.item.version !== item.version ||
+      editingPerson.source.version !== source?.version
+    )
+      return;
+    return expiryRegistry.bind(personEditorKey, true);
+  }, [
+    expiryRegistry,
+    editingPerson,
+    personEditorKey,
+    item.version,
+    source?.version,
+  ]);
   const restoreEditFocus = useRef(false);
   function closePersonEdit() {
     restoreEditFocus.current = true;
@@ -2495,7 +2642,9 @@ function LibraryDetail({
     if (canEditPerson && !editingPerson)
       button?.removeAttribute("aria-disabled");
     else button?.setAttribute("aria-disabled", "true");
-    if (!canEditPerson) setPersonEdit(undefined);
+    if (!canEditPerson) {
+      setPersonEdit(undefined);
+    }
     if (restoreEditFocus.current && !editingPerson) {
       restoreEditFocus.current = false;
       if (canEditPerson) button?.focus();
@@ -2616,8 +2765,9 @@ function LibraryDetail({
     onEditPerson:
       canEditPerson && !editingPerson
         ? () => {
-            if (item.kind === "quote" && source)
+            if (item.kind === "quote" && source) {
               setPersonEdit({ item, source, request });
+            }
           }
         : undefined,
     onCopyRefused: (message: string) => {
@@ -2693,6 +2843,25 @@ function LibraryDetail({
                 closePersonEdit,
               )
             : null
+        }
+        pagePreview={
+          // The lifted preview slot precedes the excerpt for both media kinds.
+          item.kind === "audio" ? (
+            <AudioItemPlayer
+              item={item}
+              request={request}
+              file={audioFile}
+              originalUrl={original.url}
+              onOriginalError={original.refresh}
+              originalChecks={original.checks}
+            />
+          ) : (
+            item.kind === "page" && (
+              <LiftedLibraryPagePreview
+                d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+              />
+            )
+          )
         }
         platformActions={
           item.kind === "clip" && (
@@ -2787,18 +2956,9 @@ function LibraryDetail({
                   }
                   range={item.content}
                   rangeIdentity={item.id}
+                  pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
-            {item.kind === "audio" && (
-              <AudioItemPlayer
-                item={item}
-                request={request}
-                file={audioFile}
-                originalUrl={original.url}
-                onOriginalError={original.refresh}
-                originalChecks={original.checks}
-              />
-            )}
           </>
         }
       />
@@ -2814,7 +2974,7 @@ function AudioItemPlayer({
   onOriginalError,
   originalChecks,
 }: {
-  item: Extract<LibraryItem, { kind: "audio" }>;
+  item: Extract<LibraryEntry, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
   originalUrl: string | undefined;
@@ -3017,7 +3177,7 @@ function LibraryRow({
   ...options
 }: {
   request: ResearchRequest;
-  item: LibraryItem;
+  item: LibraryEntry;
   thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
@@ -3052,14 +3212,16 @@ function LibraryRow({
     thumbnailVisible ? picturePath : undefined,
     localPicture ? source?.version : item.version,
   );
+  const values = liftedLibraryRowValues(item, {
+    ...options,
+    sourceTitle: source ? sourceTitle(source) : "",
+    picture: picture?.path === picturePath ? picture?.url : undefined,
+    allowPendingPeek: true,
+  });
   return (
     <LiftedLibraryRow
-      r={liftedLibraryRowValues(item, {
-        ...options,
-        sourceTitle: source ? sourceTitle(source) : "",
-        picture: picture?.path === picturePath ? picture?.url : undefined,
-        allowPendingPeek: true,
-      })}
+      r={values}
+      pageThumb={<LiftedLibraryPageThumb r={values} />}
     />
   );
 }

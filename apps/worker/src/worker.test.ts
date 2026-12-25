@@ -268,6 +268,18 @@ describe("claiming transcription worker", () => {
       "paid_estimate_unavailable",
       "The paid service estimate is unavailable. Use the free local route instead.",
     ],
+    [
+      "paid_estimate_rose",
+      "The estimate is now above the approved maximum. Ask a Producer again.",
+    ],
+    [
+      "paid_approval_used",
+      "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
+    ],
+    [
+      "cloud_transcription_failed",
+      "The paid transcription service could not transcribe this source. Use the free local route instead.",
+    ],
   ] as const)(
     "records %s as a safe nonretryable failure",
     async (code, message) => {

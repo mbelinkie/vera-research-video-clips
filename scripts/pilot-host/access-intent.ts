@@ -5,7 +5,9 @@ import { join } from "node:path";
 
 import { ensurePrivateDir, writeState } from "./files.ts";
 import {
+  hasDisabledOverride,
   hasEnabledOverride,
+  labelFor,
   type PilotJob,
   type ServiceJob,
 } from "./launchd.ts";
@@ -20,6 +22,8 @@ export type AccessState =
       busy?: true;
       /** The Mac refused to open the file. Still closed, but not a withdrawal. */
       unreadable?: true;
+      /** What was wrong, for the log. Never the file's contents. */
+      detail?: string;
     };
 export type AccessJob = "api" | "tunnel";
 export type AccessLaunchd = {
@@ -64,7 +68,11 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
         (process.getuid && stat.uid !== process.getuid()) ||
         stat.size > 4096
       )
-        return { kind: "invalid", intent: closed() };
+        return {
+          kind: "invalid",
+          intent: closed(),
+          detail: `mode ${(stat.mode & 0o777).toString(8)}, ${stat.size} bytes`,
+        };
       const value: unknown = JSON.parse(await file.readFile("utf8"));
       if (
         typeof value === "object" &&
@@ -82,7 +90,11 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
           kind: "known",
           intent: { version: 1, api: value.api, tunnel: value.tunnel },
         };
-      return { kind: "invalid", intent: closed() };
+      return {
+        kind: "invalid",
+        intent: closed(),
+        detail: "unexpected contents",
+      };
     } finally {
       await file.close();
     }
@@ -91,6 +103,7 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
     return {
       kind: code === "ENOENT" ? "missing" : "invalid",
       intent: closed(),
+      ...(code === "ENOENT" ? {} : { detail: code || "not valid JSON" }),
       ...(["EAGAIN", "EINTR", "EIO", "EMFILE", "ENFILE", "ENOMEM"].includes(
         code,
       )
@@ -103,22 +116,31 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
   }
 }
 
-/** "unknown" means macOS did not answer, which is not a withdrawal.
- * "unreadable" stops a job exactly as "denied" does; only the logged reason
- * differs. */
+/** "denied" is a recorded no: the consent file says off. Every deliberate stop
+ * writes that and has launchd signal the job, so neither waits for a retry.
+ * "unknown" means macOS did not answer. "unreadable" and "unconfirmed" mean no
+ * clear yes could be read, which one bad reading can also look like. Nothing
+ * but "allowed" ever starts a job. */
 export type SupervisorPermission =
-  "allowed" | "denied" | "unreadable" | "unknown";
+  "allowed" | "denied" | "unreadable" | "unconfirmed" | "unknown";
 
 export async function supervisorPermission(
   home: string,
   job: ServiceJob,
   printDisabled: () => Promise<string>,
   read: typeof readAccessIntent = readAccessIntent,
+  /** Told what a doubtful check saw. */
+  note: (detail: string) => void = () => undefined,
 ): Promise<SupervisorPermission> {
   const intended = async (): Promise<SupervisorPermission> => {
     const state = await read(home);
     if (state.kind !== "known" && state.busy) return "unknown";
-    if (state.kind !== "known" && state.unreadable) return "unreadable";
+    if (state.kind !== "known") {
+      note(
+        `permission file ${state.kind}${state.detail ? ` (${state.detail})` : ""}`,
+      );
+      return state.unreadable ? "unreadable" : "unconfirmed";
+    }
     return state.intent[job === "tunnel" ? "tunnel" : "api"]
       ? "allowed"
       : "denied";
@@ -129,23 +151,38 @@ export async function supervisorPermission(
   const after = await intended();
   if (after !== "allowed") return after;
   if (output === undefined) return "unknown";
-  return hasEnabledOverride(output, job) ? "allowed" : "denied";
+  if (hasEnabledOverride(output, job)) return "allowed";
+  note(
+    hasDisabledOverride(output, job)
+      ? `macOS listed ${labelFor(job)} as disabled`
+      : `macOS did not list ${labelFor(job)} once as enabled (${output.length} characters, ${output.split(labelFor(job)).length - 1} mentions)`,
+  );
+  return "unconfirmed";
 }
 
-const MIN_UNANSWERED = 10;
-/** A busy Mac can leave checks unanswered. Only a denial stops a running job
- * at once; unanswered checks stop it after `graceMs` without an approval.
+const MIN_UNAPPROVED = 10;
+const MIN_DOUBTFUL = 5;
+/** Only a recorded denial stops a running job at once. Doubtful checks count
+ * when they come in a row. Any mix of doubtful and unanswered checks stops it
+ * after `graceMs` without an approval, so a job can never run on indefinitely.
  * Time alone is not enough: a Mac that froze or slept for a minute has only
  * missed one check. */
 export function createPermissionGuard(graceMs: number, now = Date.now) {
   let lastAllowed = now();
-  let unanswered = 0;
+  let unapproved = 0;
+  let doubtful = 0;
   return (permission: SupervisorPermission): boolean => {
-    if (permission === "allowed") lastAllowed = now();
-    unanswered = permission === "unknown" ? unanswered + 1 : 0;
-    return permission === "unknown"
-      ? unanswered < MIN_UNANSWERED || now() - lastAllowed < graceMs
-      : permission === "allowed";
+    if (permission === "denied") return false;
+    if (permission === "allowed") {
+      lastAllowed = now();
+      unapproved = 0;
+      doubtful = 0;
+      return true;
+    }
+    unapproved++;
+    doubtful = permission === "unknown" ? 0 : doubtful + 1;
+    if (doubtful >= MIN_DOUBTFUL) return false;
+    return unapproved < MIN_UNAPPROVED || now() - lastAllowed < graceMs;
   };
 }
 

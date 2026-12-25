@@ -6,6 +6,10 @@ import {
   readPdfDocumentRow,
   readPdfPageRow,
   assertPdfPagePicture,
+  retainQualifiedPdfObservation,
+  publishPdfQuoteRevision,
+  findPdfQuoteRepresentation,
+  readPdfQuoteRepresentationAssets,
 } from "./library-pdf-assets.ts";
 import {
   createLibraryPage,
@@ -24,6 +28,7 @@ import {
   readPageCaptureMetadata,
   type ConfirmedPageRaster,
 } from "./library-pages.ts";
+import type { QualifiedPdfPageGeometry } from "@research-video/contracts/research-pdf-page-manifest";
 import type {
   CreatePageRequest,
   SetPendingPageCapture,
@@ -69,6 +74,7 @@ import {
   type CreateTranscriptClipItemRequest,
   type CatalogKnownRows,
   type ItemListQuery,
+  type LibraryEntryQuery,
   type ItemSnapshotQuery,
   type SourceListQuery,
   type CreateClipCandidateRequest,
@@ -80,6 +86,11 @@ import {
   type StillUpload,
   ExtensionCaptureRequestSchema,
   type ExtensionCaptureRequest,
+  savedPageExcerpt,
+  type SavedPage,
+  type SavedPageQuoteRequest,
+  type SavedPageQuoteUpdate,
+  type SavedPageWordRange,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
@@ -122,6 +133,20 @@ import {
   type ExtensionCaptureRasters,
 } from "./extension-assets.ts";
 import {
+  findSavedPageForCapture,
+  findSavedPageQuote,
+  putSavedPageQuote,
+  insertSavedPage,
+  keepSavedPageObjects,
+  listSavedPages,
+  prepareSavedPage,
+  readSavedPage,
+  readSavedPageStrip,
+  readSavedPageWords,
+  removeSavedPageObjects,
+  type VerifiedSavedPage,
+} from "./saved-pages.ts";
+import {
   CatalogConflictError,
   CatalogNotFoundError,
   editorialConflict,
@@ -129,6 +154,7 @@ import {
 import {
   readLibrarySource,
   readLibraryItemRow,
+  readLibraryEntry,
   readLibraryQuoteLocation,
   listLibrarySources,
   lookupLibraryYouTubeSources,
@@ -539,9 +565,9 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return readLibrarySourceCounts(this.db, projectId);
   }
-  async itemCount(actor: Actor, projectId: string) {
+  async itemCount(actor: Actor, projectId: string, includePages = false) {
     await this.authorizeRead(actor, projectId);
-    return readLibraryItemCount(this.db, projectId);
+    return readLibraryItemCount(this.db, projectId, includePages);
   }
   async sourceDiscussionCounts(
     actor: Actor,
@@ -839,7 +865,19 @@ export class ProjectLibrary {
     hash?: string,
   ) {
     await this.authorizeRead(actor, projectId);
-    return getPageRevision(this.db, projectId, pageId, revision, hash);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      hash,
+    );
+    if (native && !hash)
+      throw new CatalogNotFoundError("Exact PDF Page revision hash required.");
+    return (
+      native?.revision ??
+      getPageRevision(this.db, projectId, pageId, revision, hash)
+    );
   }
   async getPageRaster(
     actor: Actor,
@@ -848,8 +886,31 @@ export class ProjectLibrary {
     revision: number,
     hash?: string,
   ) {
-    const rev = await this.getPageRevision(
-      actor,
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      hash,
+    );
+    if (native) {
+      if (!hash)
+        throw new CatalogNotFoundError(
+          "Exact PDF Page revision hash required.",
+        );
+      const { raster } = await readPdfQuoteRepresentationAssets(
+        this.db,
+        this.store,
+        projectId,
+        native,
+        "raster",
+      );
+      await this.authorizeRead(actor, projectId);
+      return raster;
+    }
+    const rev = await getPageRevision(
+      this.db,
       projectId,
       pageId,
       revision,
@@ -863,13 +924,73 @@ export class ProjectLibrary {
       rev.capture,
     );
   }
+  // Separate negotiated endpoints; old Page/PNG responses remain unchanged.
+  async getPdfQuoteRepresentation(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    expected:
+      | { sourceId: string }
+      | { revision: number; revisionHash: string; manifestDigest: string },
+    artifactId?: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      "revision" in expected ? expected.revision : undefined,
+      "revision" in expected ? expected.revisionHash : undefined,
+    );
+    if (
+      !native ||
+      ("sourceId" in expected
+        ? expected.sourceId !== native.revision.sourceId
+        : expected.manifestDigest !== native.manifestDigest) ||
+      (artifactId !== undefined &&
+        artifactId !== native.manifest.pdf.artifactId)
+    )
+      throw new CatalogNotFoundError(
+        "Exact PDF page representation not found.",
+      );
+    const assets = await readPdfQuoteRepresentationAssets(
+      this.db,
+      this.store,
+      projectId,
+      native,
+      "both",
+    );
+    // Project permission and exact quote scope are not cache grants.
+    await this.authorizeRead(actor, projectId);
+    const current = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      native.revision.revision,
+      native.revision.revisionHash,
+    );
+    if (!current || current.manifestDigest !== native.manifestDigest)
+      throw new CatalogNotFoundError(
+        "Exact PDF page representation not found.",
+      );
+    return {
+      manifest: native.manifest,
+      manifestDigest: native.manifestDigest,
+      original: assets.original!,
+    };
+  }
   async getItem(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
   }
-  async locateQuote(actor: Actor, projectId: string, id: string) {
+  async locateQuote(
+    actor: Actor,
+    projectId: string,
+    id: string,
+    includePages = false,
+  ) {
     await this.authorizeRead(actor, projectId);
-    return readLibraryQuoteLocation(this.db, projectId, id);
+    return readLibraryQuoteLocation(this.db, projectId, id, includePages);
   }
   async markLibrarySeen(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
@@ -923,7 +1044,7 @@ export class ProjectLibrary {
   async itemChanges(
     actor: Actor,
     projectId: string,
-    query: ItemListQuery,
+    query: LibraryEntryQuery,
     known: CatalogKnownRows,
     id?: string,
   ) {
@@ -1240,6 +1361,10 @@ export class ProjectLibrary {
     sourceId: string,
     quote: PdfQuoteRequest,
     render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
+    inspect?: (
+      bytes: Uint8Array,
+      page: number,
+    ) => Promise<QualifiedPdfPageGeometry | null>,
   ) {
     quote = PdfQuoteRequestSchema.parse(quote);
     const { page } = quote.content.highlight;
@@ -1309,6 +1434,14 @@ export class ProjectLibrary {
       ? undefined
       : await render(original.bytes, page);
     if (picture) assertPdfPagePicture(picture);
+    // Optional qualification must not invalidate a usable legacy PNG.
+    const geometry =
+      picture &&
+      inspect &&
+      original.bytes.byteLength <= 16 * 1024 * 1024 &&
+      prepared.ref.pageCount <= 100
+        ? await inspect(original.bytes, page).catch(() => null)
+        : null;
 
     return this.write(actor, projectId, async (tx) => {
       const locked = await readPdfDocumentRow(tx, projectId, sourceId, true);
@@ -1335,6 +1468,16 @@ export class ProjectLibrary {
         await insertPdfAsset(tx, this.store, projectId, sourceId, picture, {
           page,
         });
+        if (geometry)
+          await retainQualifiedPdfObservation(
+            tx,
+            projectId,
+            sourceId,
+            page,
+            locked,
+            picture,
+            geometry,
+          );
       }
       const id = randomUUID();
       if (
@@ -1357,6 +1500,15 @@ export class ProjectLibrary {
       await tx.query(
         `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
         [projectId, id, page],
+      );
+      await publishPdfQuoteRevision(
+        tx,
+        projectId,
+        sourceId,
+        id,
+        quote,
+        locked,
+        this.now().toISOString(),
       );
       return (await readLibraryItemRow(tx, projectId, id)).item;
     });
@@ -2362,6 +2514,272 @@ export class ProjectLibrary {
     });
   }
 
+  /**
+   * Adds the long page to a capture its author already saved (#904). The page
+   * becomes readable only when one transaction has added all of it, and it
+   * never changes afterwards. A repeat returns the page saved first.
+   */
+  async saveSavedPage(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+    input: VerifiedSavedPage,
+  ): Promise<SavedPage> {
+    const prepared = prepareSavedPage(input);
+    const lock = (tx: Session) =>
+      tx.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 904))",
+        [`${projectId}:${captureId}`.toLowerCase()],
+      );
+    const earlier = async (tx: Session) => {
+      const saved = await findSavedPageForCapture(tx, projectId, captureId);
+      if (!saved) return undefined;
+      if (
+        saved.savedBy !== actor.userId ||
+        saved.page.sha256 !== prepared.sha256
+      )
+        throw new CatalogConflictError(
+          "This save already has a page. Save the page again to keep a new one.",
+        );
+      return saved.page;
+    };
+    // The capture is locked against deletion until the page is added.
+    const captureSource = async (tx: Session) => {
+      const { rows } = await tx.query<{ source_id: string }>(
+        `SELECT source_id FROM extension_captures
+         WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+           AND kind IN ('page','quote') FOR KEY SHARE`,
+        [projectId, captureId, actor.userId],
+      );
+      if (!rows[0])
+        throw new CatalogNotFoundError("Extension capture not found.");
+      return rows[0].source_id;
+    };
+    const repeat = await this.write(actor, projectId, async (tx) => {
+      await lock(tx);
+      const saved = await earlier(tx);
+      if (!saved) await captureSource(tx);
+      return saved;
+    });
+    if (repeat) return repeat;
+
+    const savedPageId = randomUUID();
+    const written: { key: string; versionId: string }[] = [];
+    let page: SavedPage;
+    try {
+      const objects = await keepSavedPageObjects(
+        this.store,
+        projectId,
+        savedPageId,
+        prepared,
+        written,
+      );
+      page = await this.write(actor, projectId, async (tx) => {
+        await lock(tx);
+        const winner = await earlier(tx);
+        if (winner) return winner;
+        await insertSavedPage(tx, {
+          projectId,
+          savedPageId,
+          sourceId: await captureSource(tx),
+          captureId,
+          actorId: actor.userId,
+          now: this.now().toISOString(),
+          prepared,
+          objects,
+        });
+        return readSavedPage(tx, projectId, savedPageId);
+      });
+    } catch (error) {
+      // The answer to a commit can be lost. Under the same lock, see whether
+      // this page was saved after all before removing any of its files. If the
+      // database can't say, keep them: they are private and unreachable.
+      const committed = await catalogTransaction(this.db, async (tx) => {
+        await lock(tx);
+        return findSavedPageForCapture(tx, projectId, captureId);
+      }).catch(() => "unknown" as const);
+      if (committed === "unknown") throw error;
+      if (committed?.page.id === savedPageId) return committed.page;
+      await removeSavedPageObjects(this.store, written);
+      throw error;
+    }
+    // An identical save finished first, so this one's files are not needed.
+    if (page.id !== savedPageId)
+      await removeSavedPageObjects(this.store, written);
+    return page;
+  }
+
+  async getSavedPage(actor: Actor, projectId: string, savedPageId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readSavedPage(this.db, projectId, savedPageId);
+  }
+
+  async listSavedPagesForSource(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    page: { limit: number; offset: number },
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return listSavedPages(this.db, projectId, { sourceId, ...page });
+  }
+
+  async getSavedPageWords(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readSavedPageWords(this.db, this.store, projectId, savedPageId);
+  }
+
+  async getSavedPageStrip(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+    index: number,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readSavedPageStrip(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+      index,
+    );
+  }
+
+  /** The exact text of a run of words, or why it can't be a quote. */
+  private async savedPageText(
+    projectId: string,
+    savedPageId: string,
+    words: SavedPageWordRange,
+  ) {
+    const { text } = await readSavedPageWords(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+    );
+    if (words.end >= text.words.length)
+      throw new CatalogConflictError(
+        "Those words aren't on this saved page. Reload it and select them again.",
+      );
+    const excerpt = savedPageExcerpt(text.words, words);
+    if (excerpt.length > 100_000)
+      throw new CatalogConflictError(
+        "This selection is too long (maximum 100,000 characters). Select a shorter passage.",
+      );
+    return excerpt;
+  }
+
+  /**
+   * Logs words selected on a saved web page (#865). The page never changes, so
+   * its words are read before the write; the text comes from them, not from
+   * the caller.
+   */
+  async captureSavedPageQuote(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+    request: SavedPageQuoteRequest,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const page = await readSavedPage(this.db, projectId, savedPageId);
+    const { words, speaker, speakerTitle, ...rest } = request;
+    const input = CreateItemRequestSchema.parse({
+      ...rest,
+      kind: "quote",
+      sourceId: page.sourceId,
+      content: {
+        text: await this.savedPageText(projectId, savedPageId, words),
+        ...(speaker ? { speaker } : {}),
+        ...(speakerTitle ? { speakerTitle } : {}),
+      },
+    });
+    const retry = createRetry(
+      input,
+      `saved-page:quote:${savedPageId}:${words.start}:${words.end}`,
+    );
+    return this.write(actor, projectId, async (tx) => {
+      const id = randomUUID();
+      const created = await insertLibraryItem(
+        tx,
+        projectId,
+        id,
+        actor.userId,
+        this.now().toISOString(),
+        input,
+        retry,
+      );
+      if (created)
+        await putSavedPageQuote(tx, projectId, {
+          itemId: id,
+          savedPageId,
+          words,
+        });
+      const saved = created
+        ? id
+        : await readCreateReplay(
+            tx,
+            "library_items",
+            projectId,
+            actor.userId,
+            retry,
+          );
+      if (!saved)
+        throw new CatalogConflictError("Couldn't save this quote. Try again.");
+      return (await readLibraryItemRow(tx, projectId, saved)).item;
+    });
+  }
+
+  /** Null for a quote that wasn't made on a saved page. */
+  async getSavedPageQuote(actor: Actor, projectId: string, itemId: string) {
+    await this.authorizeRead(actor, projectId);
+    const { item } = await readLibraryItemRow(this.db, projectId, itemId);
+    return (await findSavedPageQuote(this.db, projectId, item.id)) ?? null;
+  }
+
+  /** Moves a quote to other words on the page it was made on. */
+  async updateSavedPageQuote(
+    actor: Actor,
+    projectId: string,
+    itemId: string,
+    { expectedVersion, words }: SavedPageQuoteUpdate,
+  ) {
+    const link = await this.getSavedPageQuote(actor, projectId, itemId);
+    if (!link)
+      throw new CatalogConflictError(
+        "This quote wasn't made by selecting words on a saved page.",
+      );
+    const text = await this.savedPageText(projectId, link.savedPageId, words);
+    return this.write(actor, projectId, async (tx) => {
+      const { rows } = await tx.query(
+        `UPDATE library_items SET content=jsonb_set(content,'{text}',to_jsonb($4::text)),
+           version=version+1,updated_at=$5,editorial_actor_id=$6,editorial_version=version+1
+         WHERE project_id=$1 AND id=$2 AND version=$3 AND kind='quote' RETURNING id`,
+        [
+          projectId,
+          itemId,
+          expectedVersion,
+          text,
+          this.now().toISOString(),
+          actor.userId,
+        ],
+      );
+      if (!rows.length)
+        throw await editorialConflict(
+          tx,
+          "library_items",
+          projectId,
+          itemId,
+          "Reload the updated item before saving edits.",
+        );
+      await putSavedPageQuote(tx, projectId, { ...link, words });
+      return (await readLibraryItemRow(tx, projectId, itemId)).item;
+    });
+  }
+
   async getExtensionCapture(
     actor: Actor,
     projectId: string,
@@ -2533,6 +2951,13 @@ export class ProjectLibrary {
             );
           updated.content.highlight = item.content.highlight!;
         }
+        if (
+          updated.content.text !== item.content.text &&
+          (await findSavedPageQuote(tx, projectId, id))
+        )
+          throw new CatalogConflictError(
+            "This quote's words come from its saved page. To change them, open Page picture and select other words.",
+          );
       }
       if (updated.kind === "audio" && input.content)
         await validateAudioSelection(
@@ -2648,7 +3073,7 @@ export class ProjectLibrary {
     } = {},
   ) {
     return this.write(actor, projectId, async (tx) => {
-      await readLibraryItemRow(tx, projectId, id);
+      await readLibraryEntry(tx, projectId, id);
       let hideId: string | null = null;
       let undoMissed = false;
       if (!hidden && undoHideId !== undefined) {
@@ -2678,7 +3103,7 @@ export class ProjectLibrary {
           [projectId, id],
         );
       }
-      const { item } = await readLibraryItemRow(tx, projectId, id);
+      const item = await readLibraryEntry(tx, projectId, id);
       if (undoMissed && item.hidden) {
         const { rows } = await tx.query<{ name: string | null }>(
           `SELECT u.display_name AS name

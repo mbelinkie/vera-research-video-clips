@@ -5,6 +5,7 @@
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,20 +27,32 @@ import {
 } from "./lifted/vera-header-values.ts";
 import {
   ResearchProjectSettings,
+  SETTINGS_DRAFT,
   type ProjectSettingsSource,
 } from "./research-project-settings.tsx";
 import {
   HeaderProjectAction,
+  NEW_PROJECT_DRAFT,
   NEW_PROJECT_OPTION,
   PROJECT_ACCESS_OPTION,
   REFRESH_PROJECTS_OPTION,
   type ProjectActions,
 } from "./research-project-actions.tsx";
-import { useCompact } from "./video-source-head.tsx";
+import { HelpButton } from "./help/help-button.tsx";
+import { useHelpScreen } from "./help/help-state.ts";
+import { useMedia } from "./help/work-width.ts";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
 const HEADER_CONTROLS =
   '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear]';
+/**
+ * The project switcher sits over the title, but the locked header's markup has
+ * no room for it beside the title, so it comes last on the page. These are the
+ * controls either side of it on screen; Tab goes through it between them (#820).
+ */
+const BEFORE_SWITCHER = "[data-vera-home]";
+const AFTER_SWITCHER = '[data-mode="research"]';
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
@@ -99,7 +112,8 @@ export type ResearchFrameHeaderProps = Readonly<{
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
-  const compact = useCompact();
+  // The header keeps the whole window while Help is open beside the work.
+  const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
   const projectControl = useRef<HTMLDivElement>(null);
@@ -155,6 +169,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   useEffect(() => {
     setProjectAction(undefined);
   }, [actions?.scopeKey]);
+  // Something typed in one of these windows before the sign-in ended opens it
+  // again, once the same person's access to the project is confirmed.
+  const drafts = useContext(ProjectDraftContext);
+  useEffect(() => {
+    if (drafts?.peek(SETTINGS_DRAFT))
+      setUiState((current) => ({ ...current, open: "settings" }));
+    else if (actions && drafts?.peek(NEW_PROJECT_DRAFT))
+      setProjectAction({ scopeKey: actions.scopeKey, kind: "new" });
+  }, [drafts, actions?.scopeKey]);
   const [tip, setTip] = useState<{
     left: number;
     right: number;
@@ -162,6 +185,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     reason: string;
     authoring: boolean;
   }>();
+  useHelpScreen(
+    props.home
+      ? "projects"
+      : props.tab === "library"
+        ? "library"
+        : props.tab && "sources",
+    0,
+  );
+  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
@@ -172,6 +204,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open === null) return;
     const outside = (event: PointerEvent) => {
       const wrap = root.current?.querySelector(`[data-popwrap="${open}"]`);
+      // Help is read beside an open Project settings, so using it is not a
+      // press outside.
+      if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
+        return;
       if (wrap && !wrap.contains(event.target as Node))
         setUiState((current) => ({ ...current, open: null }));
     };
@@ -220,6 +256,18 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       ?.focus();
   }, [ui.open]);
 
+  // Try again goes away when a read succeeds. A keyboard that was on it moves
+  // to the control before it, not to the top of the page (#819).
+  const onSyncRetry = useRef(false);
+  useLayoutEffect(() => {
+    if (props.sync === "synced" && onSyncRetry.current) {
+      onSyncRetry.current = false;
+      root.current
+        ?.querySelector<HTMLElement>('[data-mode="research"]')
+        ?.focus();
+    }
+  }, [props.sync]);
+
   const reasonFor = (control: Element) =>
     control.matches('[data-mode="authoring"]')
       ? headerControlReason("authoring", false)
@@ -260,6 +308,31 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     });
   };
 
+  const tabThroughSwitcher = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const select = projectControl.current?.querySelector("select");
+    if (
+      event.key !== "Tab" ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.defaultPrevented ||
+      !select
+    )
+      return;
+    const from = event.target as Element;
+    const to =
+      from === select
+        ? root.current?.querySelector<HTMLElement>(
+            event.shiftKey ? BEFORE_SWITCHER : AFTER_SWITCHER,
+          )
+        : from.matches(event.shiftKey ? AFTER_SWITCHER : BEFORE_SWITCHER)
+          ? select
+          : undefined;
+    if (!to) return;
+    event.preventDefault();
+    to.focus();
+  };
+
   const values = veraHeaderValues({
     ...props,
     wide: !compact,
@@ -280,8 +353,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
+      onKeyDown={tabThroughSwitcher}
+      onFocus={(event) => {
+        onSyncRetry.current = event.target.matches("[data-sync-retry]");
+        pointTo(event);
+      }}
+      onBlur={(event) => {
+        // A button removed while it has focus sends no blur to React.
+        if (event.target.matches("[data-sync-retry]"))
+          onSyncRetry.current = false;
+        setTip(undefined);
+      }}
     >
       <LiftedVeraHeader
         {...values}
@@ -357,6 +439,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
+      <HelpButton header={root} />
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}
@@ -382,6 +465,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         <div ref={projectControl} className="research-project-switcher">
           <select
             aria-label="Target project"
+            // Reached between VERA home and Research: see tabThroughSwitcher.
+            tabIndex={-1}
             value={props.projectSwitcher.currentId}
             onFocus={() => setUi({ open: null })}
             onChange={(event) => {

@@ -15,18 +15,46 @@
           "viewport": "1280x800",
           "difference": "Row 1 is 1252×42 in the app and 1250×42 in the design; compared over the design's 1250 px, with the right-aligned controls (x 946–1244) masked",
           "size": {
-            "design": { "width": 1250, "height": 42 },
-            "app": { "width": 1252, "height": 42 }
+            "design": {
+              "width": 1250,
+              "height": 42
+            },
+            "app": {
+              "width": 1252,
+              "height": 42
+            }
           },
           "pixels": {
-            "rectangles": [{ "x": 946, "y": 6, "width": 299, "height": 30 }]
+            "rectangles": [
+              {
+                "x": 946,
+                "y": 6,
+                "width": 299,
+                "height": 30
+              }
+            ]
           },
           "structure": {
             "ignore": [
-              { "path": "div", "properties": ["box.width"] },
-              { "path": "div>div:6", "subtree": true, "properties": ["box.x"] },
-              { "path": "div>div:7", "subtree": true, "properties": ["box.x"] },
-              { "path": "div>div:8", "subtree": true, "properties": ["box.x"] }
+              {
+                "path": "div",
+                "properties": ["box.width"]
+              },
+              {
+                "path": "div>div:6",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:7",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:8",
+                "subtree": true,
+                "properties": ["box.x"]
+              }
             ]
           }
         },
@@ -35,11 +63,22 @@
           "viewport": "1280x800",
           "difference": "Row 2 is 1252×38 in the app and 1250×38 in the design; compared over the design's 1250 px",
           "size": {
-            "design": { "width": 1250, "height": 38 },
-            "app": { "width": 1252, "height": 38 }
+            "design": {
+              "width": 1250,
+              "height": 38
+            },
+            "app": {
+              "width": 1252,
+              "height": 38
+            }
           },
           "structure": {
-            "ignore": [{ "path": "div", "properties": ["box.width"] }]
+            "ignore": [
+              {
+                "path": "div",
+                "properties": ["box.width"]
+              }
+            ]
           }
         },
         {
@@ -47,18 +86,46 @@
           "viewport": "1024x768",
           "difference": "Row 1 is 1004×42 in the app and 1002×42 in the design; compared over the design's 1002 px, with the right-aligned controls (x 779–996) masked",
           "size": {
-            "design": { "width": 1002, "height": 42 },
-            "app": { "width": 1004, "height": 42 }
+            "design": {
+              "width": 1002,
+              "height": 42
+            },
+            "app": {
+              "width": 1004,
+              "height": 42
+            }
           },
           "pixels": {
-            "rectangles": [{ "x": 779, "y": 6, "width": 218, "height": 30 }]
+            "rectangles": [
+              {
+                "x": 779,
+                "y": 6,
+                "width": 218,
+                "height": 30
+              }
+            ]
           },
           "structure": {
             "ignore": [
-              { "path": "div", "properties": ["box.width"] },
-              { "path": "div>div:6", "subtree": true, "properties": ["box.x"] },
-              { "path": "div>div:7", "subtree": true, "properties": ["box.x"] },
-              { "path": "div>div:8", "subtree": true, "properties": ["box.x"] }
+              {
+                "path": "div",
+                "properties": ["box.width"]
+              },
+              {
+                "path": "div>div:6",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:7",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:8",
+                "subtree": true,
+                "properties": ["box.x"]
+              }
             ]
           }
         },
@@ -67,11 +134,22 @@
           "viewport": "1024x768",
           "difference": "Row 2 is 1004×38 in the app and 1002×38 in the design; compared over the design's 1002 px",
           "size": {
-            "design": { "width": 1002, "height": 38 },
-            "app": { "width": 1004, "height": 38 }
+            "design": {
+              "width": 1002,
+              "height": 38
+            },
+            "app": {
+              "width": 1004,
+              "height": 38
+            }
           },
           "structure": {
-            "ignore": [{ "path": "div", "properties": ["box.width"] }]
+            "ignore": [
+              {
+                "path": "div",
+                "properties": ["box.width"]
+              }
+            ]
           }
         }
       ]
@@ -91,8 +169,18 @@
           "difference": "Anti-aliasing differs at the VERA button's two top corners.",
           "pixels": {
             "rectangles": [
-              { "x": 2, "y": 0, "width": 4, "height": 3 },
-              { "x": 53, "y": 0, "width": 4, "height": 3 }
+              {
+                "x": 2,
+                "y": 0,
+                "width": 4,
+                "height": 3
+              },
+              {
+                "x": 53,
+                "y": 0,
+                "width": 4,
+                "height": 3
+              }
             ]
           }
         },
@@ -102,8 +190,18 @@
           "difference": "Anti-aliasing differs at the role chip's text and the sync dot and text.",
           "pixels": {
             "rectangles": [
-              { "x": 10, "y": 6, "width": 51, "height": 10 },
-              { "x": 82, "y": 7, "width": 57, "height": 12 }
+              {
+                "x": 10,
+                "y": 6,
+                "width": 51,
+                "height": 10
+              },
+              {
+                "x": 82,
+                "y": 7,
+                "width": 57,
+                "height": 12
+              }
             ]
           }
         },
@@ -113,10 +211,30 @@
           "difference": "Anti-aliasing differs at the role chip's top corners and text, and the sync dot and text.",
           "pixels": {
             "rectangles": [
-              { "x": 7, "y": 0, "width": 5, "height": 2 },
-              { "x": 59, "y": 0, "width": 5, "height": 2 },
-              { "x": 10, "y": 6, "width": 51, "height": 10 },
-              { "x": 78, "y": 7, "width": 57, "height": 12 }
+              {
+                "x": 7,
+                "y": 0,
+                "width": 5,
+                "height": 2
+              },
+              {
+                "x": 59,
+                "y": 0,
+                "width": 5,
+                "height": 2
+              },
+              {
+                "x": 10,
+                "y": 6,
+                "width": 51,
+                "height": 10
+              },
+              {
+                "x": 78,
+                "y": 7,
+                "width": 57,
+                "height": 12
+              }
             ]
           }
         },
@@ -126,8 +244,18 @@
           "difference": "Anti-aliasing differs at the gear glyph and the View settings caret.",
           "pixels": {
             "rectangles": [
-              { "x": 9, "y": 9, "width": 12, "height": 12 },
-              { "x": 141, "y": 13, "width": 6, "height": 7 }
+              {
+                "x": 9,
+                "y": 9,
+                "width": 12,
+                "height": 12
+              },
+              {
+                "x": 141,
+                "y": 13,
+                "width": 6,
+                "height": 7
+              }
             ]
           }
         },
@@ -137,14 +265,54 @@
           "difference": "Anti-aliasing differs at the gear, View settings and account buttons' top corners, the gear glyph, the View settings label and caret, and the avatar's initials.",
           "pixels": {
             "rectangles": [
-              { "x": 2, "y": 0, "width": 4, "height": 3 },
-              { "x": 24, "y": 0, "width": 4, "height": 2 },
-              { "x": 40, "y": 0, "width": 4, "height": 3 },
-              { "x": 147, "y": 0, "width": 4, "height": 2 },
-              { "x": 9, "y": 9, "width": 11, "height": 12 },
-              { "x": 49, "y": 8, "width": 82, "height": 14 },
-              { "x": 136, "y": 13, "width": 7, "height": 7 },
-              { "x": 184, "y": 9, "width": 16, "height": 9 }
+              {
+                "x": 2,
+                "y": 0,
+                "width": 4,
+                "height": 3
+              },
+              {
+                "x": 24,
+                "y": 0,
+                "width": 4,
+                "height": 2
+              },
+              {
+                "x": 40,
+                "y": 0,
+                "width": 4,
+                "height": 3
+              },
+              {
+                "x": 147,
+                "y": 0,
+                "width": 4,
+                "height": 2
+              },
+              {
+                "x": 9,
+                "y": 9,
+                "width": 11,
+                "height": 12
+              },
+              {
+                "x": 49,
+                "y": 8,
+                "width": 82,
+                "height": 14
+              },
+              {
+                "x": 136,
+                "y": 13,
+                "width": 7,
+                "height": 7
+              },
+              {
+                "x": 184,
+                "y": 9,
+                "width": 16,
+                "height": 9
+              }
             ]
           }
         },
@@ -154,8 +322,18 @@
           "difference": "Anti-aliasing differs at the top and bottom edges of the Sources | Library group (rows 7–13 and 31–37); the labels are compared.",
           "pixels": {
             "rectangles": [
-              { "x": 0, "y": 7, "width": 177, "height": 7 },
-              { "x": 0, "y": 31, "width": 177, "height": 7 }
+              {
+                "x": 0,
+                "y": 7,
+                "width": 177,
+                "height": 7
+              },
+              {
+                "x": 0,
+                "y": 31,
+                "width": 177,
+                "height": 7
+              }
             ]
           }
         },
@@ -165,8 +343,18 @@
           "difference": "Anti-aliasing differs at the two 11.5 px lines “Signed in to VERA as” and “Signs you out of VERA in this browser.”.",
           "pixels": {
             "rectangles": [
-              { "x": 15, "y": 36, "width": 117, "height": 13 },
-              { "x": 15, "y": 92, "width": 207, "height": 13 }
+              {
+                "x": 15,
+                "y": 36,
+                "width": 117,
+                "height": 13
+              },
+              {
+                "x": 15,
+                "y": 92,
+                "width": 207,
+                "height": 13
+              }
             ]
           }
         }
@@ -186,7 +374,14 @@
           "viewport": "1280x800",
           "difference": "The project title, and the switch, role chip and sync status it moves (x 86–604); the presence sample (Jonah Lee) the app does not have.",
           "pixels": {
-            "rectangles": [{ "x": 86, "y": 6, "width": 519, "height": 30 }]
+            "rectangles": [
+              {
+                "x": 86,
+                "y": 6,
+                "width": 519,
+                "height": 30
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -195,9 +390,20 @@
                 "subtree": true,
                 "properties": ["text", "box.width"]
               },
-              { "path": "div>div:3", "subtree": true, "properties": ["box.x"] },
-              { "path": "div>div:4", "properties": ["box.x", "box.width"] },
-              { "path": "div>div:4", "subtree": true, "properties": ["box.x"] },
+              {
+                "path": "div>div:3",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:4",
+                "properties": ["box.x", "box.width"]
+              },
+              {
+                "path": "div>div:4",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
               {
                 "path": "div>div:4>span:2",
                 "subtree": true,
@@ -209,7 +415,10 @@
                   "box.y"
                 ]
               },
-              { "path": "div>span:5", "properties": ["box.x", "box.width"] },
+              {
+                "path": "div>span:5",
+                "properties": ["box.x", "box.width"]
+              },
               {
                 "path": "div>div:8>button:0",
                 "properties": ["aria.aria-label"]
@@ -222,7 +431,14 @@
           "viewport": "1024x768",
           "difference": "The project title, and the switch, role chip and sync status it moves (x 78–582); the presence sample (Jonah Lee) the app does not have.",
           "pixels": {
-            "rectangles": [{ "x": 78, "y": 6, "width": 505, "height": 30 }]
+            "rectangles": [
+              {
+                "x": 78,
+                "y": 6,
+                "width": 505,
+                "height": 30
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -231,9 +447,20 @@
                 "subtree": true,
                 "properties": ["text", "box.width"]
               },
-              { "path": "div>div:3", "subtree": true, "properties": ["box.x"] },
-              { "path": "div>div:4", "properties": ["box.x", "box.width"] },
-              { "path": "div>div:4", "subtree": true, "properties": ["box.x"] },
+              {
+                "path": "div>div:3",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:4",
+                "properties": ["box.x", "box.width"]
+              },
+              {
+                "path": "div>div:4",
+                "subtree": true,
+                "properties": ["box.x"]
+              },
               {
                 "path": "div>div:4>span:2",
                 "subtree": true,
@@ -245,7 +472,10 @@
                   "box.y"
                 ]
               },
-              { "path": "div>span:5", "properties": ["box.x", "box.width"] },
+              {
+                "path": "div>span:5",
+                "properties": ["box.x", "box.width"]
+              },
               {
                 "path": "div>div:8>button:0",
                 "properties": ["aria.aria-label"]
@@ -258,8 +488,18 @@
           "difference": "The Sources and Library counts (12 / 153 vs 10 / 9), and the Library tab and group edge they move.",
           "pixels": {
             "rectangles": [
-              { "x": 71, "y": 18, "width": 7, "height": 8 },
-              { "x": 88, "y": 8, "width": 89, "height": 30 }
+              {
+                "x": 71,
+                "y": 18,
+                "width": 7,
+                "height": 8
+              },
+              {
+                "x": 88,
+                "y": 8,
+                "width": 89,
+                "height": 30
+              }
             ]
           },
           "structure": {
@@ -277,7 +517,10 @@
           "difference": "The account button's label names the email in the design (Account: Alex Rivera, alex@harborlights.org); the app has none.",
           "structure": {
             "ignore": [
-              { "path": "div:2>button:0", "properties": ["aria.aria-label"] }
+              {
+                "path": "div:2>button:0",
+                "properties": ["aria.aria-label"]
+              }
             ]
           }
         },
@@ -286,10 +529,30 @@
           "difference": "The name and email lines (Dana Reyes, dana@harborlights.org in the design's non-admin menu; the member's name twice in the app), and the page under the menu's two bottom corners.",
           "pixels": {
             "rectangles": [
-              { "x": 15, "y": 18, "width": 74, "height": 13 },
-              { "x": 132, "y": 36, "width": 124, "height": 13 },
-              { "x": 0, "y": 113, "width": 8, "height": 8 },
-              { "x": 292, "y": 113, "width": 8, "height": 8 }
+              {
+                "x": 15,
+                "y": 18,
+                "width": 74,
+                "height": 13
+              },
+              {
+                "x": 132,
+                "y": 36,
+                "width": 124,
+                "height": 13
+              },
+              {
+                "x": 0,
+                "y": 113,
+                "width": 8,
+                "height": 8
+              },
+              {
+                "x": 292,
+                "y": 113,
+                "width": 8,
+                "height": 8
+              }
             ]
           },
           "structure": {
@@ -370,17 +633,30 @@
           "viewport": "1280x800",
           "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
           "pixels": {
-            "rectangles": [{ "x": 30, "y": 15, "width": 94, "height": 18 }]
+            "rectangles": [
+              {
+                "x": 30,
+                "y": 15,
+                "width": 94,
+                "height": 18
+              }
+            ]
           },
           "structure": {
             "ignore": [
-              { "path": "section", "properties": ["aria.aria-label"] },
+              {
+                "path": "section",
+                "properties": ["aria.aria-label"]
+              },
               {
                 "path": "section>div:0>h2:0",
                 "properties": ["box.width"],
                 "subtree": true
               },
-              { "path": "section>div:0>h2:0>span:0", "properties": ["text"] },
+              {
+                "path": "section>div:0>h2:0>span:0",
+                "properties": ["text"]
+              },
               {
                 "path": "section>div:0>span:1",
                 "properties": ["box.x"],
@@ -407,17 +683,30 @@
           "viewport": "1024x768",
           "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
           "pixels": {
-            "rectangles": [{ "x": 146, "y": 10, "width": 99, "height": 28 }]
+            "rectangles": [
+              {
+                "x": 146,
+                "y": 10,
+                "width": 99,
+                "height": 28
+              }
+            ]
           },
           "structure": {
             "ignore": [
-              { "path": "section", "properties": ["aria.aria-label"] },
+              {
+                "path": "section",
+                "properties": ["aria.aria-label"]
+              },
               {
                 "path": "section>div:0>h2:1",
                 "properties": ["box.width"],
                 "subtree": true
               },
-              { "path": "section>div:0>h2:1>span:0", "properties": ["text"] },
+              {
+                "path": "section>div:0>h2:1>span:0",
+                "properties": ["text"]
+              },
               {
                 "path": "section>div:0>span:2",
                 "properties": ["box.x"],
@@ -455,7 +744,14 @@
           "viewport": "1280x800",
           "difference": "The position text and its width.",
           "pixels": {
-            "rectangles": [{ "x": 115, "y": 15, "width": 53, "height": 18 }]
+            "rectangles": [
+              {
+                "x": 115,
+                "y": 15,
+                "width": 53,
+                "height": 18
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -464,7 +760,10 @@
                 "properties": ["box.width"],
                 "subtree": true
               },
-              { "path": "section>div:0>span:2>span:0", "properties": ["text"] }
+              {
+                "path": "section>div:0>span:2>span:0",
+                "properties": ["text"]
+              }
             ]
           }
         },
@@ -473,7 +772,14 @@
           "viewport": "1024x768",
           "difference": "The position text and its width.",
           "pixels": {
-            "rectangles": [{ "x": 245, "y": 10, "width": 55, "height": 28 }]
+            "rectangles": [
+              {
+                "x": 245,
+                "y": 10,
+                "width": 55,
+                "height": 28
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -482,7 +788,10 @@
                 "properties": ["box.width"],
                 "subtree": true
               },
-              { "path": "section>div:0>span:3>span:0", "properties": ["text"] }
+              {
+                "path": "section>div:0>span:3>span:0",
+                "properties": ["text"]
+              }
             ]
           }
         }
@@ -501,7 +810,14 @@
           "region": "research.stills.detail",
           "difference": "The source card's line under the title.",
           "pixels": {
-            "rectangles": [{ "x": 33, "y": 435, "width": 186, "height": 13 }]
+            "rectangles": [
+              {
+                "x": 33,
+                "y": 435,
+                "width": 186,
+                "height": 13
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -528,8 +844,18 @@
           "difference": "The Open source button's colours, weight and padding, Copy moved 2.6 px right, and the design's note under the buttons.",
           "pixels": {
             "rectangles": [
-              { "x": 20, "y": 506, "width": 280, "height": 30 },
-              { "x": 20, "y": 553, "width": 443, "height": 11 }
+              {
+                "x": 20,
+                "y": 506,
+                "width": 280,
+                "height": 30
+              },
+              {
+                "x": 20,
+                "y": 553,
+                "width": 443,
+                "height": 11
+              }
             ]
           },
           "structure": {
@@ -577,14 +903,29 @@
           "viewport": "1280x800",
           "difference": "The detail is 520×564 in the app and 520×624 in the design; compared over the app's 564 px. The design has 40 elements and the app 35: the five trailing ones are the comments block.",
           "size": {
-            "design": { "width": 520, "height": 624 },
-            "app": { "width": 520, "height": 564 }
+            "design": {
+              "width": 520,
+              "height": 624
+            },
+            "app": {
+              "width": 520,
+              "height": 564
+            }
           },
           "structure": {
-            "elements": { "design": 40, "app": 35 },
+            "elements": {
+              "design": 40,
+              "app": 35
+            },
             "ignore": [
-              { "path": "section", "properties": ["box.height"] },
-              { "path": "section>div:1", "properties": ["box.height"] }
+              {
+                "path": "section",
+                "properties": ["box.height"]
+              },
+              {
+                "path": "section>div:1",
+                "properties": ["box.height"]
+              }
             ]
           }
         },
@@ -593,14 +934,29 @@
           "viewport": "1024x768",
           "difference": "The detail is 1008×564 in the app and 1024×594 in the design; compared over the app's 1008×564 (the width is rs-df-17-compact-page-scrollbar). The design has 40 elements and the app 35: the five trailing ones are the comments block.",
           "size": {
-            "design": { "width": 1024, "height": 594 },
-            "app": { "width": 1008, "height": 564 }
+            "design": {
+              "width": 1024,
+              "height": 594
+            },
+            "app": {
+              "width": 1008,
+              "height": 564
+            }
           },
           "structure": {
-            "elements": { "design": 40, "app": 35 },
+            "elements": {
+              "design": 40,
+              "app": 35
+            },
             "ignore": [
-              { "path": "section", "properties": ["box.height"] },
-              { "path": "section>div:1", "properties": ["box.height"] }
+              {
+                "path": "section",
+                "properties": ["box.height"]
+              },
+              {
+                "path": "section>div:1",
+                "properties": ["box.height"]
+              }
             ]
           }
         }
@@ -620,12 +976,25 @@
           "viewport": "1024x768",
           "difference": "The section and header are 16 px narrower; ⋯, Previous / Next and Close move 16 px left.",
           "pixels": {
-            "rectangles": [{ "x": 802, "y": 10, "width": 202, "height": 28 }]
+            "rectangles": [
+              {
+                "x": 802,
+                "y": 10,
+                "width": 202,
+                "height": 28
+              }
+            ]
           },
           "structure": {
             "ignore": [
-              { "path": "section", "properties": ["box.width"] },
-              { "path": "section>div:0", "properties": ["box.width"] },
+              {
+                "path": "section",
+                "properties": ["box.width"]
+              },
+              {
+                "path": "section>div:0",
+                "properties": ["box.width"]
+              },
               {
                 "path": "section>div:0>div:5",
                 "properties": ["box.x"],
@@ -660,7 +1029,14 @@
           "viewport": "1024x768",
           "difference": "The heading's focus outline and its 3 px corner radius.",
           "pixels": {
-            "rectangles": [{ "x": 146, "y": 10, "width": 57, "height": 28 }]
+            "rectangles": [
+              {
+                "x": 146,
+                "y": 10,
+                "width": 57,
+                "height": 28
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -695,7 +1071,14 @@
           "viewport": "1280x800",
           "difference": "The note's text only, rows 6-19 and columns 1-473 of the text and Undo (2,309 px, max channel delta 228). The Undo button is identical.",
           "pixels": {
-            "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
+            "rectangles": [
+              {
+                "x": 1,
+                "y": 6,
+                "width": 473,
+                "height": 14
+              }
+            ]
           }
         },
         {
@@ -703,7 +1086,14 @@
           "viewport": "1024x768",
           "difference": "The note's text only, rows 6-19 and columns 1-473 of the text and Undo (2,309 px, max channel delta 228). The Undo button is identical.",
           "pixels": {
-            "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
+            "rectangles": [
+              {
+                "x": 1,
+                "y": 6,
+                "width": 473,
+                "height": 14
+              }
+            ]
           }
         },
         {
@@ -711,7 +1101,14 @@
           "viewport": "1280x800",
           "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
           "pixels": {
-            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
+            "rectangles": [
+              {
+                "x": 21,
+                "y": 17,
+                "width": 473,
+                "height": 14
+              }
+            ]
           }
         },
         {
@@ -719,7 +1116,14 @@
           "viewport": "1024x768",
           "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
           "pixels": {
-            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
+            "rectangles": [
+              {
+                "x": 21,
+                "y": 17,
+                "width": 473,
+                "height": 14
+              }
+            ]
           }
         }
       ]
@@ -737,16 +1141,28 @@
           "region": "research.local-files.add",
           "viewport": "1280x800",
           "size": {
-            "design": { "width": 438, "height": 167 },
-            "app": { "width": 438, "height": 117 }
+            "design": {
+              "width": 438,
+              "height": 167
+            },
+            "app": {
+              "width": 438,
+              "height": 117
+            }
           }
         },
         {
           "region": "research.local-files.add",
           "viewport": "1024x768",
           "size": {
-            "design": { "width": 438, "height": 167 },
-            "app": { "width": 438, "height": 117 }
+            "design": {
+              "width": 438,
+              "height": 167
+            },
+            "app": {
+              "width": 438,
+              "height": 117
+            }
           }
         }
       ]
@@ -776,8 +1192,18 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 371, "y": 68, "width": 538, "height": 14 },
-              { "x": 462, "y": 89, "width": 355, "height": 14 }
+              {
+                "x": 371,
+                "y": 68,
+                "width": 538,
+                "height": 14
+              },
+              {
+                "x": 462,
+                "y": 89,
+                "width": 355,
+                "height": 14
+              }
             ]
           }
         },
@@ -786,8 +1212,18 @@
           "viewport": "1024x768",
           "pixels": {
             "rectangles": [
-              { "x": 243, "y": 68, "width": 538, "height": 14 },
-              { "x": 334, "y": 89, "width": 355, "height": 14 }
+              {
+                "x": 243,
+                "y": 68,
+                "width": 538,
+                "height": 14
+              },
+              {
+                "x": 334,
+                "y": 89,
+                "width": 355,
+                "height": 14
+              }
             ]
           }
         }
@@ -805,7 +1241,10 @@
         {
           "region": "research.source.web-page.article",
           "structure": {
-            "elements": { "design": 153, "app": 139 },
+            "elements": {
+              "design": 153,
+              "app": 139
+            },
             "ignore": [
               {
                 "path": "div>div:0>div:0>div:0>div:0",
@@ -855,8 +1294,18 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 682, "y": 10, "width": 201, "height": 30 },
-              { "x": 991, "y": 437, "width": 15, "height": 10 }
+              {
+                "x": 682,
+                "y": 10,
+                "width": 201,
+                "height": 30
+              },
+              {
+                "x": 991,
+                "y": 437,
+                "width": 15,
+                "height": 10
+              }
             ]
           }
         },
@@ -865,8 +1314,18 @@
           "viewport": "1024x768",
           "pixels": {
             "rectangles": [
-              { "x": 466, "y": 10, "width": 201, "height": 30 },
-              { "x": 775, "y": 477, "width": 15, "height": 10 }
+              {
+                "x": 466,
+                "y": 10,
+                "width": 201,
+                "height": 30
+              },
+              {
+                "x": 775,
+                "y": 477,
+                "width": 15,
+                "height": 10
+              }
             ]
           }
         }
@@ -949,9 +1408,24 @@
           },
           "pixels": {
             "rectangles": [
-              { "x": 105, "y": 48, "width": 325, "height": 24 },
-              { "x": 436, "y": 48, "width": 6, "height": 24 },
-              { "x": 541, "y": 48, "width": 6, "height": 24 }
+              {
+                "x": 105,
+                "y": 48,
+                "width": 325,
+                "height": 24
+              },
+              {
+                "x": 436,
+                "y": 48,
+                "width": 6,
+                "height": 24
+              },
+              {
+                "x": 541,
+                "y": 48,
+                "width": 6,
+                "height": 24
+              }
             ]
           }
         }
@@ -971,8 +1445,18 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 27, "y": 20, "width": 99, "height": 13 },
-              { "x": 929, "y": 358, "width": 218, "height": 13 }
+              {
+                "x": 27,
+                "y": 20,
+                "width": 99,
+                "height": 13
+              },
+              {
+                "x": 929,
+                "y": 358,
+                "width": 218,
+                "height": 13
+              }
             ]
           }
         },
@@ -981,9 +1465,24 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 445, "y": 124, "width": 115, "height": 13 },
-              { "x": 595, "y": 124, "width": 80, "height": 13 },
-              { "x": 710, "y": 124, "width": 125, "height": 13 }
+              {
+                "x": 445,
+                "y": 124,
+                "width": 115,
+                "height": 13
+              },
+              {
+                "x": 595,
+                "y": 124,
+                "width": 80,
+                "height": 13
+              },
+              {
+                "x": 710,
+                "y": 124,
+                "width": 125,
+                "height": 13
+              }
             ]
           }
         },
@@ -991,7 +1490,14 @@
           "region": "research.source.web-page.article",
           "viewport": "1024x768",
           "pixels": {
-            "rectangles": [{ "x": 27, "y": 20, "width": 99, "height": 13 }]
+            "rectangles": [
+              {
+                "x": 27,
+                "y": 20,
+                "width": 99,
+                "height": 13
+              }
+            ]
           }
         },
         {
@@ -999,9 +1505,24 @@
           "viewport": "1024x768",
           "pixels": {
             "rectangles": [
-              { "x": 317, "y": 124, "width": 115, "height": 13 },
-              { "x": 467, "y": 124, "width": 80, "height": 13 },
-              { "x": 582, "y": 124, "width": 125, "height": 13 }
+              {
+                "x": 317,
+                "y": 124,
+                "width": 115,
+                "height": 13
+              },
+              {
+                "x": 467,
+                "y": 124,
+                "width": 80,
+                "height": 13
+              },
+              {
+                "x": 582,
+                "y": 124,
+                "width": 125,
+                "height": 13
+              }
             ]
           }
         }
@@ -1021,8 +1542,18 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 0, "y": 660, "width": 9, "height": 9 },
-              { "x": 1271, "y": 660, "width": 9, "height": 9 }
+              {
+                "x": 0,
+                "y": 660,
+                "width": 9,
+                "height": 9
+              },
+              {
+                "x": 1271,
+                "y": 660,
+                "width": 9,
+                "height": 9
+              }
             ]
           }
         },
@@ -1031,8 +1562,18 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 0, "y": 660, "width": 9, "height": 9 },
-              { "x": 1271, "y": 660, "width": 9, "height": 9 }
+              {
+                "x": 0,
+                "y": 660,
+                "width": 9,
+                "height": 9
+              },
+              {
+                "x": 1271,
+                "y": 660,
+                "width": 9,
+                "height": 9
+              }
             ]
           }
         },
@@ -1041,8 +1582,18 @@
           "viewport": "1024x768",
           "pixels": {
             "rectangles": [
-              { "x": 0, "y": 630, "width": 9, "height": 9 },
-              { "x": 1015, "y": 630, "width": 9, "height": 9 }
+              {
+                "x": 0,
+                "y": 630,
+                "width": 9,
+                "height": 9
+              },
+              {
+                "x": 1015,
+                "y": 630,
+                "width": 9,
+                "height": 9
+              }
             ]
           }
         },
@@ -1051,8 +1602,18 @@
           "viewport": "1024x768",
           "pixels": {
             "rectangles": [
-              { "x": 0, "y": 599, "width": 9, "height": 9 },
-              { "x": 1015, "y": 599, "width": 9, "height": 9 }
+              {
+                "x": 0,
+                "y": 599,
+                "width": 9,
+                "height": 9
+              },
+              {
+                "x": 1015,
+                "y": 599,
+                "width": 9,
+                "height": 9
+              }
             ]
           }
         }
@@ -1208,8 +1769,44 @@
       "applies": [
         {
           "region": "research.account.members-first-invite",
+          "viewport": "1280x800",
           "pixels": {
-            "rectangles": [{ "x": 245, "y": 218, "width": 309, "height": 12 }]
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-first-invite",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -1228,8 +1825,44 @@
         },
         {
           "region": "research.account.members-no-account-admin",
+          "viewport": "1280x800",
           "pixels": {
-            "rectangles": [{ "x": 245, "y": 276, "width": 309, "height": 12 }]
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 242,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:3",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-admin",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 242,
+                "width": 308,
+                "height": 12
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -1248,8 +1881,44 @@
         },
         {
           "region": "research.account.members-no-account-producer",
+          "viewport": "1280x800",
           "pixels": {
-            "rectangles": [{ "x": 245, "y": 276, "width": 309, "height": 12 }]
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 242,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:3",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 242,
+                "width": 308,
+                "height": 12
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -1268,8 +1937,44 @@
         },
         {
           "region": "research.account.members-self-demote",
+          "viewport": "1280x800",
           "pixels": {
-            "rectangles": [{ "x": 245, "y": 218, "width": 309, "height": 12 }]
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -1288,8 +1993,44 @@
         },
         {
           "region": "research.account.members-leave",
+          "viewport": "1280x800",
           "pixels": {
-            "rectangles": [{ "x": 245, "y": 218, "width": 309, "height": 12 }]
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -1319,10 +2060,15 @@
       "applies": [
         {
           "region": "research.account.members-first-invite",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 215, "y": 310, "width": 358, "height": 12 },
-              { "x": 215, "y": 327, "width": 157, "height": 12 }
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1340,17 +2086,65 @@
               {
                 "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 358.52, "app": 337.83 }]
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-first-invite",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-no-account-admin",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 215, "y": 369, "width": 358, "height": 12 },
-              { "x": 215, "y": 385, "width": 157, "height": 12 }
+              {
+                "x": 216,
+                "y": 334,
+                "width": 496,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1368,17 +2162,65 @@
               {
                 "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 358.52, "app": 337.83 }]
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-admin",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 334,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-no-account-producer",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 215, "y": 369, "width": 358, "height": 12 },
-              { "x": 215, "y": 385, "width": 157, "height": 12 }
+              {
+                "x": 216,
+                "y": 334,
+                "width": 496,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1396,17 +2238,65 @@
               {
                 "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 358.52, "app": 337.83 }]
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 334,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-self-demote",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 215, "y": 310, "width": 358, "height": 12 },
-              { "x": 215, "y": 327, "width": 157, "height": 12 }
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1424,17 +2314,65 @@
               {
                 "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 358.52, "app": 337.83 }]
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-leave",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 215, "y": 310, "width": 358, "height": 12 },
-              { "x": 215, "y": 327, "width": 157, "height": 12 }
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1452,7 +2390,50 @@
               {
                 "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 358.52, "app": 337.83 }]
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
               }
             ]
           }
@@ -1460,20 +2441,25 @@
       ]
     },
     {
-      "id": "members-632-editor-description",
-      "difference": "The Editor role description is the app's shorter sentence.",
-      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. In the self-demote and leave views this text is below the visible part of the pane.",
+      "id": "members-735-editor-description",
+      "difference": "The Editor role description says “Research and write the script. Can’t change shared settings or manage members.” where r7 says “Write the script and do everything in Research. Can’t change settings or manage members.”",
+      "reason": "Putting research first is the Producer's request (December 24, 2026). The exact wording is the build lead's.",
       "approval": {
         "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/735#issuecomment-8049382231"
       },
       "applies": [
         {
           "region": "research.account.members-no-account-admin",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 298, "y": 526, "width": 283, "height": 12 },
-              { "x": 215, "y": 542, "width": 269, "height": 12 }
+              {
+                "x": 215,
+                "y": 476,
+                "width": 495,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1483,25 +2469,73 @@
                 "properties": ["text"],
                 "values": [
                   {
-                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
-                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
                   }
                 ]
               },
               {
                 "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 365.63, "app": 358.2 }]
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-admin",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 476,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-no-account-producer",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 298, "y": 526, "width": 283, "height": 12 },
-              { "x": 215, "y": 542, "width": 269, "height": 12 }
+              {
+                "x": 215,
+                "y": 476,
+                "width": 495,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1511,21 +2545,75 @@
                 "properties": ["text"],
                 "values": [
                   {
-                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
-                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
                   }
                 ]
               },
               {
                 "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 365.63, "app": 358.2 }]
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 476,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-self-demote",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 538,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
           "structure": {
             "ignore": [
               {
@@ -1533,21 +2621,75 @@
                 "properties": ["text"],
                 "values": [
                   {
-                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
-                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
                   }
                 ]
               },
               {
                 "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 365.63, "app": 358.2 }]
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 538,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-leave",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 520,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
           "structure": {
             "ignore": [
               {
@@ -1555,15 +2697,58 @@
                 "properties": ["text"],
                 "values": [
                   {
-                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
-                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
                   }
                 ]
               },
               {
                 "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 365.63, "app": 358.2 }]
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 520,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
               }
             ]
           }
@@ -1572,8 +2757,8 @@
     },
     {
       "id": "members-632-researcher-description",
-      "difference": "The Researcher role description is the app's sentence. It takes two lines where the design's takes one, so everything below it sits exactly one line (16.09 px) lower.",
-      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. All of it is below the visible part of the pane, so no pixel is masked. The offset is exact: anything that moves by another amount still fails.",
+      "difference": "The Researcher role description is the app's sentence.",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording.",
       "approval": {
         "by": "Producer",
         "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
@@ -1581,6 +2766,17 @@
       "applies": [
         {
           "region": "research.account.members-no-account-admin",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 609,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
           "structure": {
             "ignore": [
               {
@@ -1596,57 +2792,67 @@
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 335.64, "app": 347.5 }]
-              },
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-admin",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
               {
-                "path": "div>div:1>div:1>div:4",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
+                "x": 185,
+                "y": 609,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
               {
-                "path": "div>div:1>div:1>div:4>div:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>div:1>span:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
               },
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>ul:2",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:5",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:6",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:7",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-no-account-producer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 609,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
           "structure": {
             "ignore": [
               {
@@ -1662,57 +2868,67 @@
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 335.64, "app": 347.5 }]
-              },
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
               {
-                "path": "div>div:1>div:1>div:4",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
+                "x": 185,
+                "y": 609,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
               {
-                "path": "div>div:1>div:1>div:4>div:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>div:1>span:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
               },
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>ul:2",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:5",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:6",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:7",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-self-demote",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 671,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
           "structure": {
             "ignore": [
               {
@@ -1728,57 +2944,67 @@
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 335.64, "app": 347.5 }]
-              },
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
               {
-                "path": "div>div:1>div:1>div:4",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
+                "x": 185,
+                "y": 671,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
               {
-                "path": "div>div:1>div:1>div:4>div:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>div:1>span:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
               },
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>ul:2",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:5",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:6",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:7",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-leave",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 654,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
           "structure": {
             "ignore": [
               {
@@ -1794,51 +3020,50 @@
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 335.64, "app": 347.5 }]
-              },
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
               {
-                "path": "div>div:1>div:1>div:4",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
+                "x": 185,
+                "y": 654,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
               {
-                "path": "div>div:1>div:1>div:4>div:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>div:1>span:1",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
               },
               {
                 "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
-                "properties": ["box.height"],
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:4>ul:2",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:5",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:6",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
-              },
-              {
-                "path": "div>div:1>div:1>div:7",
-                "properties": ["box.y"],
-                "subtree": true,
-                "by": [16.09, 16.1]
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
               }
             ]
           }
@@ -1856,10 +3081,21 @@
       "applies": [
         {
           "region": "research.account.members-self-demote",
+          "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 228, "y": 472, "width": 323, "height": 12 },
-              { "x": 228, "y": 490, "width": 286, "height": 12 }
+              {
+                "x": 566,
+                "y": 422,
+                "width": 323,
+                "height": 12
+              },
+              {
+                "x": 228,
+                "y": 440,
+                "width": 286,
+                "height": 12
+              }
             ]
           },
           "structure": {
@@ -1871,6 +3107,60 @@
                   {
                     "design": "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
                     "app": "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:2>li:1>div:3>span:0>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 661.13,
+                    "app": 640.06
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 534,
+                "y": 422,
+                "width": 351,
+                "height": 12
+              },
+              {
+                "x": 196,
+                "y": 440,
+                "width": 236,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>ul:2>li:1>div:3>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
+                    "app": "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:2>li:1>div:3>span:0>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 661.13,
+                    "app": 689.25
                   }
                 ]
               }
@@ -1890,8 +3180,44 @@
       "applies": [
         {
           "region": "research.account.members-no-account-producer",
+          "viewport": "1280x800",
           "pixels": {
-            "rectangles": [{ "x": 265, "y": 253, "width": 143, "height": 12 }]
+            "rectangles": [
+              {
+                "x": 325,
+                "y": 219,
+                "width": 143,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
+                    "app": "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 233,
+                "y": 219,
+                "width": 143,
+                "height": 12
+              }
+            ]
           },
           "structure": {
             "ignore": [
@@ -1921,6 +3247,7 @@
       "applies": [
         {
           "region": "research.account.members-no-account-producer",
+          "viewport": "1280x800",
           "structure": {
             "ignore": [
               {
@@ -1936,13 +3263,47 @@
               {
                 "path": "div>div:1>div:1>div:7>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 198.06, "app": 194.17 }]
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-self-demote",
+          "viewport": "1280x800",
           "structure": {
             "ignore": [
               {
@@ -1958,13 +3319,47 @@
               {
                 "path": "div>div:1>div:1>div:7>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 198.06, "app": 194.17 }]
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
               }
             ]
           }
         },
         {
           "region": "research.account.members-leave",
+          "viewport": "1280x800",
           "structure": {
             "ignore": [
               {
@@ -1980,7 +3375,40 @@
               {
                 "path": "div>div:1>div:1>div:7>span:1>span:0",
                 "properties": ["box.width"],
-                "values": [{ "design": 198.06, "app": 194.17 }]
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
               }
             ]
           }

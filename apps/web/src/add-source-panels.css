@@ -1,0 +1,26 @@
+/* The design's own focus marks (add-source.generated.css), for the fields and
+   choices the app adds to its window. */
+.add-source-field:focus {
+  border-color: #c49b50 !important;
+}
+.add-source-choice:focus {
+  outline: 2px solid #c49b50 !important;
+  outline-offset: -2px !important;
+}
+.add-source-field::file-selector-button {
+  height: 24px;
+  margin: 0 10px 0 0;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+  cursor: pointer;
+}
+/* The window takes focus only while a save has switched its button off. */
+.research-add-dialog:focus {
+  outline: none;
+}

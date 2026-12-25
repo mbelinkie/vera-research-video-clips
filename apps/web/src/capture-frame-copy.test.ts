@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { deriveTranscriptSelection } from "@research-video/transcript";
-import type { NormalizedTranscript } from "@research-video/contracts";
+import type {
+  NormalizedTranscript,
+  PublishedClipEvidenceTracks,
+} from "@research-video/contracts";
 import type { CaptureSaveInput } from "./capture-frame-save.ts";
 import { captureClipboardText, copyCapture } from "./capture-frame-copy.ts";
 
@@ -93,6 +96,77 @@ describe("capture copy", () => {
       { marks: { inMs: 0, outMs: 5001 } },
     ])
       expect(() => captureClipboardText({ ...input, ...override })).toThrow();
+  });
+  it("copies words picked on the published track that is not preferred, either way (#829)", () => {
+    const koreanId = "66666666-6666-4666-8666-666666666666";
+    const koreanSegmentId = "77777777-7777-4777-8777-777777777777";
+    const korean: NormalizedTranscript = {
+      track: {
+        ...transcript.track,
+        id: koreanId,
+        kind: "original",
+        language: "ko",
+      },
+      segments: [
+        {
+          ...transcript.segments[0]!,
+          id: koreanSegmentId,
+          trackId: koreanId,
+          text: "안녕하세요 여러분",
+        },
+      ],
+      tokens: [],
+    };
+    const english: NormalizedTranscript = {
+      ...transcript,
+      track: { ...transcript.track, sourceTrackId: koreanId },
+    };
+    const published: PublishedClipEvidenceTracks = {
+      transcriptVersionId: projectId,
+      preferredLanguage: "ko",
+      original: korean,
+      english,
+    };
+    const koreanSelection = deriveTranscriptSelection({
+      transcript: korean,
+      anchor: { segmentId: koreanSegmentId },
+      focus: { segmentId: koreanSegmentId },
+    });
+    const directions = [
+      {
+        preferredLanguage: "ko",
+        preferred: korean,
+        picked: selection,
+        words: "Real words\nSecond line",
+      },
+      {
+        preferredLanguage: "en",
+        preferred: english,
+        picked: koreanSelection,
+        words: "안녕하세요 여러분",
+      },
+    ];
+    for (const { preferredLanguage, preferred, picked, words } of directions) {
+      const other = {
+        ...input,
+        transcript: preferred,
+        published: { ...published, preferredLanguage },
+        selection: picked,
+      };
+      expect(captureClipboardText(other)).toBe(
+        `“${words}”\n0:00.0 – 0:02.123\n${citation}`,
+      );
+      for (const stale of [
+        { ...picked, transcriptVersion: picked.transcriptVersion + 1 },
+        { ...picked, trackId: sourceId },
+        { ...picked, text: "invented" },
+      ])
+        expect(() =>
+          captureClipboardText({ ...other, selection: stale }),
+        ).toThrow(
+          "The transcript selection changed. Select the passage again.",
+        );
+    }
   });
   it("only quotes attached verified manual speech; labels unverified context honestly", () => {
     expect(

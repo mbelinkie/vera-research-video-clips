@@ -19,6 +19,7 @@ import {
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   matchesRebuiltTarget,
+  type LocalClipTarget,
   type RebuiltSourceTarget,
 } from "./source-route.ts";
 
@@ -137,6 +138,53 @@ export async function readClipExportStatus(
   return clip?.exportStatus ?? null;
 }
 
+/** The clip as it is now, refused if its range is no longer the one shown. */
+async function readUnchangedClip(
+  request: ResearchRequest,
+  item: LibraryClip,
+  signal: AbortSignal,
+) {
+  const latest = await readClipMetadata(request, item, signal);
+  signal.throwIfAborted();
+  if (
+    latest.version !== item.version ||
+    latest.content.startMs !== item.content.startMs ||
+    latest.content.endMs !== item.content.endMs
+  )
+    throw new ResearchScopeError(
+      "The Library clip changed. Reopen the current item.",
+    );
+  return latest;
+}
+
+/** Where a local video's clip opens: its saved range, checked as it opens. */
+export async function readLocalClipTarget(
+  request: ResearchRequest,
+  item: LibraryClip,
+  source: LibrarySource,
+  intentId: string,
+  signal: AbortSignal,
+): Promise<LocalClipTarget> {
+  if (
+    source.kind !== "local_video" ||
+    source.id !== item.sourceId ||
+    source.projectId !== item.projectId
+  )
+    throw new ResearchScopeError(
+      "The clip source did not match this Library item.",
+    );
+  await readUnchangedClip(request, item, signal);
+  return {
+    kind: "local_clip",
+    intentId,
+    projectId: item.projectId,
+    sourceId: item.sourceId,
+    clipId: item.id,
+    startMs: item.content.startMs,
+    endMs: item.content.endMs,
+  };
+}
+
 /** Resolve a fresh Library item and, if present, its exact legacy candidate.
  * A Library-only clip has a real saved range but no candidate selection. */
 export async function readLibraryClipSourceTarget(
@@ -168,16 +216,7 @@ export async function readLibraryClipSourceTarget(
     throw new ResearchScopeError(
       "The clip source did not match this Library item.",
     );
-  const latest = await readClipMetadata(request, item, signal);
-  signal.throwIfAborted();
-  if (
-    latest.version !== item.version ||
-    latest.content.startMs !== target.startMs ||
-    latest.content.endMs !== target.endMs
-  )
-    throw new ResearchScopeError(
-      "The Library clip changed. Reopen the current item.",
-    );
+  const latest = await readUnchangedClip(request, item, signal);
   const candidate = await readExactClipCandidate(request, latest, signal);
   signal.throwIfAborted();
   if (!candidate)

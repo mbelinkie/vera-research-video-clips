@@ -10,6 +10,7 @@ import {
   prepareStill,
 } from "@research-video/media/still-images";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
 
 const OwnerParams = z.strictObject({
   projectId: z.uuid(),
@@ -97,9 +98,9 @@ export function registerLibraryReferencePictureRoutes(
   { catalog, authenticate }: CloudApiDependencies,
 ) {
   const writes = new WeakMap<FastifyRequest, { actor: AuthenticatedActor }>();
-  let inFlight = 0;
+  const enterSlot = mediaSlots();
   function finish(request: FastifyRequest) {
-    if (writes.delete(request)) inFlight--;
+    writes.delete(request);
   }
   app.addContentTypeParser(
     "multipart/form-data",
@@ -117,16 +118,19 @@ export function registerLibraryReferencePictureRoutes(
       ownerKind,
       ownerId,
     );
-    if (inFlight >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw new ReferencePictureUploadError(
         429,
         "Other pictures are uploading. Try again shortly.",
       );
     writes.set(request, { actor });
-    inFlight++;
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   app.post(base, { bodyLimit: maxMultipartBytes }, async (request, reply) => {
     const { projectId, ownerKind, ownerId } = OwnerParams.parse(request.params);

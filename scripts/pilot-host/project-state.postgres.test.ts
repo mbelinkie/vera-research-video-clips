@@ -426,6 +426,8 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       "SELECT handle FROM users WHERE id=$1",
       [(await person("Uninvited")).userId],
     );
+    // Read first: a pause inside the list would leave earlier refusals unheard.
+    const editorVersion = (await catalog.getOwnMembership(editor, id)).version;
     const attempts = [
       catalog.renameProject(owner, id, {
         name: "Never",
@@ -450,7 +452,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
         id,
         editor.userId,
         "viewer",
-        (await catalog.getOwnMembership(editor, id)).version,
+        editorVersion,
       ),
       catalog.updateProjectGovernance(owner, id, {
         action: {

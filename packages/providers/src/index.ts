@@ -106,6 +106,38 @@ export class ProviderExecutionError extends Error {
   readonly retryable = true;
 }
 
+/**
+ * The provider reported that this work failed, or nothing is left running
+ * there. Only this error may release held money: any other failure can leave
+ * paid work running that a retry must still be able to recover.
+ */
+export class ProviderFinalFailureError extends ProviderExecutionError {
+  constructor(
+    message: string,
+    /** Whether the private remote files were confirmed deleted. */
+    readonly cleanup: "completed" | "failed",
+    /** The provider finished the work and charges for it, but the result
+     * cannot be used. */
+    readonly billed = false,
+  ) {
+    super(message);
+  }
+}
+
+/** The abort reason's code when a person canceled the work. */
+export const workCanceledCode = "transcription_cancellation_requested";
+
+/** A person canceled this work, so no later attempt will come back to it.
+ * Any other abort is the worker stopping, and a retry resumes the work. */
+export function isWorkCanceled(signal: AbortSignal | undefined): boolean {
+  const reason: unknown = signal?.aborted ? signal.reason : undefined;
+  return (
+    reason instanceof Error &&
+    "code" in reason &&
+    reason.code === workCanceledCode
+  );
+}
+
 /** The platform answered, and the video itself cannot be watched. */
 export class SourceUnavailableError extends Error {
   readonly code = "source_unavailable";
@@ -367,6 +399,8 @@ export interface SpeechToTextProvider {
     videoId: string;
     inputPath: string;
     language?: string;
+    /** The job this is for. New work may retry audio that failed before. */
+    workId?: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }

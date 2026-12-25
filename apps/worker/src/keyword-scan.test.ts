@@ -15,6 +15,7 @@ import {
   type TranscriptDownloadTarget,
 } from "@research-video/contracts";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
+import bilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 
 import {
@@ -124,6 +125,117 @@ function fixture() {
   return { claim, input, objects };
 }
 
+function mixedFixture(
+  options: {
+    manifestTimingPrecision?: "estimated";
+    manifestNormalizationSchemaVersion?: number;
+    unlinkEnglish?: boolean;
+  } = {},
+) {
+  const value = fixture();
+  const videoId = value.input.transcript.manifest.videoId;
+  const original = normalizeTranscriptFixture({
+    ...bilingualFixture.original,
+    track: {
+      ...bilingualFixture.original.track,
+      videoId,
+      source: "youtube-auto",
+      provider: "yt-dlp",
+      timingPrecision: "estimated",
+      schemaVersion: 2,
+    },
+    tokens: bilingualFixture.original.segments.flatMap((segment) => {
+      const words = segment.text.split(" ");
+      const duration = segment.endMs - segment.startMs;
+      return words.map((text, ordinal) => ({
+        id: randomUUID(),
+        segmentId: segment.id,
+        ordinal,
+        text,
+        startMs:
+          segment.startMs + Math.floor((duration * ordinal) / words.length),
+        endMs:
+          segment.startMs +
+          Math.floor((duration * (ordinal + 1)) / words.length),
+        endTiming: "derived",
+      }));
+    }),
+  });
+  const english = normalizeTranscriptFixture({
+    ...bilingualFixture.english,
+    track: {
+      ...bilingualFixture.english.track,
+      videoId,
+      provider: "whisper",
+      sourceTrackId: options.unlinkEnglish ? randomUUID() : original.track.id,
+    },
+  });
+  const objects = new Map<string, Uint8Array>();
+  const encode = (value: unknown) =>
+    new TextEncoder().encode(JSON.stringify(value));
+  const artifact = (
+    type: "original-normalized" | "english-normalized",
+    track: typeof original,
+  ) => {
+    const bytes = encode(track);
+    objects.set(
+      type === "original-normalized"
+        ? "https://objects.invalid/original"
+        : "https://objects.invalid/english",
+      bytes,
+    );
+    return {
+      type,
+      objectKey: `projects/${value.claim.job.projectId}/${type}.json`,
+      objectVersionId: `${type}-version-1`,
+      byteSize: bytes.byteLength,
+      sha256: sha256(bytes),
+    };
+  };
+  const originalObject = artifact("original-normalized", original);
+  const englishObject = artifact("english-normalized", english);
+  const manifest = TranscriptManifestSchema.parse({
+    ...value.input.transcript.manifest,
+    sourceLanguage: original.track.language,
+    timingPrecision:
+      options.manifestTimingPrecision ?? english.track.timingPrecision,
+    normalizationSchemaVersion:
+      options.manifestNormalizationSchemaVersion ?? english.track.schemaVersion,
+    provider: "whisper",
+    artifacts: [originalObject, englishObject],
+  });
+  const manifestBytes = encode(manifest);
+  const manifestObject = {
+    ...value.input.transcript.manifestObject,
+    byteSize: manifestBytes.byteLength,
+    sha256: sha256(manifestBytes),
+  };
+  objects.set("https://objects.invalid/manifest", manifestBytes);
+  const input = ProjectKeywordScanInputSnapshotSchema.parse({
+    ...value.input,
+    aliases: [
+      { ...value.input.aliases[0], phrase: "Romanian example" },
+      {
+        ...value.input.aliases[0],
+        aliasId: randomUUID(),
+        language: "ro",
+        phrase: "Selecția rămâne",
+      },
+    ],
+    transcript: {
+      ...value.input.transcript,
+      manifest,
+      manifestObject,
+      downloads: [
+        { ...manifestObject, downloadUrl: "https://objects.invalid/manifest" },
+        { ...originalObject, downloadUrl: "https://objects.invalid/original" },
+        { ...englishObject, downloadUrl: "https://objects.invalid/english" },
+      ],
+    },
+  });
+  return { claim: value.claim, input, objects, original, english };
+}
+
 function controlPlane(input: {
   claim: ProjectKeywordScanClaim;
   snapshot: ProjectKeywordScanInputSnapshot;
@@ -225,6 +337,145 @@ describe("project keyword scan worker", () => {
       }),
     ]);
     expect(api.fail).not.toHaveBeenCalled();
+  });
+
+  it("downloads both immutable bilingual tracks without rewriting their timing", async () => {
+    const value = mixedFixture();
+    const { api } = controlPlane({
+      claim: value.claim,
+      snapshot: value.input,
+      objects: value.objects,
+    });
+    const tracks = await downloadVerifiedTranscriptTracks(api, value.input);
+    expect(tracks).toEqual([value.original, value.english]);
+    expect(tracks[0]!.track).toMatchObject({
+      kind: "original",
+      source: "youtube-auto",
+      timingPrecision: "estimated",
+      schemaVersion: 2,
+    });
+    expect(tracks[1]!.track).toMatchObject({
+      kind: "english",
+      provider: "whisper",
+      timingPrecision: "cue",
+      schemaVersion: 1,
+      sourceTrackId: tracks[0]!.track.id,
+    });
+    expect(api.download).toHaveBeenCalledTimes(3);
+  });
+
+  it("processes and finalizes a scan of the mixed-timing bilingual bundle", async () => {
+    const value = mixedFixture();
+    const { api, uploaded, finalized } = controlPlane({
+      claim: value.claim,
+      snapshot: value.input,
+      objects: value.objects,
+    });
+    await expect(
+      new ClaimingProjectKeywordScanWorker(api).runOnce(),
+    ).resolves.toBe("processed");
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(api.finalize).toHaveBeenCalledTimes(1);
+    expect(api.fail).not.toHaveBeenCalled();
+    expect(uploaded).toHaveLength(1);
+    const artifact = JSON.parse(new TextDecoder().decode(uploaded[0]));
+    const alias = value.input.aliases[0]!;
+    const originalAlias = value.input.aliases[1]!;
+    expect(artifact).toMatchObject({
+      projectId: value.claim.job.projectId,
+      transcriptVersionId: value.claim.job.transcriptVersionId,
+      occurrences: [
+        {
+          keywordId: alias.keywordId,
+          startMs: 0,
+          endMs: 1800,
+          timingPrecision: "cue",
+          evidence: [
+            {
+              aliasId: alias.aliasId,
+              trackId: value.english.track.id,
+              language: "en",
+              segmentIds: [value.english.segments[0]!.id],
+              startMs: 0,
+              endMs: 1800,
+              timingPrecision: "cue",
+            },
+          ],
+        },
+        {
+          keywordId: originalAlias.keywordId,
+          startMs: 1800,
+          endMs: 2680,
+          timingPrecision: "estimated",
+          evidence: [
+            {
+              aliasId: originalAlias.aliasId,
+              trackId: value.original.track.id,
+              language: "ro",
+              segmentIds: [value.original.segments[1]!.id],
+              startMs: 1800,
+              endMs: 2680,
+              timingPrecision: "estimated",
+            },
+          ],
+        },
+      ],
+    });
+    expect(finalized).toEqual([
+      expect.objectContaining({
+        attempt: 1,
+        occurrenceCount: 2,
+        matchedKeywordCount: 1,
+        keywordCounts: [{ keywordId: alias.keywordId, occurrenceCount: 2 }],
+        durationMs: 4000,
+        artifact: expect.objectContaining({
+          objectVersionId: "artifact-version-1",
+          sha256: sha256(uploaded[0]!),
+          sizeBytes: uploaded[0]!.byteLength,
+        }),
+      }),
+    ]);
+  });
+
+  it.each([
+    ["timing precision", { manifestTimingPrecision: "estimated" as const }],
+    ["normalization schema", { manifestNormalizationSchemaVersion: 2 }],
+  ])(
+    "rejects English %s that disagrees with the exact manifest",
+    async (_label, options) => {
+      const value = mixedFixture(options);
+      const { api } = controlPlane({
+        claim: value.claim,
+        snapshot: value.input,
+        objects: value.objects,
+      });
+      await expect(
+        downloadVerifiedTranscriptTracks(api, value.input),
+      ).rejects.toMatchObject({
+        code: "keyword_scan_transcript_integrity_failed",
+        retryable: false,
+        message:
+          "Downloaded english transcript identity does not match its manifest.",
+      });
+    },
+  );
+
+  it("rejects an English track linked to a different original", async () => {
+    const value = mixedFixture({ unlinkEnglish: true });
+    const { api } = controlPlane({
+      claim: value.claim,
+      snapshot: value.input,
+      objects: value.objects,
+    });
+    await expect(
+      downloadVerifiedTranscriptTracks(api, value.input),
+    ).rejects.toMatchObject({
+      code: "keyword_scan_transcript_integrity_failed",
+      retryable: false,
+      message:
+        "The exact English track is not time-linked to its original track.",
+    });
   });
 
   it("finalizes mul matches on the actual track language without matching regional aliases", async () => {

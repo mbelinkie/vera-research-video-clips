@@ -27,7 +27,7 @@ const access = "apps/web/src/research-project-access.ts";
 const hosted = "apps/web/src/hosted-main.tsx";
 const name = "apps/web/src/lifted/vera-new-project-values.ts";
 const refusal = "apps/web/src/research-no-access-page.tsx";
-const settings = "apps/web/src/research-project-settings.tsx";
+const settingsPanel = "apps/web/src/research-settings-r7.tsx";
 const header = "apps/web/src/research-frame-header.tsx";
 const accessSuite = "apps/web/src/research-project-access.test.ts";
 const nameSuite = "apps/web/src/lifted/vera-new-project-values.test.ts";
@@ -168,22 +168,22 @@ const cases = [
   ],
   [
     "Settings reverse wrap",
-    settings,
+    settingsPanel,
     [
       [
-        "event.preventDefault();\n      last?.focus();",
-        "/* reverse wrap disabled */",
+        "event.shiftKey ? nodes.at(-1) : nodes[0]",
+        "event.shiftKey ? undefined : nodes[0]",
       ],
     ],
     browser(settingsDialog, /toBeFocused/),
   ],
   [
     "Settings forward wrap",
-    settings,
+    settingsPanel,
     [
       [
-        "event.preventDefault();\n      first?.focus();",
-        "/* forward wrap disabled */",
+        "event.shiftKey ? nodes.at(-1) : nodes[0]",
+        "event.shiftKey ? nodes.at(-1) : undefined",
       ],
     ],
     browser(settingsDialog, /toBeFocused/),

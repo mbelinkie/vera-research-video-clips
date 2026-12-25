@@ -72,7 +72,7 @@ export async function findYouTubeSource(
   };
 }
 
-/** A transient desktop open, never persisted as navigation or authorization. */
+/** A transient open, never persisted as navigation or authorization. */
 export type RebuiltSourceTarget = Readonly<{
   intentId: string;
   projectId: string;
@@ -99,6 +99,24 @@ export type RebuiltSourceTarget = Readonly<{
         aliasPhrase: string;
       }>
   );
+
+/** A local video's clip has no YouTube identity: it is only its saved range. */
+export type LocalClipTarget = Readonly<{
+  kind: "local_clip";
+  intentId: string;
+  projectId: string;
+  sourceId: string;
+  clipId: string;
+  startMs: number;
+  endMs: number;
+}>;
+
+/** Where opening a source from elsewhere in the project should go. */
+export type SourceOpenTarget = RebuiltSourceTarget | LocalClipTarget;
+
+/** What a source says when a saved range cannot be opened in it. */
+export const savedRangeOutside =
+  "The saved source range is outside the known video duration or has changed.";
 
 export function matchesRebuiltTarget(
   target: RebuiltSourceTarget,

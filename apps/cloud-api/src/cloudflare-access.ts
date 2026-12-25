@@ -11,6 +11,7 @@
 import { JwtRsaVerifier } from "aws-jwt-verify";
 import type { Jwks } from "aws-jwt-verify/jwk";
 import type { FastifyRequest } from "fastify";
+import { digestSecret } from "./browser-auth/flow.ts";
 
 export const ACCESS_JWT_HEADER = "cf-access-jwt-assertion";
 
@@ -37,6 +38,24 @@ const accessDenied = () =>
     code: "access_denied",
   });
 
+const identities = new WeakMap<FastifyRequest, string>();
+
+/**
+ * An opaque key for the person Access verified on this request, for limits
+ * only. It never grants anything. Undefined when no Access guard ran.
+ */
+export const accessIdentity = (request: FastifyRequest) =>
+  identities.get(request);
+
+function identityKey(claims: unknown): string {
+  const { email, sub, common_name } = (claims ?? {}) as Record<string, unknown>;
+  for (const [kind, value] of Object.entries({ email, sub, common_name }))
+    if (typeof value === "string" && value.trim())
+      return digestSecret(`${kind}:${value.trim().toLowerCase()}`);
+  // Verified but nameless tokens share one allowance rather than escaping it.
+  return digestSecret("unnamed");
+}
+
 /**
  * Returns an onRequest hook that admits only requests carrying a valid,
  * unexpired Access token for this application's audience tag.
@@ -51,7 +70,7 @@ export function createCloudflareAccessGuard(verify: AccessTokenVerifier) {
     )
       throw accessDenied();
     try {
-      await verify(header);
+      identities.set(request, identityKey(await verify(header)));
     } catch {
       throw accessDenied();
     }

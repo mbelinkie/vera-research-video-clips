@@ -24,13 +24,19 @@ import {
   preparePublicAudio,
 } from "@research-video/providers/library-audio-media";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { downloadSlots } from "./usage-limits.ts";
 import { localFilesUnavailableInPilot } from "./browser-auth/routes.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
 const base = "/api/projects/:projectId/audio";
 
-export type PublicAudioReader = (url: string) => Promise<Buffer>;
+/** `person` is whose share of the download places is used. */
+export type PublicAudioReader = (
+  url: string,
+  person?: string,
+) => Promise<Buffer>;
 export type PublicAudioPreparation = typeof preparePublicAudio;
 
 class AudioImportError extends Error {
@@ -44,20 +50,21 @@ class AudioImportError extends Error {
   }
 }
 
-function createPublicAudioReader(): PublicAudioReader {
-  const guard = new PublicEgressGuard(
+export function createPublicAudioReader(
+  guard: Pick<PublicEgressGuard, "fetch"> = new PublicEgressGuard(
     new SystemDnsResolver(),
     new NodePinnedTransport(),
     { maxRedirects: 5, maxResponseBytes: MaxAudioBytes },
-  );
-  let active = 0;
-  return async (url) => {
-    if (active >= 2)
+  ),
+): PublicAudioReader {
+  const enterDownload = downloadSlots();
+  return async (url, person) => {
+    const release = enterDownload(person);
+    if (!release)
       throw new AudioImportError(
         429,
         "Other audio is downloading. Try again shortly.",
       );
-    active++;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -67,9 +74,7 @@ function createPublicAudioReader(): PublicAudioReader {
       }, 20_000);
     });
     // Even a pending system DNS call keeps its slot after the request times out.
-    const download = guard
-      .fetch(url, "GET", abort.signal)
-      .finally(() => active--);
+    const download = guard.fetch(url, "GET", abort.signal).finally(release);
     try {
       const result = await Promise.race([download, deadline]);
       if (result.status !== 200)
@@ -124,25 +129,26 @@ export function registerAudioRoutes(
   const prepareAudio =
     dependencies.publicAudioPreparation ?? preparePublicAudio;
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
-  let inFlight = 0;
-  const finish = (request: FastifyRequest) => {
-    if (writes.delete(request)) inFlight--;
-  };
+  const enterSlot = mediaSlots();
+  const finish = (request: FastifyRequest) => writes.delete(request);
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (inFlight >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw new AudioImportError(
         429,
         "Other audio is being imported. Try again shortly.",
       );
     writes.set(request, actor);
-    inFlight++;
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   const publish = (
     request: FastifyRequest,
@@ -226,7 +232,10 @@ export function registerAudioRoutes(
     const { url, ...metadata } = AudioUrlImportSchema.parse(request.body);
     try {
       const { canonicalUrl } = inspectPublicUrl(url);
-      const bytes = await readPublicAudio(canonicalUrl);
+      const bytes = await readPublicAudio(
+        canonicalUrl,
+        writes.get(request)?.userId,
+      );
       if (bytes.length > MaxAudioBytes)
         throw new AudioImportError(
           413,

@@ -28,6 +28,7 @@ import {
   type LocalModelOperation,
   type LocalModelSource,
   type LocalModelVersion,
+  type ProjectRole,
   type RefreshLocalModelSourceRequest,
   type RevokeCloudProviderLaunchGrantRequest,
   type SignedLocalModelCatalogRelease,
@@ -45,10 +46,24 @@ import {
   type CloudQueryRow,
 } from "@research-video/db-cloud";
 
-import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import {
+  lockPaidServiceMembership,
+  PaidServiceNotAllowedError,
+  readPaidUseDecision,
+  requirePaidServiceAllowed,
+} from "./paid-service-policy.ts";
+import {
+  endPaidRequestAsRose,
+  estimateRose,
+  approvalUsed,
+  findJobPaidRequest,
+  spendPaidRequest,
+  type JobPaidRequest,
+} from "./paid-service-requests.ts";
 import {
   estimateMicros,
   fitsEstimate,
+  isProducer,
   MonthlyLimitReachedError,
   pricedQuantityMicros,
   readSpending,
@@ -114,6 +129,9 @@ export function deterministicProviderOperationId(
 
 type ProviderOperationStart = {
   operationId: string;
+  /** Who is asking now. A worker can run work another member launched, so only
+   * this person's own role decides whether a refusal shows what is left. */
+  callerId?: string;
   /** Trusted job identity, required to establish lineage of a legacy active row. */
   jobId?: string;
   projectId: string;
@@ -123,6 +141,9 @@ type ProviderOperationStart = {
   attempt: number;
   /** Trusted quantity, in whole audio seconds or characters. */
   estimatedQuantity: number;
+  /** The quantity was counted from the audio or text about to be sent. An
+   * approved maximum cannot be checked against a guess. */
+  quantityMeasured?: boolean;
   policySnapshot: unknown;
   inputMode:
     | "text_segments"
@@ -914,7 +935,7 @@ export class LanguageServiceControlPlane {
     input: ProviderOperationStart,
     start: boolean,
   ): Promise<void> {
-    await this.#database.transaction(async () => {
+    const refusal = await this.#database.transaction(async () => {
       // Lock project before authority rows to serialize policy changes and new starts.
       await this.#database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
@@ -923,7 +944,8 @@ export class LanguageServiceControlPlane {
       const authority = await this.#database.query<Row>(
         `SELECT launch_grant.account_id, provider.configuration_revision,
                 provider.capability_revision, provider.pricing,
-                (launch_grant.revoked_at IS NULL AND launch_grant.expires_at > $4
+                launch_grant.expires_at > $4 AS unexpired,
+                (launch_grant.revoked_at IS NULL
                   AND access.state = 'approved' AND provider.state = 'enabled') AS active
          FROM cloud_provider_launch_grants launch_grant
          JOIN cloud_provider_access_requests access ON access.id = launch_grant.access_request_id
@@ -1006,19 +1028,32 @@ export class LanguageServiceControlPlane {
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
       let holdMicros: number | null = null;
+      let approval: JobPaidRequest | undefined;
       if (!activeRetry) {
-        const role = await requirePaidServiceAllowed(
-          this.#database,
-          input.projectId,
+        approval = await findJobPaidRequest(this.#database, {
+          ...input,
+          jobId: input.jobId,
           accountId,
-          input.service,
-        );
-        if (!row.active)
+        });
+        if (approval)
+          await this.#requireUsableApproval(input, accountId, approval);
+        else
+          await requirePaidServiceAllowed(
+            this.#database,
+            input.projectId,
+            accountId,
+            input.service,
+          );
+        // Start already checked the short-lived grant of an approved job,
+        // which may then wait in the queue. Revoking it still stops the job.
+        if (!row.active || !(row.unexpired || approval))
           throw new LanguageServiceInvalidRequestError(
             "The provider launch authority is no longer active.",
           );
         // A completed provider operation cannot be restarted with the same
         // durable ID; only a verified publication receipt may replay its result.
+        if (approval && existing && existing.state !== "succeeded")
+          throw approvalUsed();
         if (existing)
           throw new LanguageServiceConflictError(
             "The provider operation is already terminal.",
@@ -1029,10 +1064,24 @@ export class LanguageServiceControlPlane {
             input.estimatedQuantity,
             input.service,
           );
+          if (approval && (!input.quantityMeasured || holdMicros === null))
+            throw new MonthlyLimitReachedError(
+              "paid_estimate_unavailable",
+              null,
+            );
+          if (approval && holdMicros! > approval.maximumMicros) {
+            await endPaidRequestAsRose(
+              this.#database,
+              approval.id,
+              this.now().toISOString(),
+            );
+            return estimateRose(holdMicros!, approval.maximumMicros);
+          }
           const spending = await readSpending(
             this.#database,
             input.projectId,
             this.now(),
+            approval?.id,
           );
           if (!fitsEstimate(spending, holdMicros)) {
             throw new MonthlyLimitReachedError(
@@ -1040,15 +1089,15 @@ export class LanguageServiceControlPlane {
                 ? "paid_estimate_unavailable"
                 : "monthly_limit_reached",
               holdMicros,
-              (role === "owner" || role === "administrator") &&
-                !spending.uncertainOutstanding
+              !spending.uncertainOutstanding &&
+                (await this.#callerIsProducer(input))
                 ? (spending.remainingMicros ?? undefined)
                 : undefined,
             );
           }
         }
       }
-      if (!start) return;
+      if (!start) return undefined;
       const now = this.now().toISOString();
       await this.#database.query(
         `INSERT INTO cloud_provider_operations
@@ -1086,7 +1135,45 @@ export class LanguageServiceControlPlane {
          ON CONFLICT (operation_id, attempt) DO NOTHING`,
         [input.operationId, input.attempt, now],
       );
+      if (approval)
+        await spendPaidRequest(this.#database, approval.id, input.operationId);
+      return undefined;
     });
+    // Thrown after the commit, so the ended approval stays ended.
+    if (refusal) throw refusal;
+  }
+
+  /** An approved job is bound to its approval even if the policy later allows
+   * its owner to start work directly. Off still stops it. */
+  async #requireUsableApproval(
+    input: ProviderOperationStart,
+    accountId: string,
+    approval: JobPaidRequest,
+  ): Promise<void> {
+    const role = await lockPaidServiceMembership(
+      this.#database,
+      input.projectId,
+      accountId,
+    );
+    const decision = await readPaidUseDecision(
+      this.#database,
+      input.projectId,
+      role,
+      input.service,
+    );
+    if (decision !== "allowed" && decision !== "approval_required")
+      throw new PaidServiceNotAllowedError(decision);
+    if (!approval.usable)
+      throw new PaidServiceNotAllowedError("approval_required");
+  }
+
+  async #callerIsProducer(input: ProviderOperationStart): Promise<boolean> {
+    if (!input.callerId) return false;
+    const member = await this.#database.query<{ role: ProjectRole }>(
+      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [input.projectId, input.callerId],
+    );
+    return Boolean(member.rows[0] && isProducer(member.rows[0].role));
   }
 
   async finishProviderOperation(input: {
@@ -1096,6 +1183,9 @@ export class LanguageServiceControlPlane {
     cleanup: "completed" | "failed";
     sanitizedFailureCode?: string;
     quantity?: number;
+    /** Charged, even if the quantity is unknown: then the held estimate counts
+     * as spent, so spending is never understated. */
+    billed?: boolean;
   }): Promise<void> {
     await this.#database.transaction(async () => {
       // Serialize settlement with admission and limit saves. Read attribution
@@ -1126,6 +1216,9 @@ export class LanguageServiceControlPlane {
         throw new LanguageServiceNotFoundError("Provider operation not found.");
       if (["succeeded", "failed", "canceled"].includes(String(row.state)))
         return;
+      const chargeHold = input.billed === true && input.quantity === undefined;
+      // Neither a quantity nor an estimate: stay open as an uncertain cost.
+      if (chargeHold && row.hold_micros == null) return;
       const failureCode = input.sanitizedFailureCode
         ?.replace(/[^a-z0-9_.-]/giu, "_")
         .slice(0, 160);
@@ -1161,12 +1254,16 @@ export class LanguageServiceControlPlane {
           now,
         ],
       );
-      if (input.quantity !== undefined) {
+      if (input.quantity !== undefined || chargeHold) {
         const pricing = ProviderPricingScheduleSchema.parse(json(row.pricing));
-        const estimatedCostMicros = pricedQuantityMicros(
-          pricing,
-          input.quantity,
-        );
+        const estimatedCostMicros = chargeHold
+          ? Number(row.hold_micros)
+          : pricedQuantityMicros(pricing, input.quantity!);
+        const quantity =
+          input.quantity ??
+          (pricing.amountMicros > 0
+            ? (estimatedCostMicros / pricing.amountMicros) * pricing.quantity
+            : 0);
         await this.#database.query(
           `INSERT INTO cloud_provider_usage
              (id, provider_id, service, account_id, operation_id,
@@ -1179,7 +1276,7 @@ export class LanguageServiceControlPlane {
             row.account_id,
             input.operationId,
             JSON.stringify(pricing),
-            input.quantity,
+            quantity,
             estimatedCostMicros,
             now,
           ],

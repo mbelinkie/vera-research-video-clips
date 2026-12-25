@@ -7,7 +7,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, rename, rm, writeFile } from "node:fs/promises";
+import { access, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,7 @@ import {
 } from "./shared-state.ts";
 import {
   authoringCommand,
+  fileSecrets,
   infrastructureOf,
   prepareStart,
   startBroker,
@@ -78,6 +79,7 @@ import {
   runRestoreDrill,
 } from "./operations.ts";
 import { KeepAwake, powerSource } from "./keep-awake.ts";
+import { LogRedactor, redactText, secretsIn } from "./log-redaction.ts";
 import { Monitor, recordReachability } from "./monitor.ts";
 import {
   databaseHealthy,
@@ -117,6 +119,12 @@ import {
   type SharedHostContext,
   type StagedPair,
 } from "./shared-host.ts";
+import {
+  deletedSince,
+  restoreLost,
+  type LostInput,
+  type LostReport,
+} from "./shared-lost.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
@@ -172,7 +180,101 @@ export function assertFriendFacing(env: Record<string, string>) {
 const PERMISSION_GRACE_MS = 60_000;
 
 /**
- * Runs one child under this process, pipes its output into a size-capped
+ * Asks every second whether a running service may continue. Says why before it
+ * stops one, and once when an answer first becomes doubtful.
+ */
+function watchPermission(options: {
+  name: string;
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>;
+  write: (line: string) => void;
+  stopping: () => boolean;
+  stop: (reason: string) => void;
+}): ReturnType<typeof setInterval> {
+  const { stop, stopping } = options;
+  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
+  let checking = false;
+  let doubting = false;
+  let seen = "";
+  /** What the latest doubtful check saw, until a clear yes. */
+  let lastDoubt = "";
+  const note = (detail: string) => {
+    seen = detail;
+  };
+  return setInterval(() => {
+    if (checking || stopping()) return;
+    checking = true;
+    seen = "";
+    void options
+      .permitted(note)
+      .then((permission) => {
+        const doubtful =
+          permission === "unreadable" || permission === "unconfirmed";
+        if (doubtful && !doubting && !stopping())
+          options.write(
+            `[${new Date().toISOString()}] ${options.name}: doubtful permission check, asking again: ${seen}\n`,
+          );
+        if (doubtful) {
+          doubting = true;
+          lastDoubt = seen;
+        } else if (permission === "allowed") {
+          doubting = false;
+          lastDoubt = "";
+        }
+        if (!mayContinue(permission))
+          stop(
+            permission === "denied"
+              ? "permission to run was withdrawn"
+              : permission === "unreadable"
+                ? `the saved permission file could not be opened; ${seen}`
+                : permission === "unconfirmed"
+                  ? `permission could not be confirmed; ${seen}`
+                  : `permission checks went unanswered${lastDoubt && `; last doubtful check: ${lastDoubt}`}`,
+          );
+      })
+      .catch((error: unknown) =>
+        stop(
+          `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
+        ),
+      )
+      .finally(() => {
+        checking = false;
+      });
+  }, 1000);
+}
+
+/** For a service that runs in this process: waits until it must stop, and
+ * writes the same `stopping` line as `supervise`. */
+export async function untilStopped(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+  write: (line: string) => void,
+): Promise<void> {
+  await new Promise<void>((done) => {
+    let stopping = false;
+    const stop = (reason: string) => {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(consent);
+      process.removeListener("SIGTERM", onSignal);
+      process.removeListener("SIGINT", onSignal);
+      write(`[${new Date().toISOString()}] stopping ${name}: ${reason}\n`);
+      done();
+    };
+    const onSignal = (signal: NodeJS.Signals) => stop(`received ${signal}`);
+    const consent = watchPermission({
+      name,
+      permitted,
+      write,
+      stopping: () => stopping,
+      stop,
+    });
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  });
+}
+
+/**
+ * Runs one child under this process, redacts its output into a size-capped
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
  * an unrequested exit so launchd restarts it.
  */
@@ -186,24 +288,50 @@ export async function supervise(options: {
   cwd?: string;
   /** How long a clean shutdown may take before it is killed. */
   stopWithinMs?: number;
+  /** Literal values that must never reach the log, besides the child's env. */
+  secrets?: readonly string[];
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
-  permitted?: () => Promise<SupervisorPermission>;
+  permitted?: (note: (detail: string) => void) => Promise<SupervisorPermission>;
   sidecar?: (pid: number | undefined, signal: AbortSignal) => Promise<void>;
 }): Promise<number> {
   const { log } = options;
   await log.write(
     `[${new Date().toISOString()}] starting ${options.name} (supervisor pid ${process.pid})\n`,
   );
-  if (options.permitted && (await options.permitted()) !== "allowed") return 1;
-  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
+  let seen = "";
+  const note = (detail: string) => {
+    seen = detail;
+  };
+  if (options.permitted) {
+    const permission = await options.permitted(note);
+    if (permission !== "allowed") {
+      await log.write(
+        `[${new Date().toISOString()}] ${options.name} not started: permission ${permission}${seen && `; ${seen}`}\n`,
+      );
+      return 1;
+    }
+  }
   const child = spawn(options.command, options.args, {
     cwd: options.cwd ?? repoRoot,
     env: options.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stdout.on("data", (chunk: Buffer) => void log.write(chunk));
-  child.stderr.on("data", (chunk: Buffer) => void log.write(chunk));
+  // Longest first, so a secret inside a longer one cannot leave a piece behind.
+  const secrets = [...secretsIn(options.env), ...(options.secrets ?? [])].sort(
+    (a, b) => b.length - a.length,
+  );
+  const outputs = [child.stdout, child.stderr].map((stream) => {
+    const redactor = new LogRedactor(secrets);
+    const write = (text: string) => {
+      if (text) void log.write(text);
+    };
+    stream.on("data", (chunk: Buffer) => write(redactor.push(chunk)));
+    return () => write(redactor.end());
+  });
+  const drained = new Promise<void>((done) =>
+    child.once("close", () => done()),
+  );
   let stopping = false;
   let childExited = false;
   let forceStop: ReturnType<typeof setTimeout> | undefined;
@@ -254,31 +382,14 @@ export async function supervise(options: {
     : undefined;
   // Durable consent is checked independently of the origin watchdog. A
   // partial disconnect (crash before bootout) still stops this supervisor.
-  let checkingConsent = false;
   const consent = options.permitted
-    ? setInterval(() => {
-        if (checkingConsent || stopping) return;
-        checkingConsent = true;
-        void options.permitted!()
-          .then((permission) => {
-            if (!mayContinue(permission))
-              stop(
-                permission === "denied"
-                  ? "permission to run was withdrawn"
-                  : permission === "unreadable"
-                    ? "the saved permission file could not be opened"
-                    : "permission checks went unanswered",
-              );
-          })
-          .catch((error: unknown) =>
-            stop(
-              `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
-            ),
-          )
-          .finally(() => {
-            checkingConsent = false;
-          });
-      }, 1000)
+    ? watchPermission({
+        name: options.name,
+        permitted: options.permitted,
+        write: (line) => void log.write(line),
+        stopping: () => stopping,
+        stop,
+      })
     : undefined;
   const sidecar = options
     .sidecar?.(child.pid, controller.signal)
@@ -295,6 +406,19 @@ export async function supervise(options: {
   if (watchdog) clearInterval(watchdog);
   if (consent) clearInterval(consent);
   await sidecar;
+  // Output can still be in the pipes after exit. A grandchild that keeps them
+  // open must not hold up the restart.
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    drained,
+    new Promise<void>((done) => {
+      drainTimer = setTimeout(done, 2_000);
+    }),
+  ]);
+  clearTimeout(drainTimer);
+  child.stdout.destroy();
+  child.stderr.destroy();
+  for (const finish of outputs) finish();
   process.removeListener("SIGTERM", onSignal);
   process.removeListener("SIGINT", onSignal);
   await log.write(
@@ -312,11 +436,28 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
 
 const SHARED_STOP_MS = 120_000;
 
+/** Says why on stderr, which launchd keeps: no service log is open yet. */
+async function mayStart(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+): Promise<boolean> {
+  let seen = "";
+  const permission = await permitted((detail) => {
+    seen = detail;
+  });
+  if (permission === "allowed") return true;
+  console.error(
+    `[${new Date().toISOString()}] ${name} not started: permission ${permission}${seen && `; ${seen}`}`,
+  );
+  return false;
+}
+
 async function runApi(): Promise<number> {
   const loaded = await loadEnv();
   const { env, settings } = loaded;
-  const permitted = () => pilotPermission(settings.home, "api");
-  if ((await permitted()) !== "allowed") return 1;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "api", note);
+  if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
@@ -369,6 +510,10 @@ async function runApi(): Promise<number> {
           : "apps/cloud-api/src/main.ts",
       ],
       env: childEnv,
+      secrets: [
+        ...secretsIn(env),
+        ...(isShared(loaded) ? await fileSecrets(loaded.shared, "api") : []),
+      ],
       log,
       permitted,
       ...(isShared(loaded) && { stopWithinMs: SHARED_STOP_MS }),
@@ -387,8 +532,9 @@ export async function requireShared(): Promise<SharedLoaded> {
 
 async function runAuthoring(): Promise<number> {
   const { settings, shared } = await requireShared();
-  const permitted = () => pilotPermission(settings.home, "authoring");
-  if ((await permitted()) !== "allowed") return 1;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "authoring", note);
+  if (!(await mayStart("Authoring", permitted))) return 1;
   const record = await prepareStart(shared, "authoring", repoRoot);
   const contract = await hostContract(repoRoot, "research");
   const { cwd, args, env } = await authoringCommand(shared, record, contract!);
@@ -400,6 +546,8 @@ async function runAuthoring(): Promise<number> {
     cwd,
     // Nothing of Research's settings: only places, and what every program needs.
     env: childEnvFrom(env),
+    // Its environment only names the files, so the log needs their contents.
+    secrets: await fileSecrets(shared, "authoring"),
     log: new RotatingLog(join(settings.home, "logs", "authoring.log")),
     permitted,
     stopWithinMs: SHARED_STOP_MS,
@@ -409,48 +557,40 @@ async function runAuthoring(): Promise<number> {
 /** The broker runs in launchd's own process, like the worker. */
 async function runBroker(): Promise<number> {
   const { settings, shared } = await requireShared();
-  const permitted = () => pilotPermission(settings.home, "broker");
-  if ((await permitted()) !== "allowed") return 1;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "broker", note);
+  if (!(await mayStart("Journal broker", permitted))) return 1;
   const record = await prepareStart(shared, "broker", repoRoot);
   const close = await startBroker(shared, record);
   process.stdout.write(
     `[${new Date().toISOString()}] journal broker started (pid ${process.pid})\n`,
   );
-  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
-  await new Promise<void>((done) => {
-    const consent = setInterval(() => {
-      void permitted().then(
-        (permission) => {
-          if (!mayContinue(permission)) finish();
-        },
-        () => finish(),
-      );
-    }, 1000);
-    const finish = () => {
-      clearInterval(consent);
-      done();
-    };
-    process.once("SIGTERM", finish);
-    process.once("SIGINT", finish);
-  });
+  await untilStopped(
+    "Journal broker",
+    permitted,
+    (line) => void process.stdout.write(line),
+  );
   await close();
   return 0;
 }
 
 async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
-  const permitted = async (): Promise<SupervisorPermission> => {
-    const permission = await pilotPermission(settings.home, "tunnel");
-    if (permission === "denied" || permission === "unreadable")
-      return permission;
+  const permitted = async (
+    note?: (detail: string) => void,
+  ): Promise<SupervisorPermission> => {
+    const permission = await pilotPermission(settings.home, "tunnel", note);
+    if (permission === "denied") return permission;
     try {
       await assertNoPendingUpdate(settings.home);
       return permission;
-    } catch {
-      return "denied";
+    } catch (error) {
+      // A pending update is a plain error. One with a code only means the Mac
+      // could not look.
+      return (error as NodeJS.ErrnoException).code ? "unknown" : "denied";
     }
   };
-  if ((await permitted()) !== "allowed") return 1;
+  if (!(await mayStart("Cloudflare tunnel", permitted))) return 1;
   const config = assertFriendFacing(childEnvFrom(env));
   const cloudflared = env.PILOT_CLOUDFLARED ?? process.env.PILOT_CLOUDFLARED;
   if (!cloudflared?.startsWith("/"))
@@ -483,6 +623,7 @@ async function runTunnel(): Promise<number> {
       "run",
     ],
     env: childEnvFrom({}),
+    secrets: secretsIn(env),
     log,
     healthy: isOrigin,
     permitted,
@@ -635,13 +776,19 @@ const sharedLaunchd = {
   unload: (job: PilotJob) => unload(job, 170_000),
 };
 
-const pilotPermission = (home: string, job: ServiceJob) =>
+const pilotPermission = (
+  home: string,
+  job: ServiceJob,
+  note?: (detail: string) => void,
+) =>
   supervisorPermission(
     home,
     job,
     async () =>
       (await run("launchctl", ["print-disabled", domain()], { timeout: 2000 }))
         .stdout,
+    readAccessIntent,
+    note,
   );
 
 async function exactOrigin(env: Record<string, string>) {
@@ -746,7 +893,14 @@ async function stagePair(loaded: SharedLoaded): Promise<StagedPair> {
     node,
     "authoring",
   );
-  const research = await stagePilotRelease(repoRoot, home, node);
+  const research = await stagePilotRelease(
+    repoRoot,
+    home,
+    node,
+    "research",
+    undefined,
+    loaded.env.VITE_RESEARCH_HELP,
+  );
   await assertReleasesLoad({ research, authoring }, node);
   return { research, authoring };
 }
@@ -1165,6 +1319,174 @@ export function parseProjectExportArgs(args: string[]): [string, string] {
 const RESTORE_EFFECTS =
   "Unanswered invitations were cancelled, open joining is off, and everyone signs in again and pairs Chrome and build agents again.";
 
+/** The journal holds an account's id, never its sign-in name. */
+const warnUnknownAccounts = (ids: readonly string[]) => {
+  if (ids.length)
+    process.stderr.write(
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then block the others in Cloudflare Access or Cognito.\n`,
+    );
+};
+
+const LOST_USAGE =
+  "Usage: restore-lost /absolute/backup.verabk (--journal /absolute/old-second-journal-folder | --journal-lost) [--confirm FINGERPRINT --old-host-stopped --owner PROJECT=USER|nobody … --keep USER … --shut-out USER …]";
+
+export function parseLostArgs(
+  args: readonly string[],
+): Omit<LostInput, "releasesFor" | "journalKey"> {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+  const bad = () => new Error(LOST_USAGE);
+  const [file, ...rest] = args;
+  if (!file || !isAbsolute(file)) throw bad();
+  const owners: Record<string, string> = {};
+  const keep: string[] = [];
+  const shutOut: string[] = [];
+  let journal: string | undefined;
+  let confirm: string | undefined;
+  let oldHostStopped = false;
+  for (let at = 0; at < rest.length; at++) {
+    const flag = rest[at];
+    if (flag === "--old-host-stopped") {
+      oldHostStopped = true;
+      continue;
+    }
+    if (flag === "--journal-lost") {
+      if (journal) throw bad();
+      journal = "lost";
+      continue;
+    }
+    const value = rest[++at] ?? "";
+    if (flag === "--journal" && isAbsolute(value) && !journal) journal = value;
+    else if (flag === "--confirm" && /^[0-9a-f]{16}$/u.test(value) && !confirm)
+      confirm = value;
+    else if (flag === "--keep" && uuid.test(value)) keep.push(value);
+    else if (flag === "--shut-out" && uuid.test(value)) shutOut.push(value);
+    else if (flag === "--owner") {
+      const [project = "", user = "", ...more] = value.split("=");
+      if (
+        more.length ||
+        !uuid.test(project) ||
+        !(user === "nobody" || uuid.test(user)) ||
+        owners[project]
+      )
+        throw bad();
+      owners[project] = user;
+    } else throw bad();
+  }
+  if (!journal) throw bad();
+  return {
+    file,
+    journal,
+    oldHostStopped,
+    owners,
+    keep,
+    shutOut,
+    ...(confirm && { confirm }),
+  };
+}
+
+/** Names come from the restored copy, so control characters are not repeated. */
+const plain = (text: string) =>
+  text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
+
+export function formatLostReport(report: LostReport): string {
+  const { projects, accounts, journal } = report;
+  const nameOf = (id: string | null) => {
+    const account = accounts.find((a) => a.id === id);
+    return account ? `${plain(account.name)} (${id})` : (id ?? "nobody");
+  };
+  const changes = journal === "lost" ? [] : journal.later;
+  const later = changes.flatMap(({ actions }) => actions);
+  const deleted = deletedSince(changes);
+  const fate = ({
+    id,
+    state,
+    owner,
+    members,
+  }: LostReport["projects"][number]) => {
+    if (state === "closed")
+      return "DELETED before this backup. It stays closed.";
+    const people = `Owner ${nameOf(owner)}, ${members} member(s)`;
+    const since = deleted.get(id);
+    if (!since) return people;
+    return since.confirmed
+      ? `${people}. DELETED since: it will be closed for good and needs no --owner.`
+      : `${people}. PERHAPS DELETED since: the journal does not say whether it finished. It will be left shut with nobody in it, not closed, and needs no --owner.`;
+  };
+  return [
+    `Backup taken: ${report.takenAt ?? "unknown"}. Everything saved after that is lost.`,
+    `Made by Research ${report.releases.research} and Authoring ${report.releases.authoring}.`,
+    ...(report.newerBackups.length
+      ? [
+          "NEWER backups are in the same folder:",
+          ...report.newerBackups.map((name) => `  ${name}`),
+        ]
+      : journal === "lost"
+        ? []
+        : ["No newer backup was found in the same folder."]),
+    ...(report.otherBackups.length
+      ? [
+          "OTHER backups are in the same folder. Without the journal, only looking at each one tells when it was taken:",
+          ...report.otherBackups.map((name) => `  ${name}`),
+        ]
+      : []),
+    journal === "lost"
+      ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was deleted since. A project deleted after this backup opens again for the Owner you name: answer =nobody for any that was."
+      : `Journal: last changed ${journal.changedAt}, with ${later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
+    ...later.map(
+      ({ action: a }) =>
+        `  ${a.kind}: ${nameOf(a.user)}${"project" in a ? ` in project ${a.project}` : ""}${a.kind === "member-role" ? `, now ${a.nextRole}` : ""}`,
+    ),
+    "Projects, and their Owner when the backup was made:",
+    ...projects.map(
+      (p) =>
+        `  ${p.id}  "${plain(p.name)}"${p.kind === "personal" ? " (private)" : ""}${p.state === "archived" ? " (archived)" : ""}  ${fate(p)}`,
+    ),
+    "Accounts:",
+    ...accounts.map(
+      (a) =>
+        `  ${a.id}  ${plain(a.handle)}  ${plain(a.name)}${a.disabled ? "  (shut out)" : ""}`,
+    ),
+    `Fingerprint: ${report.fingerprint}`,
+    "",
+  ].join("\n");
+}
+
+/** The exact pair that made the backup: already built here, or built again. */
+async function releasesFor(
+  loaded: SharedLoaded,
+  commits: ReleasePair,
+): Promise<StagedPair> {
+  const { home } = loaded.settings;
+  const releases = join(home, "releases");
+  const node = await stablePilotNode(repoRoot);
+  const folders = await readdir(releases).catch(() => [] as string[]);
+  const find = async (product: "research" | "authoring") => {
+    for (const name of folders) {
+      const root = join(releases, name);
+      if (
+        (await readReleaseCommit(root).catch(() => undefined)) ===
+          commits[product] &&
+        (await hostContract(root, product)) !== undefined
+      )
+        return { root, commit: commits[product] };
+    }
+    return stagePilotRelease(
+      product === "research" ? repoRoot : loaded.shared.authoringRepo,
+      home,
+      node,
+      product,
+      commits[product],
+      product === "research" ? loaded.env.VITE_RESEARCH_HELP : undefined,
+    );
+  };
+  const pair = {
+    research: await find("research"),
+    authoring: await find("authoring"),
+  };
+  await assertReleasesLoad(pair, node);
+  return pair;
+}
+
 /** Research is the release that runs today; Authoring is built from its main. */
 async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
   const { home } = loaded.settings;
@@ -1345,6 +1667,27 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         `Restored. ${restored.replayed.length} later membership change(s) were applied again. ${RESTORE_EFFECTS}\n`,
       );
+      warnUnknownAccounts(restored.unknownAccounts);
+      return reportStart(problems);
+    }
+    case "restore-lost": {
+      const loaded = await requireShared();
+      const choices = parseLostArgs(rest);
+      const { report, opened, problems } = await restoreLost(
+        await sharedContext(loaded),
+        {
+          ...choices,
+          releasesFor: (commits) => releasesFor(loaded, commits),
+          journalKey: randomBytes(32),
+        },
+      );
+      process.stdout.write(formatLostReport(report));
+      process.stdout.write(
+        opened
+          ? `Restored as a new installation. Only the Owners you named can get in; invite everyone else again. ${RESTORE_EFFECTS} Take a backup now.\n`
+          : "This backup restores. Nothing is open: the copy was removed again, and both services stay stopped. Repeat with --confirm, --old-host-stopped and an --owner for every project.\n",
+      );
+      warnUnknownAccounts(report.unknownAccounts);
       return reportStart(problems);
     }
     case "shared-recover": {
@@ -1433,7 +1776,14 @@ export async function main(argv: string[]): Promise<number> {
         const launchd = await launchdSettings(context, node);
         await ensurePrivateDir(launchd.logDir);
         await updatePilot(options, launchd, () =>
-          stagePilotRelease(repoRoot, context.settings.home, node),
+          stagePilotRelease(
+            repoRoot,
+            context.settings.home,
+            node,
+            "research",
+            undefined,
+            context.env.VITE_RESEARCH_HELP,
+          ),
         );
       }
       return 0;
@@ -1514,7 +1864,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }
@@ -1528,7 +1878,7 @@ if (
     (code) => process.exit(code),
     async (error: unknown) => {
       process.stderr.write(
-        `${error instanceof Error ? error.message : String(error)}\n`,
+        redactText(error instanceof Error ? error.message : String(error)),
       );
       process.exit(1);
     },
