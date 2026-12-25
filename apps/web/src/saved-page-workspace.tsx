@@ -15,7 +15,6 @@ import {
 import {
   LibraryItemSchema,
   SavedPageQuoteRequestSchema,
-  SavedPageQuoteSchema,
   SavedPageSchema,
   SavedPageTextSchema,
   type LibraryItem,
@@ -37,6 +36,7 @@ import {
   jsonWrite,
   projectPath,
   readResearch,
+  ResearchRequestError,
   ResearchScopeError,
   verifyItem,
   type ResearchRequest,
@@ -52,46 +52,6 @@ import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
-/** The newest save of a source that has words, if any. */
-export async function readPageWithWords(
-  request: ResearchRequest,
-  projectId: string,
-  sourceId: string,
-  signal: AbortSignal,
-) {
-  const pages = await readResearch(
-    request,
-    `${projectPath(projectId)}/sources/${encodeURIComponent(sourceId)}/saved-pages`,
-    SavedPageSchema.array(),
-    { signal },
-  );
-  if (
-    pages.some(
-      (page) => page.projectId !== projectId || page.sourceId !== sourceId,
-    )
-  )
-    throw new ResearchScopeError("Saved page does not belong to this source.");
-  return pages.find((page) => page.words.count > 0) ?? null;
-}
-
-/** Which words a quote covers, or null for a quote made any other way. */
-export async function readQuoteWords(
-  request: ResearchRequest,
-  projectId: string,
-  itemId: string,
-  signal: AbortSignal,
-) {
-  const words = await readResearch(
-    request,
-    `${projectPath(projectId)}/saved-page-quotes/${encodeURIComponent(itemId)}`,
-    SavedPageQuoteSchema.nullable(),
-    { signal },
-  );
-  if (words && words.itemId !== itemId)
-    throw new ResearchScopeError("These words belong to another quote.");
-  return words;
-}
-
 const sameWords = (a?: SavedPageWordRange, b?: SavedPageWordRange) =>
   a?.start === b?.start && a?.end === b?.end;
 
@@ -105,7 +65,9 @@ export function SavedPageWorkspace({
   wordsError,
   quotes,
   tools,
+  hidden,
   onOpenQuote,
+  onCloseQuote,
   onSaved,
   onReload,
 }: {
@@ -121,7 +83,10 @@ export function SavedPageWorkspace({
   /** The source's quotes, as listed now. */
   quotes: readonly Quote[];
   tools: ReactNode;
+  /** Another view is showing. A selection or an unsaved quote waits here. */
+  hidden: boolean;
   onOpenQuote(quote: Quote): void;
+  onCloseQuote(): void;
   onSaved(quote: Quote): void;
   onReload(): void;
 }) {
@@ -136,7 +101,23 @@ export function SavedPageWorkspace({
   const [error, setError] = useState<string>();
   const [retry, setRetry] = useState(0);
   const write = useResearchMutation();
-  const pageId = open?.savedPageId ?? newest.id;
+  const registry = useContext(ProjectDraftContext);
+  const draftKey = `saved-page:${sourceId}:words`;
+  type Draft = { page: string; words: SavedPageWordRange };
+  // Word numbers mean nothing on another page. A save that arrives later is
+  // shown only once nothing is selected, open or being logged on this one.
+  const [homeId, setHomeId] = useState(
+    () =>
+      (canWrite && registry?.peek<Draft>(draftKey)?.value.page) || newest.id,
+  );
+  const pageId = open?.savedPageId ?? homeId;
+  const inUse = !!open || !!selection || !!pending || words !== null;
+  useEffect(() => {
+    if (!inUse) setHomeId(newest.id);
+  }, [inUse, newest.id]);
+
+  const [focusTurn, setFocusTurn] = useState(0);
+  const focusPage = () => setFocusTurn((n) => n + 1);
 
   const shown = useRef<SavedPageQuote | undefined>(undefined);
   const show = useCallback((next: SavedPageQuote | undefined) => {
@@ -145,17 +126,30 @@ export function SavedPageWorkspace({
     setSelection(next && { anchor: next.words.start, focus: next.words.end });
     setError(undefined);
   }, []);
+  const quoteId = quote?.id;
   useEffect(() => {
-    if (pending || words === undefined) return;
+    if (pending) return;
     const now = shown.current;
+    // While a quote's words load, the last one stays. If they can't load, a
+    // different quote's words must not look like this one's.
+    if (words === undefined) {
+      if (wordsError && now && now.itemId !== quoteId) show(undefined);
+      return;
+    }
     if (!words) {
       if (now) show(undefined);
-    } else if (
-      now?.itemId !== words.itemId ||
-      !sameWords(now.words, words.words)
-    )
-      show(words);
-  }, [words, pending, show]);
+    } else if (now?.itemId !== words.itemId) show(words);
+    else if (!sameWords(now.words, words.words)) {
+      // Someone moved it. Keep what this person has selected since.
+      shown.current = words;
+      setOpen(words);
+      setSelection((current) =>
+        current && sameWords(wordRange(current), now.words)
+          ? { anchor: words.words.start, focus: words.words.end }
+          : current,
+      );
+    }
+  }, [words, wordsError, quoteId, pending, show]);
 
   const load = useCallback(
     async (signal: AbortSignal) => {
@@ -180,14 +174,9 @@ export function SavedPageWorkspace({
   const { page, index } = read.data ?? {};
 
   // The words waiting to be logged survive a new sign-in, like a PDF's.
-  const registry = useContext(ProjectDraftContext);
-  const draftKey = `saved-page:${sourceId}:words`;
   useLayoutEffect(() => {
     if (!registry || !canWrite || !index) return;
-    const saved = registry.peek<{
-      page: string;
-      words: SavedPageWordRange;
-    }>(draftKey)?.value;
+    const saved = registry.peek<Draft>(draftKey)?.value;
     registry.consume(draftKey);
     if (saved?.page === pageId && saved.words.end < index.words.length) {
       setPending(saved.words);
@@ -199,6 +188,10 @@ export function SavedPageWorkspace({
     return registry.bind(draftKey, { page: pageId, words: pending });
   }, [registry, canWrite, draftKey, pageId, pending]);
 
+  const select = useCallback((next: WordSelection | undefined) => {
+    setSelection(next);
+    setError(undefined);
+  }, []);
   const range = selection && wordRange(selection);
   const text = useMemo(
     () => (index && range ? selectedText(index, range) : ""),
@@ -237,10 +230,25 @@ export function SavedPageWorkspace({
         throw new Error("The server did not return this quote.");
       shown.current = { ...open, words: range };
       setOpen(shown.current);
+      focusPage();
       onSaved(item);
     } catch (caught) {
       if (controller.signal.aborted) return;
-      setError(researchError(caught, "The quote couldn’t be changed."));
+      if (caught instanceof ResearchRequestError && caught.status === 409) {
+        // Fetch the newer version, so trying again can work.
+        const latest = await readResearch(
+          request,
+          `${base}/items/${open.itemId}`,
+          LibraryItemSchema,
+          { signal: controller.signal },
+        ).catch(() => undefined);
+        if (controller.signal.aborted) return;
+        if (latest?.kind === "quote" && latest.sourceId === sourceId)
+          onOpenQuote(latest);
+        setError(
+          "Someone changed this quote after you opened it. Your selection is kept. Choose Change quote to selection again to use it.",
+        );
+      } else setError(researchError(caught, "The quote couldn’t be changed."));
       onReload();
     } finally {
       write.current = null;
@@ -249,7 +257,11 @@ export function SavedPageWorkspace({
   }
 
   return (
-    <section className="saved-page-workspace" aria-label="Saved page">
+    <section
+      className="saved-page-workspace"
+      aria-label="Saved page"
+      hidden={hidden}
+    >
       <div className="research-toolbar" aria-label="Saved page controls">
         {tools}
         <label>
@@ -285,8 +297,15 @@ export function SavedPageWorkspace({
             {busy ? "Saving…" : "Change quote to selection"}
           </button>
         )}
-        {open && pageId !== newest.id && !pending && (
-          <button type="button" onClick={() => show(undefined)}>
+        {pageId !== newest.id && !pending && (
+          <button
+            type="button"
+            onClick={() => {
+              show(undefined);
+              setHomeId(newest.id);
+              onCloseQuote();
+            }}
+          >
             Show newest save
           </button>
         )}
@@ -325,7 +344,8 @@ export function SavedPageWorkspace({
           selection={selection}
           mark={pending ?? open?.words}
           locked={!!pending || busy}
-          onSelect={setSelection}
+          focusTurn={focusTurn}
+          onSelect={select}
         />
       )}
       {pending && canWrite && index && (
@@ -344,7 +364,10 @@ export function SavedPageWorkspace({
               ...(speakerTitle ? { speakerTitle } : {}),
             })
           }
-          onClose={() => setPending(undefined)}
+          onClose={() => {
+            setPending(undefined);
+            focusPage();
+          }}
           onSaved={(saved) => {
             shown.current = {
               itemId: saved.id,
@@ -353,6 +376,7 @@ export function SavedPageWorkspace({
             };
             setOpen(shown.current);
             setPending(undefined);
+            focusPage();
             onSaved(saved);
           }}
         />

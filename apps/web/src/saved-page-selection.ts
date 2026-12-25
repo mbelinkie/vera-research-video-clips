@@ -5,11 +5,11 @@
 import {
   savedPageExcerpt,
   type SavedPageText,
+  type SavedPageWord,
   type SavedPageWordRange,
 } from "@research-video/contracts";
 
 type Box = { x: number; y: number; width: number; height: number };
-type Rectangle = Box;
 /** The word where a selection began, and the word it now reaches. */
 export type WordSelection = { anchor: number; focus: number };
 
@@ -42,6 +42,9 @@ function widen(to: Edges, by: Edges) {
   to.right = Math.max(to.right, by.right);
   to.bottom = Math.max(to.bottom, by.bottom);
 }
+/** Much taller than the words of its line, like a large initial letter. */
+const isTall = ({ height }: Box, line: Edges) =>
+  height > 1.7 * (line.bottom - line.top);
 /** They share at least half of the shorter one's height. */
 const sideBySide = (a: Edges, b: Edges) =>
   Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) >
@@ -54,28 +57,39 @@ export function indexSavedPage({
   const lines: Line[] = [];
   const blocks: Block[] = [];
   const lineOf = new Uint32Array(words.length);
+  // What a new word is compared with: an ordinary word of the current line.
+  let usual: SavedPageWord | undefined;
   for (const [i, word] of words.entries()) {
     const box = edges(word);
     const line = lines.at(-1);
     const before = words[i - 1];
+    const block = blocks.at(-1);
     const sameParagraph = before?.paragraph === word.paragraph;
-    // A wide gap between columns that happen to line up is not one line. Mixed
-    // directions leave such gaps too, until the words between them arrive.
-    const apart =
-      !!line &&
-      !word.rtl &&
-      !paragraphs[word.paragraph]?.rtl &&
-      box.left - line.right > 3 * word.height;
-    if (line && sameParagraph && !apart && sideBySide(line, box)) {
-      widen(line, box);
+    if (
+      line &&
+      usual &&
+      sameParagraph &&
+      (sideBySide(edges(usual), box) || sideBySide(edges(before), box))
+    ) {
+      // A large initial letter reaches down beside the lines that follow. The
+      // line is as high as the words after it.
+      if (line.start === line.end && isTall(usual, box)) {
+        usual = word;
+        line.top = box.top;
+        line.bottom = box.bottom;
+      }
+      if (isTall(word, edges(usual))) {
+        line.left = Math.min(line.left, box.left);
+        line.right = Math.max(line.right, box.right);
+      } else widen(line, box);
       line.end = i;
     } else {
-      const block = blocks.at(-1);
       // Reading goes down a column. Going back up starts the next one.
-      if (block && line && sameParagraph && !apart && box.top >= line.top)
+      if (block && line && sameParagraph && box.top >= line.top)
         block.last = lines.length;
       else blocks.push({ ...box, first: lines.length, last: lines.length });
       lines.push({ start: i, end: i, block: blocks.length - 1, ...box });
+      usual = word;
     }
     lineOf[i] = lines.length - 1;
     widen(blocks.at(-1)!, box);
@@ -103,32 +117,58 @@ function nearestOnLine({ words }: SavedPageIndex, line: Line, x: number) {
   return best;
 }
 
+const area = ({ left, top, right, bottom }: Edges) =>
+  (right - left) * (bottom - top);
+
 /**
- * The word at a point, or the nearest: first the paragraph (in its column),
- * then its line, then along the line. A page without words has none.
+ * The word at a point. In a gap it is the nearest: first the paragraph (in its
+ * column), then its line, then along the line. A page without words has none.
  */
 export function wordAt(page: SavedPageIndex, x: number, y: number) {
-  let block: Block | undefined;
+  let hit: number | undefined;
   let least = Infinity;
-  for (const each of page.blocks) {
+  for (let i = 0; i < page.words.length; i++) {
+    const word = page.words[i]!;
+    if (
+      x < word.x ||
+      y < word.y ||
+      x > word.x + word.width ||
+      y > word.y + word.height
+    )
+      continue;
+    // The smaller of two that overlap is the more exact.
+    const size = word.width * word.height;
+    if (size < least) [hit, least] = [i, size];
+  }
+  if (hit !== undefined) return hit;
+
+  const away = (each: Edges) => {
     const across = outside(x, each.left, each.right);
     const down = 2 * outside(y, each.top, each.bottom);
-    // The smaller of two that both hold the point is the more exact.
-    const size = (each.right - each.left) * (each.bottom - each.top);
-    const score = (across * across + down * down) * 1e6 + size / 1e6;
-    if (score < least) [block, least] = [each, score];
+    return across * across + down * down;
+  };
+  let near = Infinity;
+  for (const block of page.blocks) near = Math.min(near, away(block));
+  let best: Line | undefined;
+  let score = [Infinity, Infinity];
+  // Paragraphs can overlap, such as one that runs around a side box. The one
+  // whose own line is nearest is meant.
+  for (const block of page.blocks) {
+    if (away(block) > near) continue;
+    let line = page.lines[block.first]!;
+    least = Infinity;
+    for (let i = block.first; i <= block.last; i++) {
+      const each = page.lines[i]!;
+      const far =
+        outside(y, each.top, each.bottom) * 1e3 +
+        Math.abs(y - (each.top + each.bottom) / 2);
+      if (far < least) [line, least] = [each, far];
+    }
+    const next = [away(line), area(block)];
+    if (next[0]! < score[0]! || (next[0] === score[0] && next[1]! < score[1]!))
+      [best, score] = [line, next];
   }
-  if (!block) return undefined;
-  let line = page.lines[block.first]!;
-  least = Infinity;
-  for (let i = block.first; i <= block.last; i++) {
-    const each = page.lines[i]!;
-    const away =
-      outside(y, each.top, each.bottom) * 1e3 +
-      Math.abs(y - (each.top + each.bottom) / 2);
-    if (away < least) [line, least] = [each, away];
-  }
-  return nearestOnLine(page, line, x);
+  return best && nearestOnLine(page, best, x);
 }
 
 /** The next line up or down in reading order, past any beside this one. */
@@ -189,6 +229,8 @@ export const wordRange = ({
   end: Math.max(anchor, focus),
 });
 
+const asBox = ({ x, y, width, height }: Box) => ({ x, y, width, height });
+
 /** Every word of the paragraph that holds this one. */
 export function paragraphOf({ words }: SavedPageIndex, at: number) {
   const { paragraph } = words[at]!;
@@ -211,8 +253,8 @@ export const selectedText = (
 export function selectedBoxes(
   page: SavedPageIndex,
   { start, end }: SavedPageWordRange,
-): Rectangle[] {
-  const boxes: Rectangle[] = [];
+): Box[] {
+  const boxes: Box[] = [];
   for (let l = page.lineOf[start]!; l <= page.lineOf[end]!; l++) {
     const line = page.lines[l]!;
     const from = Math.max(start, line.start);
@@ -224,15 +266,17 @@ export function selectedBoxes(
         width: right - left,
         height: line.bottom - line.top,
       });
-    if (from === line.start && to === line.end) {
-      add(line);
-      continue;
-    }
     const chosen = Array.from({ length: to - from + 1 }, (_, k) => from + k);
     chosen.sort((a, b) => page.place[a]! - page.place[b]!);
     let run: Edges | undefined;
     chosen.forEach((word, k) => {
       const box = edges(page.words[word]!);
+      if (isTall(page.words[word]!, line)) {
+        if (run) add(run);
+        run = undefined;
+        boxes.push(asBox(page.words[word]!));
+        return;
+      }
       if (run && page.place[word]! === page.place[chosen[k - 1]!]! + 1)
         widen(run, box);
       else {

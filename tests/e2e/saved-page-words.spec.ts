@@ -107,10 +107,11 @@ async function openProject(page: Page, cloud: Cloud) {
     projectId,
     /** A page saved from Chrome, with its words when `saved` is given. */
     async add(title: string, saved?: SavedPageRequest) {
+      const url = `https://fixture.example/${randomUUID()}`;
       const capture = await send("POST", `${api}/extension-captures`, {
         kind: "page",
         requestId: randomUUID(),
-        url: `https://fixture.example/${randomUUID()}`,
+        url,
         metadata: { title },
         top: { data: await stripPicture(40, 20), width: 40, height: 20 },
       });
@@ -121,6 +122,22 @@ async function openProject(page: Page, cloud: Cloud) {
           words,
         );
       return {
+        /** Saves the same address again. */
+        async again(words: SavedPageRequest) {
+          const next = await send("POST", `${api}/extension-captures`, {
+            kind: "page",
+            requestId: randomUUID(),
+            url,
+            metadata: { title },
+            top: { data: await stripPicture(40, 20), width: 40, height: 20 },
+          });
+          expect(next.sourceId).toBe(capture.sourceId);
+          await send(
+            "POST",
+            `${api}/extension-captures/${next.captureId}/saved-page`,
+            words,
+          );
+        },
         sourceId: capture.sourceId as string,
         savedPageId: saved && ((await add(saved)).id as string),
       };
@@ -544,6 +561,120 @@ test("a saved Page offers both Select words and Draw box", async ({
   await expect(
     page.getByRole("button", { name: "Select words" }),
   ).toHaveAccessibleDescription("Confirm or cancel the box first.");
+});
+
+/** Anything the person does that reads the source again. */
+async function refreshSource(page: Page) {
+  const read = page.waitForResponse(
+    (response) =>
+      response.url().includes("/saved-pages") &&
+      response.request().method() === "GET" &&
+      !/strips|words/u.test(response.url()),
+  );
+  await page.getByRole("button", { name: /^Comments/ }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox").last().fill("Checked");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await read;
+  await dialog.getByRole("button", { name: /close/i }).first().click();
+}
+
+test("a newer save waits until the words being logged are done with", async ({
+  page,
+  shared: { article },
+  sources,
+}) => {
+  const { again } = await sources.add("Harbor", article);
+  const sheet = await sources.open("Harbor");
+  const words = find(article, passages.first);
+  await drag(page, sheet, article, words);
+  await page.getByRole("button", { name: "Log selected text" }).click();
+  const form = page.getByRole("form", { name: "Log page quote" });
+  await form.getByLabel("Note").fill("Keep me");
+  // Fewer words than the ones selected, so their numbers mean nothing on it.
+  await again({
+    ...article,
+    words: article.words.slice(0, 2),
+    paragraphs: article.paragraphs.slice(0, 1),
+  });
+  await refreshSource(page);
+  await expect(
+    page.getByRole("button", { name: "Show newest save" }),
+  ).toHaveCount(0);
+
+  // Another tab and back: the form and its note are still there.
+  const views = page.getByRole("navigation", { name: "Article views" });
+  await views.getByRole("button", { name: "Text" }).click();
+  await expect(form).toBeHidden();
+  await views.getByRole("button", { name: "Page picture" }).click();
+  await expect(form.getByLabel("Note")).toHaveValue("Keep me");
+  await form.getByRole("button", { name: "Save quote" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(sheet).toBeFocused();
+  expect(await copied(page)).toBe(passages.first);
+  const [quote] = await sources.send("GET", `${sources.api}/items?kind=quote`);
+  expect(quote.content.text).toBe(passages.first);
+
+  await page.getByRole("button", { name: "Show newest save" }).click();
+  await expect(sheet.locator("[data-line]")).toHaveCount(1);
+  // The quote opens on the page it was made on.
+  await saved(page).click();
+  await expect.poll(() => covers(sheet, article, words)).toBe(true);
+});
+
+test("Shift+click extends, copying works from the controls, and a changed quote keeps the selection", async ({
+  page,
+  shared: { article },
+  sources,
+}) => {
+  const { savedPageId } = await sources.add("Harbor", article);
+  const words = find(article, passages.first);
+  const quote = await sources.send(
+    "POST",
+    `${sources.api}/saved-pages/${savedPageId}/quotes`,
+    { idempotencyKey: randomUUID(), words },
+  );
+  const sheet = await sources.open("Harbor");
+  const left = find(article, passages.left);
+  const from = await middle(sheet, article, left.start);
+  const to = await middle(sheet, article, left.end);
+  await page.mouse.click(from.x, from.y);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(to.x, to.y);
+  await page.keyboard.up("Shift");
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(left));
+  await page.getByLabel("Zoom").focus();
+  expect(await copied(page)).toBe(passages.left);
+
+  await saved(page).click();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(words));
+  await drag(page, sheet, article, left);
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(left));
+  // Someone else moves the quote first.
+  await sources.send("PATCH", `${sources.api}/saved-page-quotes/${quote.id}`, {
+    expectedVersion: quote.version,
+    words: find(article, passages.right),
+  });
+  const change = page.getByRole("button", {
+    name: "Change quote to selection",
+  });
+  await change.click();
+  await expect(page.getByText(/Someone changed this quote/)).toBeVisible();
+  await expect
+    .poll(() => covers(sheet, article, find(article, passages.right)))
+    .toBe(true);
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(left));
+  await expect(page.getByText(/Someone changed this quote/)).toBeVisible();
+  await change.click();
+  await expect.poll(() => covers(sheet, article, left)).toBe(true);
+  await expect(sheet).toBeFocused();
+
+  // The ordinary editor leaves the words alone.
+  await page.getByRole("button", { name: "Edit selected quote" }).click();
+  const text = page.getByLabel("Quote text *");
+  await expect(text).toHaveValue(passages.left);
+  await expect(text).toHaveJSProperty("readOnly", true);
 });
 
 test("an 8,000-point page answers at once at every zoom", async ({

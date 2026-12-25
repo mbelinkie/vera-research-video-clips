@@ -61,11 +61,8 @@ import {
   type CaptureCropTarget,
 } from "./still-workspace-values.ts";
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
-import {
-  readPageWithWords,
-  readQuoteWords,
-  SavedPageWorkspace,
-} from "./saved-page-workspace.tsx";
+import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
+import { SavedPageWorkspace } from "./saved-page-workspace.tsx";
 
 const failedControls =
   '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4, [data-f="lq-edit"]';
@@ -339,6 +336,8 @@ export function WebPageWorkspace({
   );
   // A page saved with its words shows them, unless the open quote has a
   // picture of its own or the person chose another picture.
+  // Once opened it stays, out of sight, so leaving loses nothing unsaved.
+  const [wordsOpened, setWordsOpened] = useState(false);
   const loadWords = useCallback(
     (signal: AbortSignal) =>
       readPageWithWords(request, projectId, sourceId, signal),
@@ -346,7 +345,7 @@ export function WebPageWorkspace({
   );
   const withWords = useResearchRead(
     loadWords,
-    view === "picture",
+    view === "picture" || wordsOpened,
     refresh + retry,
   );
   const wordsPage = withWords.data ?? undefined;
@@ -360,7 +359,7 @@ export function WebPageWorkspace({
   );
   const quoteWords = useResearchRead(
     loadQuoteWords,
-    view === "picture" && !!wordsPage,
+    (view === "picture" || wordsOpened) && !!wordsPage,
     refresh + retry,
   );
   const [pictureChoice, setPictureChoice] = useState<{
@@ -402,24 +401,37 @@ export function WebPageWorkspace({
   const retainedPage =
     openedPage?.request === request && openedPage.sourceId === sourceId;
   const quoteWordsKnown = quoteWords.loaded || !!quoteWords.error;
+  const known = quoteWordsKnown && (page.loaded || !!page.error);
+  const byDefault =
+    !!quoteWords.data ||
+    (!page.data &&
+      !retainedPage &&
+      (!pictureItemId || (picture.loaded && asset?.role !== "passage")));
+  const decided =
+    choice ??
+    (known && (quoteWords.data || !pictureItemId || picture.loaded)
+      ? byDefault
+      : undefined);
+  // While another quote's words load, the page stays as it is.
+  const wordsShown = useRef(false);
   const showWords =
-    view === "picture" &&
-    !!wordsPage &&
-    (choice ??
-      (!!quoteWords.data ||
-        (!page.data &&
-          !retainedPage &&
-          quoteWordsKnown &&
-          (!pictureItemId || (picture.loaded && asset?.role !== "passage")))));
+    view === "picture" && !!wordsPage && (decided ?? wordsShown.current);
+  useEffect(() => {
+    if (view === "picture") wordsShown.current = showWords;
+    if (!showWords) return;
+    setWordsOpened(true);
+    // A Page that someone saves meanwhile doesn't take over the view.
+    if (choice === undefined && decided)
+      setPictureChoice({ quoteId: openQuoteId, words: true });
+  }, [view, showWords, choice, decided, openQuoteId]);
   // Don't show another picture for the moment it takes to find the words.
   const findingWords =
     view === "picture" &&
     !page.data &&
     !retainedPage &&
     !showWords &&
-    (wordsPage
-      ? choice === undefined && !quoteWordsKnown
-      : !withWords.loaded && !withWords.error);
+    !picture.error &&
+    (wordsPage ? decided === undefined : !withWords.loaded && !withWords.error);
   const showPageWorkspace =
     view === "picture" &&
     !showWords &&
@@ -811,7 +823,7 @@ export function WebPageWorkspace({
               </button>
             </p>
           )}
-          {showWords && wordsPage && (
+          {(showWords || wordsOpened) && wordsPage && (
             <SavedPageWorkspace
               key={JSON.stringify([projectId, sourceId, userId])}
               request={request}
@@ -819,10 +831,15 @@ export function WebPageWorkspace({
               canWrite={canWrite}
               newest={wordsPage}
               quote={openQuote}
-              words={quoteWords.error ? null : quoteWords.data}
+              words={quoteWords.data}
               wordsError={quoteWords.error}
               quotes={quotes.data ?? []}
               tools={pictureTools}
+              hidden={!showWords}
+              onCloseQuote={() => {
+                setSelectedQuote(undefined);
+                setPictureChoice({ quoteId: undefined, words: true });
+              }}
               onOpenQuote={(quote) => {
                 setSelectedQuote(quote);
                 setTopPicture(false);

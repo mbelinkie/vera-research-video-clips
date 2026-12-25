@@ -4913,6 +4913,9 @@ h1 {
 .saved-page-workspace {
   min-block-size: calc(75vh + 4rem);
 }
+.saved-page-workspace[hidden] {
+  display: none;
+}
 .saved-page {
   cursor: text;
   user-select: text;

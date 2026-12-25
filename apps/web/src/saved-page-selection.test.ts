@@ -81,12 +81,80 @@ describe("finding a word", () => {
   it("has none on a page without words", () => {
     expect(at(page(), 5, 5)).toBeUndefined();
   });
+  it("takes the word itself where a smaller paragraph's area covers it", () => {
+    // A side box beside a paragraph that starts next to it and runs under it.
+    const side = page(
+      { words: [["s1", 200, 0], ["s2", 200, 20], ["s3", 200, 40], ["s4", 200, 60], ["s5", 200, 80]] }, // prettier-ignore
+      { words: [["m1", 0, 60], ["m2", 0, 80], ["m3", 0, 100], ["m4", 260, 100]] }, // prettier-ignore
+    );
+    expect(at(side, 210, 65)).toBe("s4");
+    expect(at(side, 210, 76)).toBe("s4");
+    expect(at(side, 20, 65)).toBe("m1");
+  });
   it("prefers a small paragraph inside another's area", () => {
     const inset = page(
       { words: [["w1", 0, 0], ["w2", 300, 0], ["w3", 0, 60], ["w4", 300, 60]] }, // prettier-ignore
       { words: [["in", 150, 30]] },
     );
     expect(at(inset, 160, 35)).toBe("in");
+  });
+});
+
+describe("a line's words", () => {
+  const raw = (...boxes: [string, number, number, number, number][]) =>
+    indexSavedPage({
+      paragraphs: [{ rtl: false }],
+      words: boxes.map(([word, x, y, width, height], i) => ({
+        text: word,
+        x,
+        y,
+        width,
+        height,
+        before: i ? " " : "",
+        paragraph: 0,
+        rtl: false,
+      })),
+    });
+  const lines = (index: Index) =>
+    index.lines.map(({ start, end }) => text(index, start, end));
+  it("aren't taken over by a large first letter", () => {
+    const initial = raw(
+      ["T", 0, 0, 40, 60],
+      ["he", 44, 2, 20, 20],
+      ["harbor", 70, 2, 60, 20],
+      ["deep", 44, 29, 40, 20],
+      ["along", 90, 29, 40, 20],
+      ["wall", 0, 62, 40, 20],
+    );
+    expect(lines(initial)).toEqual(["T he harbor", "deep along", "wall"]);
+    expect(at(initial, 60, 35)).toBe("deep");
+    expect(at(initial, 20, 40)).toBe("T");
+    expect(selectedBoxes(initial, { start: 0, end: 2 })).toEqual([
+      { x: 0, y: 0, width: 40, height: 60 },
+      { x: 44, y: 2, width: 86, height: 20 },
+    ]);
+  });
+  it("include raised and lowered ones", () => {
+    const formula = raw(
+      ["H", 0, 0, 10, 20],
+      ["2", 10, 12, 5, 10],
+      ["O", 15, 0, 10, 20],
+      ["1", 25, 0, 5, 9],
+      ["is", 34, 0, 10, 20],
+      ["wet", 0, 26, 20, 20],
+    );
+    expect(lines(formula)).toEqual(["H 2 O 1 is", "wet"]);
+  });
+  it("stay together across a wide gap, as in a list lined up with spaces", () => {
+    const list = raw(
+      ["oil", 0, 0, 30, 12],
+      ["3", 300, 0, 10, 12],
+      ["rope", 0, 20, 30, 12],
+      ["9", 300, 20, 10, 12],
+    );
+    expect(lines(list)).toEqual(["oil 3", "rope 9"]);
+    expect(at(list, 305, 5)).toBe("3");
+    expect(at(list, 5, 25)).toBe("rope");
   });
 });
 

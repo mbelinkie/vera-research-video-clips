@@ -170,6 +170,7 @@ export function SavedPageView({
   selection,
   mark,
   locked,
+  focusTurn,
   onSelect,
 }: {
   request: ResearchRequest;
@@ -182,6 +183,8 @@ export function SavedPageView({
   mark: SavedPageWordRange | undefined;
   /** A quote is being logged, so its words stay as they are. */
   locked: boolean;
+  /** Goes up when the page should take the keyboard back from a closed form. */
+  focusTurn: number;
   onSelect(selection: WordSelection | undefined): void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -225,6 +228,34 @@ export function SavedPageView({
     if (scale) drawn.current = scale;
   }, [scale]);
 
+  useEffect(() => {
+    if (focusTurn) surface.current?.focus({ preventScroll: true });
+  }, [focusTurn]);
+  // The selection stays when focus moves to a control, so copying does too.
+  useEffect(() => {
+    const copy = (event: ClipboardEvent) => {
+      const now = latest.current;
+      const native = window.getSelection();
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        !now ||
+        !surface.current?.offsetParent ||
+        target?.closest("input, textarea, [contenteditable]") ||
+        (native &&
+          !native.isCollapsed &&
+          !layer.current?.contains(native.anchorNode))
+      )
+        return;
+      event.preventDefault();
+      event.clipboardData?.setData(
+        "text/plain",
+        selectedText(index, wordRange(now)),
+      );
+    };
+    document.addEventListener("copy", copy);
+    return () => document.removeEventListener("copy", copy);
+  }, [index]);
+
   const reveal = useCallback(
     (at: number, margin = 24) => {
       const element = scroller.current;
@@ -252,7 +283,8 @@ export function SavedPageView({
     shown.current = markStart;
     if (markStart === undefined) return;
     reveal(markStart, scroller.current!.clientHeight / 4);
-    // The scroller itself can be out of view below the page's header.
+    // The list it was opened from is below the page.
+    scroller.current!.scrollIntoView({ block: "nearest" });
   }, [markStart, reveal, scale]);
 
   const lines = useMemo(() => textLines(index), [index]);
@@ -356,8 +388,10 @@ export function SavedPageView({
     setCaret(pressed);
     if (event.detail >= 3) return select(paragraphOf(index, pressed));
     const before = latest.current;
-    const extending = event.shiftKey && !!before;
-    const anchor = extending ? before.anchor : pressed;
+    // As with Shift+arrows, it can start from the last click.
+    const start = event.shiftKey ? (before?.anchor ?? caret) : undefined;
+    const extending = start !== undefined;
+    const anchor = start ?? pressed;
     let begun = extending || event.detail === 2;
     if (begun) select({ anchor, focus: pressed });
     let [x, y] = [event.clientX, event.clientY];
@@ -542,15 +576,6 @@ export function SavedPageView({
           onKeyDown={key}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          onCopy={(event) => {
-            const now = latest.current;
-            if (!now) return;
-            event.preventDefault();
-            event.clipboardData.setData(
-              "text/plain",
-              selectedText(index, wordRange(now)),
-            );
-          }}
         >
           {!!scale &&
             page.strips.map((strip) => (
