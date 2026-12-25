@@ -732,7 +732,7 @@ async function isPdfTab(tab) {
         target: { tabId: tab.id },
         func: () => document.contentType,
       });
-      if (main?.result === "application/pdf") return true;
+      if (main?.result) return main.result === "application/pdf";
     } catch {
       // Restricted viewers may not allow script injection.
     }

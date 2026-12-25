@@ -304,6 +304,11 @@ describe("PDF capture", () => {
       documentType: "application/pdf",
       rejectDocumentType: false,
     },
+    {
+      url: "https://example.test/report.pdf",
+      documentType: "",
+      rejectDocumentType: false,
+    },
   ])(
     "identifies a PDF and prepares a URL-only draft: $url",
     async ({ url, documentType, rejectDocumentType }) => {
@@ -343,6 +348,7 @@ describe("PDF capture", () => {
   it("routes the Save page shortcut to a PDF draft without pictures", async () => {
     const fixture = createFixture({
       activeTab: { ...source, url: "https://example.test/report.pdf" },
+      documentType: "application/pdf",
     });
     await loadWorker(fixture.chrome);
     fixture.chrome.commands.onCommand.dispatch("save-page");
@@ -357,6 +363,30 @@ describe("PDF capture", () => {
       url: "https://example.test/report.pdf",
     });
     expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  });
+  it("keeps page saving available for HTML at a PDF-suffixed address", async () => {
+    const fixture = createFixture({
+      activeTab: {
+        ...source,
+        url: "https://example.test/wiki/File:Report.pdf",
+      },
+      documentType: "text/html",
+    });
+    await loadWorker(fixture.chrome);
+    const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+    expect(
+      await runtimeMessage(fixture, { type: "vera.capture.tab-kind" }, sender),
+    ).toEqual({ ok: true, pdf: false });
+    const start = await runtimeMessage(
+      fixture,
+      { type: "vera.capture.start", kind: "page" },
+      sender,
+    );
+    expect(start.ok).toBe(true);
+    expect(await readDraft(fixture, start, 100)).toMatchObject({
+      kind: "page",
+      articleText: "Article text only",
+    });
   });
   it("does not transmit a local PDF and gives the Research instruction", async () => {
     const fixture = createFixture({
