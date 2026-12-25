@@ -4627,7 +4627,10 @@ test("Bulk add menus sit side by side without overlapping (#814)", async ({
   await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await catalog.getByRole("button", { name: "+ Add source" }).click();
-  const bulkAdd = catalog.getByRole("button", { name: "Bulk add", exact: true });
+  const bulkAdd = catalog.getByRole("button", {
+    name: "Bulk add",
+    exact: true,
+  });
   for (const viewport of [
     { width: 1280, height: 800 },
     { width: 1024, height: 768 },
