@@ -13,12 +13,14 @@ import "./vera-first-project.generated.css";
 export type LiftedVeraFirstProjectProps = {
   emptyTitle: ReactNode;
   emptyBody: ReactNode;
+  canStartProjects: unknown;
   openNew: ComponentProps<"button">["onClick"];
 };
 
 export function LiftedVeraFirstProject({
   emptyTitle,
   emptyBody,
+  canStartProjects,
   openNew,
 }: LiftedVeraFirstProjectProps) {
   return (
@@ -40,18 +42,24 @@ export function LiftedVeraFirstProject({
       >
         {fill(emptyBody)}
       </p>
-      <button
-        type="button"
-        onClick={openNew}
-        style={css(
-          "height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer",
-        )}
-      >
-        {"New project"}
-      </button>
-      <span style={css("font:400 12px/1.45 Inter,sans-serif;color:#8d949e")}>
-        {"You can invite people once the project exists."}
-      </span>
+      {canStartProjects ? (
+        <>
+          <button
+            type="button"
+            onClick={openNew}
+            style={css(
+              "height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer",
+            )}
+          >
+            {"New project"}
+          </button>
+          <span
+            style={css("font:400 12px/1.45 Inter,sans-serif;color:#8d949e")}
+          >
+            {"You can invite people once the project exists."}
+          </span>
+        </>
+      ) : null}
     </div>
   );
 }

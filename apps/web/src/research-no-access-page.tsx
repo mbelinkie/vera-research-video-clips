@@ -26,6 +26,7 @@ export type ResearchNoAccessPageProps = Readonly<{
   /** Names of the member's own projects, for the design's "taken" check. */
   ownProjectNames: readonly string[];
   signOutBusy?: boolean;
+  canStartProjects?: boolean;
   onGoHome(): void;
   onSignOut(): void;
   /** Create the project; resolves when it is open, rejects when it failed. */
@@ -97,8 +98,9 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
         onGoHome={props.onGoHome}
         onSignOut={props.onSignOut}
         home={{
+          canStartProjects: props.canStartProjects ?? true,
           onNew: () => {
-            setNewOpen(true);
+            if (props.canStartProjects !== false) setNewOpen(true);
           },
         }}
       />
@@ -111,7 +113,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
           goHome={() => props.onGoHome()}
         />
       )}
-      {newOpen && (
+      {newOpen && props.canStartProjects !== false && (
         <NewProjectDialog
           onCreate={props.onCreateProject}
           ownProjectNames={props.ownProjectNames}

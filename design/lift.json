@@ -812,6 +812,9 @@
         "settingsPanel": "<sc-if value=\"{{ settingsOpen }}\"",
         "viewSettingsPanel": "<sc-if value=\"{{ vsOpen }}\"",
         "accountMenu": "<sc-if value=\"{{ acctOpen }}\""
+      },
+      "fills": {
+        "<button type=\"button\" data-newp-btn=\"1\" onClick=\"{{ openNew }}\" style=\"flex:0 0 auto;height:30px;padding:0 12px;display:inline-flex;align-items:center;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap\" style-hover=\"background:#d8bd86\">New project</button>": "<sc-if value=\"{{ canStartProjects }}\"><button type=\"button\" data-newp-btn=\"1\" onClick=\"{{ openNew }}\" style=\"flex:0 0 auto;height:30px;padding:0 12px;display:inline-flex;align-items:center;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap\" style-hover=\"background:#d8bd86\">New project</button></sc-if>"
       }
     },
     {
@@ -971,7 +974,10 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div data-home-empty=\"1\"",
-      "component": "LiftedVeraFirstProject"
+      "component": "LiftedVeraFirstProject",
+      "fills": {
+        "<button type=\"button\" onClick=\"{{ openNew }}\" style=\"height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer\">New project</button><span style=\"font:400 12px/1.45 Inter,sans-serif;color:#8d949e\">You can invite people once the project exists.</span>": "<sc-if value=\"{{ canStartProjects }}\"><button type=\"button\" onClick=\"{{ openNew }}\" style=\"height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer\">New project</button><span style=\"font:400 12px/1.45 Inter,sans-serif;color:#8d949e\">You can invite people once the project exists.</span></sc-if>"
+      }
     },
     {
       "id": "vera-home",

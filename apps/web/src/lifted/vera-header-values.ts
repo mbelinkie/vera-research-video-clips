@@ -56,7 +56,7 @@ export type VeraHeaderInput = {
    * and no row 2. The design shows it on Home and to someone who is not a
    * member of the project they opened.
    */
-  home?: { onNew(): void } | undefined;
+  home?: { onNew(): void; canStartProjects?: boolean } | undefined;
   /** The gear opens Project settings (only once the app can fill it). */
   settings?: boolean | undefined;
 };
@@ -114,6 +114,7 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   type AnchorClick = NonNullable<ComponentProps<"a">["onClick"]>;
   return {
     hdrHome: Boolean(input.home),
+    canStartProjects: input.home?.canStartProjects !== false,
     hdrProj: !input.home,
     isRes: !input.home,
     isAuth: false,

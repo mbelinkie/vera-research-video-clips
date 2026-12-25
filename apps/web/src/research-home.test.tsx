@@ -33,3 +33,28 @@ test("611 renders admitted projects rather than the first-project card", () => {
     vi.unstubAllGlobals();
   }
 });
+
+test("944 hides project creation and explains how to get access", () => {
+  vi.stubGlobal("window", {});
+  try {
+    const markup = renderToStaticMarkup(
+      <FirstProjectPage
+        name="Wren"
+        busy={false}
+        canStartProjects={false}
+        onSignOut={vi.fn()}
+        onCreate={vi.fn(async () => {})}
+        request={vi.fn(async () => [])}
+        onRefresh={vi.fn(async () => {})}
+      />,
+    );
+    expect(markup).toContain("Ask the VERA owner to add you to a project.");
+    expect(markup).not.toContain("data-newp-btn");
+    expect(markup).not.toContain("New project");
+    expect(markup).not.toContain(
+      "You can invite people once the project exists.",
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

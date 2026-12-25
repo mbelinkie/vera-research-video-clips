@@ -89,6 +89,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  canStartProjects = true,
 }: {
   name: string;
   userId?: string | undefined;
@@ -104,6 +105,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  canStartProjects?: boolean;
 }) {
   const compact = useCompact();
   const [query, setQuery] = useState("");
@@ -113,7 +115,7 @@ export function FirstProjectPage({
   const [open, setOpen] = useState(false);
   const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
-    if (status === "ready") {
+    if (status === "ready" && canStartProjects) {
       // Home has several New project buttons; close() goes back to this one.
       const active = root.current?.ownerDocument.activeElement;
       newProjectOpener.current =
@@ -148,7 +150,7 @@ export function FirstProjectPage({
         onTab={() => {}}
         onSyncRetry={() => void onRefresh()}
         onSignOut={onSignOut}
-        home={{ onNew: openNew }}
+        home={{ onNew: openNew, canStartProjects }}
       />
       {accountControls}
       {accountNotice}
@@ -171,7 +173,12 @@ export function FirstProjectPage({
         firstProject={
           <LiftedVeraFirstProject
             emptyTitle="You haven’t been added to a project yet"
-            emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
+            emptyBody={
+              canStartProjects
+                ? "When a Producer adds you to a project, it appears here. You can also start your own."
+                : "Ask the VERA owner to add you to a project."
+            }
+            canStartProjects={canStartProjects}
             openNew={openNew}
           />
         }
@@ -195,7 +202,7 @@ export function FirstProjectPage({
           ) : null
         }
       />
-      {open && status === "ready" && (
+      {open && canStartProjects && status === "ready" && (
         <NewProjectDialog
           onCreate={onCreate}
           ownProjectNames={projects.map((project) => project.name)}
