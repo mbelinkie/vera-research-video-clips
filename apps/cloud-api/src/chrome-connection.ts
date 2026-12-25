@@ -189,16 +189,11 @@ export function registerChromeConnection(
         await catalog.disconnectChrome(actor, digest);
         return { disconnected: true };
       });
-      const admitted = new Map<
+      // Weak, so an upload whose client left mid-save is freed with its request.
+      const admitted = new WeakMap<
         FastifyRequest,
         { actor: AuthenticatedActor; projectId: string }
       >();
-      gateway.addHook("onResponse", async (request) => {
-        admitted.delete(request);
-      });
-      gateway.addHook("onRequestAbort", async (request) => {
-        admitted.delete(request);
-      });
       const admit =
         (enterSlot: ReturnType<typeof mediaSlots>) =>
         async (request: FastifyRequest, reply: FastifyReply) => {

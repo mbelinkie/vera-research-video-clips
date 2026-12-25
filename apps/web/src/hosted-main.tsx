@@ -108,6 +108,7 @@ import {
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
+  allowsOverlappingCueTiming,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
   searchTranscript,
@@ -2071,7 +2072,11 @@ function App() {
     [query, transcript],
   );
   const activeSegment = transcript
-    ? segmentAtTime(transcript.segments, currentMs)
+    ? segmentAtTime(
+        transcript.segments,
+        currentMs,
+        allowsOverlappingCueTiming(transcript.track),
+      )
     : undefined;
   const timedTokens = useMemo(
     () => timedTranscriptTokens(transcript?.tokens ?? []),

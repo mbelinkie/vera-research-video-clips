@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -63,6 +64,7 @@ import {
 import { renderTunnelConfig } from "../../scripts/pilot-host/tunnel.ts";
 import { recordReachability } from "../../scripts/pilot-host/monitor.ts";
 import {
+  activeReleasePath,
   pendingReleasePath,
   pilotUpdateJournalPath,
   recoverPilotUpdate,
@@ -264,7 +266,7 @@ it("builds with Help off unless the pilot's own settings name it (#840)", async 
   }
 }, 15_000);
 
-it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
+async function pilotCliFixture(isolatePath = false) {
   const root = await realpath(await newRoot());
   const home = join(root, "pilot");
   const bin = join(root, "bin");
@@ -273,6 +275,11 @@ it("dry-run install does not write files or touch launchd, and direct tunnel sta
   await mkdir(bin);
   const fakeLaunchctl = join(bin, "launchctl");
   const marker = join(root, "launchctl-called");
+  const stableNode = join(root, "node");
+  // npm may run Vitest with the checkout-local Node used for packaging.
+  // Model the durable host Node separately, outside the checkout, without
+  // relaxing the installer's realpath check or relying on a system path.
+  if (isolatePath) await copyFile(process.execPath, stableNode);
   await writeFile(
     fakeLaunchctl,
     `#!/bin/sh
@@ -320,13 +327,19 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
       {
         env: {
           HOME: root,
-          PATH: `${bin}:/usr/bin:/bin`,
+          PATH: isolatePath ? bin : `${bin}:/usr/bin:/bin`,
           PILOT_ENV_FILE: envFile,
           VERA_TEST_LAUNCHCTL_MARKER: marker,
+          ...(isolatePath ? { npm_node_execpath: stableNode } : {}),
         },
         timeout: 10_000,
       },
     );
+  return { root, home, fakeLaunchctl, marker, stableNode, run };
+}
+
+it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
+  const { root, home, marker, run } = await pilotCliFixture();
   const dry = await run("install", "--dry-run", "--load");
   expect(dry.stdout.match(/<key>Label<\/key>/gu)).toHaveLength(5);
   await expect(run("run-worker")).rejects.toMatchObject({ code: 1 });
@@ -348,6 +361,61 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
   await expect(stat(join(home, "logs"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+}, 30_000);
+
+it("pilot install keeps every standalone LaunchAgent on the active release (#316)", async () => {
+  const { root, home, fakeLaunchctl, marker, stableNode, run } =
+    await pilotCliFixture(true);
+  // The real install path writes plists and checks launchd. Only this fake
+  // launchctl is invoked; it models an unloaded, closed pilot on either OS.
+  await writeFile(
+    fakeLaunchctl,
+    `#!/bin/sh
+: > "$VERA_TEST_LAUNCHCTL_MARKER"
+case "$1" in
+  print) exit 1 ;;
+  disable|bootout) exit 0 ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const release = {
+    root: join(home, "releases", "active"),
+    commit: "a".repeat(40),
+  };
+  await mkdir(release.root, { recursive: true, mode: 0o700 });
+  await writeState(join(release.root, ".pilot-release.json"), {
+    commit: release.commit,
+  });
+  await writeState(activeReleasePath(home), release);
+  await writeAccessIntent(home, { version: 1, api: false, tunnel: false });
+  const agents = join(root, "Library", "LaunchAgents");
+  await mkdir(agents, { recursive: true });
+  // Include the worker added since the original four-service issue.
+  const jobs = ["api", "worker", "tunnel", "backup", "drill"] as const;
+  for (const job of jobs)
+    await writeFile(join(agents, `${labelFor(job)}.plist`), "old checkout");
+
+  await run("install");
+
+  await expect(stat(marker)).resolves.toBeDefined();
+  expect((await readdir(agents)).sort()).toEqual(
+    jobs.map((job) => `${labelFor(job)}.plist`).sort(),
+  );
+  for (const job of jobs) {
+    const plist = await readFile(
+      join(agents, `${labelFor(job)}.plist`),
+      "utf8",
+    );
+    expect(plist, job).toContain(
+      `<key>WorkingDirectory</key><string>${release.root}</string>`,
+    );
+    expect(plist, job).toContain(
+      `<string>${release.root}/scripts/pilot-host/cli.ts</string>`,
+    );
+    expect(plist, job).toContain(`<string>${stableNode}</string>`);
+  }
 }, 30_000);
 
 describe("interrupted update login recovery", () => {

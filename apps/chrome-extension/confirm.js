@@ -36,6 +36,8 @@ let reviewedWhy;
 const intentRequestIds = new Map();
 const noteDrafts = new Map();
 let prefillGeneration = 0;
+// The whole page, saved after the quick picture when it is switched on (#905).
+let wholePage;
 
 byId("cancel").onclick = () => window.close();
 byId("settings").onclick = () => chrome.runtime.openOptionsPage();
@@ -264,6 +266,13 @@ async function load() {
           "This capture expired. Return to the source and capture it again.",
         );
       delete draft.captureWarnings;
+      const { longPage } = draft;
+      delete draft.longPage;
+      if (longPage) {
+        const { WholePage } = await import("./src/whole-page.mjs");
+        wholePage = new WholePage(document, longPage);
+        wholePage.capture();
+      }
       writeRequestId = draft.requestId;
       byId("heading").textContent = byId("submit").textContent =
         names[draft.kind];
@@ -562,13 +571,17 @@ byId("save").onsubmit = async (event) => {
       status.textContent =
         "Already in this project — existing source citation retained. " +
         status.textContent;
+    wholePage?.attach({ ...paired, projectId, captureId: receipt.captureId });
     complete = true;
     draft = undefined;
     byId("cancel").textContent = "Close";
     byId("settings").hidden = true;
     byId("cancel").focus();
-    if (body.kind === "quote" && !reused && !receipt.missingPictures?.length)
-      setTimeout(() => window.close(), 900);
+    if (body.kind === "quote" && !reused && !receipt.missingPictures?.length) {
+      // Closing now would lose the rest of the page.
+      if (wholePage) wholePage.whenSaved(() => window.close());
+      else setTimeout(() => window.close(), 900);
+    }
   } catch (error) {
     status.textContent = error.message;
     if (

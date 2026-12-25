@@ -67,6 +67,16 @@ For the native acceptance pass also supply an explicitly owned, empty loopback
 fixture refuses an existing populated database. The actual browser acceptance
 and native database run are separate from unit tests.
 
+## Research #905: saving a whole page
+
+These tests need no Research server and no display. Each opens its own Chromium with a copy of the extension and a synthetic page whose words have their own background colors, so the saved picture itself shows whether each word is in the right place. The fault tests have a control: the same check on a copy with one safeguard removed must fail.
+
+```sh
+npx playwright test -c playwright.long-page.config.ts
+```
+
+`save-window.spec.ts` uses the toolbar button and the extension's own permissions. The others run the capture directly, in a copy with wider access. In CI they are the **Whole page capture** jobs of the extended workflow.
+
 ## Hosted Chrome capture CI triage
 
 On the [Extended browser tests workflow](https://github.com/mbelinkie/vera-research-video-clips/actions/workflows/e2e-extended.yml)
