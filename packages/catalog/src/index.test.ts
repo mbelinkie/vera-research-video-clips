@@ -1,4 +1,5 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import { allowFixturePaidTranslation } from "../../../tests/fixtures/paid-translation.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -11941,6 +11942,7 @@ describe("claimed cloud translation source", () => {
         basis: "user_confirmation",
       },
     );
+    await allowFixturePaidTranslation(database, catalog, actor, project.id);
     const consent = {
       provider: "amazon-translate" as const,
       disclosureVersion: 1 as const,
@@ -11954,6 +11956,7 @@ describe("claimed cloud translation source", () => {
     const created = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
       name: "Consented batch",
+      acceptedEstimateMicros: 1_000_000,
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
@@ -11973,6 +11976,7 @@ describe("claimed cloud translation source", () => {
           canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
           title: "Romanian fixture",
           sourceLanguage: "ro",
+          durationMs: 1_000,
         },
       ],
     });
