@@ -4355,10 +4355,15 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    // #735 locks the views only managers see against the r7 window.
-    const reader = /-(editor-view|researcher-view|viewer)$/.test(state);
+    // #735 locks manager-only views; #918 moves reader views to r7 but keeps them pending.
+    const readerPersona = {
+      "members-editor-view": "Editor (Jonah)",
+      "members-researcher-view": "Researcher (Wren)",
+      "members-viewer": "Viewer (Dana)",
+    }[state];
+    const reader = Boolean(readerPersona);
     assert.equal(region.status, reader ? "pending" : "locked", id);
-    const design = reader ? "tl1104-shell-r2" : "tl1106-settings-r7";
+    const design = "tl1106-settings-r7";
     assert.equal(region.authority, design);
     assert.deepEqual(region.reference, { design, entry: "default" });
     assert.equal(region.app.state, state);
@@ -4373,15 +4378,25 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
         resolved.design.setup.some(
           (step) =>
             step.action === "select" &&
-            step.value === (reader ? state : "members") &&
+            step.value === "members" &&
             step.target.selector === "[data-hstate]",
         ),
       );
+      if (reader) {
+        assert.ok(
+          resolved.design.setup.some(
+            (step) =>
+              step.action === "click" &&
+              step.target.role === "button" &&
+              step.target.name === readerPersona,
+          ),
+        );
+      }
       const [width, height] = viewport.split("x").map(Number);
-      assert.deepEqual(
-        appContentViewport(region, viewport),
-        reader ? { width, height } : { width: width - 2, height: height - 32 },
-      );
+      assert.deepEqual(appContentViewport(region, viewport), {
+        width: width - 2,
+        height: height - 32,
+      });
       const result = {
         region: id,
         viewport,
