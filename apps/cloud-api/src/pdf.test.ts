@@ -2,7 +2,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -24,6 +24,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { pdfFixture } from "../../../tests/fixtures/pdf-document.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import { createPublicPdfReader } from "./pdf-import.ts";
+import { UsageControl } from "./usage-control.ts";
 
 const pdf = pdfFixture();
 const publicAddress = { address: "93.184.216.34", family: 4 as const };
@@ -58,6 +59,7 @@ const processor = {
   inspectPage: vi.fn(pdfProcessor.inspectPage!),
 };
 const store = new MemoryTranscriptObjectStore();
+const usage = new UsageControl();
 let database: PGlite;
 let cloud: ReturnType<typeof createCloudApi>;
 
@@ -69,6 +71,7 @@ beforeAll(async () => {
     authenticate: authenticateDevBearer,
     publicPdfReader,
     pdfProcessor: processor,
+    usage,
   });
 }, 30_000);
 
@@ -431,6 +434,189 @@ it("authorizes URL import before downloading and reads the retained PDF without 
   const replay = await add(owner);
   expect(replay.statusCode, replay.body).toBe(201);
   expect(replay.json()).toMatchObject({ id: source.id });
+});
+
+async function pairedPdfClient(owner: string) {
+  const origin = "chrome-extension://" + "a".repeat(32);
+  const key = randomBytes(32);
+  const headers = { origin, "x-vera-capture-key": key.toString("hex") };
+  const pair = await cloud.inject({
+    method: "POST",
+    url: "/extension/v1/pair",
+    headers: { origin },
+    payload: { digest: createHash("sha256").update(key).digest("hex") },
+  });
+  expect(pair.statusCode, pair.body).toBe(200);
+  const approved = await cloud.inject({
+    method: "POST",
+    url: "/api/extension-connections",
+    headers: auth(owner),
+    payload: pair.json(),
+  });
+  expect(approved.statusCode, approved.body).toBe(200);
+  return headers;
+}
+
+function savePdf(
+  base: string,
+  headers: Record<string, string>,
+  url: string,
+  requestId = randomUUID(),
+) {
+  return cloud.inject({
+    method: "POST",
+    url: base.replace("/api/", "/extension/v1/") + "/pdf",
+    headers,
+    payload: { url, requestId },
+  });
+}
+
+it("saves a paired PDF URL once, reuses the retained source across requests, and charges the selected project", async () => {
+  const owner = await user("Chrome PDF importer");
+  const base = await project(owner);
+  const headers = await pairedPdfClient(owner);
+  const url = "https://example.org/chrome-document?edition=2";
+  const requestId = randomUUID();
+  const admission = vi.spyOn(usage, "admit");
+  publicPdfReader.mockClear();
+  try {
+    const first = await savePdf(base, headers, url + "#page=2", requestId);
+    expect(first.statusCode, first.body).toBe(201);
+    const { sourceId } = first.json<{ sourceId: string }>();
+    expect(first.json()).toEqual({ sourceId, sourceDisposition: "created" });
+    expect(first.headers["cache-control"]).toBe("no-store");
+    expect(admission).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        person: owner,
+        project: base.split("/").pop(),
+      }),
+    );
+    const replay = await savePdf(base, headers, url, requestId);
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toEqual(first.json());
+    const reuseKey = randomUUID();
+    const reused = await savePdf(base, headers, url, reuseKey);
+    expect(reused.statusCode, reused.body).toBe(200);
+    expect(reused.json()).toEqual({ sourceId, sourceDisposition: "reused" });
+    expect((await savePdf(base, headers, url, reuseKey)).json()).toEqual(
+      reused.json(),
+    );
+    expect(
+      (await savePdf(base, headers, url + "&different=1", requestId))
+        .statusCode,
+    ).toBe(409);
+    expect(publicPdfReader).toHaveBeenCalledExactlyOnceWith(url, owner);
+    const document = await cloud.inject({
+      url: `${base}/pdfs/${sourceId}/document`,
+      headers: auth(owner),
+    });
+    expect(document.statusCode).toBe(200);
+    expect(document.rawPayload).toEqual(pdf);
+    const list = await cloud.inject({
+      url: `${base}/sources`,
+      headers: auth(owner),
+    });
+    expect(list.json()).toEqual([
+      expect.objectContaining({
+        id: sourceId,
+        kind: "pdf",
+        details: { pageCount: 3 },
+      }),
+    ]);
+  } finally {
+    admission.mockRestore();
+  }
+});
+
+it("reuses a PDF previously imported in Research only in its own project", async () => {
+  const owner = await user("Existing PDF importer");
+  const base = await project(owner);
+  const other = await project(owner);
+  const url = "https://example.org/ordinary-report.pdf";
+  const headers = await pairedPdfClient(owner);
+  const original = await cloud.inject({
+    method: "POST",
+    url: base + "/pdfs/from-url",
+    headers: auth(owner),
+    payload: { url, idempotencyKey: "ordinary-pdf" },
+  });
+  expect(original.statusCode, original.body).toBe(201);
+  publicPdfReader.mockClear();
+  const reused = await savePdf(base, headers, url);
+  expect(reused.statusCode, reused.body).toBe(200);
+  expect(reused.json()).toEqual({
+    sourceId: original.json<{ id: string }>().id,
+    sourceDisposition: "reused",
+  });
+  expect(publicPdfReader).not.toHaveBeenCalled();
+  const distinct = await savePdf(other, headers, url);
+  expect(distinct.statusCode, distinct.body).toBe(201);
+  expect(distinct.json()).toMatchObject({ sourceDisposition: "created" });
+  expect(distinct.json<{ sourceId: string }>().sourceId).not.toBe(
+    original.json<{ id: string }>().id,
+  );
+});
+
+it("refuses non-writers and ended connections before PDF download or usage admission", async () => {
+  const owner = await user("PDF project owner");
+  const viewer = await user("Chrome PDF viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const viewerHeaders = await pairedPdfClient(viewer);
+  const ownerHeaders = await pairedPdfClient(owner);
+  publicPdfReader.mockClear();
+  const admission = vi.spyOn(usage, "admit");
+  try {
+    const url = "https://example.org/report.pdf";
+    expect((await savePdf(base, viewerHeaders, url)).statusCode).toBe(403);
+    const disconnected = await cloud.inject({
+      method: "POST",
+      url: "/extension/v1/disconnect",
+      headers: ownerHeaders,
+      payload: {},
+    });
+    expect(disconnected.statusCode, disconnected.body).toBe(200);
+    expect((await savePdf(base, ownerHeaders, url)).statusCode).toBe(401);
+    expect(publicPdfReader).not.toHaveBeenCalled();
+    expect(admission).not.toHaveBeenCalled();
+  } finally {
+    admission.mockRestore();
+  }
+});
+
+it("rejects refused, non-PDF, over-limit and disallowed PDF links without publishing a source", async () => {
+  const owner = await user("Chrome PDF refusal fixture");
+  const base = await project(owner);
+  const headers = await pairedPdfClient(owner);
+  const url = "https://example.org/refused.pdf";
+  transport.request.mockResolvedValueOnce(transportResponse({ status: 403 }));
+  expect((await savePdf(base, headers, url)).statusCode).toBe(422);
+  transport.request.mockResolvedValueOnce(
+    transportResponse({ body: Buffer.from("<html>not a PDF</html>") }),
+  );
+  expect((await savePdf(base, headers, url)).statusCode).toBe(422);
+  transport.request.mockResolvedValueOnce(
+    transportResponse({ body: Buffer.alloc(MaxPdfBytes + 1) }),
+  );
+  expect((await savePdf(base, headers, url)).statusCode).toBe(413);
+  transport.request.mockClear();
+  resolver.resolve.mockResolvedValueOnce([{ address: "127.0.0.1", family: 4 }]);
+  expect((await savePdf(base, headers, url)).statusCode).toBe(400);
+  expect(
+    (await savePdf(base, headers, "file:///fixture/report.pdf")).statusCode,
+  ).toBe(400);
+  expect(transport.request).not.toHaveBeenCalled();
+  expect(
+    (
+      await cloud.inject({ url: base + "/sources", headers: auth(owner) })
+    ).json(),
+  ).toEqual([]);
 });
 
 it("applies the public egress guard before opening a socket to an unavailable private destination", async () => {

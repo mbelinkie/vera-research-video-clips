@@ -1,6 +1,6 @@
 import type { SearchBudget } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
-import { registerPdfRoutes } from "./pdf-import.ts";
+import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
@@ -705,7 +705,8 @@ export function createCloudApi(
       },
     });
 
-  registerChromeConnection(app, dependencies);
+  const pdfImporter = createPdfImporter(dependencies);
+  registerChromeConnection(app, dependencies, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies);
   registerPageRoutes(app, dependencies);
 
@@ -2515,7 +2516,7 @@ export function createCloudApi(
     registerLocalFilePublication(localFiles, dependencies);
   });
   app.register(async (pdfRoutes) => {
-    registerPdfRoutes(pdfRoutes, dependencies);
+    registerPdfRoutes(pdfRoutes, dependencies, pdfImporter);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
