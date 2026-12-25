@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { LiftedVeraProjectSettings } from "./vera-project-settings.generated.tsx";
+import { LiftedVeraProjectMembers } from "./vera-project-members.generated.tsx";
 import {
   projectSettingsValues,
   SETTINGS_UI,
@@ -73,6 +74,31 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     expect(render({ busy: true, status })).not.toContain(status);
     expect(render({ busy: true, status })).toContain("Saving…");
     expect(render({})).not.toContain('data-mem-conflict="1"');
+  });
+
+  it("associates the r7 role conflict only with the affected selector", () => {
+    const render = (over: Partial<ProjectSettingsInput>) =>
+      renderToStaticMarkup(
+        createElement(
+          LiftedVeraProjectMembers,
+          projectSettingsValues(input(over)),
+        ),
+      );
+    const failure = "Jonah’s role changed in another session.";
+    const conflict = render({ failure, failureRoleUserId: "jonah" });
+    expect(conflict).toMatch(/role="alert" id="mem-conflict"/);
+    expect(conflict).toMatch(
+      /<select data-mem-role="jonah"[^>]*aria-describedby="mem-conflict"/,
+    );
+    expect(conflict.match(/aria-describedby="mem-conflict"/g)).toHaveLength(1);
+    for (const over of [
+      { failure },
+      { failureRoleUserId: "jonah" },
+      { failure, failureRoleUserId: "alex" },
+      { failure, failureRoleUserId: "jonah", selfUserId: "wren" },
+    ]) {
+      expect(render(over)).not.toContain('aria-describedby="mem-conflict"');
+    }
   });
 
   it("opens on Members with the design's three sections", () => {

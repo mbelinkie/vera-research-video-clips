@@ -100,6 +100,8 @@ export type ProjectSettingsInput = {
   busy?: boolean;
   status?: string | undefined;
   failure?: string | undefined;
+  /** Only a verified conflict for a particular role selector, not a panel-wide error. */
+  failureRoleUserId?: string | undefined;
   inviteError?: string | undefined;
   onCommand?(command: MemberCommand): void;
   onUi(next: Partial<ProjectSettingsUi>): void;
@@ -207,7 +209,13 @@ export function projectSettingsValues(
       plain: !(canManage && !own),
       ctl: canManage && !own,
       roleAria: "Role for " + n,
-      roleDesc: undefined,
+      roleDesc:
+        canManage &&
+        !own &&
+        input.failure &&
+        input.failureRoleUserId === x.userId
+          ? "mem-conflict"
+          : undefined,
       setRole: (event: { target: { value: string } }) => {
         const role = ASSIGN[event.target.value as Key];
         if (!canManage || own || !role || role === x.role || input.busy) return;
