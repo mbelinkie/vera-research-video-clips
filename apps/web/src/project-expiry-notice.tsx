@@ -23,6 +23,7 @@ export type RetainedPresentation = readonly Box[];
 // This intentionally approximates the backdrop (not the notice itself).
 export function retainProjectPresentation(
   root: HTMLElement | null,
+  includeText = true,
 ): RetainedPresentation | undefined {
   if (!root) return;
   const boxes: Box[] = [];
@@ -107,7 +108,11 @@ export function retainProjectPresentation(
     for (const node of element.childNodes) {
       if (boxes.length >= 1600 || chars >= 48_000) break;
       if (node instanceof Element) walk(node, clip);
-      else if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+      else if (
+        includeText &&
+        node.nodeType === Node.TEXT_NODE &&
+        node.textContent?.trim()
+      ) {
         const range = document.createRange();
         range.selectNodeContents(node);
         const bounds = range.getBoundingClientRect();
@@ -131,14 +136,17 @@ export function retainProjectPresentation(
 
 export function FrozenProject({
   presentation,
+  outage = false,
 }: {
   presentation: RetainedPresentation;
+  outage?: boolean;
 }) {
   return (
     <div
       aria-hidden="true"
       inert
-      data-expired-project-presentation="1"
+      data-expired-project-presentation={outage ? undefined : "1"}
+      data-unavailable-project-presentation={outage ? "1" : undefined}
       style={{
         position: "fixed",
         inset: 0,
@@ -162,7 +170,7 @@ export function FrozenProject({
         };
         return (
           <div key={index} style={style}>
-            {text}
+            {outage ? undefined : text}
           </div>
         );
       })}

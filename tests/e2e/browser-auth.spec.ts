@@ -1396,9 +1396,19 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(
           page.getByRole("heading", { name: "VERA is unavailable" }),
         ).toBeVisible();
-        await expect(page.locator("main[data-signin]")).toContainText(
+        const strip = page.locator("[data-unavail]");
+        await expect(strip).toContainText(
           "Your unsaved clip edits are kept in this tab.",
         );
+        const frame = page.locator("[data-unavailable-project-presentation]");
+        await expect(frame).toBeVisible();
+        await expect(frame).toHaveAttribute("inert", "");
+        await expect(frame).toHaveAttribute("aria-hidden", "true");
+        await expect(frame).not.toContainText("Unsaved private note");
+        await expect(
+          frame.locator("button,input,textarea,video,iframe"),
+        ).toHaveCount(0);
+        await expect(frame).toHaveText("");
         await expect(note).toHaveCount(0);
       }
     };
@@ -1471,6 +1481,11 @@ for (const outage of ["renewal", "connection"] as const) {
       // it asks again whether this person still belongs to the project.
       await access;
       await expect(f.retry).toHaveCount(0);
+      await expect(
+        f.page.locator(
+          "[data-unavail], [data-unavailable-project-presentation]",
+        ),
+      ).toHaveCount(0);
       await expect(f.note).toHaveValue(typed);
       await expect(f.topics).toHaveValue("kept");
       await expect(tools.getByLabel("Selected text")).toHaveText(range.text!);
