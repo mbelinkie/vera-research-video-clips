@@ -6,6 +6,7 @@ import {
 import {
   hostedLoggingTracks,
   hostedNativeEnglishTrack,
+  hostedSelectionTrack,
 } from "./clip-request.ts";
 import {
   completeCaptureRange,
@@ -44,8 +45,18 @@ export function captureClipboardText(input: CaptureSaveInput): string {
   if (input.selection) {
     const draft = input.selection;
     if (!input.transcript) throw new Error("The transcript is unavailable.");
+    // The words may come from either published track, as when saving. Text
+    // without every required track can only be copied from the one on screen.
+    const tracks = input.published && hostedLoggingTracks(input.published);
+    const selected = tracks
+      ? hostedSelectionTrack(tracks, draft)
+      : input.transcript;
+    if (!selected)
+      throw new Error(
+        "The transcript selection changed. Select the passage again.",
+      );
     const evidence = deriveTranscriptSelection({
-      transcript: input.transcript,
+      transcript: selected,
       anchor: {
         segmentId: draft.firstSegmentId,
         ...(draft.firstTokenId ? { tokenId: draft.firstTokenId } : {}),
