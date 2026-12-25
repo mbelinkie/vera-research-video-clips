@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   BatchPreflightResponse,
   CloudTranslationConsent,
+  ProjectProviderConsent,
   TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
 import {
@@ -27,6 +28,12 @@ const local: TranscriptionExecutionPolicy = {
   execution: "local",
   fallback: "local",
 };
+const speechConsent: ProjectProviderConsent = {
+  providerId: "fixture-transcribe",
+  service: "transcription",
+  disclosureVersion: 1,
+  consentAccepted: true,
+};
 const consent: CloudTranslationConsent = {
   provider: "fixture-translate",
   disclosureVersion: 1,
@@ -38,6 +45,7 @@ const usd = (estimateMicros: number | null, fits = true) =>
 type Choices = {
   policy: TranscriptionExecutionPolicy;
   consent?: CloudTranslationConsent;
+  speechConsent?: ProjectProviderConsent;
 };
 
 /** One real batch screen, with a fake server behind it. */
@@ -144,6 +152,9 @@ async function open(
       const paid = {
         transcriptionExecutionPolicy: choices.policy,
         ...(choices.consent ? { translationConsent: choices.consent } : {}),
+        ...(choices.speechConsent
+          ? { transcriptionConsent: choices.speechConsent }
+          : {}),
       };
       root.render(
         surface === "hosted" ? (
@@ -201,7 +212,7 @@ describe.each(["desktop", "hosted"] as const)(
     it("shows the amount beside Create batch and sends exactly that amount", async () => {
       const screen = await open(
         surface,
-        { policy: cloud, consent },
+        { policy: cloud, consent, speechConsent },
         { paidEstimate: usd(1_240_000) },
       );
       await screen.press("Preflight");
@@ -213,6 +224,7 @@ describe.each(["desktop", "hosted"] as const)(
           inputs: [link],
           acceptedEstimateMicros: 1_240_000,
           transcriptionExecutionPolicy: cloud,
+          transcriptionConsent: speechConsent,
           translationConsent: consent,
           reviewId: "019fbb95-cd76-7920-93fa-000000000020",
         }),
@@ -254,6 +266,10 @@ describe.each(["desktop", "hosted"] as const)(
       for (const changed of [
         { policy: { ...cloud, providerId: "another-provider" } },
         { policy: cloud, consent },
+        {
+          policy: cloud,
+          speechConsent: { ...speechConsent, disclosureVersion: 2 },
+        },
       ]) {
         await screen.show(changed);
         expect(screen.card()).not.toContain("$1.24");

@@ -83,6 +83,7 @@ import {
   type TranscriptionBatchListResponse,
   type TranscriptionExecutionPolicy,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type UpdateHostedTranscriptionApprovalRequest,
 } from "@research-video/contracts";
 
@@ -165,6 +166,7 @@ type BatchWorkspaceProps = {
   externalInputsRequest?: BatchInputsRequest;
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
 };
 
@@ -210,6 +212,7 @@ export function BatchWorkspace({
   externalInputsRequest,
   batchProviderSelector,
   transcriptionExecutionPolicy,
+  transcriptionConsent,
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
@@ -650,6 +653,7 @@ export function BatchWorkspace({
     executionLocation,
     priority,
     transcriptionExecutionPolicy,
+    ...(transcriptionConsent ? { transcriptionConsent } : {}),
     ...(translationConsent ? { translationConsent } : {}),
   };
 

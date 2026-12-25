@@ -32,6 +32,7 @@ import {
   languagesEquivalent,
   type BatchPreflightResponse,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type CreateTranscriptionBatchResponse,
   type LanguageGate,
   type Project,
@@ -88,6 +89,7 @@ type BatchWorkspaceProps = {
   projects: readonly Project[];
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
 };
 
@@ -128,6 +130,7 @@ export function BatchWorkspace({
   projects,
   batchProviderSelector,
   transcriptionExecutionPolicy,
+  transcriptionConsent,
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
@@ -475,6 +478,7 @@ export function BatchWorkspace({
       : executionLocation,
     priority,
     ...(transcriptionExecutionPolicy ? { transcriptionExecutionPolicy } : {}),
+    ...(transcriptionConsent ? { transcriptionConsent } : {}),
     ...(translationConsent ? { translationConsent } : {}),
   };
 

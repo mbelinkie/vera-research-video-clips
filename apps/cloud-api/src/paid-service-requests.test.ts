@@ -152,15 +152,6 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     maximumMicros: 700_000,
     idempotencyKey: "ask-once",
   };
-  // The provider's own access still comes first.
-  expect((await call("jonah", "", ask)).status).toBe(400);
-  const accessId = randomUUID();
-  await db.query(
-    `INSERT INTO cloud_provider_access_requests
-       (id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
-     VALUES ($1,'fixture-translate','translation',$2,1,now(),'approved',$3,now())`,
-    [accessId, actors.jonah!.userId, actors.mira!.userId],
-  );
   const low = await call("jonah", "", { ...ask, estimateMicros: 1 });
   expect(low.status).toBe(409);
   expect(low.body.error).toMatchObject({
@@ -191,24 +182,23 @@ it("asks, approves and starts one translation over HTTP without leaking spending
   expect(approved.body).toMatchObject({ state: "approved", version: 2 });
   expect(approved.text).not.toMatch(figures);
 
-  const start = { expectedVersion: 2, estimateMicros: 620_000 };
+  const start = {
+    expectedVersion: 2,
+    estimateMicros: 620_000,
+    disclosureVersion: 1,
+    consentAccepted: true,
+  };
   expect((await call("wren", `/${id}/start`, start)).status).toBe(404);
-  // No launch grant yet: refused, and the approval stays.
-  expect((await call("jonah", `/${id}/start`, start)).status).toBe(400);
-  const grantId = randomUUID();
-  await db.query(
-    `INSERT INTO cloud_provider_launch_grants
-       (id,provider_id,service,access_request_id,account_id,grant_reference_sha256,issued_at,expires_at)
-     VALUES ($1,'fixture-translate','translation',$2,$3,$4,$5,$6)`,
-    [
-      grantId,
-      accessId,
-      actors.jonah!.userId,
-      "a".repeat(64),
-      now().toISOString(),
-      "2026-12-10T12:15:00.000Z",
-    ],
-  );
+  // The approved request does not itself accept the current disclosure.
+  const missingConsent = await call("jonah", `/${id}/start`, {
+    expectedVersion: 2,
+    estimateMicros: 620_000,
+  });
+  expect(missingConsent.status).toBe(409);
+  expect(missingConsent.body.error.code).toBe("paid_estimate_changed");
+  expect(
+    (await db.query("SELECT id FROM cloud_provider_launch_grants")).rows,
+  ).toEqual([]);
   expect(
     (await call("jonah", `/${id}/start`, { ...start, estimateMicros: 5 })).body
       .error.code,
@@ -224,11 +214,39 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     items: [{ state: "queued" }],
   });
   expect(started.text).not.toMatch(figures);
+  expect(
+    (
+      await db.query(
+        `SELECT g.project_id, g.account_id, g.provider_id, g.service,
+            g.access_request_id, g.project_disclosure_version
+       FROM cloud_provider_launch_grants g
+       JOIN transcription_batches b ON b.translation_grant_id = g.id
+       WHERE b.id = $1`,
+        [started.body.batch.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      project_id: projectId,
+      account_id: actors.jonah!.userId,
+      provider_id: "fixture-translate",
+      service: "translation",
+      access_request_id: null,
+      project_disclosure_version: 1,
+    },
+  ]);
+  expect(
+    (await db.query("SELECT id FROM cloud_provider_access_requests")).rows,
+  ).toEqual([]);
+
   const again = await call("jonah", `/${id}/start`, start);
   expect([again.status, again.body.batch.id]).toEqual([
     200,
     started.body.batch.id,
   ]);
+  expect(
+    (await db.query("SELECT id FROM cloud_provider_launch_grants")).rows,
+  ).toHaveLength(1);
   const stale = await call("jonah", `/${id}/release`, { expectedVersion: 2 });
   expect(stale.body.error).toMatchObject({
     code: "paid_request_not_open",

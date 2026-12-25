@@ -5,6 +5,7 @@ import {
   CloudProviderDescriptorSchema,
   CloudProviderLaunchGrantSchema,
   CloudProviderPreferenceSchema,
+  CloudProviderSelectionPreferenceSchema,
   CloudProviderServerConfigurationSchema,
   CloudProviderUsageSchema,
   LocalModelCandidateSchema,
@@ -13,6 +14,10 @@ import {
   LocalModelSourceSchema,
   LocalModelVersionSchema,
   ProviderPricingScheduleSchema,
+  ProjectProviderConsentSchema,
+  ProjectProviderConsentEvidenceSchema,
+  ProjectProviderLaunchAuthoritySchema,
+  type BatchOptions,
   SignedLocalModelCatalogReleaseSchema,
   type AuthenticatedActor,
   type CloudProviderAccessDecision,
@@ -20,6 +25,8 @@ import {
   type CloudProviderDescriptor,
   type CloudProviderLaunchGrant,
   type CloudProviderPreference,
+  type CloudProviderSelectionPreference,
+  type UpdateCloudProviderSelectionPreferenceRequest,
   type ClearCloudProviderPreferenceRequest,
   type CreateCloudProviderAccessRequest,
   type EvaluateLocalModelCandidateRequest,
@@ -29,6 +36,8 @@ import {
   type LocalModelSource,
   type LocalModelVersion,
   type ProjectRole,
+  type ProjectProviderConsent,
+  type ProjectProviderConsentEvidence,
   type RefreshLocalModelSourceRequest,
   type RevokeCloudProviderLaunchGrantRequest,
   type SignedLocalModelCatalogRelease,
@@ -155,9 +164,130 @@ type ProviderOperationStart = {
 
 type Row = CloudQueryRow;
 
+function mapSelectionPreference(row: Row): CloudProviderSelectionPreference {
+  return CloudProviderSelectionPreferenceSchema.parse({
+    service: row.service,
+    providerId: row.provider_id,
+    version: Number(row.version),
+    updatedAt: iso(row.updated_at),
+  });
+}
+
+/** The chosen provider and service, never a preference or historical account
+ * approval, determine the consent required for a new batch. */
+export function batchProviderConsents(
+  options: BatchOptions,
+): ProjectProviderConsent[] {
+  const consents: ProjectProviderConsent[] = [];
+  const policy = options.transcriptionExecutionPolicy;
+  if (policy?.execution === "cloud") {
+    const consent = options.transcriptionConsent;
+    if (
+      !consent ||
+      consent.providerId !== policy.providerId ||
+      consent.service !== "transcription"
+    )
+      throw new LanguageServiceInvalidRequestError(
+        "Explicit consent to the selected transcription provider is required.",
+      );
+    consents.push(ProjectProviderConsentSchema.parse(consent));
+  }
+  if (options.translationConsent) {
+    consents.push(
+      ProjectProviderConsentSchema.parse({
+        providerId: options.translationConsent.provider,
+        service: "translation",
+        disclosureVersion: options.translationConsent.disclosureVersion,
+        consentAccepted:
+          options.translationConsent.transcriptTextTransferAccepted,
+      }),
+    );
+  }
+  return consents;
+}
+
+/** Call only inside the project admission transaction, with policy or the
+ * one-job request already checked. Lock the actual provider until commit. */
+async function readProjectProviderConsentEvidence(
+  database: CloudDatabase,
+  actor: AuthenticatedActor,
+  projectId: string,
+  input: ProjectProviderConsent,
+  now: Date,
+): Promise<ProjectProviderConsentEvidence> {
+  const consent = ProjectProviderConsentSchema.parse(input);
+  const result = await database.query<Row>(
+    `SELECT * FROM language_service_providers
+       WHERE id = $1 AND service = $2 AND state = 'enabled' FOR SHARE`,
+    [consent.providerId, consent.service],
+  );
+  if (!result.rows[0])
+    throw new LanguageServiceInvalidRequestError(
+      "The selected provider is not enabled for new work.",
+    );
+  const provider = mapProviderDescriptor(result.rows[0]);
+  if (provider.disclosure.version !== consent.disclosureVersion)
+    throw new LanguageServiceConflictError(
+      "The provider disclosure has changed.",
+    );
+  return ProjectProviderConsentEvidenceSchema.parse({
+    projectId,
+    accountId: actor.userId,
+    providerId: consent.providerId,
+    service: consent.service,
+    disclosureVersion: consent.disclosureVersion,
+    consentAcceptedAt: now.toISOString(),
+  });
+}
+
+/** Internal batch writer: the caller has already locked project membership
+ * and checked direct policy or claimed the exact approved job. The grant is
+ * inserted in the same transaction as its batch, never returned to a client. */
+export async function insertBatchProviderAuthority(
+  database: CloudDatabase,
+  actor: AuthenticatedActor,
+  projectId: string,
+  consent: ProjectProviderConsent,
+  now: Date,
+): Promise<string> {
+  const evidence = await readProjectProviderConsentEvidence(
+    database,
+    actor,
+    projectId,
+    consent,
+    now,
+  );
+  const grant = ProjectProviderLaunchAuthoritySchema.parse({
+    ...evidence,
+    id: randomUUID(),
+    issuedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 15 * 60 * 1000).toISOString(),
+    version: 1,
+  });
+  await database.query(
+    `INSERT INTO cloud_provider_launch_grants
+       (id, provider_id, service, account_id, grant_reference_sha256, issued_at,
+        expires_at, project_id, project_disclosure_version, project_consent_accepted_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [
+      grant.id,
+      grant.providerId,
+      grant.service,
+      grant.accountId,
+      sha256(randomBytes(32).toString("base64url")),
+      grant.issuedAt,
+      grant.expiresAt,
+      grant.projectId,
+      grant.disclosureVersion,
+      grant.consentAcceptedAt,
+    ],
+  );
+  return grant.id;
+}
+
 /**
- * Durable, provider-neutral control plane. It stores only credential references
- * and grant hashes; clear grant material is returned once to the desktop caller.
+ * Durable, provider-neutral control plane. Project grants never expose a secret;
+ * historical account grants retain their original read/receipt behavior.
  */
 export class LanguageServiceControlPlane {
   readonly #database: CloudDatabase;
@@ -454,7 +584,7 @@ export class LanguageServiceControlPlane {
   ): Promise<CloudProviderPreference[]> {
     const result = await this.#database.query<Row>(
       `SELECT * FROM cloud_provider_account_preferences
-       WHERE account_id = $1 ORDER BY service`,
+       WHERE account_id = $1 AND access_request_id IS NOT NULL ORDER BY service`,
       [actor.userId],
     );
     return result.rows.map((row) =>
@@ -465,6 +595,70 @@ export class LanguageServiceControlPlane {
         version: Number(row.version),
         updatedAt: iso(row.updated_at),
       }),
+    );
+  }
+
+  /** Convenience only: no access request, grant, consent or operation is created. */
+  async getAccountProviderSelectionPreferences(
+    actor: AuthenticatedActor,
+  ): Promise<CloudProviderSelectionPreference[]> {
+    const result = await this.#database.query<Row>(
+      `SELECT * FROM cloud_provider_account_preferences
+       WHERE account_id = $1 ORDER BY service`,
+      [actor.userId],
+    );
+    return result.rows.map(mapSelectionPreference);
+  }
+
+  async updateAccountProviderSelectionPreference(
+    actor: AuthenticatedActor,
+    service: "translation" | "transcription",
+    request: UpdateCloudProviderSelectionPreferenceRequest,
+  ): Promise<CloudProviderSelectionPreference> {
+    return this.#mutate(
+      actor,
+      "provider_selection_preference",
+      request.idempotencyKey,
+      { service, request },
+      async () => {
+        const provider = await this.#getAdminProvider(request.providerId);
+        if (
+          provider.descriptor.service !== service ||
+          provider.descriptor.state !== "enabled"
+        )
+          throw new LanguageServiceInvalidRequestError(
+            "That provider is not available for this service.",
+          );
+        const now = this.now().toISOString();
+        const result =
+          request.expectedVersion === 0
+            ? await this.#database.query<Row>(
+                `INSERT INTO cloud_provider_account_preferences
+                (account_id, service, provider_id, access_request_id, version, updated_at)
+               VALUES ($1, $2, $3, NULL, 1, $4)
+               ON CONFLICT (account_id, service) DO NOTHING RETURNING *`,
+                [actor.userId, service, request.providerId, now],
+              )
+            : await this.#database.query<Row>(
+                `UPDATE cloud_provider_account_preferences
+                SET provider_id = $1, access_request_id = NULL,
+                    version = version + 1, updated_at = $2
+                WHERE account_id = $3 AND service = $4 AND version = $5
+                RETURNING *`,
+                [
+                  request.providerId,
+                  now,
+                  actor.userId,
+                  service,
+                  request.expectedVersion,
+                ],
+              );
+        if (!result.rows[0])
+          throw new LanguageServiceConflictError(
+            "The provider preference is stale; reload before changing it.",
+          );
+        return mapSelectionPreference(result.rows[0]);
+      },
     );
   }
 
@@ -711,6 +905,34 @@ export class LanguageServiceControlPlane {
     }
   }
 
+  /** Validate the direct project-policy path and the current disclosure.
+   * This only prepares evidence; it does not issue a grant or admit a job.
+   * Start integration must repeat the checks inside the batch transaction.
+   * The separately approved one-job path is handled by the paid request flow.
+   */
+  async prepareProjectProviderConsent(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: ProjectProviderConsent,
+  ): Promise<ProjectProviderConsentEvidence> {
+    const consent = ProjectProviderConsentSchema.parse(input);
+    return this.#database.transaction(async () => {
+      await requirePaidServiceAllowed(
+        this.#database,
+        projectId,
+        actor.userId,
+        consent.service,
+      );
+      return readProjectProviderConsentEvidence(
+        this.#database,
+        actor,
+        projectId,
+        consent,
+        this.now(),
+      );
+    });
+  }
+
   async requireActiveLaunchGrant(
     actor: AuthenticatedActor,
     providerId: string,
@@ -941,8 +1163,53 @@ export class LanguageServiceControlPlane {
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [input.projectId],
       );
-      const authority = await this.#database.query<Row>(
-        `SELECT launch_grant.account_id, provider.configuration_revision,
+      const expectedOperationId =
+        input.jobId &&
+        (input.service === "transcription"
+          ? input.jobId
+          : deterministicProviderOperationId(
+              input.jobId,
+              input.service,
+              input.providerId,
+            ));
+      const scoped =
+        expectedOperationId === input.operationId
+          ? await this.#database.query<Row>(
+              `SELECT launch_grant.account_id, provider.configuration_revision,
+                  provider.capability_revision, provider.pricing,
+                  launch_grant.expires_at > $4 AS unexpired,
+                  (launch_grant.revoked_at IS NULL AND provider.state = 'enabled'
+                   AND launch_grant.project_disclosure_version = (provider.disclosure->>'version')::integer) AS active
+           FROM cloud_provider_launch_grants launch_grant
+           JOIN language_service_providers provider
+             ON provider.id = launch_grant.provider_id AND provider.service = launch_grant.service
+           WHERE launch_grant.id = $1 AND launch_grant.provider_id = $2
+             AND launch_grant.service = $3 AND launch_grant.project_id = $5
+             AND EXISTS (
+               SELECT 1 FROM jobs job
+               JOIN transcription_batches batch
+                 ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
+               WHERE job.id = $6 AND job.kind = 'transcription'
+                 AND job.project_id = launch_grant.project_id
+                 AND batch.created_by = launch_grant.account_id
+                 AND CASE WHEN $3 = 'transcription' THEN batch.transcription_grant_id
+                          ELSE batch.translation_grant_id END = launch_grant.id
+             )
+           FOR SHARE OF launch_grant, provider`,
+              [
+                input.grantId,
+                input.providerId,
+                input.service,
+                this.now().toISOString(),
+                input.projectId,
+                input.jobId,
+              ],
+            )
+          : undefined;
+      const authority = scoped?.rows[0]
+        ? scoped
+        : await this.#database.query<Row>(
+            `SELECT launch_grant.account_id, provider.configuration_revision,
                 provider.capability_revision, provider.pricing,
                 launch_grant.expires_at > $4 AS unexpired,
                 (launch_grant.revoked_at IS NULL
@@ -953,13 +1220,13 @@ export class LanguageServiceControlPlane {
            ON provider.id = launch_grant.provider_id AND provider.service = launch_grant.service
          WHERE launch_grant.id = $1 AND launch_grant.provider_id = $2 AND launch_grant.service = $3
          FOR SHARE OF launch_grant, access, provider`,
-        [
-          input.grantId,
-          input.providerId,
-          input.service,
-          this.now().toISOString(),
-        ],
-      );
+            [
+              input.grantId,
+              input.providerId,
+              input.service,
+              this.now().toISOString(),
+            ],
+          );
       const row = authority.rows[0];
       if (!row)
         throw new LanguageServiceInvalidRequestError(
