@@ -121,7 +121,7 @@ export function VideoTranscript({
           : chosen === "english"
             ? english
             : undefined) ?? load.transcript);
-  // The other track is here to read; clips are picked on the loaded one.
+  // Either published track can supply a selection when logging is available.
   const alternate =
     shown && load.state === "ready" && shown !== load.transcript
       ? shown
@@ -192,7 +192,7 @@ export function VideoTranscript({
             showingOriginal={shown === spoken}
             pickHint={
               shown && load.published && capture?.logging
-                ? clipPickingHint(load.published, shown, capture.logging.track)
+                ? clipPickingHint(load.published, capture.logging.track)
                 : undefined
             }
             onToggle={() =>
@@ -207,7 +207,11 @@ export function VideoTranscript({
       }
       keywordTarget={keywordTarget}
       transcript={shown ?? load.transcript}
-      capture={alternate || load.foreign ? undefined : capture}
+      capture={
+        load.foreign || (alternate && !capture?.logging?.track)
+          ? undefined
+          : capture
+      }
       keywords={keywords}
       clips={clips}
       userId={userId}

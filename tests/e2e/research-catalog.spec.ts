@@ -12324,7 +12324,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("pick");
       await button("Show Korean").click();
       await expect(f.text).toContainText(lines[0]!);
-      await expect(f.strip).toContainText("To pick a clip, show English.");
+      await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
     });
@@ -12405,11 +12405,73 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { timeout: 12_000 },
       );
       await expect(f.text).toContainText("Hello everyone");
-      // Clips are picked in the preferred language, so say where.
-      await expect(f.strip).toContainText("To pick a clip, show Korean.");
+      // Either published track can supply a clip.
+      await expect(f.strip).not.toContainText("To pick a clip");
+      const tools = page
+        .getByRole("complementary", { name: "Player" })
+        .locator('[data-f="tools"]');
+      const sent: any[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        sent.push(body);
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993 + sent.length),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      const logWords = async (
+        expected: string,
+        trackId: string,
+        count: number,
+      ) => {
+        await f.text.focus();
+        await f.text.press("Shift+ArrowRight");
+        await f.text.press("Shift+ArrowRight");
+        await expect(tools.getByLabel("Selected text")).toHaveText(
+          `“${expected}”`,
+        );
+        const log = tools.getByRole("button", { name: /Log clip/ });
+        await expect(log).toBeEnabled();
+        await log.click();
+        await expect.poll(() => sent.length).toBe(count);
+        expect(sent[count - 1].clip.selection).toMatchObject({
+          trackId,
+          transcriptStartMs: 0,
+          transcriptEndMs: 300_000,
+        });
+        await expect(
+          page.getByText(
+            "Logged to Research fixture. No export was requested.",
+          ),
+        ).toBeVisible();
+        await f.text.press("Escape");
+      };
+      await logWords("Hello everyone", english.track.id, 1);
       await f.strip.getByRole("button", { name: "Show Korean" }).click();
       await expect(f.text).toContainText(lines[0]!);
       await expect(f.strip).not.toContainText("To pick a clip");
+      await logWords(lines[0]!, original.track.id, 2);
+      expect(sent[0].clip.languageEvidence).toMatchObject({
+        native: { trackId: original.track.id, text: lines[0] },
+        english: { trackId: english.track.id, text: "Hello everyone" },
+      });
+      expect(sent[1].clip.languageEvidence).toEqual(
+        sent[0].clip.languageEvidence,
+      );
       await f.strip.getByRole("button", { name: "Show English" }).click();
       await expect(f.text).toContainText("Hello everyone");
       // Opened again later, the preferred language leads.
@@ -12614,9 +12676,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await expect(f.strip).toContainText("Translated from Korean", {
           timeout: 12_000,
         });
-        // The longest message: it also says where to pick clips.
+        // The translation warning remains visible when showing the original.
         await f.strip.getByRole("button", { name: "Show Korean" }).click();
-        await expect(f.strip).toContainText("To pick a clip, show English.");
+        await expect(f.strip).not.toContainText("To pick a clip");
         expect(await covered(), "translated").toEqual([]);
       });
   });
