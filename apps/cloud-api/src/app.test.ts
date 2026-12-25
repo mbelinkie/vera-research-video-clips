@@ -197,6 +197,7 @@ describe("cloud API", () => {
       apps.add(app);
       const putUrl = await issuer.issuePutUrl({
         objectKey: "projects/test/transcripts/caption.json",
+        projectId: null,
         expiresInSeconds: 60,
       });
       const path = new URL(putUrl).pathname;
@@ -215,6 +216,7 @@ describe("cloud API", () => {
       expect(objectVersionId).toMatch(/^[0-9a-f-]{36}$/u);
       const getUrl = await issuer.issueGetUrl({
         objectKey: "projects/test/transcripts/caption.json",
+        projectId: null,
         objectVersionId,
         expiresInSeconds: 1,
       });

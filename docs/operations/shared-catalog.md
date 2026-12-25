@@ -34,10 +34,15 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   since, the restored copy has never heard of them. First check that none of them was
   invited back, because the journal does not record invitations. Then block the others in
   Cloudflare Access or Cognito.
-- A project closed for good after the backup needs the closing step from #286.
-  Until that exists such a restore refuses.
+- A project deleted after the backup is closed in the restored copy too, whoever
+  was in it. It needs no owner named (#286).
+- A project archived, restored or renamed after the backup has its earlier state
+  or name again. Archive or rename it again if needed.
 
 The replaced database is left closed. Delete it by hand once it is not needed.
+
+Once any project has been deleted, do not go back to a release from before #286: it
+cannot read that journal record, so its maintenance refuses.
 
 ## Commands
 
@@ -80,11 +85,13 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
    Without that folder use `--journal-lost`. A new server first asks for the four
    passwords. This stops both services and opens nothing.
 6. Check what it prints: when the backup was taken, newer backups, projects and people.
-   Without the journal it cannot say which other backup is newer: look at each.
+   Without the journal it cannot say which other backup is newer: look at each. Nor can it
+   say which projects were deleted since: answer `nobody` for those, or they open again.
 7. Point `SHARED_JOURNAL_PRIMARY` and `SHARED_JOURNAL_SECOND` in `shared.env` at two new,
    empty folders on two disks. Look once more if anything else changed.
 8. Repeat step 5 with `--confirm FINGERPRINT --old-host-stopped` and, for every project,
-   `--owner PROJECT=USER` or `--owner PROJECT=nobody`. Without the journal, also `--keep`
+   `--owner PROJECT=USER` or `--owner PROJECT=nobody`. Projects it lists as deleted need
+   none. Without the journal, also `--keep`
    or `--shut-out` for every account it lists. **Shutting someone out cannot be undone yet.**
 9. If it says that nothing was started or a schedule is not loaded, as on a new Mac, run
    `npm run pilot -- install --load`.

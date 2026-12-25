@@ -51,7 +51,11 @@ describe("local signed transcript HTTP transport", () => {
       externalSubject: "fixture:member",
     };
     const getOwnMembership = vi.fn().mockResolvedValue({ role: "viewer" });
-    const catalog = { getOwnMembership } as unknown as SharedProjectCatalog;
+    const requireFileGrantProject = vi.fn().mockResolvedValue(undefined);
+    const catalog = {
+      getOwnMembership,
+      requireFileGrantProject,
+    } as unknown as SharedProjectCatalog;
     const auth = createBrowserAuth({
       publicOrigin: "https://research.example",
       trustedProxyPeers: ["127.0.0.1"],
@@ -81,6 +85,7 @@ describe("local signed transcript HTTP transport", () => {
       const putCapability = new URL(
         await issuer.issuePutUrl({
           objectKey: projectKey,
+          projectId,
           expiresInSeconds: 30,
         }),
       );
@@ -108,6 +113,7 @@ describe("local signed transcript HTTP transport", () => {
       const pinnedCapability = new URL(
         await issuer.issueGetUrl({
           objectKey: projectKey,
+          projectId,
           objectVersionId: stored!.versionId,
           expiresInSeconds: 30,
         }),
@@ -126,6 +132,10 @@ describe("local signed transcript HTTP transport", () => {
       expect(downloaded.statusCode).toBe(200);
       expect(downloaded.rawPayload.toString()).toBe("test object");
       expect(getOwnMembership).toHaveBeenCalledWith(actor, projectId);
+      expect(requireFileGrantProject).toHaveBeenCalledWith(
+        projectId,
+        "download",
+      );
       expect(
         (
           await app.inject({
@@ -154,7 +164,11 @@ describe("local signed transcript HTTP transport", () => {
     });
     try {
       const url = new URL(
-        await issuer.issuePutUrl({ objectKey: key, expiresInSeconds: 30 }),
+        await issuer.issuePutUrl({
+          objectKey: key,
+          projectId: null,
+          expiresInSeconds: 30,
+        }),
       ).pathname;
       const first = await app.inject({
         method: "PUT",
@@ -180,6 +194,7 @@ describe("local signed transcript HTTP transport", () => {
       const pinned = new URL(
         await issuer.issueGetUrl({
           objectKey: key,
+          projectId: null,
           objectVersionId: versionId,
           expiresInSeconds: 30,
         }),
@@ -244,7 +259,11 @@ describe("local signed transcript HTTP transport", () => {
         ).statusCode,
       ).toBe(503);
       const put = new URL(
-        await issuer.issuePutUrl({ objectKey: key, expiresInSeconds: 30 }),
+        await issuer.issuePutUrl({
+          objectKey: key,
+          projectId: null,
+          expiresInSeconds: 30,
+        }),
       ).pathname;
       expect(
         (
@@ -259,6 +278,7 @@ describe("local signed transcript HTTP transport", () => {
       const pinned = new URL(
         await issuer.issueGetUrl({
           objectKey: key,
+          projectId: null,
           objectVersionId: published.versionId,
           expiresInSeconds: 30,
         }),
@@ -649,7 +669,11 @@ describe("browser uploads recheck the current writer", () => {
       f.original.objectKey.replace("original.srt", "extra.srt"),
     ]) {
       const url = new URL(
-        await f.issuer.issuePutUrl({ objectKey, expiresInSeconds: 30 }),
+        await f.issuer.issuePutUrl({
+          objectKey,
+          projectId: null,
+          expiresInSeconds: 30,
+        }),
       ).pathname;
       expect(
         (await f.put(f.mutation(f.writer), url)).statusCode,

@@ -34,6 +34,7 @@ import {
   type LaterChange,
   type SurvivingJournal,
 } from "./authority-journal.ts";
+import { closedProject } from "./authority-receipts.ts";
 import { decryptFile, readKeyFile } from "./backup-crypto.ts";
 import {
   ensurePrivateDir,
@@ -83,6 +84,7 @@ import {
 import {
   blockRemovedFromJoining,
   checkpointOf,
+  closeProject,
   disableAccount,
   generationBlock,
   leftOut,
@@ -123,6 +125,8 @@ export type LostProject = {
   id: string;
   name: string;
   kind: string;
+  /** "closed" is a project deleted before the backup was made (#286). */
+  state: "active" | "archived" | "closed";
   owner: string | null;
   members: number;
 };
@@ -163,6 +167,20 @@ export type LostInput = LostChoices & {
   journalKey: Uint8Array;
 };
 
+/** Projects deleted since the backup (#286), and whether the journal has the
+ * receipt. Without it the deletion may not have happened, and closing cannot be
+ * undone: such a project is only left without members. */
+export function deletedSince(
+  later: readonly LaterChange[],
+): Map<string, { confirmed: boolean }> {
+  const deleted = new Map<string, { confirmed: boolean }>();
+  for (const { confirmed, actions } of later) {
+    const project = closedProject(actions.map(({ action }) => action));
+    if (project) deleted.set(project, { confirmed });
+  }
+  return deleted;
+}
+
 /** The operator's choices against what the copy and the journal say. Every
  * problem at once; nothing is filled in for them. */
 export function lostChoiceProblems(
@@ -171,7 +189,9 @@ export function lostChoiceProblems(
 ): string[] {
   const problems: string[] = [];
   const accounts = new Map(report.accounts.map((a) => [a.id, a]));
-  const later = report.journal === "lost" ? [] : report.journal.later;
+  const changes = report.journal === "lost" ? [] : report.journal.later;
+  const later = changes.flatMap(({ actions }) => actions);
+  const deleted = deletedSince(changes);
   const closedSince = new Set(
     later.flatMap(({ action: a }) => ("project" in a ? [] : [a.user])),
   );
@@ -196,6 +216,17 @@ export function lostChoiceProblems(
   for (const project of report.projects) {
     const user = owners[project.id];
     const label = `"${project.name}" (${project.id})`;
+    // Nobody can be let in here, so it needs no answer.
+    const since = deleted.get(project.id);
+    if (project.state === "closed" || since) {
+      if (user && user !== "nobody")
+        problems.push(
+          since && !since.confirmed
+            ? `${label} may have been deleted after the backup: it can only be left shut`
+            : `${label} was deleted: it cannot have an Owner again`,
+        );
+      continue;
+    }
     if (!user) {
       problems.push(
         `${label} needs --owner ${project.id}=USER, or =nobody to leave it shut`,
@@ -391,7 +422,7 @@ async function dropCopy(shared: SharedSettings, operation: string) {
 
 async function readCopy(db: DatabaseFenceConnection) {
   const { rows: projects } = await db.query<LostProject>(
-    `SELECT p.id::text AS id,p.name,p.kind::text AS kind,
+    `SELECT p.id::text AS id,p.name,p.kind::text AS kind,p.state,
        (SELECT m.user_id::text FROM public.project_members m WHERE m.project_id=p.id AND m.role='owner') AS owner,
        (SELECT count(*)::int FROM public.project_members m WHERE m.project_id=p.id) AS members
      FROM public.projects p ORDER BY p.name,p.id`,
@@ -467,7 +498,7 @@ async function applyLostAuthority(input: {
       const shut = new Map(choices.shutOut.map((user) => [user, 0]));
       const removed: { project: string; user: string; generation: number }[] =
         [];
-      for (const { action, generation } of later)
+      for (const { action, generation } of later.flatMap((c) => c.actions))
         if ("project" in action)
           removed.push({
             project: action.project,
@@ -495,6 +526,10 @@ async function applyLostAuthority(input: {
         "UPDATE public.projects SET visibility='invitation_only',version=version+1,updated_at=now() WHERE visibility='open_to_join'",
       );
       await db.query("DELETE FROM public.chrome_capture_connections");
+      const deleted = [...deletedSince(later)]
+        .filter(([, { confirmed }]) => confirmed)
+        .map(([project]) => project);
+      for (const project of deleted) await closeProject(db, project);
       const { rows: checks } = await db.query<{ safe: boolean }>(
         `SELECT NOT EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id
              WHERE m.version<=$1 OR m.role<>'owner' OR u.admission_disabled)
@@ -502,8 +537,11 @@ async function applyLostAuthority(input: {
            AND NOT EXISTS (SELECT 1 FROM public.users WHERE id=ANY($3::uuid[]) AND NOT admission_disabled)
            AND NOT EXISTS (SELECT 1 FROM public.project_invitations WHERE state='pending')
            AND NOT EXISTS (SELECT 1 FROM public.chrome_capture_connections)
-           AND NOT EXISTS (SELECT 1 FROM public.projects WHERE visibility='open_to_join') AS safe`,
-        [floor, owners.length, [...shut.keys()]],
+           AND NOT EXISTS (SELECT 1 FROM public.projects WHERE visibility='open_to_join')
+           AND NOT EXISTS (SELECT 1 FROM public.projects WHERE id=ANY($4::uuid[]) AND state<>'closed')
+           AND NOT EXISTS (SELECT 1 FROM public.project_members m JOIN public.projects p ON p.id=m.project_id
+             WHERE p.state='closed') AS safe`,
+        [floor, owners.length, [...shut.keys()], deleted],
       );
       if (checks[0]?.safe !== true) throw refuse();
       await as("vera_authority_state_owner");
@@ -751,9 +789,9 @@ export async function restoreLost(
         journal: surviving
           ? { changedAt: surviving.changedAt.toISOString(), later }
           : ("lost" as const),
-        unknownAccounts: leftOut(later.map(({ action }) => action)).filter(
-          (user) => !known.has(user),
-        ),
+        unknownAccounts: leftOut(
+          later.flatMap(({ actions }) => actions.map(({ action }) => action)),
+        ).filter((user) => !known.has(user)),
       };
       report = {
         ...base,

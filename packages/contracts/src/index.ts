@@ -1022,6 +1022,9 @@ export const ProjectSchema = z
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
+    /** Present only when the project is not active. "closed" appears only in
+     * the receipt of its deletion: nobody can read a deleted project. */
+    state: z.enum(["archived", "closed"]).optional(),
     currentUserRole: ProjectRoleSchema,
     memberCount: z.number().int().positive().max(100_000),
   })
@@ -1197,6 +1200,19 @@ export const RenameProjectRequestSchema = z
   })
   .strict();
 
+/** #286: archive, restore and delete all carry the same request. */
+export const ChangeProjectStateRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+export const ProjectStateCommandSchema = z.enum([
+  "archive",
+  "restore",
+  "delete",
+]);
+
 export const ProjectGovernanceEventSchema = z
   .object({
     id: IdSchema,
@@ -1213,6 +1229,9 @@ export const ProjectGovernanceEventSchema = z
       "member_removed",
       "ownership_transferred",
       "project_renamed",
+      "project_archived",
+      "project_restored",
+      "project_closed",
     ]),
     actorId: IdSchema,
     targetUserId: IdSchema.optional(),
@@ -10252,6 +10271,10 @@ export type JoinOpenProjectRequest = z.infer<
 export type UpdateProjectGovernanceRequest = z.infer<
   typeof UpdateProjectGovernanceRequestSchema
 >;
+export type ChangeProjectStateRequest = z.infer<
+  typeof ChangeProjectStateRequestSchema
+>;
+export type ProjectStateCommand = z.infer<typeof ProjectStateCommandSchema>;
 export type RenameProjectRequest = z.infer<typeof RenameProjectRequestSchema>;
 export type ProjectGovernanceEvent = z.infer<
   typeof ProjectGovernanceEventSchema

@@ -137,6 +137,29 @@ it("searches current member projects including legacy clips and returns complete
     expect((await search()).results.map(({ item }) => item.id).sort()).toEqual(
       [second.id, legacy.id].sort(),
     );
+    // An archived project is off the project list, so it is off search too,
+    // until it is restored. A deleted one never comes back (#286).
+    const move = async (command: "archive" | "restore" | "delete") =>
+      catalog.changeProjectState(owner, b.id, command, {
+        expectedVersion: (await catalog.getProject(owner, b.id)).version,
+        idempotencyKey: randomUUID(),
+      });
+    const nothing = { results: [], hasMore: false };
+    await move("archive");
+    expect(await search()).toEqual(nothing);
+    expect(await search({ projectId: b.id })).toEqual(nothing);
+    await move("restore");
+    expect((await search()).results).toHaveLength(2);
+    await move("delete");
+    expect(await search()).toEqual(nothing);
+    expect(
+      (
+        await catalog.searchResearch(
+          owner,
+          ResearchSearchQuerySchema.parse({ projectId: b.id }),
+        )
+      ).results,
+    ).toEqual([]);
   } finally {
     await db.close();
   }
