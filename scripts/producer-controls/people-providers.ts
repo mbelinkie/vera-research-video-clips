@@ -730,7 +730,7 @@ export class ProviderPeoplePort implements PeoplePort {
     const p = policy.status === "fulfilled" ? policy.value : null;
     const a = accounts.status === "fulfilled" ? accounts.value : null;
     const m = members.status === "fulfilled" ? members.value : null;
-    return reconcileRoster(
+    const roster = reconcileRoster(
       {
         complete: !!p,
         rows:
@@ -742,6 +742,112 @@ export class ProviderPeoplePort implements PeoplePort {
       { complete: !!a, rows: a?.map(({ revision: _, ...row }) => row) ?? [] },
       { complete: !!m, rows: m ?? [] },
     );
+    return {
+      ...roster,
+      rows: await Promise.all(
+        roster.rows.map(async (row) => {
+          if (!row.subject || !row.email || row.conflict || !p || !a || !m)
+            return row;
+          if (row.subject === this.binding.producerSubject)
+            return { ...row, canStartProjects: true };
+          if (
+            row.accountStatus !== "enabled" &&
+            row.accountStatus !== "pending-password"
+          )
+            return row;
+          try {
+            const state = await this.inspect(projectId, row.subject);
+            if (
+              !state.userId ||
+              state.disabled ||
+              state.pending ||
+              typeof state.canStartProjects !== "boolean"
+            )
+              return row;
+            return {
+              ...row,
+              canStartProjects: state.canStartProjects,
+              permissionRevision: this.binding.soleWriter
+                ? state.revision
+                : undefined,
+            };
+          } catch {
+            return row;
+          }
+        }),
+      ),
+    };
+  }
+  async permission(
+    projectId: string,
+    email: string,
+    subject: string,
+    revision: string,
+    canStartProjects: boolean,
+  ) {
+    if (!this.binding.soleWriter || subject === this.binding.producerSubject)
+      return refusal("protected");
+    await this.journal.exclusive(async () => {
+      const records = await this.journal.records();
+      if (
+        records.some(
+          (r) =>
+            r.target.deployment === this.binding.deployment &&
+            r.target.email === email &&
+            (r.status === "pending" || r.status === "undoing"),
+        )
+      )
+        return refusal("conflict");
+      const accounts = await this.accounts();
+      const matches = accounts.filter((a) => a.email === email);
+      if (
+        matches.length !== 1 ||
+        matches[0]!.subject !== subject ||
+        !matches[0]!.enabled
+      )
+        return refusal("conflict");
+      const account = matches[0]!;
+      const direct = object.parse(
+        await this.aws("admin-get-user", { Username: account.identity }),
+      );
+      const checked = accountRow(
+        { ...direct, Attributes: direct.UserAttributes },
+        this.binding.issuer,
+      );
+      if (
+        checked.revision !== account.revision ||
+        checked.subject !== subject ||
+        checked.email !== email
+      )
+        return refusal("conflict");
+      const before = await this.inspect(projectId, subject);
+      if (
+        !before.userId ||
+        before.disabled ||
+        before.pending ||
+        before.revision !== revision
+      )
+        return refusal("conflict");
+      const changed = catalogSchema.parse(
+        await this.transport.catalog({
+          action: "permission",
+          projectId,
+          subject,
+          role: "viewer",
+          expectedRevision: revision,
+          canStartProjects,
+        }),
+      );
+      const after = await this.inspect(projectId, subject);
+      if (
+        changed.subject !== subject ||
+        after.userId !== before.userId ||
+        changed.canStartProjects !== canStartProjects ||
+        after.canStartProjects !== canStartProjects ||
+        changed.revision !== after.revision
+      )
+        return refusal("conflict");
+    });
   }
   private async read(target: SubjectTarget) {
     if (target.deployment !== this.binding.deployment)
@@ -798,6 +904,13 @@ export class ProviderPeoplePort implements PeoplePort {
       ? await this.inspect(target.projectId, account.subject)
       : null;
     if (catalog?.protected || catalog?.pending) return refusal("protected");
+    if (
+      this.goal === "invite" &&
+      target.canStartProjects &&
+      catalog?.role &&
+      catalog.canStartProjects !== true
+    )
+      return refusal("conflict");
     if (!policy.include.some((i) => i.email.email === producer.email))
       return refusal("protected");
     const entry = policy.include.some((i) => i.email.email === target.email);
@@ -1018,14 +1131,18 @@ export class ProviderPeoplePort implements PeoplePort {
             subject: account.subject,
             role: target.role,
             expectedRevision: catalog.revision,
+            ...(desired === "present" && target.canStartProjects
+              ? { canStartProjects: true }
+              : {}),
           }),
         );
         if (
           changed.subject !== account.subject ||
           (desired === "present"
-            ? changed.role !==
-                (target.role === "viewer" ? "viewer" : "researcher") ||
-              changed.disabled
+            ? changed.role !== target.role ||
+              changed.disabled ||
+              (target.canStartProjects === true &&
+                changed.canStartProjects !== true)
             : changed.role !== null || !changed.disabled)
         )
           return refusal();
@@ -1052,6 +1169,13 @@ export interface PeopleBackend {
   projects(): Promise<Project[]>;
   list(projectId: string): Promise<ReturnType<typeof reconcileRoster>>;
   port(goal: Goal): PeoplePort;
+  permission?(
+    projectId: string,
+    email: string,
+    subject: string,
+    revision: string,
+    canStartProjects: boolean,
+  ): Promise<void>;
   journal: PeopleStore;
 }
 export type PeoplePanelState = {
@@ -1113,11 +1237,30 @@ export class PeoplePanel {
             projectId: uuid.nullable(),
           }),
           z.strictObject({
-            action: z.enum(["invite", "remove"]),
+            action: z.literal("invite"),
+            canStartProjects: z.literal(true).optional(),
             deployment: z.string(),
             projectId: uuid,
             email: MemberEmailSchema,
             role: z.enum(["editor", "researcher", "viewer"]),
+            confirmed: z.literal(true),
+          }),
+          z.strictObject({
+            action: z.literal("remove"),
+            deployment: z.string(),
+            projectId: uuid,
+            email: MemberEmailSchema,
+            role: z.enum(["editor", "researcher", "viewer"]),
+            confirmed: z.literal(true),
+          }),
+          z.strictObject({
+            action: z.literal("permission"),
+            deployment: z.string(),
+            projectId: uuid,
+            email: MemberEmailSchema,
+            subject: z.string(),
+            revision: z.string(),
+            canStartProjects: z.boolean(),
             confirmed: z.literal(true),
           }),
           z.strictObject({
@@ -1147,7 +1290,37 @@ export class PeoplePanel {
         !this.view.checkedAt
       )
         return refusal("conflict");
+      if (command.action === "permission") {
+        const row = this.view.roster?.rows.find(
+          (r) =>
+            r.email === command.email &&
+            r.subject === command.subject &&
+            r.permissionRevision === command.revision &&
+            !r.conflict,
+        );
+        if (
+          !row ||
+          !b.permission ||
+          !this.view.roster ||
+          !Object.values(this.view.roster.complete).every(Boolean)
+        )
+          return refusal("conflict");
+        await b.permission(
+          command.projectId,
+          command.email,
+          command.subject,
+          command.revision,
+          command.canStartProjects,
+        );
+        await this.refresh(
+          b,
+          command.projectId,
+          "Project creation permission updated.",
+        );
+        return true;
+      }
       const { projectId, email, role } = command;
+      let invitePermission: true | undefined;
       let goal: Goal;
       let operationId: string;
       const mode = command.action === "undo" ? "undo" : "run";
@@ -1167,9 +1340,12 @@ export class PeoplePanel {
         if (record.status === "undoing" && command.action === "retry")
           return refusal("conflict");
         goal = record.goal;
+        invitePermission = record.target.canStartProjects;
         operationId = record.target.operationId;
       } else {
-        goal = command.action as Goal;
+        goal = command.action;
+        invitePermission =
+          command.action === "invite" ? command.canStartProjects : undefined;
         operationId = randomUUID();
       }
       const result = await runPeopleSteps(
@@ -1181,6 +1357,7 @@ export class PeoplePanel {
           email,
           role,
           operationId,
+          ...(invitePermission ? { canStartProjects: true } : {}),
         }),
         goal,
         mode,
@@ -1231,6 +1408,7 @@ export function livePeopleBackend(
       deployment: binding.deployment,
       projects: () => port("invite").projects(),
       list: (projectId) => port("invite").list(projectId),
+      permission: (...args) => port("invite").permission(...args),
       port,
       journal,
     };
@@ -1240,6 +1418,7 @@ const demoProject = "00000000-0000-4000-8000-000000000001";
 export function demoPeoplePanel(): PeoplePanel {
   const journal = new MemoryPeopleJournal();
   const people = new Map<string, Record<Layer, KnownLayer>>();
+  const permissions = new Map<string, boolean>();
   let revision = 0;
   let failed = false;
   const identity = (email: string) => hash(email);
@@ -1294,12 +1473,12 @@ export function demoPeoplePanel(): PeoplePanel {
         layer === "access"
           ? null
           : (old.subject ?? "demo:" + identity(target.email)),
-        layer === "membership" && desired === "present"
-          ? target.role === "viewer"
-            ? "viewer"
-            : "researcher"
-          : null,
+        layer === "membership" && desired === "present" ? target.role : null,
       );
+      if (layer === "membership") {
+        if (desired === "absent") permissions.set(target.email, false);
+        else if (target.canStartProjects) permissions.set(target.email, true);
+      }
       row(target.email)[layer] = value;
       return structuredClone(value);
     },
@@ -1330,6 +1509,30 @@ export function demoPeoplePanel(): PeoplePanel {
     deployment,
     journal,
     port,
+    async permission(projectId, email, subject, expectedRevision, desired) {
+      await journal.exclusive(async () => {
+        if (email === "producer@example.test") return refusal("protected");
+        const layers = people.get(email);
+        if (
+          projectId !== demoProject ||
+          !layers ||
+          layers.account.state !== "present" ||
+          layers.account.subject !== subject ||
+          layers.membership.revision !== expectedRevision ||
+          (await journal.records()).some(
+            (r) =>
+              r.target.email === email &&
+              (r.status === "pending" || r.status === "undoing"),
+          )
+        )
+          return refusal("conflict");
+        permissions.set(email, desired);
+        layers.membership = {
+          ...layers.membership,
+          revision: String(++revision),
+        };
+      });
+    },
     async projects() {
       return [{ id: demoProject, name: "Example project" }];
     },
@@ -1355,11 +1558,24 @@ export function demoPeoplePanel(): PeoplePanel {
             version: 1,
           });
       }
-      return reconcileRoster(
+      const roster = reconcileRoster(
         { complete: true, rows: access },
         { complete: true, rows: accounts },
         { complete: true, rows: members },
       );
+      return {
+        ...roster,
+        rows: roster.rows.map((r) => {
+          if (!r.email || r.accountStatus !== "enabled") return r;
+          if (r.email === "producer@example.test")
+            return { ...r, canStartProjects: true };
+          return {
+            ...r,
+            canStartProjects: permissions.get(r.email) ?? false,
+            permissionRevision: people.get(r.email)?.membership.revision,
+          };
+        }),
+      };
     },
   };
   return new PeoplePanel(async () => b);

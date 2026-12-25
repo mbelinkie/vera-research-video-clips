@@ -21,6 +21,7 @@ const targetSchema = z.strictObject({
   projectId: z.uuid(),
   email: MemberEmailSchema,
   role: z.enum(inviteRoles),
+  canStartProjects: z.literal(true).optional(),
   operationId: z
     .string()
     .min(1)
@@ -176,6 +177,7 @@ function sameTarget(a: SubjectTarget, b: SubjectTarget): boolean {
     a.projectId === b.projectId &&
     a.email === b.email &&
     a.role === b.role &&
+    a.canStartProjects === b.canStartProjects &&
     a.operationId === b.operationId
   );
 }
@@ -399,6 +401,7 @@ export async function runPeopleSteps(
   }
   if (
     (goal !== "invite" && goal !== "remove") ||
+    (goal !== "invite" && target.canStartProjects !== undefined) ||
     (mode !== "run" && mode !== "undo") ||
     (mode === "undo" && goal !== "invite")
   )
@@ -593,6 +596,8 @@ export type RosterRow = {
     "enabled" | "disabled" | "pending-password" | "absent" | "unknown";
   membershipRole: MembershipRow["role"] | null;
   membershipVersion: number | null;
+  canStartProjects?: boolean;
+  permissionRevision?: string | undefined;
 };
 const accessRowSchema = z.strictObject({
   email: MemberEmailSchema,

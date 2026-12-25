@@ -1,0 +1,151 @@
+import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
+import { expect, it } from "vitest";
+
+// Exercise the actual lightweight People component without starting a browser,
+// live provider, or background polling. The DOM double records only the
+// operations used by this component.
+class Element {
+  attrs = new Map<string, string>();
+  children: Element[] = [];
+  listeners = new Map<
+    string,
+    (event: { target: { checked: boolean } }) => unknown
+  >();
+  constructor(readonly tag: string) {}
+  setAttribute(key: string, value: string) {
+    this.attrs.set(key, value);
+  }
+  addEventListener(
+    key: string,
+    listener: (event: { target: { checked: boolean } }) => unknown,
+  ) {
+    this.listeners.set(key, listener);
+  }
+  append(...children: Element[]) {
+    this.children.push(...children);
+  }
+  all(): Element[] {
+    return [this, ...this.children.flatMap((child) => child.all())];
+  }
+}
+it("renders account-wide permission, protects the Owner, and confirms exact roster and invite changes", async () => {
+  const requests: unknown[] = [],
+    confirmations: unknown[] = [];
+  const complete = { access: true, account: true, membership: true };
+  const guest = {
+    email: "guest@example.test",
+    subject: "fixture-guest",
+    layers: {
+      access: "present",
+      account: "present",
+      membership: "present",
+    },
+    membershipRole: "viewer",
+    accountStatus: "enabled",
+    canStartProjects: false,
+    permissionRevision: "revision-1",
+  };
+  const fixture = {
+    projectId: "fixture-project",
+    deployment: "fixture-deployment",
+    checkedAt: "2026-12-25T00:00:00Z",
+    projects: [{ id: "fixture-project", name: "Example" }],
+    roster: {
+      complete,
+      rows: [
+        guest,
+        {
+          ...guest,
+          email: "owner@example.test",
+          subject: "fixture-owner",
+          membershipRole: "owner",
+          canStartProjects: true,
+          permissionRevision: undefined,
+          protected: true,
+        },
+        {
+          ...guest,
+          email: "unknown@example.test",
+          canStartProjects: undefined,
+          permissionRevision: undefined,
+        },
+      ],
+    },
+  };
+  const context = createContext({
+    fixture,
+    requests,
+    confirmations,
+    Node: Element,
+    document: {
+      querySelector: () => ({ content: "synthetic-test-token" }),
+      getElementById: () => new Element("div"),
+      createElement: (tag: string) => new Element(tag),
+      createTextNode: () => new Element("#text"),
+    },
+    window: { addEventListener() {} },
+    fetch: () => new Promise(() => {}),
+  });
+  runInContext(
+    readFileSync(
+      new URL("../../scripts/producer-controls/public/app.js", import.meta.url),
+      "utf8",
+    ),
+    context,
+  );
+  runInContext(
+    `
+    peopleView = fixture;
+    peopleProject = fixture.projectId;
+    peopleEmail = "new@example.test";
+    ask = async input => { confirmations.push(input); return true; };
+    peopleRequest = async input => { requests.push(input); };
+  `,
+    context,
+  );
+  const root = runInContext("renderPeople()", context) as Element;
+  const checkboxes = root
+    .all()
+    .filter((e) => e.attrs.get("type") === "checkbox");
+  expect(checkboxes).toHaveLength(3);
+  const invite = checkboxes.find(
+    (e) => e.attrs.get("id") === "people-start-projects",
+  )!;
+  const guestControl = checkboxes.find((e) =>
+    e.attrs.get("aria-label")?.includes("guest@example.test"),
+  )!;
+  const owner = checkboxes.find((e) =>
+    e.attrs.get("aria-label")?.includes("owner@example.test"),
+  )!;
+  expect(invite.attrs.has("checked")).toBe(false);
+  expect(guestControl.attrs.has("checked")).toBe(false);
+  expect(guestControl.attrs.has("disabled")).toBe(false);
+  expect(owner.attrs.has("checked")).toBe(true);
+  expect(owner.attrs.has("disabled")).toBe(true);
+  guestControl.listeners.get("change")!({ target: { checked: true } });
+  await Promise.resolve();
+  expect(requests[0]).toEqual({
+    action: "permission",
+    deployment: fixture.deployment,
+    projectId: fixture.projectId,
+    email: guest.email,
+    subject: guest.subject,
+    revision: guest.permissionRevision,
+    canStartProjects: true,
+    confirmed: true,
+  });
+  expect(confirmations[0]).toMatchObject({
+    text: expect.stringContaining("applies to the account"),
+  });
+  invite.listeners.get("change")!({ target: { checked: true } });
+  await runInContext('peopleChange("invite")', context);
+  expect(requests[1]).toMatchObject({
+    action: "invite",
+    email: "new@example.test",
+    canStartProjects: true,
+  });
+  expect(confirmations[1]).toMatchObject({
+    text: expect.stringContaining("account-wide permission"),
+  });
+});
