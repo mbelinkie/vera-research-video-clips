@@ -2810,6 +2810,36 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
       ["632-open-to-join-wording", 6],
     ],
   );
+  const approvedText = {
+    "members-632-invite-help": {
+      design: "They get an email and show here as pending until they accept.",
+      app: "They show here as pending until they accept.",
+    },
+    "members-632-producer-description": {
+      design: "Everything in both modes, including settings, managing members, approving and releasing.",
+      app: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
+    },
+    "members-735-editor-description": {
+      design: "Write the script and do everything in Research. Can’t change settings or manage members.",
+      app: "Research and write the script. Can’t change shared settings or manage members.",
+    },
+    "members-632-researcher-description": {
+      design: "Everything in Research. In Authoring, read and comment only.",
+      app: "Read and write Research items. Can’t change shared settings or manage members.",
+    },
+    "members-632-self-demote-wording": {
+      design: "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
+      app: "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
+    },
+    "members-632-account-creator-name": {
+      design: "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
+      app: "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.",
+    },
+    "members-632-open-to-join-wording": {
+      design: "Off. Only the owner can change this.",
+      app: "Off. Only the owner can enable this.",
+    },
+  };
   for (const exception of list) {
     assert.equal(
       exception.approval.link,
@@ -2828,6 +2858,13 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
       for (const entry of part.structure.ignore) {
         assert.ok(entry.values, entry.path);
         assert.match(entry.properties.join(), /^(text|box\.width)$/);
+        if (entry.properties[0] === "text") {
+          assert.deepEqual(
+            entry.values,
+            [approvedText[exception.id]],
+            `${exception.id}: ${part.region} at ${part.viewport}`,
+          );
+        }
       }
       for (const { height } of part.pixels?.rectangles ?? [])
         assert.equal(height, 12);
