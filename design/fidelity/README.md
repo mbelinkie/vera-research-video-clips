@@ -570,9 +570,9 @@ tickets lock regions one by one.
 
 ## Running it
 
-CI runs the **Design fidelity** job in the Test workflow on every pull request
-and push to `main`. It is not a required check. Four **Fidelity** jobs each
-measure half of the regions at one viewport (`fidelity:gate -- --viewport
+CI runs the **Design fidelity** job in the Test workflow on every pull request,
+and on `main` about every three hours (`.github/workflows/main-test.yml`). It is
+not a required check. Four **Fidelity** jobs each measure half of the regions at one viewport (`fidelity:gate -- --viewport
 1280x800 --shard 1/2`), then `scripts/merge-fidelity-shards.mjs` joins them and
 fails unless every region was measured exactly once and every shard passed. Its
 summary is in the run, and the `design-fidelity` artifact holds the contact
