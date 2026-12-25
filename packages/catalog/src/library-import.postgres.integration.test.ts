@@ -51,6 +51,10 @@ it.skipIf(!adminUrl || !pgBin)(
         source,
         new LocalTranscriptObjectStore(objectRoot),
         async (inventory) => {
+          // The offline backup refuses even idle connections. The fixture has
+          // completed all source-side work; close its pool before backing up.
+          await source?.close();
+          source = undefined;
           const backup = join(root, "backup");
           await backupPilot(sourceUrl, objectRoot, backup, {
             offline: true,
