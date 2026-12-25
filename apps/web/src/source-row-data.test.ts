@@ -245,6 +245,80 @@ describe("saved Sources list metadata", () => {
     });
   }
 
+  it.each(["print_article", "book"] as const)(
+    "uses saved typed entry for the %s Sources subtitle only",
+    (subtype) => {
+      const record = LibrarySourceSchema.parse({
+        ...savedSource("offline", { subtype, entry: "typed" }),
+        bibliography: {
+          authors: { value: ["Bibliographic author"], state: "confirmed" },
+          publisher: { value: "Fixture Press", state: "confirmed" },
+          date: { value: "2019", state: "confirmed" },
+        },
+      });
+      const bare = "Bibliographic author · Fixture Press, 2019";
+      const roster = [
+        {
+          projectId: record.projectId,
+          user: { id: record.addedBy, displayName: "Maya Chen" },
+        },
+      ] as unknown as ProjectMemberSummary[];
+      const row = (
+        viewer: string | undefined,
+        members: ProjectMemberSummary[] | undefined,
+      ) =>
+        sourceRowData(
+          record,
+          "Title",
+          [],
+          sourceCreatorName(record, viewer, members),
+        );
+      expect(row(record.addedBy!, undefined)).toMatchObject({
+        sub: bare,
+        listSub: bare + " · typed by you",
+      });
+      expect(row("viewer", roster).listSub).toBe(
+        bare + " · typed by Maya Chen",
+      );
+      expect(row("viewer", []).listSub).toBe(
+        bare + " · typed by Former member",
+      );
+      expect(row("viewer", undefined).listSub).toBeUndefined();
+      expect(
+        row("viewer", [{ ...roster[0]!, projectId: "other" }]).listSub,
+      ).toBeUndefined();
+      expect(sourceRowData(record, "Title", [], " ").listSub).toBeUndefined();
+      const { addedBy: _creator, ...unknown } = record;
+      for (const historical of [unknown, { ...unknown, addedBy: null }]) {
+        const historicalRow = sourceRowData(historical, "Title", [], "you");
+        expect(historicalRow.sub).toBe(bare);
+        expect(historicalRow.listSub).toBeUndefined();
+      }
+      const unmarked = LibrarySourceSchema.parse({
+        ...record,
+        details: { subtype },
+      });
+      expect(sourceRowData(unmarked, "Title", [], "you").sub).toBe(bare);
+      expect(
+        sourceRowData(unmarked, "Title", [], "you").listSub,
+      ).toBeUndefined();
+      const minimal = savedSource("offline", { subtype, entry: "typed" });
+      expect(sourceRowData(minimal, "Title", [], "you").listSub).toBe(
+        "typed by you",
+      );
+      expect(sourceRowData(minimal, "Title", []).sub).toBe("");
+      expect(sourceRowData(minimal, "Title", []).listSub).toBeUndefined();
+    },
+  );
+
+  it.each(["interview", "letter", "document", "other", undefined] as const)(
+    "does not add Article/Book wording to other offline entry types (%s)",
+    (subtype) => {
+      const source = savedSource("offline", { subtype, entry: "typed" });
+      expect(sourceRowData(source, "Title", [], "you").listSub).toBeUndefined();
+    },
+  );
+
   it.each([
     [{}, { text: "Text pending", tone: "pend" }],
     [
