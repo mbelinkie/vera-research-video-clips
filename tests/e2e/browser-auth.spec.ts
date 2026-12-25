@@ -7655,6 +7655,8 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
+                // The design's plain button has 10px each side, its red one 12px.
+                padding: button.matches(".ps-btn-danger") ? 12 : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7663,8 +7665,10 @@ for (const { width, height } of [
         );
         for (const button of buttons) {
           expect(button.width, button.name!).toBeLessThan(button.card / 2);
-          // The text, 10px each side and the border.
-          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The text, its padding and the border.
+          expect(button.width, button.name!).toBeLessThan(
+            button.text + 2 * button.padding + 4,
+          );
           // The card's own 12px padding and border.
           if (button.alone)
             expect(button.left, button.name!).toBeCloseTo(13, 0);
@@ -7685,9 +7689,16 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the project's name is connected so far (#286).
+        // Only the name, Archive and Delete are connected so far (#286).
         const connected =
-          section === "general" ? [body.getByLabel("Project name")] : [];
+          section === "general"
+            ? [
+                body.getByLabel("Project name"),
+                ...["archive", "delete"].map((kind) =>
+                  body.locator(`[data-closure-open="${kind}"]`),
+                ),
+              ]
+            : [];
         for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
@@ -8091,6 +8102,56 @@ test("810 a different person signing in never gets the last person's project", a
       .not.toContain("reload-place");
   } finally {
     await context.close();
+  }
+});
+
+test("810 signing in on someone else's ended page opens the new person's own list", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Ended here ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const address = `/p/${project.id}/research`;
+    await expect.poll(() => new URL(page.url()).pathname).toBe(address);
+
+    // Their sign-in ended, and someone else signs in from that page. Sign-in
+    // brings the browser back to the address the page had.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/projects/${project.id}`))
+        asked.push(request.url());
+    });
+    await page.goto(address);
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(asked).toEqual([]);
+
+    // A link someone was sent still says that they have no access.
+    const linked = await signIn(guest, "reload810other");
+    await linked.goto(address);
+    await expect(
+      linked.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(linked.locator("html")).not.toContainText(name);
+  } finally {
+    await context.close();
+    await guest.close();
   }
 });
 

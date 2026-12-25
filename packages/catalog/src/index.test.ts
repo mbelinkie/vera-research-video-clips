@@ -1,4 +1,5 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import { allowFixturePaidTranslation } from "../../../tests/fixtures/paid-translation.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -9819,6 +9820,25 @@ describe("project-video language decisions", () => {
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
     expect(review).not.toHaveProperty("objectKey");
+    // An archived project stays readable (#286), for the same people only.
+    const move = async (command: "archive" | "restore") =>
+      catalog.changeProjectState(actor, project.id, command, {
+        expectedVersion: (await catalog.getProject(actor, project.id)).version,
+        idempotencyKey: randomUUID(),
+      });
+    await move("archive");
+    const reviewAs = (who: typeof actor) =>
+      catalog.reviewManualTimedTranscriptCandidate(
+        who,
+        project.id,
+        item.catalogVideoId!,
+        winner.candidate!.candidateId,
+        { offset: 0, limit: 3 },
+      );
+    expect(await reviewAs(actor)).toEqual(review);
+    for (const who of [viewer, outsider])
+      await expect(reviewAs(who)).rejects.toMatchObject({ statusCode: 403 });
+    await move("restore");
 
     const corruptedStore: TranscriptObjectStore = {
       put: (input) => store.put(input),
@@ -12054,6 +12074,7 @@ describe("claimed cloud translation source", () => {
         basis: "user_confirmation",
       },
     );
+    await allowFixturePaidTranslation(database, catalog, actor, project.id);
     const consent = {
       provider: "amazon-translate" as const,
       disclosureVersion: 1 as const,
@@ -12067,6 +12088,7 @@ describe("claimed cloud translation source", () => {
     const created = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
       name: "Consented batch",
+      acceptedEstimateMicros: 1_000_000,
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
@@ -12086,6 +12108,7 @@ describe("claimed cloud translation source", () => {
           canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
           title: "Romanian fixture",
           sourceLanguage: "ro",
+          durationMs: 1_000,
         },
       ],
     });
