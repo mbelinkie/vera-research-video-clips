@@ -2088,8 +2088,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2126,8 +2126,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2164,8 +2164,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2202,8 +2202,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2240,8 +2240,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2278,8 +2278,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2316,8 +2316,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2354,8 +2354,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2392,8 +2392,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2430,8 +2430,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 495.59,
-                    "app": 497.61
+                    "design": 495.88,
+                    "app": 497.89
                   }
                 ]
               }
@@ -2457,7 +2457,7 @@
               {
                 "x": 215,
                 "y": 476,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2479,8 +2479,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2495,7 +2495,7 @@
               {
                 "x": 183,
                 "y": 476,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2517,8 +2517,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2533,7 +2533,7 @@
               {
                 "x": 215,
                 "y": 476,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2555,8 +2555,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2571,7 +2571,7 @@
               {
                 "x": 183,
                 "y": 476,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2593,8 +2593,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2609,7 +2609,7 @@
               {
                 "x": 215,
                 "y": 538,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2631,8 +2631,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2647,7 +2647,7 @@
               {
                 "x": 183,
                 "y": 538,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2669,8 +2669,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2685,7 +2685,7 @@
               {
                 "x": 215,
                 "y": 520,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2707,8 +2707,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2723,7 +2723,7 @@
               {
                 "x": 183,
                 "y": 520,
-                "width": 494,
+                "width": 495,
                 "height": 12
               }
             ]
@@ -2745,8 +2745,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 494.84,
-                    "app": 442.78
+                    "design": 494.98,
+                    "app": 442.94
                   }
                 ]
               }
@@ -2794,8 +2794,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -2832,8 +2832,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -2870,8 +2870,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -2908,8 +2908,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -2946,8 +2946,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -2984,8 +2984,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -3022,8 +3022,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -3060,8 +3060,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 335.7,
-                    "app": 451.61
+                    "design": 335.64,
+                    "app": 451.83
                   }
                 ]
               }
@@ -3115,8 +3115,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 660.83,
-                    "app": 639.78
+                    "design": 661.13,
+                    "app": 640.06
                   }
                 ]
               }
@@ -3131,7 +3131,7 @@
               {
                 "x": 534,
                 "y": 422,
-                "width": 358,
+                "width": 351,
                 "height": 12
               },
               {
@@ -3159,8 +3159,8 @@
                 "properties": ["box.width"],
                 "values": [
                   {
-                    "design": 695.86,
-                    "app": 688.95
+                    "design": 661.13,
+                    "app": 689.25
                   }
                 ]
               }

@@ -1,16 +1,15 @@
 # The five Members locks against r7, compared by the fidelity tool (#735)
 
 Each picture shows the r7 design on the left and the app on the right. Green
-marks the Editor sentence, the one difference allowed for the new locks. Red
-marks every other difference. There is nothing else: measured on the branch
-named below, outside the marked lines
-the tool counts 0 different pixels and 0 structure differences, at both sizes.
+marks the Editor sentence. Red marks the six other sentences where the app
+keeps its own words. Outside the marked lines the tool counts 0 different
+pixels and 0 structure differences, at both sizes.
 
-The five locks have **not** moved, because every view also has a red line.
+The five locks compare with r7, and each marked sentence is a named exception.
 
 | Words                | r7 says                                                                                  | The app says                                                                                         | Views                                                     |
 | -------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Editor (allowed)     | Write the script and do everything in Research. Can’t change settings or manage members. | Research and write the script. Can’t change shared settings or manage members.                       | all but first invite                                      |
+| Editor               | Write the script and do everything in Research. Can’t change settings or manage members. | Research and write the script. Can’t change shared settings or manage members.                       | all but first invite                                      |
 | Invite help          | They get an email and show here as pending until they accept.                            | They show here as pending until they accept.                                                         | all five                                                  |
 | Producer             | Everything in both modes, including settings, managing members, approving and releasing. | Manage Research, settings and members; only the Owner can delete or transfer ownership.              | all five                                                  |
 | Researcher           | Everything in Research. In Authoring, read and comment only.                             | Read and write Research items. Can’t change shared settings or manage members.                       | all but first invite                                      |
@@ -23,8 +22,11 @@ The Producer chose to keep the app's words in the red rows on
 beside the earlier 600-wide picture. VERA sends no invitation email, so r7's
 invite help would be untrue.
 
-First invite is shown with the test project renamed to r7's project name. That
-rename is only on the branch below.
+The build lead
+[carried those approvals over](https://github.com/mbelinkie/vera-research-video-clips/pull/891#issuecomment-8054435296)
+to the r7 window.
 
-`claude/735-members-r7-locks` holds the finished move, with those exceptions
-carried to the new window. It is not part of this pull request.
+The first-invite test project has r7's project name.
+
+Measure with the bundled Inter, as `design/fidelity/README.md` and CI do.
+Another installed copy of Inter gives slightly different text widths.
