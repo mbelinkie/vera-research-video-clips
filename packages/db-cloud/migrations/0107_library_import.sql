@@ -71,3 +71,9 @@ ALTER TABLE transcript_versions
   ADD COLUMN published_project_id uuid,
   ADD COLUMN published_version_id uuid,
   ADD CHECK ((published_project_id IS NULL) = (published_version_id IS NULL));
+
+-- Independent imported owners can share a physical version in one target.
+ALTER TABLE extension_capture_assets DROP CONSTRAINT extension_capture_assets_project_id_object_key_object_versi_key;
+CREATE UNIQUE INDEX extension_capture_assets_native_object_version
+  ON extension_capture_assets(project_id, object_key, object_version_id)
+  WHERE published_project_id IS NULL;

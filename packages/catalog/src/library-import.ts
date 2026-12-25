@@ -15,6 +15,12 @@ import {
 } from "./catalog-errors.ts";
 import { findArticle, lockSourceIdentity } from "./library-web-source.ts";
 import { addTopics } from "./topics.ts";
+import {
+  sourceEvidenceMatches,
+  copySourceEvidence,
+  preparePdfQuoteCopy,
+  copyItemEvidence,
+} from "./library-import-evidence.ts";
 import { readLibraryItemRow } from "./library-queries.ts";
 import {
   CatalogIdempotencyConflictError,
@@ -65,48 +71,6 @@ async function lockItem(
     };
 }
 
-// Phase 3 replaces these fail-closed checks with the approved immutable
-// publication-copy adapters in this same transaction. Do not create a record
-// whose retained evidence would silently disappear.
-async function sourceHasPinnedEvidence(
-  tx: Session,
-  projectId: string,
-  sourceId: string,
-) {
-  const { rows } = await tx.query<{ present: boolean }>(
-    `SELECT (
-    EXISTS(SELECT 1 FROM library_audio_assets WHERE project_id=$1 AND source_id=$2)
-    OR EXISTS(SELECT 1 FROM library_local_file_assets WHERE project_id=$1 AND source_id=$2)
-    OR EXISTS(SELECT 1 FROM library_local_video_transcripts WHERE project_id=$1 AND source_id=$2)
-    OR EXISTS(SELECT 1 FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2)
-    OR EXISTS(SELECT 1 FROM library_reference_pictures WHERE project_id=$1 AND source_id=$2)
-    OR EXISTS(SELECT 1 FROM extension_capture_assets WHERE project_id=$1 AND source_id=$2 AND item_id IS NULL)
-  ) AS present`,
-    [projectId, sourceId],
-  );
-  return rows[0]?.present === true;
-}
-async function requireRecordOnlyItem(
-  tx: Session,
-  projectId: string,
-  itemId: string,
-) {
-  const { rows } = await tx.query<{ present: boolean }>(
-    `SELECT (
-    EXISTS(SELECT 1 FROM library_still_assets WHERE project_id=$1 AND item_id=$2)
-    OR EXISTS(SELECT 1 FROM library_reference_pictures WHERE project_id=$1 AND item_id=$2)
-    OR EXISTS(SELECT 1 FROM extension_capture_assets WHERE project_id=$1 AND item_id=$2)
-    OR EXISTS(SELECT 1 FROM library_saved_page_quotes WHERE project_id=$1 AND item_id=$2)
-    OR EXISTS(SELECT 1 FROM library_items WHERE project_id=$1 AND id=$2 AND pdf_page_number IS NOT NULL)
-  ) AS present`,
-    [projectId, itemId],
-  );
-  if (rows[0]?.present)
-    throw new CatalogConflictError(
-      "Import of retained item evidence is not yet available.",
-    );
-}
-
 async function attachSource(
   tx: Session,
   origin: string,
@@ -123,10 +87,6 @@ async function attachSource(
     )
   ).rows[0];
   if (!source) throw new CatalogNotFoundError("Library source not found.");
-  if (await sourceHasPinnedEvidence(tx, origin, sourceId))
-    throw new CatalogConflictError(
-      "Import of retained source evidence is not yet available.",
-    );
 
   // Global video registry IDs are already stable across projects. Attaching a
   // video never refreshes global metadata or changes an existing target head.
@@ -168,8 +128,8 @@ async function attachSource(
       )
     ).rows[0]?.id;
   } else {
-    // A record-only source can be reused if its citation and details match and
-    // neither source has retained evidence. Evidence-bearing reuse is phase 3.
+    // Non-unique sources may be reused only if both metadata and retained
+    // content identities match.
     const matches = await tx.query<{ id: string }>(
       `SELECT id FROM library_sources
       WHERE project_id=$1 AND kind=$2 AND source_identity IS NULL
@@ -185,7 +145,7 @@ async function attachSource(
       ],
     );
     for (const match of matches.rows) {
-      if (!(await sourceHasPinnedEvidence(tx, target, match.id))) {
+      if (await sourceEvidenceMatches(tx, origin, sourceId, target, match.id)) {
         targetId = match.id;
         break;
       }
@@ -201,7 +161,10 @@ async function attachSource(
         "The matching source has changed; reload before importing.",
       );
   }
-  if (targetId && (await sourceHasPinnedEvidence(tx, target, targetId)))
+  if (
+    targetId &&
+    !(await sourceEvidenceMatches(tx, origin, sourceId, target, targetId))
+  )
     throw new CatalogConflictError(
       "The matching source has different retained evidence.",
     );
@@ -217,22 +180,20 @@ async function attachSource(
       FROM library_sources WHERE project_id=$6 AND id=$7`,
       [target, targetId, video ?? null, now, actorId, origin, sourceId],
     );
+    await copySourceEvidence(
+      tx,
+      origin,
+      sourceId,
+      target,
+      targetId,
+      actorId,
+      now,
+    );
   }
   if (video) {
     if (targetId !== video)
       throw new CatalogConflictError(
         "Video source identity conflicts with the target attachment.",
-      );
-    const { rows } = await tx.query<{ present: boolean }>(
-      `SELECT (
-      EXISTS(SELECT 1 FROM project_videos WHERE project_id=$1 AND video_id=$3 AND active_transcript_version_id IS NOT NULL)
-      AND NOT EXISTS(SELECT 1 FROM project_videos WHERE project_id=$2 AND video_id=$3 AND active_transcript_version_id IS NOT NULL)
-    ) AS present`,
-      [origin, target, video],
-    );
-    if (rows[0]?.present)
-      throw new CatalogConflictError(
-        "Import of retained transcripts is not yet available.",
       );
     await tx.query(
       `INSERT INTO project_videos(project_id,video_id,version,created_at,updated_at,added_by)
@@ -244,8 +205,95 @@ async function attachSource(
       VALUES($1,$2,$3,1,'open',1,$4,$5,$5) ON CONFLICT(project_id,video_id,cycle_number) DO NOTHING`,
       [randomUUID(), target, video, actorId, now],
     );
+    await copyActiveTranscript(tx, origin, target, video, now);
   }
   return targetId;
+}
+
+// A copied catalog version has its own lifetime and points to the original
+// finalized publication, not to another project's live rows.
+async function copyActiveTranscript(
+  tx: Session,
+  origin: string,
+  target: string,
+  video: string,
+  now: string,
+) {
+  const heads = await tx.query<{
+    project_id: string;
+    active_transcript_version_id: string | null;
+  }>(
+    `SELECT project_id,active_transcript_version_id FROM project_videos
+     WHERE project_id IN ($1,$2) AND video_id=$3 ORDER BY project_id FOR UPDATE`,
+    [origin, target, video],
+  );
+  if (
+    heads.rows.find((row) => row.project_id === target)
+      ?.active_transcript_version_id
+  )
+    return;
+  const original = heads.rows.find(
+    (row) => row.project_id === origin,
+  )?.active_transcript_version_id;
+  if (!original) return;
+  const version = await tx.query<{ id: string }>(
+    `SELECT id FROM transcript_versions WHERE project_id=$1 AND video_id=$2 AND id=$3 AND finalized_at IS NOT NULL FOR SHARE`,
+    [origin, video, original],
+  );
+  if (!version.rows.length)
+    throw new CatalogConflictError(
+      "The active transcript publication could not be retained.",
+    );
+  let id: string = randomUUID();
+  const inserted = await tx.query<{ id: string }>(
+    `INSERT INTO transcript_versions(id,project_id,video_id,lineage_id,version,schema_version,source_language,target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,idempotency_key,finalized_at,created_at,published_project_id,published_version_id)
+     SELECT $1,$2,video_id,lineage_id,version,schema_version,source_language,target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,NULL,finalized_at,$3,coalesce(published_project_id,project_id),coalesce(published_version_id,id)
+     FROM transcript_versions WHERE project_id=$4 AND video_id=$5 AND id=$6
+     ON CONFLICT(project_id,video_id,lineage_id,version) DO NOTHING RETURNING id`,
+    [id, target, now, origin, video, original],
+  );
+  if (inserted.rows.length) {
+    await tx.query(
+      `INSERT INTO transcript_artifacts(transcript_version_id,artifact_type,object_key,object_version_id,byte_size,sha256)
+       SELECT $1,artifact_type,object_key,object_version_id,byte_size,sha256 FROM transcript_artifacts WHERE transcript_version_id=$2`,
+      [id, original],
+    );
+  } else {
+    const existing = await tx.query<{ id: string }>(
+      `SELECT b.id FROM transcript_versions a JOIN transcript_versions b
+       ON b.project_id=$1 AND b.video_id=a.video_id AND b.lineage_id=a.lineage_id AND b.version=a.version
+       WHERE a.id=$2 AND coalesce(b.published_project_id,b.project_id)=coalesce(a.published_project_id,a.project_id)
+       AND coalesce(b.published_version_id,b.id)=coalesce(a.published_version_id,a.id)
+       AND b.manifest_object_key=a.manifest_object_key AND b.manifest_object_version_id=a.manifest_object_version_id AND b.manifest_sha256=a.manifest_sha256
+       FOR SHARE OF b`,
+      [target, original],
+    );
+    if (!existing.rows[0])
+      throw new CatalogConflictError(
+        "The matching transcript version has different retained evidence.",
+      );
+    id = existing.rows[0].id;
+  }
+  const manifest = await tx.query(
+    `SELECT 1 FROM transcript_artifacts a JOIN transcript_versions v ON v.id=a.transcript_version_id
+     WHERE v.id=$1 AND a.artifact_type='manifest' AND a.object_key=v.manifest_object_key
+       AND a.object_version_id=v.manifest_object_version_id AND a.sha256=v.manifest_sha256`,
+    [id],
+  );
+  if (!manifest.rows.length)
+    throw new CatalogConflictError(
+      "The active transcript has no retained manifest.",
+    );
+  await tx.query(
+    `UPDATE project_videos SET active_transcript_version_id=$1,version=version+1,updated_at=$2
+     WHERE project_id=$3 AND video_id=$4 AND active_transcript_version_id IS NULL`,
+    [id, now, target, video],
+  );
+  await tx.query(
+    `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
+     VALUES($1,'transcript.activated',$2,1,$3,$4)`,
+    [target, id, JSON.stringify({ videoId: video }), now],
+  );
 }
 
 async function copyRecord(
@@ -315,11 +363,29 @@ async function copyRecord(
       ],
     );
   } else {
-    await requireRecordOnlyItem(tx, origin, item.id);
+    await preparePdfQuoteCopy(
+      tx,
+      origin,
+      item.sourceId,
+      target,
+      sourceId,
+      item.id,
+    );
     await tx.query(
-      `INSERT INTO library_items(id,project_id,source_id,kind,content,notes,created_by,version,created_at,updated_at)
-      SELECT $1,$2,$3,kind,content,notes,$4,1,$5,$5 FROM library_items WHERE project_id=$6 AND id=$7`,
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,notes,created_by,version,created_at,updated_at,pdf_page_number)
+      SELECT $1,$2,$3,kind,content,notes,$4,1,$5,$5,pdf_page_number FROM library_items WHERE project_id=$6 AND id=$7`,
       [targetId, target, sourceId, actor.userId, now, origin, item.id],
+    );
+    await copyItemEvidence(
+      tx,
+      origin,
+      item.sourceId,
+      item.id,
+      target,
+      sourceId,
+      targetId,
+      actor.userId,
+      now,
     );
   }
   await addTopics(tx, item.legacy, target, targetId, original.topics, now);

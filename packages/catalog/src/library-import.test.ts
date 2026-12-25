@@ -166,6 +166,28 @@ it("copies ordinary records and legacy clips with durable receipts, version sele
       exportStatus: "not_requested",
       version: 1,
     });
+    const targetClip = mapping(legacy.id).targetItemId;
+    expect(
+      (await catalog.listAuthoringClipCatalog(actor, target, { limit: 50 }))
+        .clips,
+    ).toContainEqual(
+      expect.objectContaining({
+        id: targetClip,
+        projectId: target,
+        version: 1,
+      }),
+    );
+    expect(
+      await catalog.createAuthoringBuildSnapshot(actor, target, {
+        idempotencyKey: "imported-authoring",
+        clips: [
+          { clipId: targetClip, expectedClipVersion: 1, promotedComments: [] },
+        ],
+      }),
+    ).toMatchObject({
+      projectId: target,
+      clips: [{ clipId: targetClip, clipVersion: 1 }],
+    });
     expect(
       (
         await db.query(
