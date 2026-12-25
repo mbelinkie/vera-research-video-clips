@@ -16,6 +16,7 @@ import {
 import { selectPageRecaptureState } from "../page-recapture-state.ts";
 import {
   reviewDecisionState,
+  type ReviewBox,
   type ReviewDecisions,
   type ReviewDraft,
 } from "../page-review-decisions.ts";
@@ -116,6 +117,57 @@ export type PageReviewView = {
   onDiscard?: () => void;
 };
 
+export type PageBoxDraft = {
+  id: string;
+  box: ReviewBox | undefined;
+  groupId: string;
+  newName: string;
+  editing: boolean;
+};
+
+export function canConfirmPageBox(
+  page: DisplayPage,
+  draft: PageBoxDraft,
+): boolean {
+  if (!draft.box || !validReviewBox(draft.box, page.revision.capture))
+    return false;
+  const group = page.revision.groups.find((g) => g.id === draft.groupId);
+  return draft.editing
+    ? !!group?.regions.some((r) => r.id === draft.id && r.kind === "box")
+    : draft.groupId === "__new"
+      ? validPageGroupName(draft.newName.trim())
+      : !!group;
+}
+
+export function pageBoxEdit(
+  page: DisplayPage,
+  draft: PageBoxDraft,
+  newGroupId: () => string,
+): DisplayPageEdit | undefined {
+  if (!canConfirmPageBox(page, draft) || !draft.box) return undefined;
+  if (draft.editing)
+    return {
+      kind: "set_region_geometry",
+      groupId: draft.groupId,
+      regionId: draft.id,
+      box: draft.box,
+    };
+  const region = {
+    id: draft.id,
+    kind: "box",
+    shape: "box",
+    box: draft.box,
+  } as const;
+  return draft.groupId === "__new"
+    ? {
+        kind: "add_group",
+        groupId: newGroupId(),
+        name: draft.newName.trim(),
+        region,
+      }
+    : { kind: "add_region", groupId: draft.groupId, region };
+}
+
 type Data = {
   review?: PageReviewView | undefined;
   title: string;
@@ -146,6 +198,13 @@ type Data = {
   onRenameCancel?: () => void;
   onMoveNew?: (groupId: string, regionId: string) => void;
   onEdit?: (edit: DisplayPageEdit) => void;
+  boxDraft?: PageBoxDraft | undefined;
+  onBoxStart?: () => void;
+  onBoxEdit?: (groupId: string, regionId: string) => void;
+  onBoxDestination?: (groupId: string) => void;
+  onBoxName?: (name: string) => void;
+  onBoxConfirm?: () => void;
+  onBoxCancel?: (() => void) | undefined;
 };
 
 export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
@@ -302,10 +361,18 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     !conflict &&
     !data.editBusy &&
     !!data.onEdit;
+  const savedDraft = canWrite && !reviewing ? data.boxDraft : undefined;
+  const canConfirmBox =
+    !!data.page &&
+    !!savedDraft &&
+    canEditGroups &&
+    canConfirmPageBox(data.page, savedDraft) &&
+    !!data.onBoxConfirm;
   const addRegionIdle = canWrite && hasPic && !reviewing;
   const matchingEmpty = addRegionIdle && groups.length === 0 && !conflict;
   const selected = groups.find((group) => group.id === data.selectedGroup);
-  const canSpot = !reviewing && hasPic && !!selected?.regions.length;
+  const canSpot =
+    !reviewing && !savedDraft && hasPic && !!selected?.regions.length;
   const spot = !!data.spotlight && canSpot;
   const cards: LiftedPageWorkspaceProps["cards"] = groups.map((group) => {
     const open = data.openGroups?.includes(group.id) ?? false;
@@ -396,7 +463,10 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
               ? () => data.onRegion?.(group.id, region.id)
               : undefined,
           pickAria: "Show on the page: " + text,
-          edit: undefined,
+          edit:
+            canEditGroups && region.kind === "box" && data.onBoxEdit
+              ? () => data.onBoxEdit?.(group.id, region.id)
+              : undefined,
           editAria: "Edit region: " + text,
           moveOpts: groups
             .filter((g) => g.id !== group.id)
@@ -453,13 +523,13 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     fullStyle: SEG(!fit, false),
     zoomLabel: hasPic ? size.zoomLabel : "—",
     toolsOn: canWrite && !reviewing,
-    wordsPressed: true,
+    wordsPressed: false,
     setWords: undefined,
     noOcr: false,
-    wordsStyle: SEG(true, false),
-    boxPressed: false,
-    setBox: undefined,
-    boxStyle: SEG(false, false),
+    wordsStyle: SEG(false, true),
+    boxPressed: canWrite && !reviewing,
+    setBox: canEditGroups ? data.onBoxStart : undefined,
+    boxStyle: SEG(canWrite && !reviewing, !canEditGroups),
     spotPressed: spot,
     toggleSpot: reviewing ? undefined : data.onSpotlight,
     spotOff: !canSpot,
@@ -478,7 +548,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
           ": what the video will show. Click elsewhere or press Escape to return to outlines."
         : hasPic
           ? canWrite
-            ? "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines."
+            ? "Draw a box on the page picture, or choose Draw box to enter pixel coordinates. Choose a group to see its outlines."
             : "Viewing only. Choose a group to see its outlines on the page."
           : "Highlights need a picture of the page.",
     prepOn: loading,
@@ -511,12 +581,20 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     sizerRef: data.sizerRef,
     pageAria: reviewing ? "Replacement page picture" : "Saved page picture",
     pageDown: undefined,
-    pageKey: undefined,
+    pageKey:
+      canEditGroups && data.onBoxStart
+        ? (event) => {
+            if (event.key === "Enter" && event.target === event.currentTarget) {
+              event.preventDefault();
+              data.onBoxStart?.();
+            }
+          }
+        : undefined,
     pageFocus: undefined,
     pageBlur: undefined,
     szW: size.width,
     szH: size.height,
-    cursor: "default",
+    cursor: canEditGroups && !spot ? "crosshair" : "default",
     paneRef: data.paneRef,
     recapBanner: changed || (pending && !reviewing),
     recaptureLabel: changed
@@ -555,11 +633,19 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     useRevStyle: reviewing ? actionStyle(false, canSave) : "",
     keepRevLabel: reviewing ? "Discard recapture" : "",
     keepRev: actionable ? candidate?.onDiscard : undefined,
-    hasDraft: !!draft,
-    draftHead: draft ? "Redraw on new picture" : "",
+    hasDraft: !!draft || !!savedDraft,
+    draftHead: draft
+      ? "Redraw on new picture"
+      : savedDraft
+        ? savedDraft.editing
+          ? "Edit drawn box"
+          : "Drawn box"
+        : "",
     draftMeta: draft?.box
       ? draft.box.width + " × " + draft.box.height + " px"
-      : "",
+      : savedDraft?.box
+        ? savedDraft.box.width + " × " + savedDraft.box.height + " px"
+        : "",
     draftExcerpt: draft ? "Draw a replacement box, then confirm." : "",
     shapeOn: false,
     shapeLinesP: false,
@@ -569,25 +655,77 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     shapeBox: undefined,
     shapeBoxS: "",
     shapeHint: "",
-    showDest: false,
-    destOpts: [],
-    destNew: false,
-    newName: "",
-    setNewName: undefined,
-    nameKey: undefined,
-    destHintOn: false,
-    destHint: "",
-    confirmLabel: draft ? "Confirm redraw" : "",
-    confirmDraft: canConfirm ? candidate?.onConfirmDraft : undefined,
-    confirmOff: !canConfirm,
-    confirmStyle: draft ? actionStyle(false, canConfirm) : "",
-    cancelBtn: actionable && draft ? candidate?.onCancelDraft : undefined,
-    idleOn: !!revision && !reviewing,
+    showDest: !!savedDraft && !savedDraft.editing,
+    destOpts:
+      savedDraft && !savedDraft.editing
+        ? [
+            ...groups.map((g) => ({
+              id: g.id,
+              on: g.id === savedDraft.groupId,
+              pick: canEditGroups
+                ? () => data.onBoxDestination?.(g.id)
+                : undefined,
+              label: g.name,
+              sub: groupSummary(g.regions),
+            })),
+            {
+              id: "__new",
+              on: savedDraft.groupId === "__new",
+              pick: canEditGroups
+                ? () => data.onBoxDestination?.("__new")
+                : undefined,
+              label: "New group",
+              sub: "",
+            },
+          ]
+        : [],
+    destNew:
+      !!savedDraft && !savedDraft.editing && savedDraft.groupId === "__new",
+    newName: savedDraft?.newName ?? "",
+    setNewName:
+      canEditGroups && savedDraft
+        ? (event) => data.onBoxName?.(event.target.value)
+        : undefined,
+    nameKey: canConfirmBox
+      ? (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            data.onBoxConfirm?.();
+          }
+        }
+      : undefined,
+    destHintOn:
+      !!savedDraft &&
+      savedDraft.groupId === "__new" &&
+      !validPageGroupName(savedDraft.newName.trim()),
+    destHint: "Enter a name (1–200 characters).",
+    confirmLabel: draft
+      ? "Confirm redraw"
+      : savedDraft?.editing
+        ? "Save box"
+        : "Confirm box",
+    confirmDraft: canConfirm
+      ? candidate?.onConfirmDraft
+      : canConfirmBox
+        ? data.onBoxConfirm
+        : undefined,
+    confirmOff: !(canConfirm || canConfirmBox),
+    confirmStyle:
+      draft || savedDraft
+        ? actionStyle(false, canConfirm || canConfirmBox)
+        : "",
+    cancelBtn:
+      actionable && draft
+        ? candidate?.onCancelDraft
+        : savedDraft
+          ? data.onBoxCancel
+          : undefined,
+    idleOn: !!revision && !reviewing && !savedDraft,
     idleHead: addRegionIdle ? "Add a region" : "Highlight groups",
     idleHeadStyle:
       "margin:0;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0",
     idleHint: addRegionIdle
-      ? "Select words or draw a box on the page picture, then choose a group and confirm. The page stays fully visible."
+      ? "Draw a box on the page picture, then choose a group and confirm. The page stays fully visible."
       : "Choose a group to see its outlines on the page.",
     addingOn: false,
     stopAdd: undefined,

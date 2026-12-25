@@ -1033,7 +1033,8 @@
         "The page changed. Revision {{ rev }} stays in use until you review each region against the new picture.": "{{ recaptureMessage }}",
         ">Review recapture</button>": ">{{ reviewLabel }}</button>",
         "Prototype: acquisition is simulated and shows the fixture article.": "{{ preparationNote }}",
-        "Prototype: autosave and revisions are simulated in this session.": "{{ saveNote }}"
+        "Prototype: autosave and revisions are simulated in this session.": "{{ saveNote }}",
+        "No regions. Select words or draw a box on the page, then choose this group.": "No regions. Draw a box on the page, then choose this group."
       },
       "code": [
         {

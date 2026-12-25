@@ -6919,7 +6919,7 @@ for (const viewport of [
 }
 
 const pageQuoteHint =
-  "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines.";
+  "Draw a box on the page picture, or choose Draw box to enter pixel coordinates. Choose a group to see its outlines.";
 const pageViewingHint =
   "Viewing only. Choose a group to see its outlines on the page.";
 
@@ -7230,13 +7230,14 @@ for (const viewport of [
     await expect(hole).toHaveAttribute("width", "30");
     await expect(hole).toHaveAttribute("height", "40");
     await expect(panel.locator('[data-f="m-box"]')).toHaveAttribute(
-      "aria-disabled",
+      "aria-pressed",
       "true",
     );
-    const wordControl = panel.locator('[data-f="m-box"]');
+    const wordControl = panel.locator('[data-f="m-words"]');
+    await expect(wordControl).toHaveAttribute("aria-disabled", "true");
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
-      "This Page editing workflow is not mounted.",
+      "Word selection on the page picture is not available yet. Use Draw box.",
     );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");
