@@ -137,9 +137,10 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
       role: "researcher",
       state: "pending",
       version: 2,
-      expiresAt: "2026-12-25T12:00:00.000Z",
-      createdAt: "2026-12-18T12:00:00.000Z",
-      updatedAt: "2026-12-18T12:00:00.000Z",
+      // Rows show the viewer's local day. 09:00 UTC is 18 Dec in every zone tested.
+      expiresAt: "2026-12-25T09:00:00.000Z",
+      createdAt: "2026-12-18T09:00:00.000Z",
+      updatedAt: "2026-12-18T09:00:00.000Z",
     } as const;
     const invitations = [
       invitation,
@@ -209,9 +210,10 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
               role: "researcher",
               state: "pending",
               version: 2,
-              expiresAt: "2026-12-25T12:00:00.000Z",
-              createdAt: "2026-12-18T12:00:00.000Z",
-              updatedAt: "2026-12-18T12:00:00.000Z",
+              // Rows show the viewer's local day. 09:00 UTC is 18 Dec in every zone tested.
+              expiresAt: "2026-12-25T09:00:00.000Z",
+              createdAt: "2026-12-18T09:00:00.000Z",
+              updatedAt: "2026-12-18T09:00:00.000Z",
               ...over,
             },
           ],
