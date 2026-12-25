@@ -250,6 +250,7 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  onWorkEnd,
   trackRequestWork,
   UsageControl,
   UsageLimitError,
@@ -558,16 +559,13 @@ export function createCloudApi(
       if (await gate.diskPaused()) throw new PilotWritesPausedError();
       registered.add(request);
       gate.inFlightWrites++;
+      // Not onResponse or onRequestAbort: neither runs for a client that left
+      // once its body had arrived, and the write itself may still be running.
+      onWorkEnd(request, () => finish(request));
       if (await pilotBackupGateIsActive(objectRoot)) {
         finish(request);
         throw new PilotWritesBlockedError();
       }
-    });
-    app.addHook("onResponse", async (request) => {
-      finish(request);
-    });
-    app.addHook("onRequestAbort", async (request) => {
-      finish(request);
     });
     // Behind the tunnel every request arrives from loopback, so the browser
     // (public) listener never serves maintenance state; the separate
