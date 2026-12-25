@@ -808,7 +808,7 @@ export async function membersCaptureScroll(page, state, target) {
   if (!MEMBER_CONFIRMATION_CAPTURES.has(state)) return undefined;
   if (target !== undefined && (!Number.isFinite(target) || target < 0))
     throw new Error("Invalid design members scroll position");
-  const pane = page.locator('[data-pop="settings"] [data-scroll="1"]');
+  const pane = page.locator('[data-pop="settings"] [data-scroll="1"]:not(nav)');
   await pane.waitFor({ state: "visible", timeout: 30_000 });
   const actual = await pane.evaluate((element, top) => {
     if (top !== undefined) {
@@ -831,7 +831,7 @@ export async function membersCaptureScroll(page, state, target) {
 export async function membersPaneGeometry(page) {
   return page.evaluate(() => {
     const pane = document.querySelector(
-      '[data-pop="settings"] [data-scroll="1"]',
+      '[data-pop="settings"] [data-scroll="1"]:not(nav)',
     );
     if (!pane) return null;
     const rect = pane.getBoundingClientRect();
@@ -871,6 +871,9 @@ export async function plainBackdrop(page, selector) {
       set(outer, "background", "none");
       set(outer, "border-color", "transparent");
       set(outer, "box-shadow", "none");
+      // The design's simulated window clips the panel with its own rounded
+      // corners, which changes the panel's corner smoothing by one level.
+      set(outer, "border-radius", "0");
       inner = outer;
     }
     set(inner, "background", "#101216");
@@ -1179,6 +1182,7 @@ export async function openDesign(
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
+    "tl1106-settings-r7",
   ].includes(design.id);
   if (shell) {
     // The review controls above the frame can end on a fractional row.

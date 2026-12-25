@@ -690,14 +690,16 @@ export function validateRegionMap(map, references) {
     );
     // A floating panel's rounded corners show the page behind it, which is not
     // part of the panel. This blanks that page on both sides; it masks nothing
-    // of the panel. Only the #632 Members panels may use it.
+    // of the panel. Only the Members panels locked
+    // against r7 (#735) may use it.
     if (region.plainBackdrop !== undefined)
       invariant(
         region.plainBackdrop === true &&
-          region.authority === "tl1104-shell-r2-research-632" &&
+          region.authority === "tl1106-settings-r7" &&
+          region.id.startsWith("research.account.members-") &&
           region.design.selector === '[data-pop="settings"]' &&
           region.app?.selector === '[data-pop="settings"]',
-        `${label}: plainBackdrop requires a #632 Members settings panel`,
+        `${label}: plainBackdrop requires an r7 Members settings panel`,
       );
     // The four full-page sign-in comparisons represent browser content, not TL1104's
     // simulated desktop chrome. Do not allow this layout mode to silently

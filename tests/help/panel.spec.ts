@@ -161,9 +161,26 @@ test("keeps the page while the screen changes, and offers the new one's help", a
   ]);
   expect(left!.x).toBeGreaterThanOrEqual(0);
   expect(left!.x + left!.width).toBeLessThanOrEqual(right!.x + 1);
+  // Tab goes through both, and round again.
+  const where = () =>
+    page.evaluate(() =>
+      document.activeElement?.closest("[data-help-panel]")
+        ? "help"
+        : document.activeElement?.closest("#tl-settings")
+          ? "settings"
+          : "elsewhere",
+    );
+  await settings.locator("[data-set-close]").focus();
+  await page.keyboard.press("Shift+Tab");
+  expect(await where()).toBe("help");
+  await page.keyboard.press("Tab");
+  await expect(settings.locator("[data-set-close]")).toBeFocused();
+  await side.getByRole("button", { name: "Close help" }).focus();
+  // Escape in Help closes Help alone. Then it closes the settings.
   await page.keyboard.press("Escape");
   await expect(side).toHaveCount(0);
   await expect(settings).toBeVisible();
+  await expect(settings).toHaveAttribute("aria-modal", "true");
 });
 
 test("keys pressed in Help do nothing to the work", async ({ app, open }) => {

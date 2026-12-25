@@ -143,7 +143,7 @@ describe("long Members roster contracts (#639)", () => {
     const v = values({ ui: expanded });
     expect(v.memGroups.map((g) => g.can)).toEqual([
       "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
-      "Write the script and Research items. Can’t change shared settings or manage members.",
+      "Research and write the script. Can’t change shared settings or manage members.",
       "Read and write Research items. Can’t change shared settings or manage members.",
       "Read both modes. Comment in Authoring.",
     ]);

@@ -298,6 +298,44 @@
       "entries": {
         "default": "TL1104 VERA shell r2 - Research 802 time.dc.html"
       }
+    },
+    {
+      "id": "tl1106-settings-r7",
+      "title": "TL1106 approved Project settings r7 — Research gear",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1106#issuecomment-7525151271"
+      },
+      "authority": [
+        "Shared r7 Project settings dialog mounted from Research gear"
+      ],
+      "background": [
+        "Other header, account and new project regions retain TL1104 r2 authority; only the pending project-settings region moves to r7."
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1106-r7",
+        "files": {
+          "TL1106 Project settings r7.dc.html": {
+            "size": 530068,
+            "sha256": "9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "assets/tl1106-presenter.png": {
+            "size": 6629,
+            "sha256": "06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1106 Project settings r7.dc.html"
+      }
     }
   ]
 }
