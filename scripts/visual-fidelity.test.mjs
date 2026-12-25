@@ -2920,6 +2920,7 @@ test("537 only the two profile onboarding roots retain the reduced content canva
     "new-name-taken",
     "new-create-failed",
   ];
+  const conflict = "research.account.members-conflict";
   const expected = {
     "1280x800": { width: 1278, height: 768 },
     "1024x768": { width: 1022, height: 736 },
@@ -2936,6 +2937,8 @@ test("537 only the two profile onboarding roots retain the reduced content canva
     [
       ...states.map((state) => "research.account." + state),
       ...homeStates.map((state) => "research.home." + state),
+      // Compared with the r7 Project settings window (#735).
+      conflict,
     ].sort(),
   );
   for (const region of inputs.regions.regions) {
@@ -2962,10 +2965,20 @@ test("537 only the two profile onboarding roots retain the reduced content canva
       assert.equal(region.app.selector, region.design.selector);
       assert.deepEqual(region.app.contentViewport, expected);
     }
+    if (region.id === conflict) {
+      assert.equal(region.status, "pending");
+      assert.equal(region.authority, "tl1106-settings-r7");
+      assert.equal(region.app.state, "members-conflict");
+      assert.equal(region.design.selector, '[data-pop="settings"]');
+      assert.equal(region.app.selector, region.design.selector);
+      assert.deepEqual(region.app.contentViewport, expected);
+    }
     for (const viewport of region.viewports) {
       assert.deepEqual(
         appContentViewport(regionAt(region, viewport), viewport),
-        (state || homeState ? expected : nominal)[viewport],
+        (state || homeState || region.id === conflict ? expected : nominal)[
+          viewport
+        ],
         region.id + " " + viewport,
       );
     }
@@ -3299,9 +3312,9 @@ test("538 confirmation capture reads design and sets only the settings scroll pa
     assert.equal(await membersCaptureScroll(page, state, 27), 27);
     assert.equal(element.ownerDocument.activeElement, focus);
     assert.deepEqual(actions.splice(0), [
-      '[data-pop="settings"] [data-scroll="1"]',
+      '[data-pop="settings"] [data-scroll="1"]:not(nav)',
       "visible",
-      '[data-pop="settings"] [data-scroll="1"]',
+      '[data-pop="settings"] [data-scroll="1"]:not(nav)',
       "visible",
     ]);
   }
@@ -3344,7 +3357,10 @@ test("632 pane evidence reports actual overflow without changing scroll", async 
       return runInNewContext(`(${fn.toString()})()`, {
         document: {
           querySelector(selector) {
-            assert.equal(selector, '[data-pop="settings"] [data-scroll="1"]');
+            assert.equal(
+              selector,
+              '[data-pop="settings"] [data-scroll="1"]:not(nav)',
+            );
             return pane;
           },
         },

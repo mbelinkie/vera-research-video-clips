@@ -286,9 +286,11 @@ export function ResearchProjectSettings(
             secOther={false}
           />
         ) : (
-          <p role="status" className="ps-about">
-            Reading project members…
-          </p>
+          <div className="ps-body">
+            <p role="status" className="ps-about">
+              Reading project members…
+            </p>
+          </div>
         )
       }
     />

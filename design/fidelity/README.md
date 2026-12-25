@@ -241,6 +241,9 @@ placeholder there and the app its real Sources page, and 11 to 55 of those
 pixels show past the panel's rounded bottom corners. The panel, its corners,
 border and shadow are still compared exactly. `validateRegionMap` limits the
 setting to these panels. The other Members views stay `pending`.
+`research.account.members-conflict` is compared with `tl1106-settings-r7`,
+reached with r7's own controls (#735): the earlier 560-high panel scrolls to a
+place the taller r7 window does not have, so the app could not be captured.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed

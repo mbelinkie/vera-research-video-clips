@@ -574,7 +574,9 @@
           {
             "action": "select",
             "value": "old",
-            "target": { "selector": "[data-f=\"sort\"]" }
+            "target": {
+              "selector": "[data-f=\"sort\"]"
+            }
           },
           {
             "action": "focus",
@@ -584,7 +586,9 @@
           },
           {
             "action": "focus",
-            "target": { "selector": "[data-f=\"search\"]" }
+            "target": {
+              "selector": "[data-f=\"search\"]"
+            }
           }
         ]
       }
@@ -4084,8 +4088,14 @@
         "state": "onb-new-account",
         "selector": "[data-onb]",
         "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
         }
       },
       "routes": [],
@@ -4157,8 +4167,14 @@
         "state": "onb-empty-name",
         "selector": "[data-onb]",
         "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
         }
       },
       "routes": [],
@@ -5495,9 +5511,9 @@
       "id": "research.account.members-conflict",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1106-settings-r7",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1106-settings-r7",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -5511,18 +5527,39 @@
         "setup": {
           "1280x800": [
             {
+              "action": "select",
+              "value": "members",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
               "action": "click",
               "target": {
                 "role": "button",
-                "name": "Members",
+                "name": "Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Next save conflicts (Mira saved first)",
                 "nth": 0
               }
             },
             {
               "action": "select",
-              "value": "members-conflict",
+              "value": "R",
               "target": {
-                "selector": "[data-hstate]"
+                "selector": "[data-mem-role=\"JL\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-h-showing]"
               }
             }
           ],
@@ -5536,18 +5573,39 @@
               }
             },
             {
+              "action": "select",
+              "value": "members",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
               "action": "click",
               "target": {
                 "role": "button",
-                "name": "Members",
+                "name": "Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Next save conflicts (Mira saved first)",
                 "nth": 0
               }
             },
             {
               "action": "select",
-              "value": "members-conflict",
+              "value": "R",
               "target": {
-                "selector": "[data-hstate]"
+                "selector": "[data-mem-role=\"JL\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-h-showing]"
               }
             }
           ]
@@ -5555,10 +5613,20 @@
       },
       "app": {
         "state": "members-conflict",
-        "selector": "[data-pop=\"settings\"]"
+        "selector": "[data-pop=\"settings\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 26187 px changed (7.79375%), 114 structure differences; 1024x768: 26211 px changed (7.800893%), 114 structure differences. Stays pending: the remainder is role-description, invite-help and conflict-notice copy. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
+      "note": "#735: compared with the approved r7 Project settings window, because the earlier 600x560 panel scrolls to a place the 920-wide one does not have. Pending: the app's kept wording and the conflict notice still differ."
     },
     {
       "id": "research.account.members-first-invite",

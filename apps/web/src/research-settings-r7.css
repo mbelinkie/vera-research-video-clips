@@ -73,8 +73,9 @@
     sans-serif;
   white-space: nowrap;
 }
-.ps-close {
+.ps-dialog .ps-btn.ps-close {
   flex: 0 0 auto;
+  white-space: normal;
 }
 .ps-columns {
   display: grid;
@@ -438,18 +439,9 @@
   border-color: #c98a8a;
 }
 
-/* The existing verified Research Members region is lifted separately.
-   Let its own scroll/grid rules remain in charge of the roster. */
-.ps-body.ps-members {
-  padding: 0;
-  grid-template-rows: minmax(0, 1fr);
-}
-.ps-members > [data-scroll="1"] {
-  min-height: 0;
-}
-/* r7 dims a control that does nothing. The lifted region sets its colors
-   inline, so these need the design's own !important. */
-.ps-members :is([data-own-pick], [data-own-go]):disabled {
+/* r7 dims a control that does nothing. The lifted Members region sets its
+   colors inline, so these need the design's own !important. */
+.ps-dialog :is([data-own-pick], [data-own-go]):disabled {
   border-color: #2f353e !important;
   background: #171a20 !important;
   color: #7b828c !important;
