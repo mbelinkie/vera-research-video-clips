@@ -1135,6 +1135,8 @@ function recordingPage() {
       ]),
     locator: (selector) => locator([...chain, selector]),
     getByLabel: (label) => locator([...chain, `label=${label}`]),
+    getByTitle: (title) => locator([...chain, `title=${title}`]),
+    scrollIntoViewIfNeeded: async () => events.push(["scroll", chain.at(-1)]),
     fill: async (value) => actions.push([chain.join(" >> "), "fill", value]),
     selectOption: async (value) =>
       actions.push([chain.join(" >> "), "selectOption", value]),
@@ -1159,6 +1161,7 @@ function recordingPage() {
     actions,
     events,
     goto: async () => actions.push("goto"),
+    addInitScript: async () => undefined,
     evaluate: async (fn, origin) => actions.push([fn.name, origin]),
     ...locator([]),
   };
@@ -1399,6 +1402,19 @@ test("#915 the synthetic refusal affects only the intended video in the suppleme
     });
     assert.equal(result, expected);
   }
+});
+
+test("#915 Library export opener scrolls the loaded sheet into view", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS["library-export"](page, {
+    origin: "http://127.0.0.1:1",
+    exportPreflight: { availableBytes: 1024 },
+  });
+  assert.deepEqual(page.events.slice(-2), [
+    ["visible", "title=1,024 bytes available"],
+    ["scroll", '[data-f="export-sheet"]'],
+  ]);
 });
 
 test("#915 Library audio and unavailable clip openers wait for the real detail states", async () => {

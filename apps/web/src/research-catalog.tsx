@@ -2845,10 +2845,22 @@ function LibraryDetail({
             : null
         }
         pagePreview={
-          item.kind === "page" && (
-            <LiftedLibraryPagePreview
-              d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+          // The lifted preview slot precedes the excerpt for both media kinds.
+          item.kind === "audio" ? (
+            <AudioItemPlayer
+              item={item}
+              request={request}
+              file={audioFile}
+              originalUrl={original.url}
+              onOriginalError={original.refresh}
+              originalChecks={original.checks}
             />
+          ) : (
+            item.kind === "page" && (
+              <LiftedLibraryPagePreview
+                d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+              />
+            )
           )
         }
         platformActions={
@@ -2947,16 +2959,6 @@ function LibraryDetail({
                   pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
-            {item.kind === "audio" && (
-              <AudioItemPlayer
-                item={item}
-                request={request}
-                file={audioFile}
-                originalUrl={original.url}
-                onOriginalError={original.refresh}
-                originalChecks={original.checks}
-              />
-            )}
           </>
         }
       />

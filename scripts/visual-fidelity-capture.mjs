@@ -2079,6 +2079,8 @@ export const APP_STATE_OPENERS = {
         { exact: true },
       )
       .waitFor(APP_WAIT);
+    // In the docked detail the sheet opens below the visible scrollport.
+    await library.locator('[data-f="export-sheet"]').scrollIntoViewIfNeeded();
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {

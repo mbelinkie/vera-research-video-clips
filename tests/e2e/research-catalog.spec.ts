@@ -1287,6 +1287,20 @@ for (const surface of ["Library", "workspace"] as const) {
           .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
           .toBe(2);
         await expect(selection).toBeDisabled();
+        if (surface === "Library") {
+          const player = detail.locator(".audio-player");
+          await expect(detail.locator(".audio-player + p")).toHaveText(
+            "Ambient audio",
+          );
+          await expect(selection).toHaveCSS("height", "30px");
+          await expect(selection).toHaveCSS("font-size", "12.5px");
+          await expect(selection).toHaveCSS("opacity", "0.5");
+          await expect(preview).toHaveCSS("font-size", "12px");
+          await expect(player.locator(".audio-time-labels")).toHaveCSS(
+            "color",
+            "rgb(154, 161, 171)",
+          );
+        }
         expect(originalRequests).toBe(1);
         expect(availabilityRequests).toBeGreaterThan(checksAtFirstLoad);
         recheckReleased = true;
@@ -10935,9 +10949,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       .click();
     const detail = page.getByRole("region", { name: "Library item detail" });
     const metadata = detail.getByRole("region", { name: "Clip metadata" });
-    await metadata
-      .getByRole("button", { name: "Edit notes and Topics" })
-      .click();
+    const editButton = metadata.getByRole("button", {
+      name: "Edit notes and Topics",
+    });
+    await expect(editButton).toHaveCSS("height", "30px");
+    await expect(editButton).toHaveCSS("font-size", "12.5px");
+    await expect(editButton).toHaveCSS("justify-self", "start");
+    await editButton.click();
     await expect(metadata.getByLabel("Notes", { exact: true })).toBeFocused();
     await metadata
       .getByLabel("Notes", { exact: true })
