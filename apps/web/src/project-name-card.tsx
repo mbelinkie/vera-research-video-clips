@@ -1,3 +1,4 @@
+import { offReason, waitReason } from "./off-reason.ts";
 /** Project settings, General: the project's one name (#286). Only the catalog's
  * rename command changes it, and the project list says what it is now. */
 import { useEffect, useRef, useState } from "react";
@@ -132,6 +133,9 @@ export function ProjectNameCard({
     input.current?.focus();
   }
 
+  const refusal = role
+    ? "Only Producers can change the project name."
+    : "Unavailable until project membership is verified.";
   return (
     <section className="ps-card" data-sub="name" tabIndex={-1}>
       <div className="ps-head">
@@ -145,6 +149,10 @@ export function ProjectNameCard({
         maxLength={longest}
         value={typed}
         disabled={!writable}
+        aria-description={offReason(
+          [!producer, refusal],
+          [!writable, "The project is still loading."],
+        )}
         readOnly={busy || sent !== undefined}
         onChange={(event) => {
           setDraft(event.currentTarget.value);
@@ -185,6 +193,7 @@ export function ProjectNameCard({
               type="button"
               className="ps-btn ps-start"
               disabled={busy}
+              aria-description={offReason([busy, waitReason])}
               onClick={() => void send(sent)}
             >
               Try again
@@ -218,11 +227,7 @@ export function ProjectNameCard({
         </div>
       )}
       <span className="ps-note">
-        {producer
-          ? "Everyone in the project sees this name."
-          : role
-            ? "Only Producers can change the project name."
-            : "Unavailable until project membership is verified."}
+        {producer ? "Everyone in the project sees this name." : refusal}
       </span>
     </section>
   );

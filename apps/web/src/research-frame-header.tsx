@@ -1,3 +1,4 @@
+import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
  * Research | Authoring switch, role, sync, presence, gear, View settings,
@@ -58,25 +59,7 @@ const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
 /** The account menu's keys: arrows wrap; Home and End go to the ends. */
 function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
-  const items = [
-    ...event.currentTarget.querySelectorAll<HTMLElement>(
-      '[role="menuitem"]:not(:disabled)',
-    ),
-  ];
-  const at = items.indexOf(event.target as HTMLElement);
-  const to =
-    event.key === "ArrowDown"
-      ? (at + 1) % items.length
-      : event.key === "ArrowUp"
-        ? (at - 1 + items.length) % items.length
-        : event.key === "Home"
-          ? 0
-          : event.key === "End"
-            ? items.length - 1
-            : undefined;
-  if (at < 0 || to === undefined) return;
-  event.preventDefault();
-  items[to]?.focus();
+  moveMenuFocus(event.currentTarget, event);
 }
 
 export type ResearchFrameHeaderProps = Readonly<{
@@ -212,7 +195,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         setUiState((current) => ({ ...current, open: null }));
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       setUiState((current) => ({ ...current, open: null }));
       root.current?.querySelector<HTMLElement>(POPOVER_BUTTON[open])?.focus();
     };

@@ -268,7 +268,7 @@ for (const { width, height, code } of [
       await cycleDialogKeys(page, [projectName, description, cancel, create]);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(header).toBeFocused();
+      await expect(cardAction).toBeFocused();
       await header.press("Enter");
       await expect(projectName).toBeFocused();
       await create.click();
@@ -7601,6 +7601,24 @@ for (const { width, height } of [
         panel.locator("[data-otj-box]"),
       ];
       await cycleDialogKeys(owner, membersControls);
+      const memberMenuOpener = panel.getByRole("button", {
+        name: "More actions for bob",
+      });
+      await memberMenuOpener.focus();
+      await owner.keyboard.press("Enter");
+      const memberMenu = panel.getByRole("menu", {
+        name: "More actions for bob",
+      });
+      const menuItems = memberMenu.getByRole("menuitem");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("End");
+      await expect(menuItems.last()).toBeFocused();
+      await owner.keyboard.press("Home");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(memberMenu).toHaveCount(0);
+      await expect(memberMenuOpener).toBeFocused();
+      await expect(panel).toBeVisible();
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
       // Every card's text is for users: no ticket numbers. A card's button
@@ -7616,6 +7634,12 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
+        const deferredControls = cards.locator(
+          "button:disabled, input:disabled, textarea:disabled, select:disabled",
+        );
+        for (const control of await deferredControls.all()) {
+          await expect(control).toHaveAttribute("aria-description", /\S/);
+        }
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );

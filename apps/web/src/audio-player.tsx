@@ -1,3 +1,4 @@
+import { offReason } from "./off-reason.ts";
 import {
   useEffect,
   useRef,
@@ -251,6 +252,14 @@ export function AudioPlayer({
           disabled={
             !ready || range.startMs >= range.endMs || range.endMs > playableMs
           }
+          aria-description={offReason(
+            [!ready, "The audio is not ready to play."],
+            [range.startMs >= range.endMs, "Enter a valid start and end time."],
+            [
+              range.endMs > playableMs,
+              "This selection goes past the audio that can play here.",
+            ],
+          )}
           onClick={playRange}
         >
           Play selection
