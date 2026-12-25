@@ -1231,6 +1231,7 @@ export async function openDesign(
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
+    "tl1104-shell-r2-research-848",
     "tl1106-settings-r7",
   ].includes(design.id);
   if (shell) {
@@ -1642,6 +1643,7 @@ const SHELL_CODES = {
   "home-first-run": "shell-home-empty",
   "home-rollout-gated": "shell-editor",
   "home-members-popup": "shell-long-owner",
+  "not-member": "shell-sam",
 };
 export function shellCode(state) {
   if (state.startsWith("signin-"))
@@ -2287,7 +2289,7 @@ export const APP_STATE_OPENERS = {
 export async function openApp(appContext, app, region, viewportName) {
   const shell =
     region.app.state !== "new-project" &&
-    /^(members-|signin-|onb-|home-|new-)/.test(region.app.state);
+    /^(members-|signin-|onb-|home-|new-|not-member$)/.test(region.app.state);
   const context = shell
     ? await newAppContext(
         appContext.browser(),

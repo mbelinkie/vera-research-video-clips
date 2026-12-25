@@ -583,6 +583,15 @@ function LocalVideoWorkspace({
           <button
             type="submit"
             disabled={Boolean(busy) || !durationMs || selectionUnverified}
+            aria-description={
+              busy
+                ? "Wait for the current operation to finish."
+                : !durationMs
+                  ? "The video duration is not available."
+                  : selectionUnverified
+                    ? "Select the transcript range again or use time bounds only."
+                    : undefined
+            }
           >
             {busy === "save" ? "Saving…" : "Log clip"}
           </button>

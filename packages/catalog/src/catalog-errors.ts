@@ -20,6 +20,16 @@ export class CatalogConflictError extends Error {
   readonly statusCode = 409;
   readonly code: string = "conflict";
 }
+/** #286: an archived project is read-only; a deleted one is gone for everyone.
+ * The database guard raises the same refusal as SQLSTATE VP409. */
+export class CatalogProjectArchivedError extends CatalogConflictError {
+  override readonly code = "project_archived";
+  constructor(
+    message = "This project is archived or deleted and cannot be changed.",
+  ) {
+    super(message);
+  }
+}
 export class CatalogStaleChangeError extends CatalogConflictError {
   override readonly code = "stale_change";
   constructor(

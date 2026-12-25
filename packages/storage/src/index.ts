@@ -40,14 +40,18 @@ export class ObjectStoreSizeLimitError extends Error {
   }
 }
 
+/** `projectId` is the project whose permission allowed this link, which may not
+ * be the one named in the file's key. Null for files that belong to none. */
 export interface StagedUploadUrlIssuer {
   issuePutUrl(input: {
     objectKey: string;
+    projectId: string | null;
     expiresInSeconds: number;
   }): Promise<string>;
   issueGetUrl(input: {
     objectKey: string;
     objectVersionId: string;
+    projectId: string | null;
     expiresInSeconds: number;
   }): Promise<string>;
 }

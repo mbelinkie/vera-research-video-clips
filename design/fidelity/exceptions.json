@@ -164,27 +164,6 @@
       },
       "applies": [
         {
-          "region": "research.frame.row1.home",
-          "viewport": "1024x768",
-          "difference": "Anti-aliasing differs at the VERA button's two top corners.",
-          "pixels": {
-            "rectangles": [
-              {
-                "x": 2,
-                "y": 0,
-                "width": 4,
-                "height": 3
-              },
-              {
-                "x": 53,
-                "y": 0,
-                "width": 4,
-                "height": 3
-              }
-            ]
-          }
-        },
-        {
           "region": "research.frame.row1.role",
           "viewport": "1280x800",
           "difference": "Anti-aliasing differs at the role chip's text and the sync dot and text.",
@@ -372,11 +351,11 @@
         {
           "region": "research.frame.row1",
           "viewport": "1280x800",
-          "difference": "The project title, and the switch, role chip and sync status it moves (x 86–604); the presence sample (Jonah Lee) the app does not have.",
+          "difference": "The project title, and the switch, role chip and sync status it moves (x 57–575, 29 px further left since the logo replaced the wider badge in #848); the presence sample (Jonah Lee) the app does not have.",
           "pixels": {
             "rectangles": [
               {
-                "x": 86,
+                "x": 57,
                 "y": 6,
                 "width": 519,
                 "height": 30
@@ -429,11 +408,11 @@
         {
           "region": "research.frame.row1",
           "viewport": "1024x768",
-          "difference": "The project title, and the switch, role chip and sync status it moves (x 78–582); the presence sample (Jonah Lee) the app does not have.",
+          "difference": "The project title, and the switch, role chip and sync status it moves (x 49–553, 29 px further left since the logo replaced the wider badge in #848); the presence sample (Jonah Lee) the app does not have.",
           "pixels": {
             "rectangles": [
               {
-                "x": 78,
+                "x": 49,
                 "y": 6,
                 "width": 505,
                 "height": 30
@@ -581,7 +560,7 @@
       "applies": [
         {
           "region": "research.frame.row1",
-          "difference": "Authoring in the Research | Authoring switch is drawn gated (aria-disabled, grey #7b828c on #171a20, not-allowed, Not available yet) where the design's Producer state draws it enabled. Its pixels are inside the sample-data mask.",
+          "difference": "Authoring in the Research | Authoring switch is drawn gated (aria-disabled, on #171a20, not-allowed, Not available yet) where the design's Producer state draws it enabled. Its pixels are inside the sample-data mask.",
           "structure": {
             "ignore": [
               {
@@ -590,13 +569,7 @@
                   "aria.aria-disabled",
                   "aria.aria-describedby",
                   "style.background-color",
-                  "style.border-top-color",
-                  "style.border-right-color",
-                  "style.border-bottom-color",
-                  "style.border-left-color",
-                  "style.color",
-                  "style.cursor",
-                  "style.outline-color"
+                  "style.cursor"
                 ]
               }
             ]

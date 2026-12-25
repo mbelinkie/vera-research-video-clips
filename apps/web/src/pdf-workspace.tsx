@@ -48,6 +48,7 @@ import {
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 const assetPaths = import.meta.glob<string>(
   [
@@ -328,6 +329,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page <= 1 || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page <= 1
+                      ? "Already on the first page."
+                      : undefined
+                }
                 onClick={() => openPage(page - 1)}
               >
                 Previous page
@@ -351,6 +359,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page >= pdf.numPages || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page >= pdf.numPages
+                      ? "Already on the last page."
+                      : undefined
+                }
                 onClick={() => openPage(page + 1)}
               >
                 Next page
@@ -376,6 +391,13 @@ export function PdfWorkspace({
                 <button
                   type="button"
                   disabled={!selected || Boolean(pending)}
+                  aria-description={
+                    pending
+                      ? "Finish logging the current quote first."
+                      : !selected
+                        ? "Select text within a PDF page first."
+                        : undefined
+                  }
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => setPending(selected)}
                 >
@@ -543,7 +565,7 @@ function SavedPdfPage({
     };
   }, [path, request]);
   if (error) return <p role="alert">{error}</p>;
-  if (!url) return <p role="status">Loading the saved page…</p>;
+  if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
 
   return (
     <div className="pdf-page pdf-saved-page">

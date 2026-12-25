@@ -6,7 +6,8 @@ import type {
   ExactAuthorityAction,
 } from "./authority-writer.ts";
 
-export const authorityWireMaxBytes = 64 * 1024;
+// Deleting a project names every member in one message, about 170 bytes each.
+export const authorityWireMaxBytes = 2 * 1024 * 1024;
 export const authorityWireDeadlineMs = 50_000;
 export const authorityWireUuid =
   /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;

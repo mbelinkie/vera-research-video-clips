@@ -492,7 +492,8 @@ export async function listLibraryItems(
 
 /** Search and page over memberships in the same statement that reads items.
  * Use the legacy-aware projections, and only hydrate source/card data for the
- * bounded result page. An absent project filter match is simply an empty page. */
+ * bounded result page. Archived projects are left out, as on the home page
+ * (#286). An absent project filter match is simply an empty page. */
 export async function searchMemberResearch(
   db: LibraryQueryDatabase,
   userId: string,
@@ -505,7 +506,7 @@ export async function searchMemberResearch(
        JOIN projects p ON p.id = pm.project_id
        JOIN project_library_items i ON i.project_id = p.id
        JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
-       WHERE pm.user_id = $1
+       WHERE pm.user_id = $1 AND p.state = 'active'
          AND ($2::uuid IS NULL OR p.id = $2)
          AND i.kind IN ('clip', 'quote', 'still', 'audio')
          AND ($3::text IS NULL OR i.kind = $3)

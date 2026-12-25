@@ -1,3 +1,9 @@
+import {
+  describeOff,
+  offReason,
+  viewerReason,
+  waitReason,
+} from "./off-reason.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { LibrarySource } from "@research-video/contracts";
@@ -175,6 +181,10 @@ export function TypeQuotePanel({
     const control =
       root.current?.querySelector<HTMLButtonElement>('[data-f="tq-pic"]');
     if (control) control.disabled = busy || !canWrite;
+    describeOff(
+      control,
+      offReason([!canWrite, viewerReason], [busy, waitReason]),
+    );
     for (const button of root.current?.querySelectorAll<HTMLButtonElement>(
       'button[data-f="tq-close"], button:not([data-f])',
     ) ?? []) {
@@ -194,6 +204,16 @@ export function TypeQuotePanel({
           !canWrite ||
           (!pending && !draft.text.trim()) ||
           (!!pending && pending.more !== more);
+      describeOff(
+        save,
+        offReason(
+          [!save?.disabled, ""],
+          [!canWrite, viewerReason],
+          [busy, waitReason],
+          [pending, "Finish saving with the other Save button."],
+          [true, "Type the quote first."],
+        ),
+      );
     }
   }, [busy, pending, canWrite, draft.text]);
   useLayoutEffect(

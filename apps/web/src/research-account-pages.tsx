@@ -76,6 +76,7 @@ export function ProfileSetup({
 
 export function FirstProjectPage({
   name,
+  userId,
   busy,
   onSignOut,
   onCreate,
@@ -90,6 +91,7 @@ export function FirstProjectPage({
   accountControls,
 }: {
   name: string;
+  userId?: string | undefined;
   busy: boolean;
   onSignOut(): void;
   onCreate(command: { name: string; description: string }): Promise<void>;
@@ -109,20 +111,32 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
     if (status === "ready") {
+      // Home has several New project buttons; close() goes back to this one.
+      const active = root.current?.ownerDocument.activeElement;
+      newProjectOpener.current =
+        active?.tagName === "BUTTON" && root.current?.contains(active)
+          ? (active as HTMLElement)
+          : null;
       onBeginCreate?.();
       setOpen(true);
     }
   };
   const close = () => {
     setOpen(false);
-    requestAnimationFrame(() =>
-      root.current?.querySelector<HTMLElement>("[data-newp-btn]")?.focus(),
-    );
+    requestAnimationFrame(() => {
+      const opener = newProjectOpener.current;
+      newProjectOpener.current = null;
+      (opener?.isConnected
+        ? opener
+        : root.current?.querySelector<HTMLElement>("[data-newp-btn]")
+      )?.focus();
+    });
   };
   return (
-    <div ref={root} className="research-frame-page">
+    <div ref={root} className="research-frame-page research-home-page">
       <ResearchFrameHeader
         projectName=""
         role="viewer"
@@ -146,6 +160,7 @@ export function FirstProjectPage({
           query,
           sort,
           ...(rosters ? { rosters } : {}),
+          userId,
           tooltip,
           onOpen,
           onQuery: setQuery,

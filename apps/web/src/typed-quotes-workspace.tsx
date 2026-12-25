@@ -589,6 +589,12 @@ export function TypedQuotesWorkspace({
       (personOnly ? speakerRef.current : quoteTextRef.current)?.focus();
   }, [open, editingItem, personOnly]);
 
+  // Opened for one source ("Type a quote instead"): start in the quote (#914).
+  const startInQuote = initialOpen && !!initialSource && !initialQuote;
+  useEffect(() => {
+    if (startInQuote) quoteTextRef.current?.focus();
+  }, [startInQuote]);
+
   useEffect(() => {
     if (open && message === "Quote saved. Add another to the same source.")
       quoteTextRef.current?.focus();
