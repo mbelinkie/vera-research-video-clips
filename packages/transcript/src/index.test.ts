@@ -2201,13 +2201,42 @@ describe("manual timed bilingual import", () => {
     ]);
   });
 
+  it("accepts cues with the same start through both upload paths", async () => {
+    const bytes = new TextEncoder().encode(
+      "WEBVTT\n\n00:00.000 --> 00:01.000\nFirst\n\n00:00.000 --> 00:00.500\nSame start\n",
+    );
+    const imported = await normalizeManualTimedBilingualImport({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee61",
+      videoId: "fixture-dzongkha",
+      sourceLanguage: "dz",
+      durationMs: 2500,
+      original: { format: "vtt", bytes },
+      english: { format: "vtt", bytes },
+    });
+    const uploaded = await normalizeEnglishSubtitles({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee62",
+      original: imported.original,
+      format: "vtt",
+      bytes,
+      durationMs: 2500,
+    });
+    for (const transcript of [imported.original, imported.english, uploaded]) {
+      expect(
+        transcript.segments.map(({ startMs, endMs, text }) => ({
+          startMs,
+          endMs,
+          text,
+        })),
+      ).toEqual([
+        { startMs: 0, endMs: 1000, text: "First" },
+        { startMs: 0, endMs: 500, text: "Same start" },
+      ]);
+    }
+  });
+
   it.each([
     [
       "00:01.000 --> 00:01.500\nLater\n\n00:00.000 --> 00:00.500\nEarlier",
-      "manual_import_cue_order_invalid",
-    ],
-    [
-      "00:00.000 --> 00:01.000\nFirst\n\n00:00.000 --> 00:00.500\nSame start",
       "manual_import_cue_order_invalid",
     ],
     ["00:01.000 --> 00:01.000\nNo duration", "manual_import_invalid_format"],

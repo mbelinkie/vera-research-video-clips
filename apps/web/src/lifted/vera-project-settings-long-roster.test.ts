@@ -85,7 +85,7 @@ const rowMarkup = (html: string, id: string) => {
 };
 
 describe("long Members roster contracts (#639)", () => {
-  it("preserves owner-first and active locale order, with pending invitations appended in input order", () => {
+  it("preserves owner-first and active locale order, with pending invitations first in each role group in input order", () => {
     const v = values({ ui: expanded });
     expect(v.memSummary).toBe(
       "14 members · 3 can write the script · 3 invitations pending",
@@ -93,11 +93,13 @@ describe("long Members roster contracts (#639)", () => {
     expect(v.memGroups.map((g) => g.title)).toEqual([
       "Producers · 2",
       "Editors · 1",
-      "Researchers · 7 · 2 pending",
-      "Viewers · 4 · 1 pending",
+      "Researchers · 7 + 2 invited",
+      "Viewers · 4 + 1 invited",
     ]);
     expect(v.memGroups[0]!.rows.map((r) => r.k)).toEqual(["owner", "admin"]);
     expect(researchers(v).rows.map((r) => r.n)).toEqual([
+      "@zulu",
+      "@alpha",
       "Bea",
       "Cal",
       "Dara",
@@ -105,11 +107,9 @@ describe("long Members roster contracts (#639)", () => {
       "Femi",
       longName,
       "Zoe",
-      "@zulu",
-      "@alpha",
     ]);
     expect(researchers(v).band).toBe("Research and read · 11");
-    expect(v.memGroups[3]!.rows.at(-1)!.n).toBe("@viewer_pending");
+    expect(v.memGroups[3]!.rows[0]!.n).toBe("@viewer_pending");
     expect(researchers(v).rows.some((r) => r.k === "revoked")).toBe(false);
   });
 
@@ -119,7 +119,15 @@ describe("long Members roster contracts (#639)", () => {
     const g = researchers(v);
     expect(v.showFind).toBe(true);
     expect(g.rows).toHaveLength(6);
-    expect(g.rows.some((r) => r.pending)).toBe(false);
+    expect(g.rows.map((r) => r.n)).toEqual([
+      "@zulu",
+      "@alpha",
+      "Bea",
+      "Cal",
+      "Dara",
+      "Eli",
+    ]);
+    expect(g.rows.filter((r) => r.pending)).toHaveLength(2);
     expect(g.moreLabel).toBe("Show all 9 Researchers");
     expect(g.hasMore).toBe(true);
     g.more?.({} as never);
@@ -161,13 +169,13 @@ describe("long Members roster contracts (#639)", () => {
   it("renders a pending handle and exact badge with only the versioned Withdraw action", () => {
     const onCommand = vi.fn();
     const v = values({ ui: expanded, onCommand });
-    const pending = researchers(v).rows.at(-1)!;
+    const pending = researchers(v).rows.find((r) => r.k === "a")!;
     expect(pending).toMatchObject({
       n: "@alpha",
       pending: true,
       plain: true,
       right: "Researcher",
-      e: "",
+      e: "Invited by " + ownerName + " · 18 Dec",
       ctl: false,
       hasMenu: false,
       withdrawOn: true,
@@ -178,7 +186,7 @@ describe("long Members roster contracts (#639)", () => {
     expect(row).toContain('data-mem-withdraw="a"');
     expect(row).not.toContain("data-mem-role=");
     expect(row).not.toContain("data-mem-menu-btn=");
-    expect(row).toContain('title=""');
+    expect(row).toContain('title="Invited by ' + ownerName + ' · 18 Dec"');
     pending.withdraw?.({} as never);
     expect(onCommand).toHaveBeenCalledTimes(1);
     expect(onCommand).toHaveBeenCalledWith({
@@ -226,8 +234,10 @@ describe("long Members roster contracts (#639)", () => {
     const busy = researchers(
       values({ busy: true, onCommand, onUi, ui: expanded }),
     );
-    busy.rows.at(-1)!.withdraw?.({} as never);
-    busy.rows[0]!.setRole?.({ target: { value: "V" } } as never);
+    busy.rows.find((r) => r.k === "a")!.withdraw?.({} as never);
+    busy.rows
+      .find((r) => !r.pending)!
+      .setRole?.({ target: { value: "V" } } as never);
     expect(onCommand).not.toHaveBeenCalled();
     expect(onUi).not.toHaveBeenCalled();
   });
