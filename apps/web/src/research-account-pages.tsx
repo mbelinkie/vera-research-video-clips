@@ -109,17 +109,30 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
     if (status === "ready") {
+      const active = root.current?.ownerDocument.activeElement;
+      newProjectOpener.current =
+        active instanceof HTMLElement &&
+        root.current?.contains(active) &&
+        active.matches("button")
+          ? active
+          : null;
       onBeginCreate?.();
       setOpen(true);
     }
   };
   const close = () => {
     setOpen(false);
-    requestAnimationFrame(() =>
-      root.current?.querySelector<HTMLElement>("[data-newp-btn]")?.focus(),
-    );
+    requestAnimationFrame(() => {
+      const opener = newProjectOpener.current;
+      newProjectOpener.current = null;
+      (opener?.isConnected
+        ? opener
+        : root.current?.querySelector<HTMLElement>("[data-newp-btn]")
+      )?.focus();
+    });
   };
   return (
     <div ref={root} className="research-frame-page">

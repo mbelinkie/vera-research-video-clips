@@ -1,3 +1,4 @@
+import { dialogTabStops } from "./dialog-focus.ts";
 /**
  * The video source view's head (RS-DF-13, #256): Back, title, length and the
  * Why added note, lifted from Capture Frame r13 (video-source-head.generated.tsx).
@@ -36,12 +37,51 @@ export function useWhyControls(head: SourceReasonHead) {
       state.needsReload;
     for (const button of root.current?.querySelectorAll<HTMLButtonElement>(
       '[data-f="whyedit"], [data-f="whysave"]',
-    ) ?? [])
+    ) ?? []) {
       button.disabled = disabled;
+      if (disabled)
+        button.setAttribute(
+          "aria-description",
+          !controller.canWrite
+            ? "Only project members with write access can edit the Why note."
+            : state.busy
+              ? "Wait for the Why note to finish loading or saving."
+              : "Reload the shared Why note before editing.",
+        );
+      else button.removeAttribute("aria-description");
+    }
     const field =
       root.current?.querySelector<HTMLTextAreaElement>('[data-f="whytext"]');
     if (field) field.readOnly = !controller.canWrite || state.busy;
   }, [controller, state]);
+  const previous = useRef({ open: false, editing: false });
+  useLayoutEffect(() => {
+    const was = previous.current;
+    previous.current = { open: state.open, editing: state.editing };
+    const frame = root.current;
+    if (!frame) return;
+    if (state.open && (!was.open || was.editing !== state.editing)) {
+      const dialog = frame.querySelector<HTMLElement>('[data-f="whypop"]');
+      if (dialog) {
+        dialog.tabIndex = -1;
+        const text = state.editing
+          ? dialog.querySelector<HTMLElement>('[data-f="whytext"]')
+          : undefined;
+        (text ?? dialogTabStops(dialog)[0] ?? dialog).focus();
+      }
+    } else if (was.open && !state.open) {
+      const active = frame.ownerDocument.activeElement;
+      // Explicit close returns to the opener. Don't steal focus from a
+      // different control that the person intentionally moved to.
+      if (
+        !active ||
+        active === frame.ownerDocument.body ||
+        frame.contains(active)
+      )
+        frame.querySelector<HTMLElement>('[data-f="why"]')?.focus();
+    }
+  }, [state.open, state.editing]);
+
   useEffect(() => {
     if (!state.open) return;
     const outside = (event: Event) => {
@@ -60,7 +100,7 @@ export function useWhyControls(head: SourceReasonHead) {
         event.key === "Escape" &&
         !event.defaultPrevented &&
         target &&
-        // Saving removes the focused button, which leaves focus on the page.
+        // An asynchronous update can remove the currently focused control.
         (target === document.body ||
           (root.current?.contains(target) &&
             target.closest?.(

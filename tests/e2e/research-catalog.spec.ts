@@ -1348,6 +1348,139 @@ for (const surface of ["Library", "workspace"] as const) {
   }
 }
 
+test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
+  const { sent, addedSources } = await research(page, { localVideo: true });
+  const derivative = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: derivative }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+    (route) =>
+      route.fulfill({
+        json: {
+          transcript: {
+            original: localVideoIdentity,
+            language: "en",
+            model: "fixture",
+            timingPrecision: "cue",
+            segments: [{ startMs: 1000, endMs: 2000, text: "Local footage" }],
+          },
+        },
+      }),
+  );
+
+  // Session and routes are fixture setup. From here no pointer, locator.focus,
+  // fill, or synthetic DOM focus/activation is allowed.
+  async function tabTo(target: Locator) {
+    await expect(target).toBeVisible();
+    for (let i = 0; i < 100; i++) {
+      if (await target.evaluate((el) => el.ownerDocument.activeElement === el))
+        return;
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  }
+  async function activate(target: Locator) {
+    await tabTo(target);
+    await page.keyboard.press("Enter");
+  }
+  async function enter(target: Locator, value: string) {
+    await tabTo(target);
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(value);
+    await expect(target).toHaveValue(value);
+  }
+
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  await activate(add);
+  const dialog = sources.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(add);
+  await expect(link).toBeFocused();
+  const url = "https://example.org/keyboard-research";
+  await page.keyboard.type(url);
+  await activate(
+    dialog.getByRole("button", { name: "Add source", exact: true }),
+  );
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("heading").first()).toContainText(url);
+  expect(addedSources).toEqual([
+    expect.objectContaining({
+      details: expect.objectContaining({ submittedUrl: url }),
+    }),
+  ]);
+
+  await activate(
+    workspace.getByRole("button", { name: /^(← Sources|Back to Sources)$/ }),
+  );
+  await activate(
+    page.getByRole("button", { name: "Fixture local_video", exact: true }),
+  );
+  const video = page.getByLabel("Shared video preview", { exact: true });
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.duration))
+    .toBe(4);
+  await enter(
+    page.getByLabel("Title", { exact: true }).first(),
+    "Keyboard research clip",
+  );
+  await enter(page.getByLabel("In (seconds)"), "1");
+  await enter(page.getByLabel("Out (seconds)"), "2");
+  await enter(page.getByLabel("Topics (comma separated)"), "Keyboard");
+  await enter(
+    page.getByLabel("Notes", { exact: true }),
+    "Keyboard-only fixture",
+  );
+  await activate(page.getByRole("button", { name: "Log clip", exact: true }));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Clip saved to Library." }),
+  ).toBeVisible();
+  expect(sent).toEqual([
+    expect.objectContaining({
+      kind: "clip",
+      sourceId: localVideoId,
+      content: expect.objectContaining({
+        title: "Keyboard research clip",
+        startMs: 1000,
+        endMs: 2000,
+      }),
+    }),
+  ]);
+
+  await activate(
+    page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB),
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option", { name: /Keyboard research clip/ });
+  await expect(row).toBeVisible();
+  // Library is a roving-tabindex listbox. Enter the list, then use ArrowDown
+  // if its active option is not already the newly logged clip.
+  await tabTo(library.locator('[role="option"][tabindex="0"]'));
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 100; i++) {
+    if (await row.evaluate((el) => el.ownerDocument.activeElement === el))
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Library item detail" }),
+  ).toContainText("Keyboard research clip");
+});
+
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
 }) => {
@@ -6882,14 +7015,17 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
-      await page.getByRole("button", { name: /Why this/ }).click();
+      const opener = page.getByRole("button", { name: /Why this|Why added/ });
+      await opener.click();
       const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await expect(why.getByRole("textbox")).toBeFocused();
       await why.getByRole("textbox").fill("The vote behind the cut");
       await why.getByRole("button", { name: "Save", exact: true }).click();
       await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
-      // Saving removes the focused Save button, so focus is on the page.
+      // Saving removes the focused Save button; focus stays in the popover.
       await page.keyboard.press("Escape");
       await expect(why).toHaveCount(0);
+      await expect(page.locator('[data-f="why"]')).toBeFocused();
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {

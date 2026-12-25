@@ -1,3 +1,4 @@
+import { wrapDialogTab } from "./dialog-focus.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useEffect,
@@ -1403,30 +1404,7 @@ export function AddSourceDialog({
       }
       return;
     }
-    if (event.key !== "Tab") return;
-    const controls = Array.from(
-      root.current?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]',
-      ) ?? [],
-    ).filter(
-      (el) =>
-        !el.closest("fieldset:disabled") &&
-        el.tabIndex >= 0 &&
-        el.getClientRects().length > 0,
-    );
-    const first = controls[0],
-      last = controls.at(-1);
-    if (
-      event.shiftKey &&
-      (document.activeElement === first ||
-        document.activeElement === root.current)
-    ) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    if (root.current) wrapDialogTab(root.current, event);
   }
   return (
     <div

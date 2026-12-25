@@ -1,3 +1,4 @@
+import { wrapDialogTab } from "./dialog-focus.ts";
 import {
   useContext,
   useEffect,
@@ -96,21 +97,7 @@ export function NewProjectDialog({
       event.stopPropagation();
       close();
     }
-    if (event.key !== "Tab") return;
-    const elements = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>(
-        "button,input,textarea",
-      ),
-    ).filter((element) => !element.hasAttribute("disabled"));
-    const first = elements[0],
-      last = elements.at(-1);
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    wrapDialogTab(event.currentTarget, event);
   }
   async function create() {
     if (saving.current) return;

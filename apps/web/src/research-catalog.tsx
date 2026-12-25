@@ -863,6 +863,17 @@ export function ResearchCatalog({
     // A chip or Show all goes away when pressed: focus moves to Search.
     setFocusTarget(focusSearch ? '[data-f="search"]' : "");
   }
+  const unavailableReason = (control: Element) =>
+    libraryUnavailableReason(
+      control.matches('[data-f="act-mine"]')
+        ? "mine"
+        : control.matches('[data-f="mi-delete"]')
+          ? "delete"
+          : control.matches('[data-f="qp-edit"]')
+            ? "edit"
+            : "menu",
+      canWrite,
+    );
   const notWired = [
     ...notAvailableControls({ userId }),
     ...detailNotAvailable(canWrite, true, true),
@@ -881,6 +892,7 @@ export function ResearchCatalog({
     )) {
       if (!unavailable.length || !element.matches(unavailable.join(", "))) {
         element.removeAttribute("aria-disabled");
+        element.removeAttribute("aria-description");
         delete element.dataset.libraryUnavailable;
       }
     }
@@ -890,6 +902,7 @@ export function ResearchCatalog({
     )) {
       element.setAttribute("aria-disabled", "true");
       element.dataset.libraryUnavailable = "true";
+      element.setAttribute("aria-description", unavailableReason(element));
     }
   });
   const [tip, setTip] = useState<{
@@ -902,13 +915,6 @@ export function ResearchCatalog({
     const frame = viewRef.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    const kind = control.matches('[data-f="act-mine"]')
-      ? "mine"
-      : control.matches('[data-f="mi-delete"]')
-        ? "delete"
-        : control.matches('[data-f="qp-edit"]')
-          ? "edit"
-          : "menu";
     const top = box.bottom - frame.top + 6;
     setTip({
       // Open away from the nearer side, or the window's edge cuts it off.
@@ -916,7 +922,7 @@ export function ResearchCatalog({
         box.left + box.right > frame.left + frame.right
           ? { right: frame.right - box.right, top }
           : { left: box.left - frame.left, top },
-      reason: libraryUnavailableReason(kind, canWrite),
+      reason: unavailableReason(control),
     });
   };
 
@@ -2639,9 +2645,18 @@ function LibraryDetail({
   useLayoutEffect(() => {
     const button =
       section.current?.querySelector<HTMLElement>('[data-f="qp-edit"]');
-    if (canEditPerson && !editingPerson)
+    if (canEditPerson && !editingPerson) {
       button?.removeAttribute("aria-disabled");
-    else button?.setAttribute("aria-disabled", "true");
+      button?.removeAttribute("aria-description");
+    } else {
+      button?.setAttribute("aria-disabled", "true");
+      button?.setAttribute(
+        "aria-description",
+        editingPerson
+          ? "Finish editing the person first."
+          : libraryUnavailableReason("edit", canWrite),
+      );
+    }
     if (!canEditPerson) {
       setPersonEdit(undefined);
     }
@@ -2649,7 +2664,7 @@ function LibraryDetail({
       restoreEditFocus.current = false;
       if (canEditPerson) button?.focus();
     }
-  }, [canEditPerson, editingPerson]);
+  }, [canEditPerson, editingPerson, canWrite]);
   const [copyError, setCopyError] = useState("");
   const copyAttempt = useRef(0);
   useLayoutEffect(() => {
@@ -2699,12 +2714,27 @@ function LibraryDetail({
   useLayoutEffect(() => {
     const root = section.current;
     const more = root?.querySelector<HTMLElement>('[data-f="item-menu"]');
-    if (canHide) more?.removeAttribute("aria-disabled");
-    else more?.setAttribute("aria-disabled", "true");
+    if (canHide) {
+      more?.removeAttribute("aria-disabled");
+      more?.removeAttribute("aria-description");
+    } else {
+      more?.setAttribute("aria-disabled", "true");
+      more?.setAttribute(
+        "aria-description",
+        libraryUnavailableReason("menu", canWrite),
+      );
+    }
     const remove = root?.querySelector<HTMLElement>('[data-f="mi-delete"]');
-    if (onDelete && canWrite && item.kind === "quote")
+    if (onDelete && canWrite && item.kind === "quote") {
       remove?.removeAttribute("aria-disabled");
-    else remove?.setAttribute("aria-disabled", "true");
+      remove?.removeAttribute("aria-description");
+    } else {
+      remove?.setAttribute("aria-disabled", "true");
+      remove?.setAttribute(
+        "aria-description",
+        libraryUnavailableReason("delete", canWrite),
+      );
+    }
   }, [canHide, menuOpen, onDelete, canWrite, item.kind]);
   useEffect(() => {
     if (menuOpen)

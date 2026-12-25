@@ -1,3 +1,8 @@
+import {
+  dialogTabStops,
+  moveMenuFocus,
+  wrapDialogTab,
+} from "./dialog-focus.ts";
 /**
  * Project settings, open on Members (RS-DF-10, #253): TL1104 VERA shell r2's
  * dark panel (vera-project-settings.generated.tsx), mounted in the header's
@@ -38,10 +43,6 @@ import {
   type SettingsMember,
 } from "./lifted/vera-project-settings-values.ts";
 import { LiftedVeraProjectSettings } from "./lifted/vera-project-settings.generated.tsx";
-
-/** The design's focusable controls (line 330, FOC). */
-const FOC =
-  'button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]';
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
@@ -245,14 +246,25 @@ export function ResearchProjectSettings(
   // the members have loaded and the panel is drawn.
   const loaded = members !== undefined;
   useEffect(() => {
-    if (loaded)
-      panel.current
-        ?.querySelector<HTMLElement>('[data-pop="settings"]')
-        ?.querySelector<HTMLElement>(FOC)
-        ?.focus();
+    if (!loaded) return;
+    const root = panel.current?.querySelector<HTMLElement>(
+      '[data-pop="settings"]',
+    );
+    if (root) dialogTabStops(root)[0]?.focus();
   }, [loaded]);
 
-  if (!members) return null;
+  useLayoutEffect(() => {
+    if (!ui.menu) return;
+    const menu = panel.current?.querySelector<HTMLElement>("[data-mem-menu]");
+    if (menu) dialogTabStops(menu)[0]?.focus();
+  }, [ui.menu]);
+
+  if (!members)
+    return (
+      <span className="visually-hidden" role="status">
+        Loading Project settings…
+      </span>
+    );
 
   // The design's trap (line 374) for "settings": Escape closes and returns
   // to the gear; Tab stays in the panel. A person's open ⋯ menu closes first,
@@ -273,22 +285,14 @@ export function ResearchProjectSettings(
       props.onClose();
       return;
     }
-    const root = panel.current?.querySelector('[data-pop="settings"]');
-    if (!root || event.key !== "Tab") return;
-    const els = Array.from(root.querySelectorAll<HTMLElement>(FOC)).filter(
-      (el) => el.offsetParent !== null || el === document.activeElement,
+    const root = panel.current?.querySelector<HTMLElement>(
+      '[data-pop="settings"]',
     );
-    if (!els.length) return;
-    const first = els[0];
-    const last = els[els.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || !root.contains(active))) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && (active === last || !root.contains(active))) {
-      event.preventDefault();
-      first?.focus();
-    }
+    const menu = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-mem-menu]",
+    );
+    if (menu) moveMenuFocus(menu, event);
+    if (root) wrapDialogTab(root, event);
   };
 
   const values = projectSettingsValues({
