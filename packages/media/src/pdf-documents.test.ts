@@ -4,7 +4,7 @@ import {
   firstPdfLine,
   pdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
-import { pdfProcessor } from "./pdf-documents.ts";
+import { inspectPdfPage, pdfProcessor } from "./pdf-documents.ts";
 
 it("reads the real multi-page fixture without changing the original bytes", async () => {
   const bytes = pdfFixture();
@@ -41,3 +41,54 @@ it.each([8000, 14400] as const)(
     expect(png.byteLength).toBeLessThanOrEqual(MaxPdfBytes);
   },
 );
+
+it("qualifies only exact full zero-origin native pages with uniform registration", async () => {
+  const qualified = pdfFixture(
+    undefined,
+    false,
+    undefined,
+    undefined,
+    "qualified",
+  );
+  expect(await inspectPdfPage(qualified, 1)).toEqual({
+    width: 400,
+    height: 500,
+    rasterWidth: 2000,
+    rasterHeight: 2500,
+  });
+  // The existing five-million-pixel cap, not the longest edge, limits
+  // this fixture. The registration must agree with the actual PNG.
+  const png = Buffer.from(await pdfProcessor.renderPage(qualified, 1));
+  expect(png.readUInt32BE(16)).toBe(2000);
+  expect(png.readUInt32BE(20)).toBe(2500);
+  expect(await inspectPdfPage(qualified, 2)).toBeNull();
+  // US Letter, the commonest page, registers exactly at a slightly smaller size.
+  const letter = pdfFixture(undefined, false, undefined, undefined, "letter");
+  expect(await inspectPdfPage(letter, 1)).toEqual({
+    width: 612,
+    height: 792,
+    rasterWidth: 1955,
+    rasterHeight: 2530,
+  });
+  const letterPng = Buffer.from(await pdfProcessor.renderPage(letter, 1));
+  expect(letterPng.readUInt32BE(16)).toBe(1955);
+  expect(letterPng.readUInt32BE(20)).toBe(2530);
+  // Metric A4 has no whole-pixel size of its exact shape: rounded registration.
+  const a4 = pdfFixture(undefined, false, undefined, undefined, "a4");
+  expect(await inspectPdfPage(a4, 1)).toBeNull();
+  const a4Png = Buffer.from(await pdfProcessor.renderPage(a4, 1));
+  expect(a4Png.readUInt32BE(16)).toBe(1810);
+  expect(a4Png.readUInt32BE(20)).toBe(2560);
+  expect(
+    await inspectPdfPage(
+      pdfFixture(undefined, false, undefined, undefined, "cropped"),
+      1,
+    ),
+  ).toBeNull();
+  expect(
+    await inspectPdfPage(
+      pdfFixture(undefined, false, undefined, undefined, "nondefault-unit"),
+      1,
+    ),
+  ).toBeNull();
+}, 30_000);

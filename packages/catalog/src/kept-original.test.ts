@@ -5,7 +5,11 @@ import {
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
-import { normalizeWebVttCaption } from "@research-video/transcript";
+import {
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
+  normalizeWebVttCaption,
+} from "@research-video/transcript";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import { SharedProjectCatalog } from "./index.ts";
 
@@ -441,20 +445,82 @@ describe("a foreign video's kept original", () => {
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
     expect((await f.status()).state).toBe("unsupported");
-    await f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
-      format: "srt",
-      text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
-    });
+    const published = await f.catalog.addEnglishSubtitles(
+      f.worker,
+      f.project.id,
+      videoId,
+      {
+        format: "vtt",
+        text: "WEBVTT\n\n00:00.000 --> 00:01.500\nHello everyone\n\n00:00.500 --> 00:01.000\nSecond speaker\n",
+      },
+    );
     const tracks = await f.catalog.readPublishedClipEvidenceTracks(
       f.worker,
       f.project.id,
       videoId,
     );
     expect(tracks.original).toEqual(f.original);
-    expect(tracks.english.segments.map(({ text }) => text)).toEqual([
-      "Hello everyone",
+    expect(
+      tracks.english.segments.map(({ startMs, endMs, text }) => ({
+        startMs,
+        endMs,
+        text,
+      })),
+    ).toEqual([
+      { startMs: 0, endMs: 1500, text: "Hello everyone" },
+      { startMs: 500, endMs: 1000, text: "Second speaker" },
     ]);
     expect(tracks.english.track.sourceTrackId).toBe(f.original.track.id);
+    const selection = deriveTranscriptSelection({
+      transcript: tracks.english,
+      anchor: { segmentId: tracks.english.segments[0]!.id },
+      focus: { segmentId: tracks.english.segments[1]!.id },
+    });
+    const logged = await f.catalog.createHostedClipCandidate(
+      f.worker,
+      f.project.id,
+      {
+        transcriptVersionId: published.transcriptVersionId,
+        clip: {
+          idempotencyKey: "overlapping-english-clip",
+          video: {
+            youtubeVideoId: videoId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+            title: "Seoul market",
+          },
+          selection,
+          languageEvidence: buildClipLanguageEvidence({
+            original: f.original,
+            english: tracks.english,
+            startMs: selection.transcriptStartMs,
+            endMs: selection.transcriptEndMs,
+          }),
+          notes: "",
+          tags: [],
+        },
+      },
+    );
+    expect(logged.selection).toMatchObject({
+      transcriptStartMs: 0,
+      transcriptEndMs: 1500,
+      exportStartMs: 0,
+      exportEndMs: 1500,
+      timingPrecision: "cue",
+      text: "Hello everyone Second speaker",
+    });
+    expect(
+      (
+        await f.database.query(
+          "SELECT transcript_start_ms::int, transcript_end_ms::int, export_start_ms::int, export_end_ms::int FROM clip_candidates WHERE id = $1",
+          [logged.id],
+        )
+      ).rows[0],
+    ).toEqual({
+      transcript_start_ms: 0,
+      transcript_end_ms: 1500,
+      export_start_ms: 0,
+      export_end_ms: 1500,
+    });
     expect((await f.item()).state).toBe("ready_for_review");
     expect((await f.status()).state).toBe("ready");
     await expect(

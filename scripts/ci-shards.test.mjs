@@ -123,6 +123,7 @@ test("the browser shard check reads the real workflow", () => {
     "tests/e2e/workspace.spec.ts",
     "tests/e2e/research-catalog.spec.ts",
     "tests/e2e/stills.spec.ts",
+    "tests/e2e/saved-page-words.spec.ts",
     "--project=chromium",
   ]);
   assert.deepEqual(

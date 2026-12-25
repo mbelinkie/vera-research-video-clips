@@ -9,7 +9,7 @@ import {
   type CatalogHorizontalMeasurement,
 } from "../fixtures/catalog-content-stress.ts";
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
-import { clickTranscriptWord } from "./transcript-word.ts";
+import { clickTranscriptWord, transcriptWordPoint } from "./transcript-word.ts";
 import {
   actionCoverageProblems,
   sampleActionCoverage,
@@ -543,6 +543,9 @@ async function research(
       return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
+    // Pages saved before their words were kept (#865).
+    if (method === "GET" && /^\/sources\/[^/]+\/saved-pages$/u.test(path))
+      return route.fulfill({ json: [] });
     const scopedSources =
       scope === projectId
         ? sources
@@ -7254,7 +7257,7 @@ for (const viewport of [
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
-      "Word selection on the page picture is not available yet. Use Draw box.",
+      "This page was saved without selectable words. Use Draw box.",
     );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");
@@ -12341,7 +12344,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("pick");
       await button("Show Korean").click();
       await expect(f.text).toContainText(lines[0]!);
-      await expect(f.strip).toContainText("To pick a clip, show English.");
+      await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
     });
@@ -12422,11 +12425,83 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { timeout: 12_000 },
       );
       await expect(f.text).toContainText("Hello everyone");
-      // Clips are picked in the preferred language, so say where.
-      await expect(f.strip).toContainText("To pick a clip, show Korean.");
+      // Either published track can supply a clip.
+      await expect(f.strip).not.toContainText("To pick a clip");
+      const tools = page
+        .getByRole("complementary", { name: "Player" })
+        .locator('[data-f="tools"]');
+      const sent: any[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        sent.push(body);
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993 + sent.length),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      const logWords = async (
+        expected: string,
+        trackId: string,
+        count: number,
+      ) => {
+        if (count === 1) {
+          // Drag across the displayed English without switching to Korean.
+          const start = await transcriptWordPoint(f.text, "Hello");
+          const end = await transcriptWordPoint(f.text, "everyone");
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 5 });
+          await page.mouse.up();
+        } else {
+          await f.text.focus();
+          await f.text.press("Shift+ArrowRight");
+          await f.text.press("Shift+ArrowRight");
+        }
+        await expect(tools.getByLabel("Selected text")).toHaveText(
+          `“${expected}”`,
+        );
+        const log = tools.getByRole("button", { name: /Log clip/ });
+        await expect(log).toBeEnabled();
+        await log.click();
+        await expect.poll(() => sent.length).toBe(count);
+        expect(sent[count - 1].clip.selection).toMatchObject({
+          trackId,
+          transcriptStartMs: 0,
+          transcriptEndMs: 300_000,
+        });
+        await expect(
+          page.getByText(
+            "Logged to Research fixture. No export was requested.",
+          ),
+        ).toBeVisible();
+        await f.text.press("Escape");
+      };
+      await logWords("Hello everyone", english.track.id, 1);
       await f.strip.getByRole("button", { name: "Show Korean" }).click();
       await expect(f.text).toContainText(lines[0]!);
       await expect(f.strip).not.toContainText("To pick a clip");
+      await logWords(lines[0]!, original.track.id, 2);
+      expect(sent[0].clip.languageEvidence).toMatchObject({
+        native: { trackId: original.track.id, text: lines[0] },
+        english: { trackId: english.track.id, text: "Hello everyone" },
+      });
+      expect(sent[1].clip.languageEvidence).toEqual(
+        sent[0].clip.languageEvidence,
+      );
       await f.strip.getByRole("button", { name: "Show English" }).click();
       await expect(f.text).toContainText("Hello everyone");
       // Opened again later, the preferred language leads.
@@ -12631,9 +12706,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await expect(f.strip).toContainText("Translated from Korean", {
           timeout: 12_000,
         });
-        // The longest message: it also says where to pick clips.
+        // The translation warning remains visible when showing the original.
         await f.strip.getByRole("button", { name: "Show Korean" }).click();
-        await expect(f.strip).toContainText("To pick a clip, show English.");
+        await expect(f.strip).not.toContainText("To pick a clip");
         expect(await covered(), "translated").toEqual([]);
       });
   });

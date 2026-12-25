@@ -6,6 +6,10 @@ export function pdfPictureSize(
   width: number,
   height: number,
 ): { scale: number; width: number; height: number } | undefined;
+export function registeredPdfPictureSize(
+  width: number,
+  height: number,
+): { scale: number; width: number; height: number } | undefined;
 export function isPdfPictureSize(width: number, height: number): boolean;
 export function pdfViewerScale(
   width: number,
