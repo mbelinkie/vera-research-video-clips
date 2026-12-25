@@ -249,6 +249,7 @@ export async function startAppHost(pageFixtureMode) {
   child.removeAllListeners("exit");
   return {
     ...ready,
+    fixtureMode: pageFixtureMode,
     stop: () =>
       new Promise((resolve) => {
         if (child.exitCode !== null) return resolve();
@@ -1241,9 +1242,13 @@ export async function openDesign(
 }
 
 /** A ready YouTube player that paints nothing, so the design's box shows. */
-const EMPTY_PLAYER_STUB = `
+export const emptyPlayerStub = (unavailableVideoId = null) => `
   window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
-    constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
+    constructor(_element, options) {
+      queueMicrotask(() => options.videoId === ${JSON.stringify(unavailableVideoId)}
+        ? options.events.onError({ data: 100 })
+        : options.events.onReady());
+    }
     cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
     seekTo() {} setVolume() {} mute() {} unMute() {}
     getCurrentTime() { return 0; } getDuration() { return 0; }
@@ -1264,10 +1269,16 @@ export async function newAppContext(browser, app, code = app.code) {
   if (code === null) return context;
   // The designs draw the player's box with no video in it, and YouTube is never
   // contacted here. Without a stand-in the app would rightly
-  // cover the box with its failure message, a state that no accepted design
-  // draws (#716). It is placed in the page because the page's security policy
-  // refuses scripts from elsewhere.
-  await context.addInitScript(EMPTY_PLAYER_STUB);
+  // cover the box with its failure message in ordinary playback captures.
+  // It is placed in the page because the page's security policy refuses
+  // scripts from elsewhere.
+  // Only the supplemental Library fixture models the historical private video.
+  // Keep all existing capture states on their original player stand-in.
+  await context.addInitScript(
+    emptyPlayerStub(
+      app.fixtureMode === "library-extra-details" ? "Fx3kW9qLm2A" : null,
+    ),
+  );
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -1347,6 +1358,8 @@ export function pageFixtureModeForState(state) {
 
 export function appFixtureModeForState(state) {
   if (state === "library-export") return state;
+  if (state === "library-audio" || state === "library-unavailable")
+    return "library-extra-details";
   if (["home-many", "home-long-name", "home-members-popup"].includes(state))
     return state;
   if (state !== "new-project" && /^(home-|new-)/.test(state)) return "home-few";
@@ -2066,6 +2079,8 @@ export const APP_STATE_OPENERS = {
         { exact: true },
       )
       .waitFor(APP_WAIT);
+    // In the docked detail the sheet opens below the visible scrollport.
+    await library.locator('[data-f="export-sheet"]').scrollIntoViewIfNeeded();
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {
@@ -2101,6 +2116,34 @@ export const APP_STATE_OPENERS = {
     await library
       .locator('section[aria-label="Library item detail"]')
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
+      .waitFor(APP_WAIT);
+  },
+  "library-audio": async (page, app) => {
+    await APP_STATE_OPENERS.library(page, app);
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("listbox")
+      .getByRole("option", { name: /Heat doesn’t land evenly/ })
+      .click();
+    await library
+      .locator('section[aria-label="Library item detail"]')
+      .getByRole("button", { name: "Play selection", exact: true })
+      .waitFor(APP_WAIT);
+  },
+  "library-unavailable": async (page, app) => {
+    await APP_STATE_OPENERS.library(page, app);
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("listbox")
+      .getByRole("option", { name: /el asfalto guarda el calor/ })
+      .click();
+    const detail = library.locator('section[aria-label="Library item detail"]');
+    await detail
+      .locator('.library-detail-embed[data-player-state="error"]')
+      .waitFor({ ...APP_WAIT, state: "attached" });
+    await detail.getByRole("button", { name: /^Play this clip/ }).click();
+    await detail
+      .getByText("Playback unavailable", { exact: true })
       .waitFor(APP_WAIT);
   },
   "source-page-workspace": (page, app) => openPageWorkspace(page, app),

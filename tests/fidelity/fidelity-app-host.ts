@@ -57,6 +57,7 @@ if (
   mode !== undefined &&
   !homeMode &&
   mode !== "library-export" &&
+  mode !== "library-extra-details" &&
   mode !== "local-video" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
@@ -163,6 +164,7 @@ const { project, pageSourceId } = await seedSampleProject(
   actor,
   pinClock,
   database,
+  mode === "library-extra-details",
 );
 await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
@@ -260,6 +262,7 @@ const pageFixture =
   mode === undefined ||
   homeMode ||
   mode === "library-export" ||
+  mode === "library-extra-details" ||
   mode === "local-video"
     ? undefined
     : await seedPageFixture(

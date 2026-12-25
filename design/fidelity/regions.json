@@ -1305,6 +1305,10 @@
           "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
           "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
         },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -1355,6 +1359,10 @@
         "selector": {
           "1280x800": "#F1280 [data-f=\"export-sheet\"]",
           "1024x768": "#F1024 [data-f=\"export-sheet\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -1410,6 +1418,10 @@
         "selector": {
           "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
           "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -1474,6 +1486,10 @@
           "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
           "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
         },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -1497,7 +1513,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "library-still",
+        "selector": "section[aria-label=\"Library item detail\"]"
+      }
     },
     {
       "id": "research.library.detail.audio",
@@ -1513,6 +1532,10 @@
         "selector": {
           "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
           "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -1549,7 +1572,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "library-audio",
+        "selector": "section[aria-label=\"Library item detail\"]"
+      }
     },
     {
       "id": "research.library.detail.unavailable",
@@ -1565,6 +1591,10 @@
         "selector": {
           "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
           "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -1589,7 +1619,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "library-unavailable",
+        "selector": "section[aria-label=\"Library item detail\"]"
+      }
     },
     {
       "id": "research.source.video.capture-tools",

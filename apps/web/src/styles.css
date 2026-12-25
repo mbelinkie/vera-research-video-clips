@@ -3829,11 +3829,35 @@ h1 {
 .research-library-detail :has(> [data-f="pv-play"]) {
   isolation: isolate;
 }
-/* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
-   r14 design leaves font-synthesis at its initial value, so Chromium
-   synthesizes their bold; :root's "none" would draw them lighter. */
+/* Inter has no ⋯ or ✕, so they fall back to a system font. The r14
+   design leaves font-synthesis at its initial value, so Chromium
+   synthesizes their bold in every Library detail (RS-DF-17, #915). */
+.research-library-detail > section,
 .research-still-detail > section {
   font-synthesis: weight style small-caps;
+}
+/* Library detail's real audio controls and metadata editor use the r14
+   secondary action style; keep the shared source workspace styles intact. */
+.research-library-detail .audio-time-labels,
+.research-library-detail .audio-player > p.muted {
+  font:
+    400 12px/1.45 Inter,
+    sans-serif;
+  color: #9aa1ab;
+}
+.research-library-detail .audio-player > button,
+.research-library-detail .clip-edit-form > button {
+  justify-self: start;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
+  white-space: nowrap;
 }
 /* The YouTube embed covers the design's player box while the range plays. */
 .library-detail-embed {
