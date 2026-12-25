@@ -326,7 +326,7 @@ async function readSnapshot(
         : []),
     ];
     const snapshotTables = new Set(legacyTables);
-    if (schemaVersions.includes("0109_library_import")) {
+    if (schemaVersions.includes("0110_library_import")) {
       snapshotTables.add("library_import_receipts");
       snapshotTables.add("library_import_provenance");
     }

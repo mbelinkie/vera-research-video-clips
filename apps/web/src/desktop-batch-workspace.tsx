@@ -83,6 +83,7 @@ import {
   type TranscriptionBatchListResponse,
   type TranscriptionExecutionPolicy,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type UpdateHostedTranscriptionApprovalRequest,
 } from "@research-video/contracts";
 
@@ -165,6 +166,7 @@ type BatchWorkspaceProps = {
   externalInputsRequest?: BatchInputsRequest;
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
 };
 
@@ -210,6 +212,7 @@ export function BatchWorkspace({
   externalInputsRequest,
   batchProviderSelector,
   transcriptionExecutionPolicy,
+  transcriptionConsent,
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
@@ -650,6 +653,7 @@ export function BatchWorkspace({
     executionLocation,
     priority,
     transcriptionExecutionPolicy,
+    ...(transcriptionConsent ? { transcriptionConsent } : {}),
     ...(translationConsent ? { translationConsent } : {}),
   };
 
@@ -719,7 +723,8 @@ export function BatchWorkspace({
       if (file.size > MAX_CSV_BYTES) {
         throw new CsvImportError("CSV files must be 2 MB or smaller.");
       }
-      const document = parseCsvImport(await file.text());
+      setMessage("Reading the CSV file…");
+      const document = await parseCsvImport(await file.text());
       setCsvDocument(document);
       setCsvColumnIndex(
         document.suggestedColumnIndex === undefined

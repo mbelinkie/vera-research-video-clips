@@ -229,6 +229,8 @@ const SourceDetailsByKind = {
   offline: z.strictObject({
     subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
+    /** Explicit entry method for a newly typed source; absent is unknown. */
+    entry: z.literal("typed").optional(),
   }),
   image: z.strictObject({
     ...LicenceFields,

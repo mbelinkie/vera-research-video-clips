@@ -950,6 +950,7 @@
       "start": "<main data-onb=\"1\"",
       "component": "LiftedVeraOnboarding",
       "slots": {
+        "onbLogo": "<span aria-hidden=\"true\" style=\"height:30px;justify-self:start;",
         "onbActions": "<button type=\"button\" data-onb-go=\"1\""
       },
       "fills": {

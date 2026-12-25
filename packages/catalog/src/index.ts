@@ -62,7 +62,7 @@ import {
   type PaidServiceRequestList,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
-  OwnProjectMembershipSchema,
+  OwnProjectAccessSchema,
   ProjectMemberConflictCurrentSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
@@ -270,6 +270,7 @@ import {
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
+  type OwnProjectAccess,
   type OwnProjectMembership,
   type YouTubeCaptureDetails,
   type ActiveTranscriptBundle,
@@ -538,12 +539,17 @@ import {
   CatalogConflictError,
   editorialConflict,
   CatalogProjectArchivedError,
+  CatalogProjectBusyError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
   CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import {
+  batchProviderConsents,
+  insertBatchProviderAuthority,
+} from "./language-services.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
 export {
   PaidServiceRequestError,
@@ -552,6 +558,7 @@ export {
 import { PaidServiceStore } from "./paid-service-store.ts";
 import {
   PaidServiceRequestStore,
+  requireShownEstimate,
   requireRevivedHoldFits,
   type PaidStartClaim,
 } from "./paid-service-requests.ts";
@@ -647,9 +654,7 @@ export interface CreateTranscriptionBatchInput {
   name: string;
   options: BatchOptions;
   items: BatchPreflightItem[];
-  transcriptionAccessRequestId?: string;
-  transcriptionGrantId?: string;
-  translationGrantId?: string;
+  acceptedEstimateMicros?: number;
   /**
    * The caller verified active transcript artifacts while producing `items`.
    * Preserve a ready item instead of trusting a stale project-video pointer.
@@ -3733,7 +3738,6 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     claim: PaidStartClaim,
-    authority: { accessRequestId: string; grantId: string },
   ): Promise<CreateTranscriptionBatchResponse> {
     await this.authorize(actor, projectId, "write");
     const requests = this.paidRequests;
@@ -3749,12 +3753,6 @@ export class SharedProjectCatalog {
           youtubeVideoId: work.item.sourceIdentity!.providerMediaId,
         },
       ],
-      ...(work.options.translationConsent
-        ? { translationGrantId: authority.grantId }
-        : {
-            transcriptionAccessRequestId: authority.accessRequestId,
-            transcriptionGrantId: authority.grantId,
-          }),
       // The approval is for new work, even where a transcript exists.
       trustVerifiedPreflight: true,
       paidStart: claim,
@@ -8714,7 +8712,7 @@ export class SharedProjectCatalog {
         const code = (error as { code?: unknown }).code;
         if (permit.asked || (code !== "55P03" && code !== "40P01")) throw error;
         if (attempt === 5)
-          throw new CatalogConflictError(
+          throw new CatalogProjectBusyError(
             "The project is busy. Nothing changed; try again.",
           );
         await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
@@ -8875,9 +8873,20 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
   ): Promise<OwnProjectMembership> {
+    return (await this.getOwnProjectAccess(actor, projectId)).membership;
+  }
+
+  /** The person's own membership and the project's state, read as one. */
+  async getOwnProjectAccess(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<OwnProjectAccess> {
     const found = await this.database.query<DbRow>(
-      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch
+      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch,
+              p.name AS project_name, p.version AS project_version,
+              p.state AS project_state
        FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id
        JOIN users u ON u.id = pm.user_id
        LEFT JOIN revoked_project_member_versions r
          ON r.project_id = pm.project_id AND r.user_id = pm.user_id
@@ -8887,9 +8896,17 @@ export class SharedProjectCatalog {
     const row = found.rows[0];
     if (!row)
       throw new AuthorizationError("You do not have access to this project.");
-    return OwnProjectMembershipSchema.parse({
-      ...memberFields(row),
-      admissionEpoch: Number(row.admission_epoch),
+    return OwnProjectAccessSchema.parse({
+      membership: {
+        ...memberFields(row),
+        admissionEpoch: Number(row.admission_epoch),
+      },
+      project: {
+        id: row.project_id,
+        name: row.project_name,
+        version: Number(row.project_version),
+        state: row.project_state,
+      },
     });
   }
 
@@ -13791,6 +13808,7 @@ export class SharedProjectCatalog {
     await this.transaction(async () => {
       await this.lockPilotAdmission(actor, input.projectId);
       const tx = this.database;
+      let approvedRequest: DbRow | undefined;
       if (input.chromeRequestId) {
         const member = await tx.query(
           "SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 AND m.role IN ('owner','administrator','editor','researcher') FOR SHARE OF m",
@@ -13875,12 +13893,15 @@ export class SharedProjectCatalog {
             statusCode: 422,
           });
       } else {
-        if (input.paidStart)
+        if (
+          input.paidStart ||
+          input.options.transcriptionExecutionPolicy?.execution === "cloud" ||
+          input.options.translationConsent
+        )
           // Same order as every paid decision: project, then member.
-          await tx.query(
-            "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
-            [input.projectId],
-          );
+          await tx.query("SELECT id FROM projects WHERE id = $1 FOR UPDATE", [
+            input.projectId,
+          ]);
         await this.authorizeLocked(actor, input.projectId, "write");
         if (input.paidStart) {
           const claim = await this.paidRequests.claimStart(
@@ -13892,6 +13913,73 @@ export class SharedProjectCatalog {
             batchId = claim.batchId;
             return;
           }
+          approvedRequest = claim.row;
+        }
+      }
+      let transcriptionGrantId: string | undefined;
+      let translationGrantId: string | undefined;
+      const consents = batchProviderConsents(input.options);
+      if (
+        input.paidStart &&
+        (!approvedRequest ||
+          consents.length !== 1 ||
+          consents[0]!.providerId !== approvedRequest.provider_id ||
+          consents[0]!.service !== approvedRequest.service ||
+          consents[0]!.disclosureVersion !==
+            Number(approvedRequest.disclosure_version) ||
+          input.items.length !== 1 ||
+          input.items[0]!.catalogVideoId !== approvedRequest.source_id ||
+          input.options.targetLanguage !== approvedRequest.target_language ||
+          (approvedRequest.service === "transcription" &&
+            input.options.transcriptionExecutionPolicy?.fallback !==
+              approvedRequest.fallback))
+      ) {
+        throw new CatalogInvalidRequestError(
+          "The batch must match the approved source and provider.",
+        );
+      }
+      if (consents.length) {
+        if (input.chromeRequestId)
+          throw new CatalogInvalidRequestError(
+            "Chrome capture uses local processing.",
+          );
+        if (!input.paidStart) {
+          for (const consent of consents)
+            await requirePaidServiceAllowed(
+              tx,
+              input.projectId,
+              actor.userId,
+              consent.service,
+            );
+        }
+        // Only this transaction can mint authority for its actual new batch.
+        for (const consent of consents) {
+          const grantId = await insertBatchProviderAuthority(
+            tx,
+            actor,
+            input.projectId,
+            consent,
+            this.now(),
+          );
+          if (consent.service === "transcription")
+            transcriptionGrantId = grantId;
+          else translationGrantId = grantId;
+        }
+        if (!input.paidStart) {
+          const project = await this.getProjectSummary(actor, input.projectId);
+          const budget = await new PaidServiceStore(tx).estimateBatch(
+            input.projectId,
+            project.currentUserRole,
+            input.items,
+            input.options,
+            this.now(),
+            true,
+          );
+          if (budget.paidEstimate)
+            requireShownEstimate(
+              budget.paidEstimate.estimateMicros,
+              input.acceptedEstimateMicros,
+            );
         }
       }
       await this.insertTranscriptionBatch(
@@ -13902,9 +13990,9 @@ export class SharedProjectCatalog {
         input.options,
         createdAt,
         "manual",
-        input.transcriptionAccessRequestId,
-        input.transcriptionGrantId,
-        input.translationGrantId,
+        undefined,
+        transcriptionGrantId,
+        translationGrantId,
       );
       for (const item of input.items) {
         let sourceDisposition: "created" | "reused" | undefined;
@@ -13917,8 +14005,8 @@ export class SharedProjectCatalog {
           createdAt,
           true,
           Boolean(input.trustVerifiedPreflight),
-          input.transcriptionGrantId,
-          input.translationGrantId,
+          transcriptionGrantId,
+          translationGrantId,
           actor.userId,
           (value) => {
             sourceDisposition = value;
@@ -16579,7 +16667,7 @@ export class SharedProjectCatalog {
     videoId: string,
     batchItemId: string,
   ): Promise<ManualTimedTranscriptImportStatus> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorizeWriterToRead(actor, projectId);
     const result = await this.database.query<DbRow>(
       `SELECT mi.id
        FROM manual_timed_transcript_imports mi
@@ -16608,7 +16696,7 @@ export class SharedProjectCatalog {
     // Corrected candidate text is remediation evidence, not a general project
     // transcript read. Compatibility viewers cannot approve the candidate and
     // therefore do not receive this pre-activation review surface.
-    await this.authorize(actor, projectId, "write");
+    await this.authorizeWriterToRead(actor, projectId);
     const query = ManualTimedTranscriptCandidateReviewQuerySchema.parse(input);
     const verified = await this.loadVerifiedManualTimedTranscriptCandidate(
       projectId,
@@ -17200,6 +17288,7 @@ export class SharedProjectCatalog {
          ON launch_grant.id = batch.translation_grant_id
        WHERE job.id = $1 AND job.kind = 'transcription'
          AND launch_grant.account_id = batch.created_by
+         AND (launch_grant.project_id = batch.project_id OR launch_grant.project_id IS NULL)
          AND launch_grant.provider_id = $2 AND launch_grant.service = 'translation'
        `,
       [jobId, providerId],
@@ -21080,6 +21169,7 @@ export class SharedProjectCatalog {
              FROM pilot_transcription_admissions a JOIN jobs j ON j.id = a.job_id
              WHERE j.state IN ('queued', 'claimed', 'processing')
                AND a.project_id IN (SELECT project_id FROM owned_projects)
+               AND ${inActiveProject("j")}
            ), daily AS (
              SELECT e.project_id, e.submitter_id
              FROM pilot_transcription_admission_events e
@@ -23219,6 +23309,20 @@ export class SharedProjectCatalog {
     );
     requirePermission(result.rows[0]?.role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
+  }
+
+  /** For what only people who can write may read. It stays readable while the
+   * project is archived, when `authorize` refuses them a write (#286). */
+  private async authorizeWriterToRead(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ) {
+    await this.authorize(actor, projectId, "read");
+    const result = await this.database.query<{ role: ProjectRole }>(
+      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, "write");
   }
 
   /** #286. In a statement of its own, so after a wait it reads the present

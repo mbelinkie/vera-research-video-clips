@@ -700,6 +700,7 @@ async function research(
         details: draft.details,
         id: id(950 + addedSources.length),
         projectId,
+        addedBy: sessionUserId,
         version: 1,
       });
       sources.unshift(saved);
@@ -5517,6 +5518,126 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#420 typed Add entry attribution survives reload without relabeling old sources at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page, {
+      attribution: {
+        browserSession: false,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+      beforeOpen: async (records) => {
+        // Keep the attribution fixture's existing Book intact.
+        records.unshift(
+          LibrarySourceSchema.parse({
+            id: id(905),
+            projectId,
+            addedBy: userId,
+            version: 1,
+            kind: "offline",
+            details: { subtype: "print_article" },
+            bibliography: {
+              title: confirmed("Historical print article"),
+              authors: { value: ["Earlier author"], state: "confirmed" },
+              publication: confirmed("Earlier Gazette"),
+            },
+          }),
+        );
+      },
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (name: string) =>
+      catalog.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const assertOldRows = async () => {
+      await expect(
+        row("Fixture offline").getByText("Fixture Press", { exact: true }),
+      ).toBeVisible();
+      await expect(row("Fixture offline")).not.toContainText("typed by");
+      await expect(
+        row("Historical print article").getByText(
+          "Earlier author · Earlier Gazette",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(row("Historical print article")).not.toContainText(
+        "typed by",
+      );
+    };
+    await assertOldRows();
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await dialog
+      .getByLabel("Article title · required")
+      .fill("New print article");
+    await dialog.getByLabel("Byline", { exact: true }).fill("New author");
+    await dialog.getByLabel("Publication or site").fill("New Gazette");
+    await dialog.getByLabel("Publication date").fill("2026");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("A newly typed quotation.");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "New print article" }),
+    ).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: "print_article", entry: "typed" },
+      bibliography: {
+        title: confirmed("New print article"),
+        authors: { value: ["New author"], state: "confirmed" },
+        publication: confirmed("New Gazette"),
+        date: confirmed("2026"),
+      },
+    });
+    expect(
+      sources.find(({ id: sourceId }) => sourceId === id(951)),
+    ).toMatchObject({
+      addedBy: userId,
+      details: { subtype: "print_article", entry: "typed" },
+    });
+    const assertNewRow = async () => {
+      // The development credential has no hosted-session identity; the
+      // admitted roster resolves the saved creator's name.
+      await expect(
+        row("New print article").getByText(
+          "New author · New Gazette, 2026 · typed by Fixture Owner",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    };
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await assertNewRow();
+    await assertOldRows();
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await assertNewRow();
+    await assertOldRows();
+    expect(addedSources).toHaveLength(1);
+  });
+
   test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -5582,7 +5703,7 @@ for (const viewport of [
     expect(addedSources).toHaveLength(1);
     expect(addedSources[0]).toMatchObject({
       kind: "offline",
-      details: { subtype: book ? "book" : "print_article" },
+      details: { subtype: book ? "book" : "print_article", entry: "typed" },
     });
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
