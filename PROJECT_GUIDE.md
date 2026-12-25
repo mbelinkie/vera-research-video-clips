@@ -1201,6 +1201,12 @@ The extension makes it from the save window, after the quick picture and attache
 
 One transaction makes all of a page readable, and it never changes. A failed save removes the files it wrote, unless the server itself stops; those leftovers are private and nothing refers to them. A page belongs to its source: deleting the quote it was saved for keeps it, because other highlights can use its words. Backups and project exports include it.
 
+**Quotes made from its words (#865).** Page picture shows the strips with every word, invisible, in its place. A quote made there names one saved page and its first and last word (both included). It is stored in `library_saved_page_quotes`, beside the quote and not in its content, so older clients still read the item. The server takes the quote's text from the page's own words. Highlights are drawn from the word boxes and are never stored, so a quote returns to the same words at any size.
+
+- POST `/api/projects/:projectId/saved-pages/:savedPageId/quotes` with `idempotencyKey`, `words: { start, end }` and optional `speaker`, `speakerTitle`, `notes` and `topics` logs one and returns the item.
+- GET `/api/projects/:projectId/saved-page-quotes/:itemId` returns `{ itemId, savedPageId, words }`, or `null` for a quote made any other way. PATCH with `expectedVersion` and `words` moves the quote to other words on the same page.
+- The ordinary item PATCH refuses to change such a quote's text. Everything else about it can be edited as usual.
+
 ### Kept stills
 
 Open **Stills** below the transcription queue for the selected project. Researchers can import a public image URL or upload a JPEG, PNG or WebP. For a page picture, choose an existing web-page source and supply a screenshot. Cropping a supplied picture or a saved still creates a separate Library item. The item records its title, Topics, credit and licence or usage note. A saved copy carries no assertion of usage rights.

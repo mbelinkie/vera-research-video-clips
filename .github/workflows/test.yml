@@ -80,7 +80,7 @@ jobs:
       - name: Build the web app
         run: npm run build:web
       - name: Workspace browser tests
-        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium --shard=${{ matrix.shard }}
+        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts tests/e2e/saved-page-words.spec.ts --project=chromium --shard=${{ matrix.shard }}
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"

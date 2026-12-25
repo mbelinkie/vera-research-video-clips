@@ -318,6 +318,9 @@ async function readSnapshot(
         ? ["youtube_source_moments"]
         : []),
       ...(hasReferencePictures ? ["library_reference_pictures"] : []),
+      ...(schemaVersions.includes("0105_library_saved_page_quotes")
+        ? ["library_saved_page_quotes"]
+        : []),
     ];
     const snapshotTables = new Set(legacyTables);
     if (format === currentFormat) {
