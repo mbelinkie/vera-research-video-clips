@@ -144,18 +144,20 @@ export function NewProjectDialog({
     }
   }
 
+  const values = newProjectValues(draft, {
+    onChange: (next) => {
+      if (!saving.current) setDraft((previous) => ({ ...previous, ...next }));
+    },
+    onCancel: close,
+    onCreate: () => void create(),
+    onKeyDown: trap,
+  });
   return (
     <div ref={root} aria-busy={busy || undefined}>
       <LiftedVeraNewProject
-        {...newProjectValues(draft, {
-          onChange: (next) => {
-            if (!saving.current)
-              setDraft((previous) => ({ ...previous, ...next }));
-          },
-          onCancel: close,
-          onCreate: () => void create(),
-          onKeyDown: trap,
-        })}
+        {...values}
+        // The design writes this sentence straight into the alert.
+        createFailureText={<>{values.createFailureText}</>}
       />
     </div>
   );

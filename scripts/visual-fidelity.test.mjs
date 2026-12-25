@@ -4523,7 +4523,28 @@ test("611 enrolls every approved Home/New preset at both sizes, without claiming
       assert.equal(region.status, "pending", key);
       for (const viewport of state.viewports) {
         assert.equal(state.setup[viewport].at(-1).value, key);
-        assert.equal(region.design.setup[viewport].at(-1).value, key);
+        // The app side is focused as from the keyboard, so the design side is
+        // too: Create leaves focus on the name, and a row or its Members
+        // button shows the ring after a key (#916). No other state adds a step.
+        const focus = {
+          "home-members-popup": ["press", '[data-mcell="harbor"]'],
+          "home-viewer-row": ["press", '[data-popen="river"]'],
+          "home-researcher-row": ["press", '[data-popen="ferry"]'],
+          "new-empty-name": ["focus", "[data-np-name]"],
+          "new-name-taken": ["focus", "[data-np-name]"],
+        }[key];
+        assert.deepEqual(region.design.setup[viewport], [
+          ...state.setup[viewport],
+          ...(focus
+            ? [
+                {
+                  action: focus[0],
+                  ...(focus[0] === "press" ? { key: "Shift" } : {}),
+                  target: { selector: focus[1] },
+                },
+              ]
+            : []),
+        ]);
       }
       if (key === "home-offline") {
         assert.equal(state.app, null);
