@@ -22,6 +22,9 @@ const pause = (ms: number) =>
  * server is asked again: a preview saves nothing, so repeating it is safe. Any
  * other refusal stops the batch and names the clip. Never returns fewer
  * previews than clips.
+ *
+ * No screen calls this today. It stays for #900, which decides whether batch
+ * export is finished or removed; delete it there if the answer is remove.
  */
 export async function previewBatch<Clip>(
   clips: readonly Clip[],

@@ -169,6 +169,45 @@ describe("capture log command", () => {
       ).clip.selection,
     ).toMatchObject({ trackId: otherId });
 
+    const nativePreference = { ...published, preferredLanguage: "ro" };
+    const fromEnglish = captureSaveCommand(
+      { ...translated, transcript: original, published: nativePreference },
+      "capture:test",
+    );
+    const fromOriginal = captureSaveCommand(
+      {
+        ...translated,
+        transcript: original,
+        published: nativePreference,
+        selection: nativeSelection,
+      },
+      "capture:test",
+    );
+    expect(fromEnglish.clip.selection).toMatchObject({
+      trackId: english.track.id,
+      transcriptStartMs: selection.transcriptStartMs,
+      transcriptEndMs: selection.transcriptEndMs,
+    });
+    expect(fromOriginal.clip.languageEvidence).toEqual(
+      fromEnglish.clip.languageEvidence,
+    );
+    expect(fromEnglish.clip.languageEvidence).toEqual(
+      command.clip.languageEvidence,
+    );
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...translated,
+          transcript: original,
+          published: nativePreference,
+          selection: {
+            ...selection,
+            transcriptVersion: selection.transcriptVersion + 1,
+          },
+        },
+        "capture:test",
+      ),
+    ).toThrow("The transcript selection changed");
     expect(command).toMatchObject({
       publication: { transcriptVersionId: itemId },
       clip: {

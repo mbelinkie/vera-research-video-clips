@@ -534,6 +534,8 @@ export const APP_STATES = new Set([
   "add",
   "add-file-desktop",
   "library-still",
+  "library-audio",
+  "library-unavailable",
   "library-export",
   "source-article",
   "source-page-workspace",

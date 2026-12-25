@@ -1135,6 +1135,8 @@ function recordingPage() {
       ]),
     locator: (selector) => locator([...chain, selector]),
     getByLabel: (label) => locator([...chain, `label=${label}`]),
+    getByTitle: (title) => locator([...chain, `title=${title}`]),
+    scrollIntoViewIfNeeded: async () => events.push(["scroll", chain.at(-1)]),
     fill: async (value) => actions.push([chain.join(" >> "), "fill", value]),
     selectOption: async (value) =>
       actions.push([chain.join(" >> "), "selectOption", value]),
@@ -1159,6 +1161,7 @@ function recordingPage() {
     actions,
     events,
     goto: async () => actions.push("goto"),
+    addInitScript: async () => undefined,
     evaluate: async (fn, origin) => actions.push([fn.name, origin]),
     ...locator([]),
   };
@@ -1286,20 +1289,41 @@ test("desktop File region and state book reach the selected panel at both sizes 
   }
 });
 
-test("the six add regions are measured in the app's add state", () => {
+test("all ten pending Add a source regions compare the matching app state and pixel-aligned design frame", () => {
   const ids = [
     "research.add.link.1280",
     "research.add.link.1024",
+    "research.add.file.1280",
+    "research.add.file.1024",
     "research.add.typed.1280",
     "research.add.typed.1024",
     "research.add.link",
     "research.add.typed",
+    "research.add.file",
+    "research.add.typed.filled",
   ];
   for (const id of ids) {
     const region = inputs.regions.regions.find((entry) => entry.id === id);
     assert.ok(region, id);
-    assert.equal(region.app?.state, "add", id);
-    assert.ok(region.app.selector, id);
+    const file = id.startsWith("research.add.file");
+    assert.equal(region.app?.state, file ? "add-file-desktop" : "add", id);
+    for (const viewport of region.viewports) {
+      const mapped = regionAt(region, viewport);
+      assert.equal(mapped.design.frame, `#F${viewport.split("x")[0]}`, id);
+      assert.ok(mapped.app.selector, id);
+      assert.match(
+        mapped.app.selector,
+        /\[role="dialog"\]\[aria-modal="true"\]/,
+      );
+      if (file) {
+        assert.ok(
+          mapped.design.setup.some((step) =>
+            step.target.selector?.includes("jump: add-file"),
+          ),
+          id,
+        );
+      }
+    }
   }
 });
 
@@ -1334,6 +1358,105 @@ test("the still detail is measured in the app's library-still state", () => {
     );
     assert.equal(state?.app?.state, "library-still", viewport);
   }
+});
+
+test("#915 all ten Library regions have real app-side captures without changing the locked still", async () => {
+  const { APP_STATE_OPENERS, appFixtureModeForState, needsFreshApp } =
+    await import("./visual-fidelity-capture.mjs");
+  const regions = inputs.regions.regions.filter(({ id }) =>
+    id.startsWith("research.library."),
+  );
+  assert.equal(regions.length, 10);
+  for (const region of regions) {
+    assert.equal(
+      typeof APP_STATE_OPENERS[region.app?.state],
+      "function",
+      region.id,
+    );
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    if (region.id.startsWith("research.library.detail.")) {
+      assert.deepEqual(region.design.frame, {
+        "1280x800": "#F1280",
+        "1024x768": "#F1024",
+      });
+    }
+  }
+  for (const state of ["library-audio", "library-unavailable"]) {
+    assert.equal(appFixtureModeForState(state), "library-extra-details");
+    assert.equal(needsFreshApp(state, undefined, false), true);
+  }
+  assert.equal(appFixtureModeForState("library-still"), undefined);
+  assert.equal(
+    needsFreshApp("library-still", "library-extra-details", false),
+    true,
+  );
+  const still = regions.find(
+    ({ id }) => id === "research.library.detail.still",
+  );
+  const locked = inputs.regions.regions.find(
+    ({ id }) => id === "research.stills.detail",
+  );
+  assert.equal(locked.status, "locked");
+  assert.deepEqual(still.design, locked.design);
+  assert.equal(still.app.state, locked.app.state);
+  assert.equal(still.app.selector, locked.app.selector);
+});
+
+test("#915 the synthetic refusal affects only the intended video in the supplemental fixture", async () => {
+  const { emptyPlayerStub } = await import("./visual-fidelity-capture.mjs");
+  const refusedId = "Fx3kW9qLm2A";
+  for (const [fixtureId, videoId, expected] of [
+    [null, refusedId, "ready"],
+    [refusedId, "Rf7pT2vNc8E", "ready"],
+    [refusedId, refusedId, "error 100"],
+  ]) {
+    const window = {};
+    runInNewContext(emptyPlayerStub(fixtureId), { window, queueMicrotask });
+    const result = await new Promise((resolve) => {
+      new window.YT.Player(null, {
+        videoId,
+        events: {
+          onReady: () => resolve("ready"),
+          onError: ({ data }) => resolve(`error ${data}`),
+        },
+      });
+    });
+    assert.equal(result, expected);
+  }
+});
+
+test("#915 Library export opener scrolls the loaded sheet into view", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS["library-export"](page, {
+    origin: "http://127.0.0.1:1",
+    exportPreflight: { availableBytes: 1024 },
+  });
+  assert.deepEqual(page.events.slice(-2), [
+    ["visible", "title=1,024 bytes available"],
+    ["scroll", '[data-f="export-sheet"]'],
+  ]);
+});
+
+test("#915 Library audio and unavailable clip openers wait for the real detail states", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = { origin: "http://127.0.0.1:1" };
+  const audio = recordingPage();
+  await APP_STATE_OPENERS["library-audio"](audio, app);
+  assert.match(audio.actions.at(-1), /Heat doesn’t land evenly/);
+  assert.match(audio.waited.at(-1), /Play selection/);
+  const unavailable = recordingPage();
+  await APP_STATE_OPENERS["library-unavailable"](unavailable, app);
+  assert.ok(
+    unavailable.actions.some(
+      (action) =>
+        typeof action === "string" &&
+        action.includes("el asfalto guarda el calor"),
+    ),
+  );
+  assert.match(unavailable.actions.at(-1), /Play this clip/);
+  assert.match(unavailable.waited.at(-2), /data-player-state="error"/);
+  assert.match(unavailable.waited.at(-1), /Playback unavailable/);
 });
 
 test("the web page openers wait for the article text and the failed status", async () => {

@@ -9,30 +9,8 @@ import {
   pdfViewerScale,
   pdfViewerRasterSize,
 } from "@research-video/contracts/pdf-picture-sizing";
-import type { PdfQuoteRequest } from "@research-video/contracts";
+import { PdfHighlights, type Highlight } from "./pdf-highlights.tsx";
 import { readPdfSelection, type PdfSelectionOutcome } from "./pdf-selection.ts";
-
-type Highlight = Pick<PdfQuoteRequest["content"]["highlight"], "rectangles">;
-
-export function PdfHighlights({
-  highlight,
-}: {
-  highlight: Highlight | undefined;
-}) {
-  return highlight?.rectangles.map(({ x, y, width, height }, index) => (
-    <span
-      key={index}
-      className="pdf-highlight"
-      aria-hidden="true"
-      style={{
-        left: `${x * 100}%`,
-        top: `${y * 100}%`,
-        width: `${width * 100}%`,
-        height: `${height * 100}%`,
-      }}
-    />
-  ));
-}
 
 export function PdfPage({
   pdf,

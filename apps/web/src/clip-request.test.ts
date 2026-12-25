@@ -91,15 +91,61 @@ describe("hosted published language evidence", () => {
         text: preferred.segments.map((s) => s.text).join(" "),
       },
     });
-    expect(
-      buildHostedPublishedEvidence(spanish, select(english)),
-    ).toBeUndefined();
+    expect(buildHostedPublishedEvidence(spanish, select(english))).toEqual(
+      buildHostedPublishedEvidence(spanish, select(preferred)),
+    );
+    expect(buildHostedPublishedEvidence(spanish, select(original))).toEqual(
+      buildHostedPublishedEvidence(spanish, select(preferred)),
+    );
   });
+  it.each(["ro-RO", "en"])(
+    "logs the same published bilingual evidence from both tracks with %s preferred",
+    (preferredLanguage) => {
+      const tracks = { ...base, preferredLanguage };
+      const nativeSelection = select(original);
+      const englishSelection = select(english);
+      expect(englishSelection.transcriptStartMs).toBe(
+        nativeSelection.transcriptStartMs,
+      );
+      expect(englishSelection.transcriptEndMs).toBe(
+        nativeSelection.transcriptEndMs,
+      );
+      const fromEnglish = buildHostedPublishedEvidence(
+        tracks,
+        englishSelection,
+      );
+      expect(fromEnglish).toMatchObject({
+        native: { trackId: original.track.id },
+        english: { trackId: english.track.id },
+      });
+      expect(buildHostedPublishedEvidence(tracks, nativeSelection)).toEqual(
+        fromEnglish,
+      );
+      expect(
+        buildHostedPublishedEvidence(tracks, {
+          ...englishSelection,
+          trackId: preferred.track.id,
+        }),
+      ).toBeUndefined();
+      expect(
+        buildHostedPublishedEvidence(tracks, {
+          ...nativeSelection,
+          transcriptVersion: nativeSelection.transcriptVersion + 1,
+        }),
+      ).toBeUndefined();
+    },
+  );
   it("fails closed on missing tracks, mismatched identities, or stale selection", () => {
     const { original: _original, ...missingNative } = base;
     expect(hostedLoggingTracks(missingNative)).toBeUndefined();
     expect(
       hostedLoggingTracks({ ...base, preferredLanguage: "es" }),
+    ).toBeUndefined();
+    expect(
+      buildHostedPublishedEvidence(
+        { ...base, preferredLanguage: "es" },
+        select(english),
+      ),
     ).toBeUndefined();
     expect(
       hostedLoggingTracks({

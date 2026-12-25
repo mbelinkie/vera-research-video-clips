@@ -9,7 +9,7 @@ import {
   type CatalogHorizontalMeasurement,
 } from "../fixtures/catalog-content-stress.ts";
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
-import { clickTranscriptWord } from "./transcript-word.ts";
+import { clickTranscriptWord, transcriptWordPoint } from "./transcript-word.ts";
 import {
   actionCoverageProblems,
   sampleActionCoverage,
@@ -543,6 +543,9 @@ async function research(
       return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
+    // Pages saved before their words were kept (#865).
+    if (method === "GET" && /^\/sources\/[^/]+\/saved-pages$/u.test(path))
+      return route.fulfill({ json: [] });
     const scopedSources =
       scope === projectId
         ? sources
@@ -1287,6 +1290,20 @@ for (const surface of ["Library", "workspace"] as const) {
           .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
           .toBe(2);
         await expect(selection).toBeDisabled();
+        if (surface === "Library") {
+          const player = detail.locator(".audio-player");
+          await expect(detail.locator(".audio-player + p")).toHaveText(
+            "Ambient audio",
+          );
+          await expect(selection).toHaveCSS("height", "30px");
+          await expect(selection).toHaveCSS("font-size", "12.5px");
+          await expect(selection).toHaveCSS("opacity", "0.5");
+          await expect(preview).toHaveCSS("font-size", "12px");
+          await expect(player.locator(".audio-time-labels")).toHaveCSS(
+            "color",
+            "rgb(154, 161, 171)",
+          );
+        }
         expect(originalRequests).toBe(1);
         expect(availabilityRequests).toBeGreaterThan(checksAtFirstLoad);
         recheckReleased = true;
@@ -1594,6 +1611,10 @@ for (const viewport of [
       return panel;
     };
     const panel = await openFile();
+    const picker = panel.getByRole("button", { name: "File from this Mac" });
+    await expect(picker).toHaveCSS("height", "30px");
+    await expect(picker).toHaveCSS("font-size", "12.5px");
+    await expect(picker).toHaveCSS("font-weight", "600");
     await test.info().attach("desktop-file-add", {
       body: await dialog.screenshot(),
       contentType: "image/png",
@@ -4623,7 +4644,20 @@ test("Bulk add menus sit side by side without overlapping (#814)", async ({
   await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await catalog.getByRole("button", { name: "+ Add source" }).click();
-  await catalog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulkAdd = catalog.getByRole("button", {
+    name: "Bulk add",
+    exact: true,
+  });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(bulkAdd).toHaveCSS("height", "30px");
+    await expect(bulkAdd).toHaveCSS("font-size", "12.5px");
+    await expect(bulkAdd).toHaveCSS("font-weight", "600");
+  }
+  await bulkAdd.click();
   const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
   for (const viewport of [
     { width: 1280, height: 800 },
@@ -7237,7 +7271,7 @@ for (const viewport of [
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
-      "Word selection on the page picture is not available yet. Use Draw box.",
+      "This page was saved without selectable words. Use Draw box.",
     );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");
@@ -10935,9 +10969,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       .click();
     const detail = page.getByRole("region", { name: "Library item detail" });
     const metadata = detail.getByRole("region", { name: "Clip metadata" });
-    await metadata
-      .getByRole("button", { name: "Edit notes and Topics" })
-      .click();
+    const editButton = metadata.getByRole("button", {
+      name: "Edit notes and Topics",
+    });
+    await expect(editButton).toHaveCSS("height", "30px");
+    await expect(editButton).toHaveCSS("font-size", "12.5px");
+    await expect(editButton).toHaveCSS("justify-self", "start");
+    await editButton.click();
     await expect(metadata.getByLabel("Notes", { exact: true })).toBeFocused();
     await metadata
       .getByLabel("Notes", { exact: true })
@@ -12324,7 +12362,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("pick");
       await button("Show Korean").click();
       await expect(f.text).toContainText(lines[0]!);
-      await expect(f.strip).toContainText("To pick a clip, show English.");
+      await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
     });
@@ -12405,11 +12443,102 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { timeout: 12_000 },
       );
       await expect(f.text).toContainText("Hello everyone");
-      // Clips are picked in the preferred language, so say where.
-      await expect(f.strip).toContainText("To pick a clip, show Korean.");
+      // Either published track can supply a clip.
+      await expect(f.strip).not.toContainText("To pick a clip");
+      const tools = page
+        .getByRole("complementary", { name: "Player" })
+        .locator('[data-f="tools"]');
+      const sent: any[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        sent.push(body);
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993 + sent.length),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              Reflect.set(window, "copiedCapture", value);
+            },
+          },
+        });
+      });
+      const logWords = async (
+        expected: string,
+        trackId: string,
+        count: number,
+      ) => {
+        if (count === 1) {
+          // Drag across the displayed English without switching to Korean.
+          const start = await transcriptWordPoint(f.text, "Hello");
+          const end = await transcriptWordPoint(f.text, "everyone");
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 5 });
+          await page.mouse.up();
+        } else {
+          await f.text.focus();
+          await f.text.press("Shift+ArrowRight");
+          await f.text.press("Shift+ArrowRight");
+        }
+        await expect(tools.getByLabel("Selected text")).toHaveText(
+          `“${expected}”`,
+        );
+        await tools.getByRole("button", { name: "Copy with citation" }).click();
+        await expect(
+          page.getByText("Copied with citation.", { exact: true }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => Reflect.get(window, "copiedCapture")),
+        ).toBe(
+          `“${expected}”\n0:00.0 – 5:00.0\nA fixture video. YouTube, https://www.youtube.com/watch?v=M7lc1UVf-VE&t=0`,
+        );
+        const log = tools.getByRole("button", { name: /Log clip/ });
+        await expect(log).toBeEnabled();
+        await log.click();
+        await expect.poll(() => sent.length).toBe(count);
+        expect(sent[count - 1].clip.selection).toMatchObject({
+          trackId,
+          transcriptStartMs: 0,
+          transcriptEndMs: 300_000,
+        });
+        await expect(
+          page.getByText(
+            "Logged to Research fixture. No export was requested.",
+          ),
+        ).toBeVisible();
+        await f.text.press("Escape");
+      };
+      await logWords("Hello everyone", english.track.id, 1);
       await f.strip.getByRole("button", { name: "Show Korean" }).click();
       await expect(f.text).toContainText(lines[0]!);
       await expect(f.strip).not.toContainText("To pick a clip");
+      await logWords(lines[0]!, original.track.id, 2);
+      expect(sent[0].clip.languageEvidence).toMatchObject({
+        native: { trackId: original.track.id, text: lines[0] },
+        english: { trackId: english.track.id, text: "Hello everyone" },
+      });
+      expect(sent[1].clip.languageEvidence).toEqual(
+        sent[0].clip.languageEvidence,
+      );
       await f.strip.getByRole("button", { name: "Show English" }).click();
       await expect(f.text).toContainText("Hello everyone");
       // Opened again later, the preferred language leads.
@@ -12614,9 +12743,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await expect(f.strip).toContainText("Translated from Korean", {
           timeout: 12_000,
         });
-        // The longest message: it also says where to pick clips.
+        // The translation warning remains visible when showing the original.
         await f.strip.getByRole("button", { name: "Show Korean" }).click();
-        await expect(f.strip).toContainText("To pick a clip, show English.");
+        await expect(f.strip).not.toContainText("To pick a clip");
         expect(await covered(), "translated").toEqual([]);
       });
   });

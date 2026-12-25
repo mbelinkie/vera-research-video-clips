@@ -28,6 +28,12 @@ const Review = Page.extend({ reviewId: z.uuid() });
 const Revision = Page.extend({
   revision: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
+const Digest = z.string().regex(/^sha256:[0-9a-f]{64}$/u);
+const PdfRepresentationQuery = z.strictObject({
+  revisionHash: Digest,
+  manifestDigest: Digest,
+});
+const PdfArtifact = Revision.extend({ artifactId: z.uuid() });
 const Capture = z.strictObject({
   expectedSourceVersion: z.number().int().positive().max(2147483647),
   // An explicit author assertion of intended extent, not proof of actual full-page coverage.
@@ -176,6 +182,43 @@ export function registerPageRoutes(
         .header("x-content-type-options", "nosniff")
         .type("image/png")
         .send(Buffer.from(object.bytes));
+    },
+  );
+  app.get(
+    root + "/pages/:pageId/revisions/:revision/pdf-representation",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, pageId, revision } = Revision.parse(request.params);
+      const { manifest } = await lib.getPdfQuoteRepresentation(
+        await authenticate(request),
+        projectId,
+        pageId,
+        { revision, ...PdfRepresentationQuery.parse(request.query) },
+      );
+      return reply.header("cache-control", "private, no-store").send(manifest);
+    },
+  );
+  app.get(
+    root +
+      "/pages/:pageId/revisions/:revision/pdf-representation/artifacts/:artifactId",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, pageId, revision, artifactId } = PdfArtifact.parse(
+        request.params,
+      );
+      const { original } = await lib.getPdfQuoteRepresentation(
+        await authenticate(request),
+        projectId,
+        pageId,
+        { revision, ...PdfRepresentationQuery.parse(request.query) },
+        artifactId,
+      );
+      return reply
+        .header("cache-control", "private, no-store")
+        .header("x-content-type-options", "nosniff")
+        .header("content-disposition", 'attachment; filename="document.pdf"')
+        .type("application/pdf")
+        .send(Buffer.from(original.bytes));
     },
   );
   app.post(root + "/pages/:pageId/edits", async (request, reply) => {
