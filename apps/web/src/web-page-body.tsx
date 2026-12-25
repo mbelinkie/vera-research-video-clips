@@ -121,6 +121,7 @@ export function WebPageBody({
   draft,
   onSelectWords,
   onClear,
+  onClearSelection,
   onReleaseKeys,
   onOpenQuote,
   tools,
@@ -142,6 +143,8 @@ export function WebPageBody({
   draft?: { start: number; end: number } | undefined;
   onSelectWords(range: [number, number], fromKeys: boolean): void;
   onClear(): void;
+  /** A plain click dismisses only the selection, not the quote metadata. */
+  onClearSelection(): void;
   /** The keyboard's selection becomes an ordinary one (the form stays). */
   onReleaseKeys(): void;
   onOpenQuote(quote: WebPageQuote): void;
@@ -152,6 +155,12 @@ export function WebPageBody({
   // While the button is down the body's markup stays as it was: a redraw
   // would replace the text nodes holding the browser's selection.
   const pressing = useRef(false);
+  const pressCleanup = useRef<(() => void) | undefined>(undefined);
+  const clearSelection = useRef(onClearSelection);
+  useLayoutEffect(() => {
+    // The release can outlive a render (including a permission change).
+    clearSelection.current = onClearSelection;
+  }, [onClearSelection]);
   const shown = useRef<ReactElement>(null);
   const [released, setReleased] = useState(0);
   const [tip, setTip] = useState<{ left: number; top: number }>();
@@ -178,7 +187,10 @@ export function WebPageBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [released]);
   useEffect(
-    () => () => timers.current.forEach((timer) => window.clearTimeout(timer)),
+    () => () => {
+      pressCleanup.current?.();
+      timers.current.forEach((timer) => window.clearTimeout(timer));
+    },
     [],
   );
 
@@ -240,23 +252,63 @@ export function WebPageBody({
             : wordAt(data.words.WC, data.words.W, c).i;
         // The words drawn for a keyboard selection give way to the browser's
         // own; the form and what is typed in it stay.
+        pressCleanup.current?.();
         pressing.current = true;
         if (keyboardSelection) onReleaseKeys();
         if (pressed !== undefined) {
           anchor.current = undefined;
           patch({ caret: pressed });
         }
-        const up = () => {
-          window.removeEventListener("mouseup", up);
-          pressing.current = false;
-          setReleased((n) => n + 1);
-          const range = readWordSelection(element, data.words);
-          if (!range) return;
-          // The anchor is where the press was, as in the design.
-          const backwards = pressed !== undefined && pressed >= range[1];
-          anchor.current = backwards ? range[1] : range[0];
-          patch({ caret: backwards ? range[0] : range[1] });
+        const { clientX: x, clientY: y } = event;
+        const singleClick =
+          event.detail === 1 &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey;
+        let moved = false;
+        const move = (point: MouseEvent) => {
+          // Capture Frame r13 distinguishes a drag at four CSS pixels.
+          moved ||=
+            Math.abs(point.clientX - x) + Math.abs(point.clientY - y) >= 4;
         };
+        const cleanup = () => {
+          window.removeEventListener("mousemove", move);
+          window.removeEventListener("mouseup", up);
+          pressCleanup.current = undefined;
+          pressing.current = false;
+        };
+        const up = (release: MouseEvent) => {
+          if (release.button !== 0) return;
+          move(release);
+          cleanup();
+          const range = readWordSelection(element, data.words);
+          if (range) {
+            // The anchor is where the press was, as in the design.
+            const backwards = pressed !== undefined && pressed >= range[1];
+            anchor.current = backwards ? range[1] : range[0];
+            patch({ caret: backwards ? range[0] : range[1] });
+          } else if (
+            singleClick &&
+            !moved &&
+            !release.shiftKey &&
+            !release.altKey &&
+            !release.ctrlKey &&
+            !release.metaKey &&
+            pressed !== undefined &&
+            release.target instanceof Node &&
+            element.contains(release.target) &&
+            pointOffset(element, release.clientX, release.clientY) !== undefined
+          ) {
+            anchor.current = undefined;
+            clearSelection.current();
+          }
+          // Thaw the body after resolving the gesture, so a dismissed draft
+          // cannot be restored by the release layout effect.
+          setReleased((n) => n + 1);
+        };
+        pressCleanup.current = cleanup;
+        window.addEventListener("mousemove", move);
         window.addEventListener("mouseup", up);
       },
       textKey: (event: KeyboardEvent<HTMLDivElement>) => {

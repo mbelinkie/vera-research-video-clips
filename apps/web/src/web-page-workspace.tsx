@@ -499,6 +499,13 @@ export function WebPageWorkspace({
     );
   }
 
+  function clearSelection() {
+    if (!canWrite || write.current) return;
+    window.getSelection()?.removeAllRanges();
+    setPending(undefined);
+    setError(undefined);
+  }
+
   function clearDraft() {
     window.getSelection()?.removeAllRanges();
     setPending(undefined);
@@ -744,6 +751,7 @@ export function WebPageWorkspace({
             draft={pending?.span}
             onSelectWords={selectWords}
             onClear={clearDraft}
+            onClearSelection={clearSelection}
             onReleaseKeys={() =>
               setPending(
                 (current) => current && { ...current, fromKeys: false },
