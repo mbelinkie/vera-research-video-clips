@@ -7601,6 +7601,257 @@ test("RS-DF-24 Page group controls write the displayed head and retain the pictu
   ]);
 });
 
+for (const desktop of [false, true]) {
+  test(`RS-DF-24 slice 1 saved box workflow ${desktop ? "Desktop" : "Web"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await research(page, { desktop });
+    const pageId = id(6140);
+    const groupId = id(6141);
+    const prefix = `/cloud-api/api/projects/${projectId}`;
+    const width = 1200;
+    const height = 1400;
+    const raster = await sharp({
+      create: { width, height, channels: 3, background: "#f9f8f5" },
+    })
+      .png()
+      .toBuffer();
+    type Box = { x: number; y: number; width: number; height: number };
+    type Region = { id: string; kind: "box"; shape: "box"; box: Box };
+    const groups: { id: string; name: string; regions: Region[] }[] = [
+      { id: groupId, name: "Existing group", regions: [] },
+    ];
+    let revision = 1;
+    let refuse = false;
+    const writes: unknown[] = [];
+    const head = () => ({
+      revision,
+      revisionHash: "sha256:" + String(revision).repeat(64),
+    });
+    const receipt = () => ({
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head: head(),
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...head(),
+        capture: {
+          captureId: id(6142),
+          rasterDigest:
+            "sha256:" + createHash("sha256").update(raster).digest("hex"),
+          width,
+          height,
+        },
+        groups,
+      },
+    });
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => route.fulfill({ json: receipt() }),
+    );
+    await page.route(
+      `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
+      (route) => route.fulfill({ contentType: "image/png", body: raster }),
+    );
+    await page.route(`**${prefix}/pages/${pageId}/edits`, (route) => {
+      expect(route.request().method()).toBe("POST");
+      const body = route.request().postDataJSON();
+      expect(body.expected).toEqual(head());
+      expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+      const edit = body.edit;
+      writes.push(edit);
+      if (refuse) {
+        revision++;
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "conflict",
+              message: "Saved Page changed.",
+              retryable: false,
+            },
+          },
+        });
+      }
+      if (edit.kind === "add_region")
+        groups.find((g) => g.id === edit.groupId)!.regions.push(edit.region);
+      else if (edit.kind === "add_group")
+        groups.push({
+          id: edit.groupId,
+          name: edit.name,
+          regions: [edit.region],
+        });
+      else if (edit.kind === "set_region_geometry")
+        groups
+          .find((g) => g.id === edit.groupId)!
+          .regions.find((r) => r.id === edit.regionId)!.box = edit.box;
+      else throw new Error("Unexpected Page edit");
+      revision++;
+      return route.fulfill({ json: receipt() });
+    });
+    const panel = page.locator(".research-page-workspace");
+    const picture = panel.getByRole("img", { name: "Saved page picture" });
+    const open = async () => {
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Page picture", exact: true })
+        .click();
+      await expect(picture).toBeVisible();
+    };
+    await open();
+    const draft = panel.locator('[data-f="draft"]');
+    const confirm = panel.locator('[data-f="confirm"]');
+    const tool = panel.locator('[data-f="m-box"]');
+    await expect(tool).toHaveAttribute("aria-pressed", "true");
+    await expect(panel.locator('[data-f="m-words"]')).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    const bounds = (await panel.locator("[data-page-raster]").boundingBox())!;
+    const x = Math.ceil(bounds.x) + 30;
+    const y = Math.ceil(bounds.y) + 30;
+    await page.mouse.click(x, y);
+    await expect(draft).toHaveCount(0);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 55, y + 40);
+    await page.mouse.up();
+    const expectedBox = {
+      x: Math.floor(((x - bounds.x) * width) / bounds.width),
+      y: Math.floor(((y - bounds.y) * height) / bounds.height),
+      width:
+        Math.ceil(((x + 55 - bounds.x) * width) / bounds.width) -
+        Math.floor(((x - bounds.x) * width) / bounds.width),
+      height:
+        Math.ceil(((y + 40 - bounds.y) * height) / bounds.height) -
+        Math.floor(((y - bounds.y) * height) / bounds.height),
+    };
+    const assertBox = async (selector: string, box: Box) => {
+      for (const [axis, value] of Object.entries(box))
+        await expect(panel.locator(selector)).toHaveAttribute(
+          axis,
+          String(value),
+        );
+    };
+    await assertBox("[data-page-draft]", expectedBox);
+    await panel.locator(`[data-dest="${groupId}"]`).check();
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(1);
+    const first = groups[0]!.regions[0]!;
+    expect(writes[0]).toEqual({
+      kind: "add_region",
+      groupId,
+      region: {
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+        kind: "box",
+        shape: "box",
+        box: expectedBox,
+      },
+    });
+    await assertBox(`[data-page-region="${first.id}"]`, expectedBox);
+    const fields = panel.getByRole("group", {
+      name: "Drawn box in native pixels",
+    });
+    const fill = async (box: Box) => {
+      for (const [name, value] of Object.entries({
+        X: box.x,
+        Y: box.y,
+        Width: box.width,
+        Height: box.height,
+      }))
+        await fields
+          .getByRole("spinbutton", { name, exact: true })
+          .fill(String(value));
+    };
+    const secondBox = { x: 40, y: 70, width: 100, height: 80 };
+    await tool.press("Enter");
+    await fill(secondBox);
+    await panel.locator('[data-dest="__new"]').check();
+    await panel
+      .getByRole("textbox", { name: "New group name" })
+      .fill("New highlight");
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(2);
+    const second = groups[1]!.regions[0]!;
+    expect(writes[1]).toEqual({
+      kind: "add_group",
+      groupId: groups[1]!.id,
+      name: "New highlight",
+      region: { id: second.id, kind: "box", shape: "box", box: secondBox },
+    });
+    expect(groups[1]!.id).not.toBe(groupId);
+    await assertBox(`[data-page-region="${second.id}"]`, secondBox);
+    await panel
+      .getByRole("button", { name: /^New highlight, 1 region/ })
+      .click();
+    await panel.locator(`[data-edit="${second.id}"]`).click();
+    await expect(panel.locator('[data-f="dest"]')).toHaveCount(0);
+    const changed = { ...secondBox, x: 55, width: 120 };
+    await fill(changed);
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(3);
+    expect(writes[2]).toEqual({
+      kind: "set_region_geometry",
+      groupId: groups[1]!.id,
+      regionId: second.id,
+      box: changed,
+    });
+    await assertBox(`[data-page-region="${second.id}"]`, changed);
+    await tool.press("Enter");
+    await fill(secondBox);
+    await page.keyboard.press("Escape");
+    await expect(draft).toHaveCount(0);
+    await tool.press("Enter");
+    await fill(secondBox);
+    await panel.locator('[data-f="cancel"]').click();
+    await expect(draft).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+    await page.reload();
+    if (!desktop) {
+      await page
+        .getByLabel("Development session credential")
+        .fill(`Bearer ${userId}|fixture:research`);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+    }
+    await open();
+    for (const zoom of ["z-fit", "z-full"]) {
+      await panel.locator(`[data-f="${zoom}"]`).click();
+      await assertBox(`[data-page-region="${first.id}"]`, expectedBox);
+      await assertBox(`[data-page-region="${second.id}"]`, changed);
+      const rasterBounds = (await panel
+        .locator("[data-page-raster]")
+        .boundingBox())!;
+      if (zoom === "z-full") expect(rasterBounds.width).toBeCloseTo(width, 0);
+      else expect(rasterBounds.width).toBeLessThan(width);
+    }
+    const saved = structuredClone(groups);
+    refuse = true;
+    await tool.press("Enter");
+    await fill(secondBox);
+    await confirm.click();
+    await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
+    await assertBox("[data-page-draft]", secondBox);
+    expect(groups).toEqual(saved);
+    expect(writes).toHaveLength(4);
+    await expect(confirm).toBeDisabled();
+    await panel
+      .getByRole("button", { name: "View latest saved revision" })
+      .click();
+    await expect(draft).toHaveCount(0);
+    expect(writes).toHaveLength(4);
+  });
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
