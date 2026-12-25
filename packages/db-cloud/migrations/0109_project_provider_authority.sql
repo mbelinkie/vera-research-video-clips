@@ -45,3 +45,8 @@ ALTER TABLE transcription_batches
       AND (transcription_access_request_id IS NOT NULL
         OR transcription_grant_id IS NOT NULL))
   );
+
+-- An archived or deleted project gets no new authority (#286, see 0108). Older
+-- account-issued grants name no project, so this leaves them alone.
+CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON cloud_provider_launch_grants
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
