@@ -56,7 +56,16 @@ effective viewport, rotation, user unit and picture sizing. Initially only
 documents up to 16 MiB and 100 pages and selected full unrotated zero-origin
 default-unit pages with equivalent boxes and exact uniform raster geometry
 qualify. Rounded/asymmetric geometry, unsupported boxes or unavailable
-inspection preserve the existing PNG path. The profile records the
+inspection preserve the existing PNG path.
+
+Rounding both picture edges separately leaves US Letter, Legal, Tabloid and
+whole-point A4 pages very slightly off their own shape, so they would never
+qualify. A new picture of an unrotated default-unit page therefore uses the
+largest whole-pixel size of exactly the page's shape, at most 2% smaller
+(`registeredPdfPictureSize`): Letter is 1955×2530 instead of 1966×2544.
+Saved pictures never change. A4 measured in metric units (595.276×841.89 or
+595.32×841.92 points) has no such size and stays PNG-only under the Timeline
+contract. The profile records the
 qualified rendering and inspection implementation; it stays with the
 observation, even if later software changes. Timeline independently
 validates bytes, decodes the PNG, inspects the page and controls attachment.

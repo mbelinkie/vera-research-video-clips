@@ -17,16 +17,21 @@ import {
   SharedProjectCatalog,
   type VerifiedSavedPage,
 } from "@research-video/catalog";
-import type { SavedPageRequest } from "@research-video/contracts";
+import {
+  CreateSourceRequestSchema,
+  type SavedPageRequest,
+} from "@research-video/contracts";
 import {
   ConnectionAffineDatabase,
   createPostgresDatabase,
   runCloudMigrations,
 } from "@research-video/db-cloud";
+import { pdfProcessor } from "@research-video/media/pdf-documents";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { backupPilot, restorePilot } from "../../scripts/pilot-data.ts";
 import { exportProject } from "../../scripts/pilot-host/project-export.ts";
 import { importSyntheticPglite } from "../../scripts/pilot-import-synthetic.ts";
+import { pdfFixture } from "../fixtures/pdf-document.ts";
 import { savedPageRequest } from "../fixtures/saved-page.ts";
 
 const adminUrl = process.env.VERA904_TEST_PG_ADMIN_URL;
@@ -294,6 +299,47 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       captureId,
       verified(body),
     );
+    // An exact PDF page travels the same way, beside the saved web page.
+    const pdf = pdfFixture(undefined, false, undefined, undefined, "letter");
+    const pdfSource = await before.library.publishPdf(
+      actor,
+      projectId,
+      CreateSourceRequestSchema.parse({
+        kind: "pdf",
+        idempotencyKey: "pdf",
+        bibliography: {},
+        details: { pageCount: 3 },
+      }),
+      3,
+      pdf,
+    );
+    const pdfQuote = await before.library.capturePdfQuote(
+      actor,
+      projectId,
+      pdfSource.id,
+      {
+        idempotencyKey: "pdf-quote",
+        documentSha256: sha(pdf),
+        content: {
+          text: "The record includes",
+          highlight: {
+            page: 1,
+            rectangles: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
+          },
+        },
+        notes: "",
+        topics: [],
+      },
+      (bytes, number) => pdfProcessor.renderPage(bytes, number),
+      (bytes, number) => pdfProcessor.inspectPage!(bytes, number),
+    );
+    const exactPage = await before.library.getPdfQuoteRepresentation(
+      actor,
+      projectId,
+      pdfQuote.id,
+      { sourceId: pdfSource.id },
+    );
+    expect(Buffer.from(exactPage.original.bytes)).toEqual(pdf);
     await source.close();
 
     const checkPage = async (url: string, objectRoot: string) => {
@@ -306,6 +352,15 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         expect(await library.getSavedPage(actor, projectId, page.id)).toEqual(
           page,
         );
+        const restoredPage = await library.getPdfQuoteRepresentation(
+          actor,
+          projectId,
+          pdfQuote.id,
+          { sourceId: pdfSource.id },
+        );
+        expect(restoredPage.manifest).toEqual(exactPage.manifest);
+        expect(restoredPage.manifestDigest).toBe(exactPage.manifestDigest);
+        expect(Buffer.from(restoredPage.original.bytes)).toEqual(pdf);
         const { text } = await library.getSavedPageWords(
           actor,
           projectId,
@@ -343,6 +398,8 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
     expect(imported.counts).toMatchObject({
       library_saved_pages: 1,
       library_saved_page_strips: 3,
+      library_pdf_page_representations: 1,
+      library_pdf_quote_revisions: 1,
     });
     await checkPage(importedUrl, importedObjects);
 
@@ -412,10 +469,12 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
     const manifest = JSON.parse(
       await readFile(join(backup, "manifest.json"), "utf8"),
     );
-    expect(manifest.references).toHaveLength(4);
+    expect(manifest.references).toHaveLength(6);
     expect(manifest.tableCounts).toMatchObject({
       library_saved_pages: 1,
       library_saved_page_strips: 3,
+      library_pdf_page_representations: 1,
+      library_pdf_quote_revisions: 1,
     });
     const restoredUrl = await createDatabase("restore");
     const restoredObjects = join(root, "restored-objects");

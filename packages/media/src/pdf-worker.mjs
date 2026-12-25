@@ -1,7 +1,10 @@
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { pdfPictureSize } from "@research-video/contracts/pdf-picture-sizing";
+import {
+  pdfPictureSize,
+  registeredPdfPictureSize,
+} from "@research-video/contracts/pdf-picture-sizing";
 import { createCanvas } from "@napi-rs/canvas";
 import {
   AnnotationMode,
@@ -67,7 +70,12 @@ async function process() {
     return { error: "The selected page is outside this PDF." };
   const selected = await document.getPage(page);
   const size = selected.getViewport({ scale: 1 });
-  const picture = pdfPictureSize(size.width, size.height);
+  // Only a page Timeline could use as a PDF needs the exact-shape picture.
+  const picture = (
+    selected.rotate === 0 && selected.userUnit === 1
+      ? registeredPdfPictureSize
+      : pdfPictureSize
+  )(size.width, size.height);
   if (!picture) return { error: "This PDF page has unsupported dimensions." };
   if (inspectOnly) {
     // The display API reports the effective intersection of MediaBox and
