@@ -86,7 +86,11 @@ import {
   type StillUpload,
   ExtensionCaptureRequestSchema,
   type ExtensionCaptureRequest,
+  savedPageExcerpt,
   type SavedPage,
+  type SavedPageQuoteRequest,
+  type SavedPageQuoteUpdate,
+  type SavedPageWordRange,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
@@ -130,6 +134,8 @@ import {
 } from "./extension-assets.ts";
 import {
   findSavedPageForCapture,
+  findSavedPageQuote,
+  putSavedPageQuote,
   insertSavedPage,
   keepSavedPageObjects,
   listSavedPages,
@@ -2643,6 +2649,137 @@ export class ProjectLibrary {
     );
   }
 
+  /** The exact text of a run of words, or why it can't be a quote. */
+  private async savedPageText(
+    projectId: string,
+    savedPageId: string,
+    words: SavedPageWordRange,
+  ) {
+    const { text } = await readSavedPageWords(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+    );
+    if (words.end >= text.words.length)
+      throw new CatalogConflictError(
+        "Those words aren't on this saved page. Reload it and select them again.",
+      );
+    const excerpt = savedPageExcerpt(text.words, words);
+    if (excerpt.length > 100_000)
+      throw new CatalogConflictError(
+        "This selection is too long (maximum 100,000 characters). Select a shorter passage.",
+      );
+    return excerpt;
+  }
+
+  /**
+   * Logs words selected on a saved web page (#865). The page never changes, so
+   * its words are read before the write; the text comes from them, not from
+   * the caller.
+   */
+  async captureSavedPageQuote(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+    request: SavedPageQuoteRequest,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const page = await readSavedPage(this.db, projectId, savedPageId);
+    const { words, speaker, speakerTitle, ...rest } = request;
+    const input = CreateItemRequestSchema.parse({
+      ...rest,
+      kind: "quote",
+      sourceId: page.sourceId,
+      content: {
+        text: await this.savedPageText(projectId, savedPageId, words),
+        ...(speaker ? { speaker } : {}),
+        ...(speakerTitle ? { speakerTitle } : {}),
+      },
+    });
+    const retry = createRetry(
+      input,
+      `saved-page:quote:${savedPageId}:${words.start}:${words.end}`,
+    );
+    return this.write(actor, projectId, async (tx) => {
+      const id = randomUUID();
+      const created = await insertLibraryItem(
+        tx,
+        projectId,
+        id,
+        actor.userId,
+        this.now().toISOString(),
+        input,
+        retry,
+      );
+      if (created)
+        await putSavedPageQuote(tx, projectId, {
+          itemId: id,
+          savedPageId,
+          words,
+        });
+      const saved = created
+        ? id
+        : await readCreateReplay(
+            tx,
+            "library_items",
+            projectId,
+            actor.userId,
+            retry,
+          );
+      if (!saved)
+        throw new CatalogConflictError("Couldn't save this quote. Try again.");
+      return (await readLibraryItemRow(tx, projectId, saved)).item;
+    });
+  }
+
+  /** Null for a quote that wasn't made on a saved page. */
+  async getSavedPageQuote(actor: Actor, projectId: string, itemId: string) {
+    await this.authorizeRead(actor, projectId);
+    const { item } = await readLibraryItemRow(this.db, projectId, itemId);
+    return (await findSavedPageQuote(this.db, projectId, item.id)) ?? null;
+  }
+
+  /** Moves a quote to other words on the page it was made on. */
+  async updateSavedPageQuote(
+    actor: Actor,
+    projectId: string,
+    itemId: string,
+    { expectedVersion, words }: SavedPageQuoteUpdate,
+  ) {
+    const link = await this.getSavedPageQuote(actor, projectId, itemId);
+    if (!link)
+      throw new CatalogConflictError(
+        "This quote wasn't made by selecting words on a saved page.",
+      );
+    const text = await this.savedPageText(projectId, link.savedPageId, words);
+    return this.write(actor, projectId, async (tx) => {
+      const { rows } = await tx.query(
+        `UPDATE library_items SET content=jsonb_set(content,'{text}',to_jsonb($4::text)),
+           version=version+1,updated_at=$5,editorial_actor_id=$6,editorial_version=version+1
+         WHERE project_id=$1 AND id=$2 AND version=$3 AND kind='quote' RETURNING id`,
+        [
+          projectId,
+          itemId,
+          expectedVersion,
+          text,
+          this.now().toISOString(),
+          actor.userId,
+        ],
+      );
+      if (!rows.length)
+        throw await editorialConflict(
+          tx,
+          "library_items",
+          projectId,
+          itemId,
+          "Reload the updated item before saving edits.",
+        );
+      await putSavedPageQuote(tx, projectId, { ...link, words });
+      return (await readLibraryItemRow(tx, projectId, itemId)).item;
+    });
+  }
+
   async getExtensionCapture(
     actor: Actor,
     projectId: string,
@@ -2814,6 +2951,13 @@ export class ProjectLibrary {
             );
           updated.content.highlight = item.content.highlight!;
         }
+        if (
+          updated.content.text !== item.content.text &&
+          (await findSavedPageQuote(tx, projectId, id))
+        )
+          throw new CatalogConflictError(
+            "This quote's words come from its saved page. To change them, open Page picture and select other words.",
+          );
       }
       if (updated.kind === "audio" && input.content)
         await validateAudioSelection(

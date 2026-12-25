@@ -543,6 +543,9 @@ async function research(
       return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
+    // Pages saved before their words were kept (#865).
+    if (method === "GET" && /^\/sources\/[^/]+\/saved-pages$/u.test(path))
+      return route.fulfill({ json: [] });
     const scopedSources =
       scope === projectId
         ? sources
@@ -7237,7 +7240,7 @@ for (const viewport of [
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
-      "Word selection on the page picture is not available yet. Use Draw box.",
+      "This page was saved without selectable words. Use Draw box.",
     );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");

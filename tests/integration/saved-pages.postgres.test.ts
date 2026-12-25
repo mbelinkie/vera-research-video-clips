@@ -129,6 +129,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       const before = await rows();
       expect(await runCloudMigrations(db)).toEqual([
         "0104_library_saved_pages",
+        "0105_library_saved_page_quotes",
         "0106_pdf_page_representations",
       ]);
       expect(await rows()).toEqual(before);
@@ -299,6 +300,23 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       captureId,
       verified(body),
     );
+    const words = { start: 1, end: 4 };
+    const quote = await before.library.captureSavedPageQuote(
+      actor,
+      projectId,
+      page.id,
+      {
+        idempotencyKey: "quote",
+        words: { start: 0, end: 0 },
+        notes: "",
+        topics: [],
+      },
+    );
+    await before.library.updateSavedPageQuote(actor, projectId, quote.id, {
+      expectedVersion: quote.version,
+      words,
+    });
+    const link = { itemId: quote.id, savedPageId: page.id, words };
     // An exact PDF page travels the same way, beside the saved web page.
     const pdf = pdfFixture(undefined, false, undefined, undefined, "letter");
     const pdfSource = await before.library.publishPdf(
@@ -368,6 +386,9 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         );
         expect(text.words).toEqual(body.words);
         expect(text.paragraphs).toEqual(body.paragraphs);
+        expect(
+          await library.getSavedPageQuote(actor, projectId, quote.id),
+        ).toEqual(link);
         for (const [index, strip] of body.strips.entries())
           expect(
             Buffer.from(
@@ -398,6 +419,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
     expect(imported.counts).toMatchObject({
       library_saved_pages: 1,
       library_saved_page_strips: 3,
+      library_saved_page_quotes: 1,
       library_pdf_page_representations: 1,
       library_pdf_quote_revisions: 1,
     });
@@ -427,6 +449,9 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       body.words,
     );
     expect(files.strips).toHaveLength(3);
+    expect(
+      JSON.parse((await file(`pages/${page.id}-quotes.json`)).toString()),
+    ).toEqual([link]);
     const csv = (await file("pictures.csv")).toString();
     for (const [index, path] of files.strips.entries()) {
       expect((await file(path)).toString("base64")).toBe(
@@ -473,6 +498,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
     expect(manifest.tableCounts).toMatchObject({
       library_saved_pages: 1,
       library_saved_page_strips: 3,
+      library_saved_page_quotes: 1,
       library_pdf_page_representations: 1,
       library_pdf_quote_revisions: 1,
     });

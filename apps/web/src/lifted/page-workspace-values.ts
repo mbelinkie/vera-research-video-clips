@@ -199,6 +199,8 @@ type Data = {
   onMoveNew?: (groupId: string, regionId: string) => void;
   onEdit?: (edit: DisplayPageEdit) => void;
   boxDraft?: PageBoxDraft | undefined;
+  /** Set when the page's words can be selected. */
+  onWords?: (() => void) | undefined;
   onBoxStart?: () => void;
   onBoxEdit?: (groupId: string, regionId: string) => void;
   onBoxDestination?: (groupId: string) => void;
@@ -524,9 +526,9 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     zoomLabel: hasPic ? size.zoomLabel : "—",
     toolsOn: canWrite && !reviewing,
     wordsPressed: false,
-    setWords: undefined,
+    setWords: data.onWords,
     noOcr: false,
-    wordsStyle: SEG(false, true),
+    wordsStyle: SEG(false, !data.onWords),
     boxPressed: canWrite && !reviewing,
     setBox: canEditGroups ? data.onBoxStart : undefined,
     boxStyle: SEG(canWrite && !reviewing, !canEditGroups),

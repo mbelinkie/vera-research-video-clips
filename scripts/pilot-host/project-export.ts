@@ -19,6 +19,7 @@ import {
   readExtensionCaptureReceipt,
 } from "../../packages/catalog/src/extension-assets.ts";
 import {
+  listSavedPageQuotes,
   listSavedPages,
   readSavedPageStrip,
   readSavedPageWords,
@@ -437,6 +438,13 @@ export async function copySavedPages(
         throw new Error("Invalid saved page words");
       const wordsFile = `pages/${page.id}-words.json`;
       await write(wordsFile, words.object.bytes);
+      // Which words each quote made on this page covers.
+      const quotes = await listSavedPageQuotes(db, projectId, page.id);
+      if (quotes.length)
+        await write(
+          `pages/${page.id}-quotes.json`,
+          JSON.stringify(quotes, null, 2) + "\n",
+        );
       await write(
         `pages/${page.id}.json`,
         JSON.stringify(
@@ -578,7 +586,7 @@ export async function exportProject(
             "kept = saved original copied; no-kept-copy = no retained still manifest. Optional capture pictures may be absent.",
             ...(saved.count
               ? [
-                  `Saved web pages: ${saved.count}. pages/ holds each page's details and its words with their positions. Its picture strips are in pictures/, top to bottom.`,
+                  `Saved web pages: ${saved.count}. pages/ holds each page's details, its words with their positions, and which words each quote made on it covers. Its picture strips are in pictures/, top to bottom.`,
                 ]
               : []),
             "No video or audio files. This is not a restorable backup. Treat private notes and screenshots accordingly.",
