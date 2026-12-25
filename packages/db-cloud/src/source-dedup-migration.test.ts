@@ -203,6 +203,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0106_pdf_page_representations",
       "0107_project_rename_event",
       "0108_project_state",
+      "0109_library_import",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);
