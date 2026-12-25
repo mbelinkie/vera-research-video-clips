@@ -157,6 +157,7 @@ async function mount(
   preflight: (request: DesktopApiRequest) => Promise<DesktopApiResponse>,
   detail = false,
   acceptSubmission = false,
+  rejectSelection = false,
 ) {
   const requests: DesktopApiRequest[] = [];
   const pageErrors: string[] = [];
@@ -218,6 +219,8 @@ async function mount(
           );
           expect(request.target).toBe("local");
           expect(command.pageClipIds).toEqual([payload.entries[0]!.clip.id]);
+          if (rejectSelection)
+            return error(409, "conflict", "Selection rejected.");
           payload.selectedClipIds = [
             ...payload.selectedClipIds.filter(
               (id) => !command.pageClipIds.includes(id),
@@ -501,6 +504,43 @@ for (const [kind, staleReply] of [
   });
 }
 
+test("export preflight selection preserves newer selection failure on settlement", async ({
+  page,
+}) => {
+  let release!: (value: DesktopApiResponse) => void;
+  const delayed = new Promise<DesktopApiResponse>((resolve) => {
+    release = resolve;
+  });
+  const { requests, pageErrors } = await mount(
+    page,
+    async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return delayed;
+    },
+    false,
+    false,
+    true,
+  );
+  const button = page.getByRole("button", { name: "Preflight 1 clip" });
+  const message = page.locator(".clip-queue > .form-message");
+  try {
+    await button.click();
+    await expect
+      .poll(() => requests.filter((r) => r.path === preflightPath).length)
+      .toBe(1);
+    await changeSelection(page, requests, false, 1);
+    await expect(message).toHaveText("Unable to persist clip selection.");
+    release(relink());
+    await waitForFixtureCompletion(page, preflightPath, 1);
+    await expect(message).toHaveAttribute("role", "status");
+    await expect(message).toHaveText("Unable to persist clip selection.");
+    await assertNoSubmit(page, requests);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    release(relink());
+  }
+});
+
 test("export preflight relink ignores a delayed old-project response", async ({
   page,
 }) => {
@@ -555,6 +595,49 @@ test("export preflight relink ignores a delayed old-project response", async ({
     await expect(page.getByRole("alert")).toHaveCount(0);
     await expect(button).toBeEnabled();
     await assertNoSubmit(page, requests);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    release(relink());
+  }
+});
+
+test("export preflight relink ignores old project without another preflight", async ({
+  page,
+}) => {
+  let release!: (value: DesktopApiResponse) => void;
+  const delayed = new Promise<DesktopApiResponse>((resolve) => {
+    release = resolve;
+  });
+  const { requests, pageErrors } = await mount(page, async (request) => {
+    assertPreflight(request, projectId, clipId);
+    return delayed;
+  });
+  const button = page.getByRole("button", { name: "Preflight 1 clip" });
+  const message = page.locator(".clip-queue > .form-message");
+  try {
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect
+      .poll(() => requests.filter((r) => r.path === preflightPath).length)
+      .toBe(1);
+    await page.getByRole("button", { name: "Switch fixture project" }).click();
+    await waitForFixtureCompletion(
+      page,
+      `/api/projects/${otherProjectId}/clip-library/latest`,
+      1,
+    );
+    await expect(button).toBeEnabled();
+    await expect(message).toHaveText("1 cached result; 1 selected.");
+    // No new preflight or selection change: only the project generation differs.
+    release(relink());
+    await waitForFixtureCompletion(page, preflightPath, 1);
+    await expect(message).toHaveAttribute("role", "status");
+    await expect(message).toHaveText("1 cached result; 1 selected.");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await assertNoSubmit(page, requests);
+    expect(
+      requests.filter((r) => r.path.endsWith("/export-preflight")),
+    ).toHaveLength(1);
     expect(pageErrors).toEqual([]);
   } finally {
     release(relink());
