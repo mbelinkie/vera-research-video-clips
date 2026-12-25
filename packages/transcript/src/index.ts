@@ -984,6 +984,7 @@ async function normalizeCaptionCues(
 export function segmentAtTime(
   segments: readonly TranscriptSegment[],
   currentMs: number,
+  allowOverlap = false,
 ): TranscriptSegment | undefined {
   let low = 0;
   let high = segments.length - 1;
@@ -999,7 +1000,7 @@ export function segmentAtTime(
 
   // A shorter overlapping cue may have ended while an earlier cue is
   // still active. The binary search alone can skip that containing cue.
-  for (let index = low - 1; index >= 0; index -= 1) {
+  for (let index = low - 1; allowOverlap && index >= 0; index -= 1) {
     const segment = segments[index]!;
     if (currentMs >= segment.startMs && currentMs < segment.endMs)
       return segment;

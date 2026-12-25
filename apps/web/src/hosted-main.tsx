@@ -2051,7 +2051,11 @@ function App() {
     [query, transcript],
   );
   const activeSegment = transcript
-    ? segmentAtTime(transcript.segments, currentMs)
+    ? segmentAtTime(
+        transcript.segments,
+        currentMs,
+        transcript.track.source === "manual-import",
+      )
     : undefined;
   const timedTokens = useMemo(
     () => timedTranscriptTokens(transcript?.tokens ?? []),

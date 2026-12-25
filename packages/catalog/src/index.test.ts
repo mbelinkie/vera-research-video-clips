@@ -9401,7 +9401,7 @@ describe("project-video language decisions", () => {
       "1\n00:00:00,000 --> 00:00:01,000\nབཀྲ་ཤིས།\n",
     );
     const englishBytes = new TextEncoder().encode(
-      "1\n00:00:00,000 --> 00:00:01,000\nHello\n",
+      "WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n\n00:00.500 --> 00:00.800\nSecond speaker\n",
     );
     const command = {
       idempotencyKey: "timed-import-v1",
@@ -9415,7 +9415,7 @@ describe("project-video language decisions", () => {
         sha256: digest(originalBytes),
       },
       english: {
-        format: "srt" as const,
+        format: "vtt" as const,
         byteSize: englishBytes.byteLength,
         sha256: digest(englishBytes),
       },
@@ -9520,7 +9520,7 @@ describe("project-video language decisions", () => {
     const storedEnglish = await store.put({
       key: englishTarget.objectKey,
       bytes: englishBytes,
-      contentType: "application/x-subrip",
+      contentType: "text/vtt",
       sha256: digest(englishBytes),
     });
     const before = await database.query<{
@@ -9666,7 +9666,7 @@ describe("project-video language decisions", () => {
       project.id,
       item.catalogVideoId!,
       winner.candidate!.candidateId,
-      { offset: 0, limit: 1 },
+      { offset: 0, limit: 2 },
     );
     expect(review).toMatchObject({
       candidateId: winner.candidate!.candidateId,
@@ -9675,7 +9675,7 @@ describe("project-video language decisions", () => {
       languageDecisionId: decision.decision.id,
       languageDecisionVersion: decision.decision.decisionVersion,
       offset: 0,
-      limit: 1,
+      limit: 2,
       hasMore: false,
       original: {
         language: "dz",
@@ -9690,8 +9690,11 @@ describe("project-video language decisions", () => {
         kind: "english",
         source: "manual-import",
         timingPrecision: "cue",
-        totalCues: 1,
-        cues: [{ startMs: 0, endMs: 1_000, text: "Hello" }],
+        totalCues: 2,
+        cues: [
+          { startMs: 0, endMs: 1_000, text: "Hello" },
+          { startMs: 500, endMs: 800, text: "Second speaker" },
+        ],
       },
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
@@ -9906,7 +9909,7 @@ describe("project-video language decisions", () => {
       const pendingStoredEnglish = await store.put({
         key: pendingEnglish.objectKey,
         bytes: englishBytes,
-        contentType: "application/x-subrip",
+        contentType: "text/vtt",
         sha256: digest(englishBytes),
       });
       return {

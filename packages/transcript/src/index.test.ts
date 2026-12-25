@@ -2084,8 +2084,10 @@ describe("manual timed bilingual import", () => {
         lastTokenId: lastToken.id,
         timingPrecision: "cue",
       });
-      expect(segmentAtTime(transcript.segments, 2000)?.id).toBe(first!.id);
-      expect(segmentAtTime(transcript.segments, 2400)).toBeUndefined();
+      expect(segmentAtTime(transcript.segments, 2000, true)?.id).toBe(
+        first!.id,
+      );
+      expect(segmentAtTime(transcript.segments, 2400, true)).toBeUndefined();
       expect(parseSrt(transcriptToSrt(transcript))).toEqual(cues);
       expect(
         parseSrt(clipRelativeSrt({ transcript, startMs: 500, endMs: 1400 })),
@@ -2101,6 +2103,10 @@ describe("manual timed bilingual import", () => {
   it.each([
     [
       "00:01.000 --> 00:01.500\nLater\n\n00:00.000 --> 00:00.500\nEarlier",
+      "manual_import_cue_order_invalid",
+    ],
+    [
+      "00:00.000 --> 00:01.000\nFirst\n\n00:00.000 --> 00:00.500\nSame start",
       "manual_import_cue_order_invalid",
     ],
     ["00:01.000 --> 00:01.000\nNo duration", "manual_import_invalid_format"],

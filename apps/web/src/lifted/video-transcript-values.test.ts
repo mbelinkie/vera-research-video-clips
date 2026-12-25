@@ -468,8 +468,8 @@ describe("Find occurrence navigation", () => {
     tokens: [],
   });
   it("does not invent a no-speech gap inside overlapping manual subtitle cues", () => {
-    const overlapping = transcriptText({
-      track: { ...track("cue"), source: "manual-import" },
+    const raw = canonicalFixture({
+      track: track("cue"),
       segments: [
         segment("long", 0, 0, 20000, "Long cue"),
         segment("nested", 1, 1000, 2000, "Nested cue"),
@@ -478,11 +478,20 @@ describe("Find occurrence navigation", () => {
       ],
       tokens: [],
     });
+    raw.track.source = "manual-import";
+    const overlapping = transcriptText(raw);
     expect(overlapping.W.filter((word) => word.gap)).toEqual([
       expect.objectContaining({ s: 20, e: 30 }),
     ]);
     expect(overlapping.VSENT[1]?.pause).toBe(0);
     expect(wordAtTime(overlapping, 10.5)).toBe(-1);
+    expect(selectionFromCaptureWords(raw, overlapping, 0, 3)).toMatchObject({
+      transcriptStartMs: 0,
+      transcriptEndMs: 20000,
+      exportEndMs: 20000,
+      timingPrecision: "cue",
+      text: "Long cue Nested cue",
+    });
   });
 
   it("counts repeated words and normalized cross-cue phrases, retaining the approved prefix rules", () => {
