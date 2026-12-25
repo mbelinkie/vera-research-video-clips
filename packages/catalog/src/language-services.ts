@@ -5,6 +5,7 @@ import {
   CloudProviderDescriptorSchema,
   CloudProviderLaunchGrantSchema,
   CloudProviderPreferenceSchema,
+  CloudProviderSelectionPreferenceSchema,
   CloudProviderServerConfigurationSchema,
   CloudProviderUsageSchema,
   LocalModelCandidateSchema,
@@ -24,6 +25,8 @@ import {
   type CloudProviderDescriptor,
   type CloudProviderLaunchGrant,
   type CloudProviderPreference,
+  type CloudProviderSelectionPreference,
+  type UpdateCloudProviderSelectionPreferenceRequest,
   type ClearCloudProviderPreferenceRequest,
   type CreateCloudProviderAccessRequest,
   type EvaluateLocalModelCandidateRequest,
@@ -160,6 +163,15 @@ type ProviderOperationStart = {
 };
 
 type Row = CloudQueryRow;
+
+function mapSelectionPreference(row: Row): CloudProviderSelectionPreference {
+  return CloudProviderSelectionPreferenceSchema.parse({
+    service: row.service,
+    providerId: row.provider_id,
+    version: Number(row.version),
+    updatedAt: iso(row.updated_at),
+  });
+}
 
 /** The chosen provider and service, never a preference or historical account
  * approval, determine the consent required for a new batch. */
@@ -572,7 +584,7 @@ export class LanguageServiceControlPlane {
   ): Promise<CloudProviderPreference[]> {
     const result = await this.#database.query<Row>(
       `SELECT * FROM cloud_provider_account_preferences
-       WHERE account_id = $1 ORDER BY service`,
+       WHERE account_id = $1 AND access_request_id IS NOT NULL ORDER BY service`,
       [actor.userId],
     );
     return result.rows.map((row) =>
@@ -583,6 +595,70 @@ export class LanguageServiceControlPlane {
         version: Number(row.version),
         updatedAt: iso(row.updated_at),
       }),
+    );
+  }
+
+  /** Convenience only: no access request, grant, consent or operation is created. */
+  async getAccountProviderSelectionPreferences(
+    actor: AuthenticatedActor,
+  ): Promise<CloudProviderSelectionPreference[]> {
+    const result = await this.#database.query<Row>(
+      `SELECT * FROM cloud_provider_account_preferences
+       WHERE account_id = $1 ORDER BY service`,
+      [actor.userId],
+    );
+    return result.rows.map(mapSelectionPreference);
+  }
+
+  async updateAccountProviderSelectionPreference(
+    actor: AuthenticatedActor,
+    service: "translation" | "transcription",
+    request: UpdateCloudProviderSelectionPreferenceRequest,
+  ): Promise<CloudProviderSelectionPreference> {
+    return this.#mutate(
+      actor,
+      "provider_selection_preference",
+      request.idempotencyKey,
+      { service, request },
+      async () => {
+        const provider = await this.#getAdminProvider(request.providerId);
+        if (
+          provider.descriptor.service !== service ||
+          provider.descriptor.state !== "enabled"
+        )
+          throw new LanguageServiceInvalidRequestError(
+            "That provider is not available for this service.",
+          );
+        const now = this.now().toISOString();
+        const result =
+          request.expectedVersion === 0
+            ? await this.#database.query<Row>(
+                `INSERT INTO cloud_provider_account_preferences
+                (account_id, service, provider_id, access_request_id, version, updated_at)
+               VALUES ($1, $2, $3, NULL, 1, $4)
+               ON CONFLICT (account_id, service) DO NOTHING RETURNING *`,
+                [actor.userId, service, request.providerId, now],
+              )
+            : await this.#database.query<Row>(
+                `UPDATE cloud_provider_account_preferences
+                SET provider_id = $1, access_request_id = NULL,
+                    version = version + 1, updated_at = $2
+                WHERE account_id = $3 AND service = $4 AND version = $5
+                RETURNING *`,
+                [
+                  request.providerId,
+                  now,
+                  actor.userId,
+                  service,
+                  request.expectedVersion,
+                ],
+              );
+        if (!result.rows[0])
+          throw new LanguageServiceConflictError(
+            "The provider preference is stale; reload before changing it.",
+          );
+        return mapSelectionPreference(result.rows[0]);
+      },
     );
   }
 

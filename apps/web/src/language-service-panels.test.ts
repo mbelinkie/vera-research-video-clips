@@ -1,15 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import type { CloudProviderDescriptor } from "@research-video/contracts";
 import type {
-  CloudProviderAccessRequest,
   LocalModelCandidate,
   LocalModelSource,
   SignedLocalModelCatalogRelease,
 } from "@research-video/contracts";
 
 import {
-  approvedTranscriptionProviderOptions,
+  directProviderOptions,
+  currentProjectProvider,
+  BatchTranscriptionProviderPanel,
+  localTranscriptionPolicy,
   createLanguageServiceClient,
   transcriptionProviderOptions,
   translationLanguageOptions,
@@ -85,76 +89,144 @@ describe("dynamic language-service UI seams", () => {
     expect(
       transcriptionProviderOptions([translatedProvider, transcription]),
     ).toEqual([transcription]);
-    const approvedAccess = {
-      id: "00000000-0000-4000-8000-000000000003",
-      providerId: transcription.id,
-      service: "transcription",
-      accountId: "00000000-0000-4000-8000-000000000002",
-      disclosureVersion: 1,
-      consentAcceptedAt: "2026-08-26T00:00:00.000Z",
-      state: "approved",
-      decisionBy: "00000000-0000-4000-8000-000000000004",
-      decisionAt: "2026-08-26T00:00:00.000Z",
-      version: 1,
-      createdAt: "2026-08-26T00:00:00.000Z",
-      updatedAt: "2026-08-26T00:00:00.000Z",
-    } satisfies CloudProviderAccessRequest;
     expect(
-      approvedTranscriptionProviderOptions(
+      directProviderOptions(
         [translatedProvider, transcription],
-        [approvedAccess],
+        "transcription",
+        "allowed",
       ),
     ).toEqual([transcription]);
+    for (const decision of [
+      "off",
+      "approval_required",
+      "not_set_up",
+      "not_for_viewers",
+      undefined,
+    ] as const) {
+      expect(
+        directProviderOptions(
+          [translatedProvider, transcription],
+          "transcription",
+          decision,
+        ),
+      ).toEqual([]);
+      expect(
+        directProviderOptions(
+          [translatedProvider, transcription],
+          "translation",
+          decision,
+        ),
+      ).toEqual([]);
+    }
     expect(
-      approvedTranscriptionProviderOptions(
-        [translatedProvider, transcription],
-        [{ ...approvedAccess, state: "requested" }],
+      directProviderOptions(
+        [translatedProvider, { ...transcription, state: "disabled" }],
+        "transcription",
+        "allowed",
       ),
     ).toEqual([]);
   });
 
-  it("posts an arbitrary descriptor access request through the typed command seam", async () => {
+  it("keeps saved translation choices separate from consent and retires old request commands", async () => {
+    const preference = {
+      service: "translation",
+      providerId: translatedProvider.id,
+      version: 1,
+      updatedAt: "2026-08-26T00:00:00.000Z",
+    };
     const request = vi.fn(
       async (
         _path: string,
         _options?: Pick<RequestInit, "body" | "method" | "signal">,
-      ) =>
-        new Response(
-          JSON.stringify({
-            id: "00000000-0000-4000-8000-000000000001",
-            providerId: translatedProvider.id,
-            service: translatedProvider.service,
-            accountId: "00000000-0000-4000-8000-000000000002",
-            disclosureVersion: 1,
-            consentAcceptedAt: "2026-08-26T00:00:00.000Z",
-            state: "requested",
-            version: 1,
-            createdAt: "2026-08-26T00:00:00.000Z",
-            updatedAt: "2026-08-26T00:00:00.000Z",
-          }),
-          { status: 201 },
-        ),
+      ) => Response.json(preference),
     );
     const client = createLanguageServiceClient(request);
-
     await expect(
-      client.requestAccess(translatedProvider),
-    ).resolves.toMatchObject({
-      providerId: "provider-aurora",
-      state: "requested",
-    });
+      client.updateTranslationProviderPreference(translatedProvider),
+    ).resolves.toEqual(preference);
     expect(request).toHaveBeenCalledWith(
-      "/api/account/cloud-provider-requests",
-      expect.objectContaining({ method: "POST" }),
+      "/api/account/cloud-provider-selection-preferences/translation",
+      expect.objectContaining({ method: "PUT" }),
     );
-    const body = JSON.parse(request.mock.calls[0]![1]?.body as string);
-    expect(body).toMatchObject({
-      providerId: "provider-aurora",
-      service: "translation",
-      disclosureVersion: 1,
-      consentAccepted: true,
+    expect(JSON.parse(request.mock.calls[0]![1]?.body as string)).toEqual({
+      providerId: translatedProvider.id,
+      expectedVersion: 0,
+      idempotencyKey: expect.any(String),
     });
-    expect(body.idempotencyKey).toEqual(expect.any(String));
+    expect(client).not.toHaveProperty("issueLaunchGrant");
+    expect(client).not.toHaveProperty("requestAccess");
+    expect(client).not.toHaveProperty("withdrawAccess");
+  });
+
+  it("invalidates a project choice when its policy or disclosure changes and shows local as the default", () => {
+    const selection = { provider: translatedProvider, policyVersion: 2 };
+    const project = {
+      canEdit: false,
+      services: [
+        {
+          service: "translation",
+          policy: "producers",
+          version: 2,
+          provider: translatedProvider,
+          forYou: "allowed",
+        },
+      ],
+    } satisfies import("@research-video/contracts").ProjectPaidServices;
+    const read = {
+      project,
+      providers: [translatedProvider],
+      preferredTranslationProviderId: translatedProvider.id,
+    };
+    expect(currentProjectProvider(read, selection, "translation")).toEqual(
+      translatedProvider,
+    );
+    expect(
+      currentProjectProvider(undefined, selection, "translation"),
+    ).toBeUndefined();
+    expect(
+      currentProjectProvider(
+        {
+          ...read,
+          providers: [
+            {
+              ...translatedProvider,
+              disclosure: { ...translatedProvider.disclosure, version: 2 },
+            },
+          ],
+        },
+        selection,
+        "translation",
+      ),
+    ).toBeUndefined();
+    expect(
+      currentProjectProvider(
+        {
+          ...read,
+          project: {
+            ...project,
+            services: [{ ...project.services[0]!, version: 3 }],
+          },
+        },
+        selection,
+        "translation",
+      ),
+    ).toBeUndefined();
+    const markup = renderToStaticMarkup(
+      createElement(BatchTranscriptionProviderPanel, {
+        choices: {
+          read,
+          status: "",
+          transcriptionExecutionPolicy: localTranscriptionPolicy,
+          transcriptionConsent: undefined,
+          translationConsent: undefined,
+          choose: vi.fn(),
+        },
+      }),
+    );
+    expect(markup).toContain("saved preference");
+    expect(markup).toContain("I accept disclosure v1");
+    expect(markup).toMatch(/checked=""[^>]*> Local Argos/);
+    expect(markup).not.toMatch(/Request access|Withdraw access/);
   });
 
   it("includes optimistic version and audit fields in dynamic model commands", async () => {

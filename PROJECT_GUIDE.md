@@ -1004,8 +1004,8 @@ authority.
 - FFmpeg/FFprobe for media inspection and export.
 - A configurable media acquisition adapter and provider-neutral transcription
   and translation registries. Local Whisper and Argos are defaults; registered
-  cloud adapters are separately disclosed, approved, granted, configured, and
-  metered by opaque provider ID.
+  cloud adapters are separately disclosed, configured, and metered by opaque
+  provider ID; paid use follows the current project policy and explicit Start.
 - `yt-dlp` for opt-in authorized audio acquisition and `whisper.cpp` for the
   first local multilingual speech-recognition implementation. Amazon Transcribe
   is the first optional cloud transcription adapter; it receives locally
@@ -1018,9 +1018,11 @@ authority.
   SHA-256, archive containment, and runtime compatibility before atomic local
   activation. Adding a compatible enabled pack does not require an app rebuild.
 - Amazon Translate as the first optional cloud translation adapter. Users
-  receive no vendor credentials; provider-specific consent and platform
-  approval never transfer to another adapter. Cloud failure may retry only the
-  corresponding local provider and cannot silently hop to another cloud vendor.
+  receive no vendor credentials; provider-specific consent and project-issued
+  authority never transfer to another adapter. A saved account provider
+  preference is not consent or permission to spend. Cloud failure may retry
+  only the corresponding local provider and cannot silently hop to another
+  cloud vendor.
 - Paid work starts only from an estimate the person was shown and an explicit
   Start. Under "Approval required" one approval covers one source, service and
   provider up to a maximum, once, until the month ends (UTC). `readSpending`

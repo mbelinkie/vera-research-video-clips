@@ -218,6 +218,91 @@ describe("provider-neutral language-service API", () => {
     ).toEqual([]);
   });
 
+  it("saves a provider selection without creating account authority or consent", async () => {
+    const { app, db } = await fixture();
+    await app.inject({
+      method: "POST",
+      url: "/api/admin/language-service-providers/third-translate/state",
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: "enable-for-selection",
+      },
+    });
+    const url = "/api/account/cloud-provider-selection-preferences";
+    const headers = { authorization: "Bearer user" };
+    const payload = {
+      providerId: "third-translate",
+      expectedVersion: 0,
+      idempotencyKey: "save-selection",
+    };
+    const saved = await app.inject({
+      method: "PUT",
+      url: url + "/translation",
+      headers,
+      payload,
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      service: "translation",
+      providerId: "third-translate",
+      version: 1,
+    });
+    expect(saved.json()).not.toHaveProperty("accessRequestId");
+    expect((await app.inject({ method: "GET", url, headers })).json()).toEqual([
+      saved.json(),
+    ]);
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: url + "/translation",
+          headers,
+          payload,
+        })
+      ).json(),
+    ).toEqual(saved.json());
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: url + "/translation",
+          headers,
+          payload: { ...payload, idempotencyKey: "stale-selection" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/account/cloud-provider-preferences",
+          headers,
+        })
+      ).json(),
+    ).toEqual([]);
+    for (const table of [
+      "cloud_provider_access_requests",
+      "cloud_provider_launch_grants",
+    ]) {
+      expect((await db.query(`SELECT id FROM ${table}`)).rows).toEqual([]);
+    }
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: url + "/translation",
+          headers,
+          payload: { expectedVersion: 1, idempotencyKey: "clear-selection" },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await app.inject({ method: "GET", url, headers })).json()).toEqual(
+      [],
+    );
+  });
+
   it("persists the exact project-authorized transcription provider on a new batch", async () => {
     const { app, db, catalog, admin, user, resolveMetadata } = await fixture();
     const project = await catalog.createProject(user, {

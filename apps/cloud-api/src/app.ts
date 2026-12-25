@@ -142,6 +142,7 @@ import {
   RevokeCloudProviderLaunchGrantRequestSchema,
   UpdateCloudProviderConfigurationRequestSchema,
   UpdateCloudProviderPreferenceRequestSchema,
+  UpdateCloudProviderSelectionPreferenceRequestSchema,
   UpdateCloudProviderStateRequestSchema,
   UpdateLocalModelVersionAvailabilityRequestSchema,
   UpdateLocalModelSourceRequestSchema,
@@ -800,6 +801,43 @@ export function createCloudApi(
     );
     app.delete(
       "/api/account/cloud-provider-preferences/:service",
+      async (request, reply) => {
+        const { service } = ProviderPreferenceParamsSchema.parse(
+          request.params,
+        );
+        await languageServices.clearAccountProviderPreference(
+          await authenticate(request),
+          service,
+          ClearCloudProviderPreferenceRequestSchema.parse(request.body),
+        );
+        return reply.status(204).send();
+      },
+    );
+
+    app.get(
+      "/api/account/cloud-provider-selection-preferences",
+      async (request) =>
+        languageServices.getAccountProviderSelectionPreferences(
+          await authenticate(request),
+        ),
+    );
+    app.put(
+      "/api/account/cloud-provider-selection-preferences/:service",
+      async (request) => {
+        const { service } = ProviderPreferenceParamsSchema.parse(
+          request.params,
+        );
+        return languageServices.updateAccountProviderSelectionPreference(
+          await authenticate(request),
+          service,
+          UpdateCloudProviderSelectionPreferenceRequestSchema.parse(
+            request.body,
+          ),
+        );
+      },
+    );
+    app.delete(
+      "/api/account/cloud-provider-selection-preferences/:service",
       async (request, reply) => {
         const { service } = ProviderPreferenceParamsSchema.parse(
           request.params,

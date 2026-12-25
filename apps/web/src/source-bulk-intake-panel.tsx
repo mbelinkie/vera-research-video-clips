@@ -14,10 +14,11 @@ import {
   type BatchPreflightResponse,
   type SourceSearchCandidate,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type CreateTranscriptionBatchResponse,
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
-import { PaidEstimateLine } from "./paid-estimate.tsx";
+import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import {
   extractCsvInputs,
   MAX_CSV_BYTES,
@@ -41,6 +42,7 @@ import { videoLength } from "./youtube-search-state.ts";
 
 export type BulkIntakePolicy = {
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
   providerSelector?: ReactNode;
 };
@@ -146,6 +148,7 @@ export function SourceBulkIntakePanel({
     executionLocation: worker,
     priority,
     transcriptionExecutionPolicy: policy?.transcriptionExecutionPolicy,
+    transcriptionConsent: policy?.transcriptionConsent,
     translationConsent: policy?.translationConsent,
   });
   const optionsKey = JSON.stringify(options);
@@ -171,7 +174,9 @@ export function SourceBulkIntakePanel({
   const nextAction = bulkAdmissionAction(admission, key);
   const checked = review?.key === key ? review : undefined;
   const reviewed = checked?.result;
-  const eligible = Boolean(reviewed && reviewed.paidEstimate?.fits !== false);
+  const paidStart =
+    reviewed && reviewPaidStart(reviewed, options.transcriptionExecutionPolicy);
+  const eligible = Boolean(paidStart?.canStart);
   const validInputs = BatchInputListSchema.safeParse(inputs).success;
   const canRetryOpen = Boolean(
     singleReasonDraft || (openDirectVideo && inputs.length === 1),
@@ -612,12 +617,12 @@ export function SourceBulkIntakePanel({
             characters.
           </p>
         )}
-        {searchOrigin && reviewed?.paidEstimate && (
+        {searchOrigin && paidStart?.estimate && (
           <p role="status">
-            {reviewed.paidEstimate.estimateMicros === null
+            {paidStart.estimate.estimateMicros === null
               ? "Paid estimate unavailable"
-              : `Estimated cost: $${(reviewed.paidEstimate.estimateMicros / 1_000_000).toFixed(2)}`}
-            {!reviewed.paidEstimate.fits && " — exceeds available budget."}
+              : `Estimated cost: $${(paidStart.estimate.estimateMicros / 1_000_000).toFixed(2)}`}
+            {!paidStart.estimate.fits && " — exceeds available budget."}
           </p>
         )}
         {!searchOrigin && reviewed && (
@@ -629,8 +634,8 @@ export function SourceBulkIntakePanel({
               {reviewed.summary.unsupported + reviewed.summary.metadataFailed}{" "}
               blocked
             </p>
-            {reviewed.paidEstimate && (
-              <PaidEstimateLine estimate={reviewed.paidEstimate} />
+            {paidStart?.estimate && (
+              <PaidEstimateLine estimate={paidStart.estimate} />
             )}
             <table>
               <thead>
