@@ -248,6 +248,11 @@ Six header and account regions are `locked`: `research.frame.row1`,
 `research.frame.account-menu`. They retain the five explicit exceptions in
 `exceptions.json` approved in
 [the Producer's #253 comment](https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570).
+Since #848, `tl1104-shell-r2-research-848` owns `research.frame.row1` and
+`.row1.home` (the VERA logo and the two-color mode switch), and the four
+full-page sign-in regions (the logo and full name). It starts from the #802
+file, so it also holds the #631 and #802 words. Those three earlier files stay
+locked. `design/logo/` holds the logo itself.
 The refusal page, Project settings and New project are separate `pending`
 regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both

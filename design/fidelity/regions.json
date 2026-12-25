@@ -2414,9 +2414,9 @@
       "id": "research.frame.row1",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-848",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-848",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -2550,9 +2550,9 @@
       "id": "research.frame.row1.home",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-848",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-848",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3737,9 +3737,9 @@
       "id": "research.account.signin-welcome",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-848",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-848",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3807,9 +3807,9 @@
       "id": "research.account.signin-returning",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-848",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-848",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3877,9 +3877,9 @@
       "id": "research.account.signin-failed",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2-research-631",
+      "authority": "tl1104-shell-r2-research-848",
       "reference": {
-        "design": "tl1104-shell-r2-research-631",
+        "design": "tl1104-shell-r2-research-848",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4016,9 +4016,9 @@
       "id": "research.account.signin-unavailable",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2-research-802",
+      "authority": "tl1104-shell-r2-research-848",
       "reference": {
-        "design": "tl1104-shell-r2-research-802",
+        "design": "tl1104-shell-r2-research-848",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],

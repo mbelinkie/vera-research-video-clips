@@ -300,6 +300,43 @@
       }
     },
     {
+      "id": "tl1104-shell-r2-research-848",
+      "title": "TL1104 shell r2 — Research #848 VERA logo and two-color mode switch",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-25",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/848#issuecomment-8069767298",
+        "note": "The Producer approved mark A in gold and blue, the login page and the switch colors, as recorded in the issue text and relayed in the linked claim comment, not written there by the Producer. This file copies them from the approved mockup; the Producer has not looked at it separately"
+      },
+      "authority": [
+        "Header row 1: the VERA logo that replaces the badge, and the Research | Authoring switch",
+        "Sign-in pages: the logo and full name that replace the badge"
+      ],
+      "background": [
+        "The #802 file (r2 with the #631 and #802 copy); nothing else is changed",
+        "All other TL1104 shell regions retain the original r2 authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 848 logo.dc.html": {
+            "size": 155452,
+            "sha256": "c0c4b4e772e6b74c21444682a4be4f43069b71bb7a4b8f2ea5bb289aa8999556"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 848 logo.dc.html"
+      }
+    },
+    {
       "id": "tl1106-settings-r7",
       "title": "TL1106 approved Project settings r7 — Research gear",
       "role": "feature",

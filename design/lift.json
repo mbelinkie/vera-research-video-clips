@@ -797,11 +797,12 @@
     },
     {
       "id": "vera-header",
-      "design": "tl1104-shell-r2",
-      "file": "TL1104 VERA shell r2.dc.html",
+      "design": "tl1104-shell-r2-research-848",
+      "file": "TL1104 VERA shell r2 - Research 848 logo.dc.html",
       "start": "<header data-product-nav=\"1\"",
       "component": "LiftedVeraHeader",
       "code": [
+        { "name": "side", "start": "const side = " },
         {
           "name": "seg",
           "start": "const seg = "
@@ -923,8 +924,8 @@
     },
     {
       "id": "vera-signin",
-      "design": "tl1104-shell-r2",
-      "file": "TL1104 VERA shell r2.dc.html",
+      "design": "tl1104-shell-r2-research-848",
+      "file": "TL1104 VERA shell r2 - Research 848 logo.dc.html",
       "start": "<main data-signin=\"1\"",
       "component": "LiftedVeraSignin"
     },

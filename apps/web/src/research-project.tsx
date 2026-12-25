@@ -105,6 +105,7 @@ import {
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const PdfWorkspace = lazy(() =>
@@ -1402,7 +1403,7 @@ export function ResearchProject({
               />
             )}
           {source?.kind === "pdf" && (
-            <Suspense fallback={<p role="status">Loading PDF…</p>}>
+            <Suspense fallback={<VeraLoading>Loading PDF…</VeraLoading>}>
               <PdfWorkspace
                 key={JSON.stringify([projectId, source.id, userId, canWrite])}
                 request={request}
