@@ -1527,7 +1527,7 @@ export class SharedProjectCatalog {
             role: ProjectRole;
             version: number;
           }>(
-            "SELECT project_id, role, version FROM project_members WHERE user_id = $1",
+            "SELECT project_id, role, version FROM project_members WHERE user_id = $1 ORDER BY project_id",
             [userId],
           )
         ).rows
@@ -1552,6 +1552,20 @@ export class SharedProjectCatalog {
         ).rows.length > 0
       : false;
     const version = current ? Number(current.version) : null;
+    // People operates on an account, not just the selected project. Bind the
+    // comparison to the complete locked membership snapshot so a concurrent
+    // addition or role/version change in another project invalidates consent.
+    const membershipRevision = createHash("sha256")
+      .update(
+        JSON.stringify(
+          members.map((member) => [
+            member.project_id,
+            member.role,
+            Number(member.version),
+          ]),
+        ),
+      )
+      .digest("hex");
     return {
       subject,
       userId,
@@ -1567,7 +1581,7 @@ export class SharedProjectCatalog {
       ),
       pending,
       canStartProjects: user?.can_start_projects === true,
-      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}:${user?.can_start_projects === true ? 1 : 0}`,
+      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}:${user?.can_start_projects === true ? 1 : 0}:${disabled ? 1 : 0}:${pending ? 1 : 0}:${membershipRevision}`,
     };
   }
 

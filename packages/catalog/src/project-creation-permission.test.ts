@@ -93,11 +93,41 @@ it("enforces a live account permission across project roles, with the configured
     });
     expect(granted.canStartProjects).toBe(true);
     expect(await noOwner.canStartProjects(guest)).toBe(true);
-    await hosted.createProject(guest, { name: "Allowed" });
+    const owned = await hosted.createProject(guest, { name: "Allowed" });
+    const afterCreate = await hosted.pilotPeopleState(
+      ownerSubject,
+      project.id,
+      guest.externalSubject,
+    );
+    expect(afterCreate.revision).not.toBe(granted.revision);
+    expect(afterCreate.otherMemberships).toBe(1);
+    await expect(
+      hosted.changePilotPerson({
+        ...input,
+        producerSubject: ownerSubject,
+        expectedRevision: granted.revision,
+        canStartProjects: false,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    // Until the reviewed takeover workflow exists, the existing protected
+    // account removal must fail closed and leave the owned project intact.
+    await expect(
+      hosted.changePilotPerson({
+        projectId: project.id,
+        subject: guest.externalSubject,
+        role: "viewer",
+        action: "remove",
+        producerSubject: ownerSubject,
+        expectedRevision: afterCreate.revision,
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await local.getOwnMembership(guest, owned.id)).toMatchObject({
+      role: "owner",
+    });
     const revoked = await hosted.changePilotPerson({
       ...input,
       producerSubject: ownerSubject,
-      expectedRevision: granted.revision,
+      expectedRevision: afterCreate.revision,
       canStartProjects: false,
     });
     expect(revoked.canStartProjects).toBe(false);
