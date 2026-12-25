@@ -7822,8 +7822,15 @@ for (const desktop of [false, true]) {
         .getByLabel("Development session credential")
         .fill(`Bearer ${userId}|fixture:research`);
       await page.getByRole("button", { name: "Connect", exact: true }).click();
+      // Web restores the source from the URL; Desktop returns to Sources.
+      await page
+        .getByRole("region", { name: "Source workspace" })
+        .getByRole("button", { name: "Page picture", exact: true })
+        .click();
+      await expect(picture).toBeVisible();
+    } else {
+      await open();
     }
-    await open();
     for (const zoom of ["z-fit", "z-full"]) {
       await panel.locator(`[data-f="${zoom}"]`).click();
       await assertBox(`[data-page-region="${first.id}"]`, expectedBox);
@@ -7955,6 +7962,17 @@ for (const viewport of [
       "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+    if (reader) {
+      await expect(
+        panel.locator('[data-f="m-box"], [data-f="m-words"], [data-edit]'),
+      ).toHaveCount(0);
+      const bounds = (await panel.locator("[data-page-raster]").boundingBox())!;
+      await page.mouse.move(bounds.x + 30, bounds.y + 30);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 60, bounds.y + 60);
+      await page.mouse.up();
+      await expect(panel.locator('[data-f="draft"]')).toHaveCount(0);
+    }
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(views).toBeInViewport();
     const initial = await expectPagePictureGeometry(panel, viewport);
