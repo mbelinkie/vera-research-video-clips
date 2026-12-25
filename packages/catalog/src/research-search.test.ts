@@ -112,6 +112,24 @@ it("searches current member projects including legacy clips and returns complete
       results: [],
       hasMore: false,
     });
+    const stranger = {
+      userId: randomUUID(),
+      externalSubject: "fixture:search-stranger",
+    };
+    await catalog.registerUser(stranger, "Search stranger");
+    for (const query of [{}, { q: "Archive" }, { projectId: a.id }])
+      expect(
+        await catalog.searchResearch(
+          stranger,
+          ResearchSearchQuerySchema.parse(query),
+        ),
+      ).toEqual({ results: [], hasMore: false });
+    await expect(
+      catalog.searchResearch(
+        { ...reader, externalSubject: "fixture:not-the-reader" },
+        ResearchSearchQuerySchema.parse({}),
+      ),
+    ).rejects.toThrow("User is not registered.");
     const membership = (await catalog.listMembers(owner, a.id)).find(
       ({ userId }) => userId === reader.userId,
     )!;
