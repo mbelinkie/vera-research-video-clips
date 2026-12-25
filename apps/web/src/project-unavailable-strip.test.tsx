@@ -23,16 +23,19 @@ describe("project unavailable strip", () => {
   it("holds only a passive frame, explains recovery and offers immediate retry", () => {
     const retry = vi.fn();
     const props = {
-      presentation: [
-        {
-          x: 0,
-          y: 0,
-          w: 500,
-          h: 400,
-          backgroundColor: "#333",
-          text: "private text",
-        },
-      ],
+      presentation: {
+        headerBottom: 88,
+        boxes: [
+          {
+            x: 0,
+            y: 0,
+            w: 500,
+            h: 400,
+            backgroundColor: "#333",
+            text: "private text",
+          },
+        ],
+      },
       hasClipDraft: true,
       status: "Tries again every 30 seconds",
       onRetry: retry,
@@ -44,6 +47,7 @@ describe("project unavailable strip", () => {
     expect(frame).toContain('aria-hidden="true"');
     expect(frame).not.toContain("private text");
     expect(frame).not.toMatch(/<(button|input|video|iframe|textarea)\b/);
+    expect(html).toContain("margin-top:88px");
     expect(html).toContain("Your unsaved clip edits are kept in this tab.");
     expect(html).toContain("checks that you’re still signed in");
     expect(html).not.toContain("saved successfully");
@@ -65,5 +69,6 @@ describe("project unavailable strip", () => {
     );
     expect(html).not.toContain("data-unavailable-project-presentation");
     expect(html).not.toContain("Your unsaved clip edits are kept");
+    expect(html).toContain("margin-top:0");
   });
 });

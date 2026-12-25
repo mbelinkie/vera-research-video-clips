@@ -1,7 +1,28 @@
 import {
   FrozenProject,
+  retainProjectPresentation,
   type RetainedPresentation,
 } from "./project-expiry-notice.tsx";
+
+export type RetainedOutagePresentation = {
+  boxes: RetainedPresentation;
+  headerBottom: number;
+};
+
+export function retainOutagePresentation(
+  root: HTMLElement | null,
+): RetainedOutagePresentation | undefined {
+  if (!root) return;
+  const boxes = retainProjectPresentation(root, false);
+  if (!boxes) return;
+  const header = root.querySelector(
+    ":scope > .research-frame-header, :scope > header.topbar",
+  );
+  return {
+    boxes,
+    headerBottom: Math.max(0, header?.getBoundingClientRect().bottom ?? 0),
+  };
+}
 
 // The live project is unmounted. The inert backdrop deliberately contains
 // no text, media, controls or credentials; admission must be renewed first.
@@ -11,7 +32,7 @@ export function ProjectUnavailableStrip({
   status,
   onRetry,
 }: {
-  presentation: RetainedPresentation | undefined;
+  presentation: RetainedOutagePresentation | undefined;
   hasClipDraft: boolean;
   status: string;
   onRetry(): void;
@@ -21,12 +42,18 @@ export function ProjectUnavailableStrip({
       className="research-frame-page"
       style={{ position: "fixed", inset: 0, overflow: "auto" }}
     >
-      {presentation && <FrozenProject presentation={presentation} outage />}
+      {presentation && (
+        <FrozenProject presentation={presentation.boxes} outage />
+      )}
       <div
         data-unavail="1"
         style={{
           position: "relative",
           zIndex: 1,
+          // TL1104 r2 puts the strip immediately below the shell header.
+          // Preserve that position without keeping the live header mounted.
+          marginTop: presentation?.headerBottom ?? 0,
+          flex: "0 0 auto",
           display: "flex",
           flexWrap: "wrap",
           alignItems: "center",

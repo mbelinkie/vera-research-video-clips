@@ -32,7 +32,11 @@ import {
   retainProjectPresentation,
   type RetainedPresentation,
 } from "./project-expiry-notice.tsx";
-import { ProjectUnavailableStrip } from "./project-unavailable-strip.tsx";
+import {
+  ProjectUnavailableStrip,
+  retainOutagePresentation,
+  type RetainedOutagePresentation,
+} from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
@@ -308,7 +312,7 @@ function App() {
         displayName: string;
         drafts: ProjectDraftSnapshot | undefined;
         presentation: RetainedPresentation | undefined;
-        outagePresentation: RetainedPresentation | undefined;
+        outagePresentation: RetainedOutagePresentation | undefined;
         /** Covered while the tab is out of view, until a fresh session read. */
         covered: boolean;
         signInStarted: boolean;
@@ -543,18 +547,21 @@ function App() {
         ) {
           const registry = draftRegistryRef.current;
           let presentation: RetainedPresentation | undefined;
+          let outagePresentation: RetainedOutagePresentation | undefined;
           try {
-            presentation = retainProjectPresentation(
-              projectView.current,
-              reason === "expired",
-            );
+            if (reason === "expired") {
+              presentation = retainProjectPresentation(projectView.current);
+            } else {
+              outagePresentation = retainOutagePresentation(
+                projectView.current,
+              );
+            }
           } catch {
             // A presentation failure must never prevent credential retirement.
           }
           pendingProjectExpiry.current = {
-            presentation: reason === "expired" ? presentation : undefined,
-            outagePresentation:
-              reason === "unavailable" ? presentation : undefined,
+            presentation,
+            outagePresentation,
             covered: document.visibilityState === "hidden",
             signInStarted: false,
             drafts:
@@ -719,8 +726,10 @@ function App() {
         const retained = pendingProjectExpiry.current;
         // Once a session is resolved, never display the previous project
         // while the fresh account and admission are being checked.
-        if (retained && loaded.authenticated) retained.presentation = undefined;
-        else uncoverExpired();
+        if (retained && loaded.authenticated) {
+          retained.presentation = undefined;
+          retained.outagePresentation = undefined;
+        } else uncoverExpired();
         if (
           retained &&
           recoveryDisposition(retained.scope, loaded, undefined, undefined) ===

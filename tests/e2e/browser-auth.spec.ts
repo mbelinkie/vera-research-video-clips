@@ -1385,6 +1385,10 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(note).toHaveValue("Unsaved private note");
         await expect(retry).toBeVisible();
       } else {
+        const header = page.locator(".research-frame-header");
+        await expect(header).toBeVisible();
+        const headerBounds = await header.boundingBox();
+        expect(headerBounds).not.toBeNull();
         await page.route(everything, (route) =>
           route.fulfill({
             status: 502,
@@ -1400,6 +1404,11 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(strip).toContainText(
           "Your unsaved clip edits are kept in this tab.",
         );
+        const stripBounds = await strip.boundingBox();
+        expect(stripBounds).not.toBeNull();
+        expect(
+          Math.abs(stripBounds!.y - headerBounds!.y - headerBounds!.height),
+        ).toBeLessThanOrEqual(1);
         const frame = page.locator("[data-unavailable-project-presentation]");
         await expect(frame).toBeVisible();
         await expect(frame).toHaveAttribute("inert", "");
