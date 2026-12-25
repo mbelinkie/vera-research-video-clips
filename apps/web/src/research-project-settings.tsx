@@ -38,6 +38,7 @@ import {
 } from "./lifted/vera-project-settings-values.ts";
 import { LiftedVeraProjectMembers } from "./lifted/vera-project-members.generated.tsx";
 import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
@@ -56,8 +57,6 @@ export type ProjectSettingsSource = Readonly<{
     onUnavailable?: ((reason?: UnavailableReason) => void) | undefined;
   };
 }>;
-
-export const SETTINGS_DRAFT = "header:settings";
 
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },

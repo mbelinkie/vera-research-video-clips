@@ -608,6 +608,28 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
   await page.close();
 });
 
+test("#286 Project settings say so when their code can’t load, and open after a reload", async () => {
+  const id = await create("Settings that load late");
+  const page = await openProject("owner", id);
+  const code = "**/*research-project-settings*";
+  await page.route(code, (route) => route.abort());
+  await page.locator("[data-gear]").click();
+  const notice = page.getByRole("alertdialog", { name: "Project settings" });
+  await expect(notice).toContainText(
+    "Project settings didn’t load. Reload the page, then open them again.",
+  );
+  await expect(notice.getByRole("button", { name: "Close" })).toBeFocused();
+  await keep(page, "settings-not-loaded");
+  await page.keyboard.press("Escape");
+  await expect(notice).toHaveCount(0);
+  await expect(page.locator("[data-gear]")).toBeFocused();
+  await page.unroute(code);
+  await page.reload();
+  await expect(page.getByLabel("Target project")).toHaveValue(id);
+  await openGeneral(page);
+  await page.close();
+});
+
 test("#286 nobody is told a project wasn’t deleted after it was", async () => {
   const id = await create("Deleted in another tab");
   const page = await openProject("owner", id);

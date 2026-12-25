@@ -30,7 +30,6 @@ import {
   type ClosureKind,
 } from "./project-closure-dialog.tsx";
 import type { ProjectAsk } from "./project-closure.ts";
-import "./research-settings-r7.css";
 
 type CardSpec = readonly [
   id: string,

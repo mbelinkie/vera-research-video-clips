@@ -1,7 +1,8 @@
 /**
  * Under the project list (#286): the Archived link, the archived projects with
  * their Restore buttons, and the line that says why someone is back here. Rows
- * and buttons are the project list's own.
+ * and buttons are the project list's own. The styles, archived-projects.css,
+ * are in the page's one stylesheet (project-settings-entry.tsx).
  */
 import { useEffect, useId, useRef, useState } from "react";
 import {
@@ -10,7 +11,6 @@ import {
   type ProjectSummary,
 } from "@research-video/contracts";
 import { changeProjectState, type ProjectLeft } from "./project-closure.ts";
-import "./archived-projects.css";
 
 const ROLE: Record<ProjectRole, string> = {
   owner: "Producer",
