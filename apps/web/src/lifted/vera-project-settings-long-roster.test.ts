@@ -175,7 +175,7 @@ describe("long Members roster contracts (#639)", () => {
       pending: true,
       plain: true,
       right: "Researcher",
-      e: "",
+      e: "Invited by " + ownerName + " · 18 Dec",
       ctl: false,
       hasMenu: false,
       withdrawOn: true,
@@ -186,7 +186,7 @@ describe("long Members roster contracts (#639)", () => {
     expect(row).toContain('data-mem-withdraw="a"');
     expect(row).not.toContain("data-mem-role=");
     expect(row).not.toContain("data-mem-menu-btn=");
-    expect(row).toContain('title=""');
+    expect(row).toContain('title="Invited by ' + ownerName + ' · 18 Dec"');
     pending.withdraw?.({} as never);
     expect(onCommand).toHaveBeenCalledTimes(1);
     expect(onCommand).toHaveBeenCalledWith({

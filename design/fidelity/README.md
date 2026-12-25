@@ -269,6 +269,13 @@ panel, its corners, border and shadow are still compared exactly.
 `research.account.members-conflict` is also compared with r7 and stays
 `pending`, as do the other Members views.
 
+All the other Members views are compared with r7 too (#918). Four of them,
+`members-20`, `members-long`, `members-owner-long` and `members-pending`, show
+rosters that the r7 file still draws but its State menu does not list. They
+set `design.membersRosterPreset`, which calls the design's own `apply(name)`
+before the usual setup steps. `validateRegionMap` allows only those four names,
+each for its own region, and the capture fails if the roster does not appear.
+
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
 the layer's raster phase at one of two values for a region at a fractional

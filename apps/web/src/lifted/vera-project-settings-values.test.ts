@@ -156,7 +156,7 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({
       n: "@theo",
-      e: "",
+      e: "Invited by Mira Chen · 18 Dec",
       ctl: false,
       hasMenu: false,
       withdrawOn: true,
@@ -221,10 +221,18 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
         .find((r) => r.pending);
     expect(row({ invitedEmail: "theo@example.com" })).toMatchObject({
       n: "theo@example.com",
+      e: "Invited by Mira Chen · 18 Dec",
       i: "TH",
-      withdrawAria: "Withdraw invitation for theo@example.com",
+      withdrawAria: "Withdraw the invitation to theo@example.com",
     });
     expect(row({})).toMatchObject({ n: "Email unavailable" });
+    // Someone who has since left the project: a chosen handle, never a code.
+    expect(row({ inviter: { id: "gone", handle: "kofi" } })).toMatchObject({
+      e: "Invited by @kofi · 18 Dec",
+    });
+    expect(
+      row({ inviter: { id: "gone", handle: "user_0cb518aabbccddeeff00" } }),
+    ).toMatchObject({ e: "Invited by a Producer · 18 Dec" });
     expect(row({ invitedEmail: "noor.haddad@harborlights.org" })).toMatchObject(
       {
         i: "NO",

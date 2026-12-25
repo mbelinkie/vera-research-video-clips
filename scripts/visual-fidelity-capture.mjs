@@ -34,6 +34,7 @@ import {
   maskRectangles,
   regionAt,
   selectPairs,
+  validateMembersRosterPreset,
   validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -1013,6 +1014,53 @@ export async function applyPageWorkspacePreset(page, region) {
   }, preset);
 }
 
+/**
+ * Call the locked r7 design's own apply(name) for one of its populated rosters
+ * (#918). The design draws the roster from its own data; nothing in it is
+ * edited. The region's setup steps then use the design's real controls.
+ */
+export async function applyMembersRosterPreset(page, region) {
+  const preset = region.design.membersRosterPreset;
+  if (preset === undefined) return;
+  validateMembersRosterPreset(region.id, region);
+  await page
+    .locator("[data-hstate]")
+    .waitFor({ state: "visible", timeout: 30_000 });
+  const applied = await page.evaluate((name) => {
+    const element = document.querySelector("[data-hstate]");
+    const key = Object.keys(element).find((k) => k.startsWith("__reactFiber$"));
+    for (let fiber = element[key]; fiber; fiber = fiber.return) {
+      const design = fiber.stateNode?.logic;
+      if (typeof design?.apply === "function") {
+        design.apply(name);
+        return true;
+      }
+    }
+    return false;
+  }, preset);
+  invariant(applied, `${region.id}: the design has no roster preset control`);
+}
+
+/** Fail rather than compare with the default roster if the preset was lost. */
+export async function assertMembersRosterPreset(page, region) {
+  const preset = region.design.membersRosterPreset;
+  if (preset === undefined) return;
+  const summary =
+    preset === "members-pending"
+      ? /^5 members .* 1 invitation pending$/
+      : preset === "members-long"
+        ? /^20 members .* 1 invitation pending$/
+        : /^20 members (?!.*invitation)/;
+  const panel = page.locator('[data-pop="settings"]');
+  const visible = { state: "visible", timeout: 30_000 };
+  await panel.getByText(summary).first().waitFor(visible);
+  if (preset === "members-long" || preset === "members-owner-long")
+    await panel
+      .getByText("Alexandra Rivera-Montgomery Castellanos")
+      .first()
+      .waitFor(visible);
+}
+
 // The preview's ResizeObserver and measured article height are not controlled
 // by the paused clock. Before a preset click, require the actual fitted
 // picture dimensions to agree with the pane and article, not merely a visible
@@ -1202,6 +1250,7 @@ export async function openDesign(
     });
   }
   await configureSigninBrowserFrame(page, region);
+  await applyMembersRosterPreset(page, region);
   if (region.design.waitFor)
     await page
       .locator(region.design.waitFor)
@@ -1234,6 +1283,7 @@ export async function openDesign(
     region.design.pageWorkspacePreset,
     groupedSpotlightScrollLimit,
   );
+  await assertMembersRosterPreset(page, region);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   await assertSigninBrowserFrame(page, region, viewportName);

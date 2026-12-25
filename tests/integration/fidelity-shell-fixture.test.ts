@@ -106,7 +106,7 @@ it("seeds all approved shell rosters with real invitations, roles and verified e
       new MemoryTranscriptObjectStore(),
       now,
     );
-    const seeded = await seedShellFixture(catalog, now);
+    const seeded = await seedShellFixture(catalog, now, () => {});
     const actor = async (code: string) => {
       const account = await catalog.findUserByVerifiedSubject(
         fixtureIdentity(code).subject,

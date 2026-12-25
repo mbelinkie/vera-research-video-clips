@@ -444,7 +444,9 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               await expect(pendingRow.locator("[data-mem-right]")).toHaveText(
                 "Researcher",
               );
-              await expect(pendingRow.locator("[data-mem-email]")).toBeEmpty();
+              await expect(pendingRow.locator("[data-mem-email]")).toHaveText(
+                "Invited by Mira Chen · 3 Dec",
+              );
               await checkReachable(
                 pendingRow.locator("[data-mem-withdraw]"),
                 pane,

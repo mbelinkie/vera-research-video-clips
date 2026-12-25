@@ -13,7 +13,7 @@ import type {
   AssignableProjectRole,
 } from "@research-video/contracts";
 
-import { invitedName } from "../invitation-names.ts";
+import { invitedByLine, invitedName } from "../invitation-names.ts";
 import type { MemberCommand } from "../project-settings-command.ts";
 import { initials } from "./vera-header-values.ts";
 import type { LiftedVeraProjectSettingsProps } from "./vera-project-settings.generated.tsx";
@@ -267,7 +267,7 @@ export function projectSettingsValues(
         ...(i.invitedEmail
           ? { i: i.invitedEmail.slice(0, 2).toUpperCase() }
           : {}),
-        e: "",
+        e: invitedByLine(i, members),
         pending: true,
         plain: true,
         ctl: false,
@@ -275,7 +275,7 @@ export function projectSettingsValues(
         menuOpen: false,
         confirmOn: false,
         withdrawOn: true,
-        withdrawAria: "Withdraw invitation for " + invitedName(i),
+        withdrawAria: "Withdraw the invitation to " + invitedName(i),
         withdraw: () =>
           action({ kind: "withdraw", id: i.id, version: i.version }),
       })),
