@@ -47,10 +47,10 @@ const cases = [
     failure: /expect\(rail\.width\)\.toBeCloseTo/,
   },
   {
-    label: "truthful Text-view hint",
+    label: "truthful Draw box hint",
     file: values,
     before:
-      "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines.",
+      "Draw a box on the page picture, or choose Draw box to enter pixel coordinates. Choose a group to see its outlines.",
     after: "Choose a group to see its outlines on the page.",
     name: saved + "1280x800",
     failure: /toHaveText[\s\S]*pageQuoteHint|pageQuoteHint[\s\S]*toHaveText/,
@@ -72,7 +72,7 @@ const cases = [
     before: 'el.setAttribute("aria-disabled", "true");',
     after: 'el.setAttribute("aria-disabled", "false");',
     name: saved + "1280x800",
-    failure: /m-box[\s\S]*aria-disabled|aria-disabled[\s\S]*m-box/,
+    failure: /wordControl[\s\S]*aria-disabled|aria-disabled[\s\S]*wordControl/,
   },
 ];
 const run = (name) => {

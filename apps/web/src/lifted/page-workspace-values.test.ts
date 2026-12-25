@@ -5,6 +5,9 @@ import type { DisplayPage } from "../page-workspace-data.ts";
 import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
 import {
   type PageReviewView,
+  type PageBoxDraft,
+  pageBoxEdit,
+  canConfirmPageBox,
   groupSummary,
   pagePictureSubtitle,
   pageWorkspaceValues,
@@ -89,7 +92,7 @@ describe("Page picture values", () => {
     );
     expect(values.addPage).toBeUndefined();
     expect(values.idleHint).toBe(
-      "Select words or draw a box on the page picture, then choose a group and confirm. The page stays fully visible.",
+      "Draw a box on the page picture, then choose a group and confirm. The page stays fully visible.",
     );
     expect(markup).not.toContain("Page · all changes saved");
     expect(
@@ -185,7 +188,8 @@ describe("Page picture values", () => {
     });
     expect(values.usesOn).toBe(false);
     expect(values.spotPressed).toBe(false);
-    expect(values.wordsPressed).toBe(true);
+    expect(values.wordsPressed).toBe(false);
+    expect(values.boxPressed).toBe(true);
   });
 
   it("distinguishes absence, loading, and raster failure from saved metadata", () => {
@@ -349,7 +353,7 @@ describe("Page picture values", () => {
     expect(regionRects({ ...lines, shape: "box" })).toEqual([box]);
   });
 
-  it("renders Text-view shortcuts without enabling Page picture editing", () => {
+  it("renders the Draw box hint without enabling Select words", () => {
     const values = pageWorkspaceValues({
       title: "Article",
       page: saved(),
@@ -357,7 +361,7 @@ describe("Page picture values", () => {
       picture,
     });
     const hint =
-      "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines.";
+      "Draw a box on the page picture, or choose Draw box to enter pixel coordinates. Choose a group to see its outlines.";
     expect(values.toolHint).toBe(hint);
     expect(
       renderToStaticMarkup(createElement(LiftedPageWorkspace, values)),
@@ -718,5 +722,115 @@ describe("Page picture saved group commands", () => {
       disabled.removeGroup?.(click);
     }
     expect(onEdit).not.toHaveBeenCalled();
+  });
+});
+
+describe("saved Page drawn box drafts", () => {
+  const page = saved();
+  const draft: PageBoxDraft = {
+    id: "new-region",
+    box,
+    groupId: "real-group",
+    newName: "",
+    editing: false,
+  };
+  const base = {
+    title: "Article",
+    page,
+    pictureState: "ready" as const,
+    onEdit: vi.fn(),
+    onBoxStart: vi.fn(),
+    onBoxEdit: vi.fn(),
+    onBoxConfirm: vi.fn(),
+    onBoxCancel: vi.fn(),
+    onBoxName: vi.fn(),
+    onBoxDestination: vi.fn(),
+  };
+  it("offers only Draw box and edit for drawn boxes, and exposes the destination and confirmation", () => {
+    const values = pageWorkspaceValues({ ...base, boxDraft: draft });
+    expect(values).toMatchObject({
+      wordsPressed: false,
+      boxPressed: true,
+      hasDraft: true,
+      showDest: true,
+      confirmOff: false,
+      destNew: false,
+    });
+    const click = {} as never;
+    values.setBox?.(click);
+    values.cards[0]!.regions[0]!.edit?.(click);
+    expect(values.cards[0]!.regions[1]!.edit).toBeUndefined();
+    values.destOpts.find((o) => o.id === "__new")?.pick?.({} as never);
+    values.confirmDraft?.(click);
+    values.cancelBtn?.(click);
+    expect(base.onBoxStart).toHaveBeenCalled();
+    expect(base.onBoxEdit).toHaveBeenCalledWith("real-group", "b");
+    expect(base.onBoxDestination).toHaveBeenCalledWith("__new");
+    expect(base.onBoxConfirm).toHaveBeenCalled();
+    expect(base.onBoxCancel).toHaveBeenCalled();
+  });
+  it("constructs exactly the three approved edit commands and preserves the edited identity", () => {
+    const id = () => "new-group";
+    const region = { id: draft.id, kind: "box", shape: "box", box };
+    expect(pageBoxEdit(page, draft, id)).toEqual({
+      kind: "add_region",
+      groupId: "real-group",
+      region,
+    });
+    const newDraft = { ...draft, groupId: "__new", newName: "  New  " };
+    expect(pageBoxEdit(page, newDraft, id)).toEqual({
+      kind: "add_group",
+      groupId: "new-group",
+      name: "New",
+      region,
+    });
+    const edit = { ...draft, id: "b", editing: true };
+    expect(pageBoxEdit(page, edit, id)).toEqual({
+      kind: "set_region_geometry",
+      groupId: "real-group",
+      regionId: "b",
+      box,
+    });
+    expect(pageWorkspaceValues({ ...base, boxDraft: edit }).showDest).toBe(
+      false,
+    );
+    for (const invalid of [
+      { ...draft, box: undefined },
+      { ...draft, box: { ...box, x: 1200 } },
+      { ...draft, groupId: "unknown" },
+      { ...newDraft, newName: " " },
+      { ...edit, id: "t" },
+    ]) {
+      expect(canConfirmPageBox(page, invalid)).toBe(false);
+      expect(pageBoxEdit(page, invalid, id)).toBeUndefined();
+      expect(
+        pageWorkspaceValues({ ...base, boxDraft: invalid }).confirmOff,
+      ).toBe(true);
+    }
+  });
+  it("retains a stale draft without allowing a write and hides a viewer's draft and tools", () => {
+    const stale = pageWorkspaceValues({
+      ...base,
+      boxDraft: draft,
+      latestPage: saved(3, "b"),
+    });
+    expect(stale).toMatchObject({
+      hasDraft: true,
+      confirmOff: true,
+      confirmDraft: undefined,
+      setBox: undefined,
+    });
+    const viewer = pageWorkspaceValues({
+      ...base,
+      boxDraft: draft,
+      canWrite: false,
+    });
+    expect(viewer).toMatchObject({
+      hasDraft: false,
+      toolsOn: false,
+      confirmOff: true,
+      setBox: undefined,
+    });
+    expect(viewer.cards[0]!.regions[0]!.edit).toBeUndefined();
   });
 });
