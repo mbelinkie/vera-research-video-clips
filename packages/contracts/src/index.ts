@@ -6518,6 +6518,52 @@ export const CloudProviderLaunchGrantSchema = z
   })
   .strict();
 
+/** Explicit consent for a selected provider at a project Start boundary. */
+export const ProjectProviderConsentSchema = z
+  .object({
+    providerId: ProviderIdSchema,
+    service: LanguageServiceKindSchema,
+    disclosureVersion: z.number().int().positive(),
+    consentAccepted: z.literal(true),
+  })
+  .strict();
+
+/** Server-side evidence, not a renderer-facing grant or permission token. */
+export const ProjectProviderConsentEvidenceSchema = z
+  .object({
+    projectId: IdSchema,
+    accountId: IdSchema,
+    providerId: ProviderIdSchema,
+    service: LanguageServiceKindSchema,
+    disclosureVersion: z.number().int().positive(),
+    consentAcceptedAt: UtcTimestampSchema,
+  })
+  .strict();
+
+export const ProjectProviderLaunchAuthoritySchema =
+  ProjectProviderConsentEvidenceSchema.extend({
+    id: IdSchema,
+    issuedAt: UtcTimestampSchema,
+    expiresAt: UtcTimestampSchema,
+    version: z.number().int().positive(),
+  })
+    .strict()
+    .refine(
+      (grant) =>
+        Date.parse(grant.consentAcceptedAt) <= Date.parse(grant.issuedAt) &&
+        Date.parse(grant.issuedAt) < Date.parse(grant.expiresAt),
+      { message: "Project provider authority timestamps are inconsistent." },
+    );
+
+/** A saved provider choice conveys neither consent nor spending authority. */
+export const CloudProviderSelectionPreferenceSchema =
+  CloudProviderPreferenceSchema.omit({ accessRequestId: true }).strict();
+
+export const UpdateCloudProviderSelectionPreferenceRequestSchema =
+  UpdateCloudProviderPreferenceRequestSchema.omit({
+    accessRequestId: true,
+  }).strict();
+
 export const CloudProviderUsageSchema = z
   .object({
     id: IdSchema,
@@ -11133,6 +11179,21 @@ export type UpdateCloudProviderConfigurationRequest = z.infer<
 >;
 export type CloudProviderLaunchGrant = z.infer<
   typeof CloudProviderLaunchGrantSchema
+>;
+export type ProjectProviderConsent = z.infer<
+  typeof ProjectProviderConsentSchema
+>;
+export type ProjectProviderConsentEvidence = z.infer<
+  typeof ProjectProviderConsentEvidenceSchema
+>;
+export type ProjectProviderLaunchAuthority = z.infer<
+  typeof ProjectProviderLaunchAuthoritySchema
+>;
+export type CloudProviderSelectionPreference = z.infer<
+  typeof CloudProviderSelectionPreferenceSchema
+>;
+export type UpdateCloudProviderSelectionPreferenceRequest = z.infer<
+  typeof UpdateCloudProviderSelectionPreferenceRequestSchema
 >;
 export type CloudProviderUsage = z.infer<typeof CloudProviderUsageSchema>;
 export type CloudProviderOperation = z.infer<

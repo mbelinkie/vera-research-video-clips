@@ -13,6 +13,8 @@ import {
   LocalModelSourceSchema,
   LocalModelVersionSchema,
   ProviderPricingScheduleSchema,
+  ProjectProviderConsentSchema,
+  ProjectProviderConsentEvidenceSchema,
   SignedLocalModelCatalogReleaseSchema,
   type AuthenticatedActor,
   type CloudProviderAccessDecision,
@@ -29,6 +31,8 @@ import {
   type LocalModelSource,
   type LocalModelVersion,
   type ProjectRole,
+  type ProjectProviderConsent,
+  type ProjectProviderConsentEvidence,
   type RefreshLocalModelSourceRequest,
   type RevokeCloudProviderLaunchGrantRequest,
   type SignedLocalModelCatalogRelease,
@@ -709,6 +713,52 @@ export class LanguageServiceControlPlane {
         "The selected provider is not enabled for new work.",
       );
     }
+  }
+
+  /** Validate the direct project-policy path and the current disclosure.
+   * This only prepares evidence; it does not issue a grant or admit a job.
+   * Start integration must repeat the checks inside the batch transaction.
+   * The separately approved one-job path is handled by the paid request flow.
+   */
+  async prepareProjectProviderConsent(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: ProjectProviderConsent,
+  ): Promise<ProjectProviderConsentEvidence> {
+    const consent = ProjectProviderConsentSchema.parse(input);
+    return this.#database.transaction(async () => {
+      await requirePaidServiceAllowed(
+        this.#database,
+        projectId,
+        actor.userId,
+        consent.service,
+      );
+      const result = await this.#database.query<Row>(
+        `SELECT * FROM language_service_providers
+         WHERE id = $1 AND service = $2 AND state = 'enabled'
+         FOR SHARE`,
+        [consent.providerId, consent.service],
+      );
+      if (!result.rows[0]) {
+        throw new LanguageServiceInvalidRequestError(
+          "The selected provider is not enabled for new work.",
+        );
+      }
+      const provider = mapProviderDescriptor(result.rows[0]);
+      if (provider.disclosure.version !== consent.disclosureVersion) {
+        throw new LanguageServiceConflictError(
+          "The provider disclosure has changed.",
+        );
+      }
+      return ProjectProviderConsentEvidenceSchema.parse({
+        projectId,
+        accountId: actor.userId,
+        providerId: consent.providerId,
+        service: consent.service,
+        disclosureVersion: consent.disclosureVersion,
+        consentAcceptedAt: this.now().toISOString(),
+      });
+    });
   }
 
   async requireActiveLaunchGrant(
