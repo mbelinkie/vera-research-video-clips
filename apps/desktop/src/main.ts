@@ -29,7 +29,6 @@ import {
   LocalFileSelectionReceiptSchema,
   LocalFileCommitRequestSchema,
   LocalFileDiscardRequestSchema,
-  CloudProviderLaunchGrantSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   ManualTimedTranscriptImportUploadGrantSchema,
@@ -641,7 +640,6 @@ function installIpcHandlers(options: {
     return saved;
   };
 
-  const languageServiceGrantSecrets = new Map<string, string>();
   let activeModelDownload:
     | {
         controller: AbortController;
@@ -862,7 +860,6 @@ function installIpcHandlers(options: {
         enabled: false,
       });
       await options.getSupervisor()?.stop("transcription-worker");
-      languageServiceGrantSecrets.clear();
       await broker.signOut();
       return DesktopAuthStatusSchema.parse(
         rendererAuthStatus(broker, options.getStartupAuthIssue()),
@@ -1321,33 +1318,7 @@ function installIpcHandlers(options: {
         contentType: mediaType,
       });
     }
-    let body = await response.text();
-    if (
-      response.ok &&
-      input.target === "cloud" &&
-      input.method === "POST" &&
-      input.path === "/api/account/cloud-provider-launch-grants"
-    ) {
-      try {
-        const grant = CloudProviderLaunchGrantSchema.parse(JSON.parse(body));
-        languageServiceGrantSecrets.set(grant.id, grant.grantReference);
-        body = JSON.stringify({
-          ...grant,
-          grantReference: `desktop-main-memory:${grant.id}`,
-        });
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 502,
-          body: JSON.stringify({
-            error: {
-              code: "invalid_launch_grant",
-              message: "The provider launch grant could not be verified.",
-            },
-          }),
-          contentType: "application/json",
-        });
-      }
-    }
+    const body = await response.text();
     if (isTimedTranscriptCreateRequest(input) && response.ok) {
       try {
         timedTranscriptUploadGrants.register(

@@ -23,7 +23,8 @@ const gitStatus = () =>
   execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" });
 if (gitStatus()) throw new Error("Mutation checks require a clean checkout");
 const store = "packages/catalog/src/paid-service-store.ts";
-const api = "apps/cloud-api/src/app.ts";
+const catalogIndex = "packages/catalog/src/index.ts";
+const languageServices = "packages/catalog/src/language-services.ts";
 const apiTests = "apps/cloud-api/src/language-services.test.ts";
 const catalogTests = "packages/catalog/src/language-services.test.ts";
 const migration =
@@ -31,8 +32,11 @@ const migration =
 const migrationTests = "packages/db-cloud/src/index.test.ts";
 const policyTest =
   "reads defaults and independent policies, restricts edits, and refuses stale saves";
+const authorityTests = "apps/cloud-api/src/paid-service-authority.test.ts";
 const admissionTest =
-  "persists the exact approved transcription provider on a new batch";
+  "rechecks policy, disclosure and estimate where authority is created";
+const jobAuthorityTest =
+  "gives a queued job only its own project's current authority";
 const beginTest =
   "records durable provider attempts, cleanup, and priced usage";
 const seedTest =
@@ -69,11 +73,25 @@ const cases = [
     policyTest,
   ],
   [
-    api,
-    'await catalog.requirePaidServiceAllowed(actor, projectId, "transcription");',
-    "/* mutation: admission check omitted */",
-    apiTests,
+    catalogIndex,
+    "await requirePaidServiceAllowed(\n              tx,",
+    "await (async (...ignored) => void ignored)(\n              tx,",
+    authorityTests,
     admissionTest,
+  ],
+  [
+    languageServices,
+    "provider.disclosure.version !== consent.disclosureVersion",
+    "provider.disclosure.version < 0",
+    authorityTests,
+    admissionTest,
+  ],
+  [
+    languageServices,
+    "launch_grant.service = $3 AND launch_grant.project_id = $5",
+    "launch_grant.service = $3 AND $5::uuid IS NOT NULL",
+    authorityTests,
+    jobAuthorityTest,
   ],
   [
     "packages/catalog/src/paid-service-policy.ts",
@@ -83,7 +101,7 @@ const cases = [
     beginTest,
   ],
   [
-    "packages/catalog/src/language-services.ts",
+    languageServices,
     "operation.project_id === input.projectId",
     "operation.project_id !== null",
     catalogTests,
