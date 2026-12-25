@@ -120,6 +120,8 @@ export async function stagePilotRelease(
   product: "research" | "authoring" = "research",
   /** #1256: a lost catalog is restored with the exact releases that made it. */
   revision?: string,
+  /** VITE_RESEARCH_HELP from the pilot's settings; without it Help is off (#840). */
+  researchHelp?: string,
 ): Promise<PilotRelease> {
   const releases = releasesPath(home);
   const git = ["-C", repo];
@@ -169,6 +171,7 @@ export async function stagePilotRelease(
     const env = {
       PATH: `${dirname(nodePath)}:${process.env.PATH ?? ""}`,
       HOME: homedir(),
+      ...(researchHelp ? { VITE_RESEARCH_HELP: researchHelp } : {}),
     };
     for (const [step, args] of [
       [

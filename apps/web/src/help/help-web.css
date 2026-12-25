@@ -1,0 +1,276 @@
+/* The help pages at their own address (#840): the panel's text, on light
+   paper. Values are the approved mockup's. */
+@import "./help-article.css";
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  --web-ink: #16181c;
+  --web-soft: #3f4650;
+  --web-line: #d8dbdf;
+  --web-font: Inter, system-ui, sans-serif;
+  height: 100vh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f0f1f3;
+  color: #2b2f36;
+  font: 400 14.5px/1.65 var(--web-font);
+}
+:focus-visible {
+  outline: 2px solid #6d5316;
+  outline-offset: 2px;
+}
+header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #262b33;
+  background: #161920;
+  color: #f2efe8;
+}
+header :focus-visible {
+  outline-color: #c49b50;
+}
+header h1 {
+  margin: 0;
+  font: 600 16px/21px var(--web-font);
+}
+.web-vera,
+.web-open {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--web-font);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.web-vera {
+  color: #f4e1b9;
+  font: 800 12px/1 var(--web-font);
+  letter-spacing: 0.06em;
+}
+.web-open:hover {
+  background: #262b33;
+}
+.web-rule {
+  width: 1px;
+  height: 22px;
+  background: #2f353e;
+}
+header input {
+  flex: 0 1 300px;
+  min-width: 0;
+  height: 30px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  color-scheme: dark;
+  font: 400 12.5px/1.45 var(--web-font);
+}
+header input::placeholder {
+  color: #858c97;
+  opacity: 1;
+}
+header h1:has(+ input[hidden]) {
+  margin-right: auto;
+}
+.web-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+}
+nav {
+  overflow: auto;
+  padding: 18px 12px;
+  border-right: 1px solid var(--web-line);
+}
+nav h2 {
+  margin: 0;
+  padding: 0 9px;
+  color: var(--web-soft);
+  font: 600 10.5px/1.3 var(--web-font);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+nav ul {
+  display: grid;
+  gap: 1px;
+  margin: 6px 0 18px;
+  padding: 0;
+  list-style: none;
+}
+nav a {
+  display: block;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--web-ink);
+  font: 500 12.5px/1.35 var(--web-font);
+  text-decoration: none;
+}
+nav a:hover {
+  background: #e2e5e9;
+}
+nav a[aria-current="page"] {
+  border-color: #a08748;
+  background: #fff;
+  font-weight: 600;
+}
+main {
+  overflow: auto;
+  padding: 22px 26px 34px;
+}
+.web-sheet.help-article {
+  --help-ink: var(--web-ink);
+  --help-line: #e6e8ea;
+  --help-focus: #6d5316;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 38px 30px;
+  border: 1px solid var(--web-line);
+  border-radius: 8px;
+  background: #fff;
+  color: #2b2f36;
+}
+.web-sheet h2 {
+  font-size: 23px;
+}
+.web-sheet h3 {
+  margin-top: 22px;
+  font-size: 15px;
+}
+.web-sheet :is(p, li) {
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+.web-sheet table {
+  font-size: 13.5px;
+}
+.web-sheet kbd:not(.help-drawing *) {
+  border-color: #b9bfc7;
+  background: #f6f7f8;
+  color: var(--web-ink);
+}
+.web-sheet ol > li::before {
+  border-color: #c9ab68;
+  background: #fff8e7;
+  color: #6d5316;
+}
+.web-sheet .help-note {
+  border-color: var(--web-line);
+  background: #f6f7f8;
+}
+.web-sheet .help-drawing {
+  max-width: 420px;
+}
+.web-sheet mark {
+  border-radius: 2px;
+  background: #f3e3b0;
+  color: var(--web-ink);
+}
+.web-sheet .help-draw-paper mark {
+  background: #b9d3f5;
+}
+.web-links {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.web-links a {
+  display: grid;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 1px solid var(--web-line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--web-ink);
+  font: 500 12.5px/1.35 var(--web-font);
+  text-decoration: none;
+}
+.web-links a:hover {
+  border-color: #a08748;
+}
+.web-links :is(span, small) {
+  color: var(--web-soft);
+  font: 400 12.5px/1.45 var(--web-font);
+}
+.web-sheet button {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #8b929e;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--web-ink);
+  font: 600 12px/1 var(--web-font);
+  cursor: pointer;
+}
+.web-sheet button:hover {
+  background: #eef0f3;
+}
+.web-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid #e6e8ea;
+  color: var(--web-soft);
+  font-size: 12px;
+}
+
+@media (max-width: 1159px) {
+  .web-body {
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+  header input {
+    flex-basis: 240px;
+  }
+}
+/* A phone, from a link someone sent: the page first, then the other pages. */
+@media (max-width: 700px) {
+  body {
+    height: auto;
+  }
+  header {
+    flex-wrap: wrap;
+  }
+  header input {
+    flex: 1 1 100%;
+    order: 1;
+    margin: 0;
+  }
+  header h1 {
+    margin-right: auto;
+  }
+  .web-body {
+    display: flex;
+    flex-direction: column-reverse;
+  }
+  nav {
+    border: 0;
+    border-top: 1px solid var(--web-line);
+  }
+  main {
+    padding: 12px;
+  }
+  .web-sheet.help-article {
+    padding: 18px;
+  }
+}

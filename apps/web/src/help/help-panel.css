@@ -1,0 +1,308 @@
+/* The Help panel and the room it takes (#840), from the approved mockup r1. */
+.help-panel {
+  position: fixed;
+  top: var(--help-top, 0);
+  right: 0;
+  bottom: 0;
+  /* Beside the work, under the header's own menus (85 to 100). */
+  z-index: 60;
+  box-sizing: border-box;
+  width: var(--help-width, 340px);
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #3f4753;
+  background: #171a20;
+  color: #e7e4dd;
+  color-scheme: dark;
+  font:
+    400 13.5px/1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+/* The app's own element styles stop here. */
+.help-panel :where(h2, h3, p, ul, button, input, a, small) {
+  margin: 0;
+  letter-spacing: normal;
+  box-sizing: border-box;
+}
+.help-panel button {
+  cursor: pointer;
+}
+.help-panel :focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+.help-panel .help-head {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #262b33;
+}
+.help-panel .help-head-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.help-panel .help-head h2 {
+  color: #f2efe8;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.help-panel .help-space {
+  flex: 1 1 auto;
+}
+.help-panel .help-small {
+  height: 26px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.help-panel .help-small:hover {
+  background: #262b33;
+  color: #fff;
+}
+.help-panel .help-search {
+  position: relative;
+  display: flex;
+}
+.help-panel .help-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 30px 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  font-size: 12.5px;
+  line-height: 1.45;
+  appearance: none;
+}
+.help-panel .help-search input:focus-visible {
+  outline-offset: 1px;
+}
+.help-panel .help-search input::placeholder {
+  color: #858c97;
+  opacity: 1;
+}
+.help-panel .help-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.help-panel .help-search button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: #c3c8d0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.help-panel .help-search button:hover {
+  background: #262b33;
+}
+.help-panel .help-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 14px 20px;
+}
+.help-panel .help-body:focus-visible {
+  outline-offset: -3px;
+}
+.help-panel .help-body > h3 {
+  color: #c3c8d0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+.help-panel ul.help-links {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.help-panel ul:is(.help-links, .help-all) li {
+  margin: 0;
+}
+.help-panel .help-links button {
+  width: 100%;
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid #262b33;
+  border-radius: 8px;
+  background: #14171c;
+  color: #e7e4dd;
+  text-align: left;
+}
+.help-panel .help-links button.is-start {
+  border-color: #5d5036;
+  background: #1f1c15;
+}
+.help-panel .help-links button:hover {
+  border-color: #c49b50;
+  background: #1c2028;
+}
+.help-panel .help-links b {
+  color: #f2efe8;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.help-panel .help-links span {
+  color: #c3c8d0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+.help-panel :is(.help-links small, .help-count) {
+  color: #9aa1ab;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+.help-panel ul.help-all {
+  display: grid;
+  gap: 1px;
+  margin: 6px 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.help-panel .help-all button {
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: #e7e4dd;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+}
+.help-panel .help-all button:hover {
+  background: #262b33;
+}
+.help-panel .help-links mark {
+  border-radius: 2px;
+  background: #3a3016;
+  color: #f4e1b9;
+}
+.help-panel .help-none {
+  margin-bottom: 6px;
+  color: #f2efe8;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.help-panel .help-none-tip {
+  margin-bottom: 12px;
+  color: #c3c8d0;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.help-panel .help-here {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 12px;
+  padding: 7px 8px 7px 10px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #1c2028;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.help-panel .help-here span {
+  flex: 1;
+}
+.help-panel .help-next {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid #262b33;
+}
+.help-panel .help-next :is(h3, ul.help-links) {
+  margin: 0;
+}
+.help-panel .help-next-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.help-panel .help-toast {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 120;
+  max-width: 560px;
+  padding: 9px 12px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  color: #f2efe8;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+}
+.help-panel .help-toast small {
+  display: block;
+  color: #9aa1ab;
+  font:
+    500 11.5px/1.4 ui-monospace,
+    Menlo,
+    monospace;
+}
+
+/* The work gives up the panel's width, and the header takes it back. */
+:root[data-help] .shell:has(> .research-frame-header) {
+  padding-inline-end: calc(var(--help-width) + 8px);
+}
+:root[data-help] .shell > .research-frame-header {
+  margin-inline-end: calc(-8px - var(--help-width));
+}
+:root[data-help] .research-frame-page {
+  padding-inline-end: var(--help-width);
+}
+:root[data-help] .research-frame-page > .research-frame-header {
+  margin-inline-end: calc(-1 * var(--help-width));
+}
+/* Project settings opens at the panel's edge, not over it. */
+:root[data-help] [data-popwrap="settings"]:has(#tl-settings) {
+  position: static !important;
+}
+:root[data-help] #tl-settings {
+  top: calc(100% + 6px) !important;
+  right: var(--help-width) !important;
+  max-width: calc(100vw - var(--help-width) - 16px) !important;
+  max-height: calc(100vh - 100% - 24px) !important;
+}
+/* At 1024 the transcript keeps the reading width the mockup gives it. */
+:root[data-help="narrow"] .video-source-body:not(.web-page-body) {
+  grid-template-columns: minmax(304px, 1fr) minmax(0, 304px);
+}

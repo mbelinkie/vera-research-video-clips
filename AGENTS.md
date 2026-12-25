@@ -16,6 +16,13 @@ for anything people see. That file is the only copy.
 File confirmed defects in GitHub Issues and classify them before manual Ready or
 claim in the Research Project. Follow the [filing and readiness policy](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/ISSUE_FILING.md).
 
+## Help text
+
+A ticket that changes what people see in Research also updates its help page in
+[`help/`](help/README.md), in the same pull request, or says in the pull request
+that no page mentions it. Changed words go back to `status: placeholder` until
+the Producer approves them.
+
 ## Branches and delivery
 
 - Before a local run or review that needs current code, fetch `origin/main`.
