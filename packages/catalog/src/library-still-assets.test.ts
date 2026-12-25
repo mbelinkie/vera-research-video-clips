@@ -304,3 +304,186 @@ it("inserts complete manifests on real catalog rows, reads pinned bytes and reje
     StillBytesUnavailable,
   );
 });
+
+it("retains published object versions across Library record removals", async () => {
+  const db = await createMigratedCloudTestDatabase();
+  try {
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(db, store);
+    const lib = catalog.library;
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:library-file-retention",
+    };
+    await catalog.registerUser(actor, "Retention Owner");
+    const a = await catalog.createProject(actor, { name: "Origin" });
+    const b = await catalog.createProject(actor, { name: "Imported" });
+    const makeSource = (projectId: string) =>
+      lib.createSource(
+        actor,
+        projectId,
+        CreateSourceRequestSchema.parse({
+          kind: "offline",
+          bibliography: { title: { value: "Fixture", state: "confirmed" } },
+          details: { subtype: "book" },
+        }),
+      );
+    const sourceA = await makeSource(a.id);
+    const sourceB = await makeSource(b.id);
+    const makeStill = (projectId: string, sourceId: string) =>
+      lib.createItem(
+        actor,
+        projectId,
+        CreateItemRequestSchema.parse({
+          kind: "still",
+          sourceId,
+          content: { title: "Fixture still" },
+        }),
+      );
+    const original = await makeStill(a.id, sourceA.id);
+    const imported = await makeStill(b.id, sourceB.id);
+    const refs = await keepStillAssets(store, a.id, original.id, images);
+    const provenance = {
+      kind: "file" as const,
+      inputSha256: sha(images.original.bytes),
+      altText: "Fixture",
+    };
+    await db.transaction(async (tx) => {
+      await insertStillAssets(tx, a.id, original.id, refs, provenance);
+      // Future importer fixture: share the exact immutable object versions,
+      // not a second upload. Today's scoped still reader cannot open this
+      // cross-project descriptor; test retention at the storage boundary.
+      await insertStillAssets(tx, b.id, imported.id, refs, provenance);
+    });
+    const makeQuote = () =>
+      lib.createItem(
+        actor,
+        a.id,
+        CreateItemRequestSchema.parse({
+          kind: "quote",
+          sourceId: sourceA.id,
+          content: { text: "Fixture quote" },
+        }),
+      );
+    const quote = await makeQuote();
+    const sourcePicture = await lib.putReferencePicture(
+      actor,
+      a.id,
+      "source",
+      sourceA.id,
+      null,
+      images,
+    );
+    const quotePicture = await lib.putReferencePicture(
+      actor,
+      a.id,
+      "quote",
+      quote.id,
+      null,
+      images,
+    );
+    const published = await Promise.all(
+      (await store.list("")).map(async (key) => {
+        const object = await store.get(key);
+        expect(object).toBeDefined();
+        return object!;
+      }),
+    );
+    expect(published).toHaveLength(9);
+    const deleteKey = vi.spyOn(store, "delete");
+    const deleteVersion = vi.spyOn(store, "deleteVersion");
+    const assertRetained = async () => {
+      expect(deleteKey).not.toHaveBeenCalled();
+      expect(deleteVersion).not.toHaveBeenCalled();
+      for (const object of published) {
+        expect(await store.get(object.key, object.versionId)).toEqual(object);
+      }
+      const { rows } = await db.query<{
+        object_key: string;
+        object_version_id: string;
+      }>(
+        "SELECT object_key,object_version_id FROM library_still_assets WHERE project_id=$1 AND item_id=$2 ORDER BY role",
+        [b.id, imported.id],
+      );
+      expect(rows).toHaveLength(refs.length);
+      for (const ref of refs) {
+        expect(rows).toContainEqual({
+          object_key: ref.key,
+          object_version_id: ref.asset.versionId,
+        });
+        expect(
+          (await verifiedStillObject(store, ref.key, ref.asset)).bytes,
+        ).toEqual(images[ref.role].bytes);
+      }
+    };
+
+    await assertRetained();
+    expect(
+      (await lib.setItemHidden(actor, a.id, original.id, true)).hidden,
+    ).toBe(true);
+    await assertRetained();
+    await lib.deleteReferencePicture(
+      actor,
+      a.id,
+      "source",
+      sourceA.id,
+      sourcePicture.revisionId,
+    );
+    await expect(
+      lib.getReferencePictureManifest(actor, a.id, "source", sourceA.id),
+    ).rejects.toBeInstanceOf(CatalogNotFoundError);
+    await assertRetained();
+    await lib.deleteReferencePicture(
+      actor,
+      a.id,
+      "quote",
+      quote.id,
+      quotePicture.revisionId,
+    );
+    await expect(
+      lib.getReferencePictureManifest(actor, a.id, "quote", quote.id),
+    ).rejects.toBeInstanceOf(CatalogNotFoundError);
+    await assertRetained();
+    // Reattach a picture, then delete its owning quote, exercising the actual
+    // cascading record delete rather than just deleting an empty quote.
+    await lib.putReferencePicture(actor, a.id, "quote", quote.id, null, images);
+    for (const key of await store.list("")) {
+      if (!published.some((object) => object.key === key)) {
+        const object = await store.get(key);
+        expect(object).toBeDefined();
+        published.push(object!);
+      }
+    }
+    await lib.deleteQuote(actor, a.id, quote.id, quote.version);
+    await expect(
+      lib.getReferencePictureManifest(actor, a.id, "quote", quote.id),
+    ).rejects.toBeInstanceOf(CatalogNotFoundError);
+    await assertRetained();
+
+    // Generic still/source removal and project closure have no catalog API
+    // yet. Exercise the real FK cascades; #286 must extend this with its API.
+    await db.query("DELETE FROM library_items WHERE project_id=$1 AND id=$2", [
+      a.id,
+      original.id,
+    ]);
+    await expect(
+      lib.getStillManifest(actor, a.id, original.id),
+    ).rejects.toBeInstanceOf(CatalogNotFoundError);
+    await assertRetained();
+    await db.query(
+      "DELETE FROM library_sources WHERE project_id=$1 AND id=$2",
+      [a.id, sourceA.id],
+    );
+    await expect(lib.getSource(actor, a.id, sourceA.id)).rejects.toBeInstanceOf(
+      CatalogNotFoundError,
+    );
+    await assertRetained();
+    await db.query("DELETE FROM projects WHERE id=$1", [a.id]);
+    expect(
+      (await db.query("SELECT id FROM projects WHERE id=$1", [a.id])).rows,
+    ).toEqual([]);
+    await assertRetained();
+  } finally {
+    await db.close();
+  }
+});

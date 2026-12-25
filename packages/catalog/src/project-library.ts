@@ -1129,6 +1129,7 @@ export class ProjectLibrary {
       role,
     );
   }
+  // #290: remove records only; published object versions are retained forever.
   async deleteReferencePicture(
     actor: Actor,
     projectId: string,
@@ -3122,6 +3123,7 @@ export class ProjectLibrary {
     });
   }
 
+  // #290: remove records only; published object versions are retained forever.
   async deleteQuote(
     actor: Actor,
     projectId: string,

@@ -16,7 +16,12 @@ export const unavailablePage = `<!doctype html>
 body{margin:0;min-height:100vh;background:#0f1116;color:#e7e4dd;font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 main{min-height:100vh;display:grid;place-items:center;padding:24px}
 .card{width:min(440px,100%);display:grid;gap:14px;justify-items:start}
-.mark{height:30px;display:inline-flex;align-items:center;padding:0 10px;border:1px solid #4a5260;border-radius:6px;background:#1c2028;font:800 12px/1 Inter,system-ui,sans-serif;letter-spacing:.06em;color:#f4e1b9}
+.name{display:flex;align-items:center;gap:17px;margin:0 0 24px -7px}
+.name svg{display:block;flex:none}
+.name b{display:block;font:700 46px/1 Inter,system-ui,sans-serif;letter-spacing:.09em;color:#f2efe8}
+.name div div{margin-top:10px;font:400 14.5px/1.3 Inter,system-ui,sans-serif;color:#c3c8d0}
+.name span{font-weight:700;color:#d1ad67}
+.name span+span{color:#8db6e6}
 h1{margin:0;font:600 21px/1.3 Inter,system-ui,sans-serif;color:#f2efe8;overflow-wrap:anywhere}
 p{margin:0;font:400 14px/1.55 Inter,system-ui,sans-serif;color:#c3c8d0;text-wrap:pretty}
 button,a{height:30px;display:inline-flex;align-items:center;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,system-ui,sans-serif;cursor:pointer;text-decoration:none}
@@ -26,7 +31,7 @@ button,a{height:30px;display:inline-flex;align-items:center;padding:0 12px;borde
 </head>
 <body>
 <main data-signin="1"><div class="card">
-<span class="mark" aria-hidden="true">VERA</span>
+<div class="name"><svg aria-hidden="true" width="84" height="84" viewBox="0 0 48 48"><path fill="#c49b50" d="M4 8H15L27 40H16Z"/><path fill="#76a5dc" d="M33 8H44L32 40H29.5L25.25 28.67Z"/></svg><div><b>VERA</b><div>Video Essay <span>Research</span> and <span>Authoring</span></div></div></div>
 <h1>VERA is unavailable</h1>
 <p>The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.</p>
 <button id="try-now" type="button">Try now</button>

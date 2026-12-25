@@ -222,7 +222,7 @@ test("#836 an invitation names people, not internal codes", async () => {
   await expect(row).toContainText("faults836guest@example.test");
   await expect(
     row.getByRole("button", {
-      name: "Withdraw invitation for faults836guest@example.test",
+      name: "Withdraw the invitation to faults836guest@example.test",
     }),
   ).toBeVisible();
   await expect(settings).not.toContainText("user_");

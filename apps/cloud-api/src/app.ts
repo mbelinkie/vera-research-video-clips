@@ -65,6 +65,7 @@ import {
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
+  ResearchSearchQuerySchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -1426,6 +1427,15 @@ export function createCloudApi(
       ),
     }),
   );
+
+  app.get("/api/research/search", async (request, reply) => {
+    const actor = await authenticate(request);
+    reply.header("cache-control", "private, no-store");
+    return catalog.searchResearch(
+      actor,
+      ResearchSearchQuerySchema.parse(request.query),
+    );
+  });
 
   app.get("/api/projects", async (request) => {
     const { state } = z

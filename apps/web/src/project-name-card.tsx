@@ -1,6 +1,6 @@
 /** Project settings, General: the project's one name (#286). Only the catalog's
  * rename command changes it, and the project list says what it is now. */
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ProjectNameSchema,
   ProjectSummarySchema,
@@ -27,7 +27,6 @@ export function ProjectNameCard({
 }) {
   const latest = useRef({ source, role });
   latest.current = { source, role };
-  const lifetime = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string>();
   // Sent, and not yet answered for certain: asked again with the same key.
@@ -35,17 +34,13 @@ export function ProjectNameCard({
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState<string>();
-  const [saved, setSaved] = useState<{ name: string; version: number }>();
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    return () => controller.abort();
-  }, []);
+  const [saved, setSaved] = useState(false);
+  const [answered, setAnswered] = useState<{ name: string; version: number }>();
 
-  // A save is newer than the list until the list has been read again.
+  // An answer is newer than the list until the list has been read again.
   const listed = { name: source.projectName, version: source.projectVersion };
   const current =
-    saved && saved.version > (listed.version ?? 0) ? saved : listed;
+    answered && answered.version > (listed.version ?? 0) ? answered : listed;
   const producer = canEditSourceCaptions(role);
   const writable = producer && current.version !== undefined;
   const typed = draft ?? current.name;
@@ -53,11 +48,9 @@ export function ProjectNameCard({
   const changed = name !== current.name;
 
   async function send(request: RenameProjectRequest) {
-    const controller = lifetime.current;
-    if (!controller || busy || !canEditSourceCaptions(latest.current.role))
-      return;
+    if (busy || !canEditSourceCaptions(latest.current.role)) return;
+    // Closing the panel does not stop a save: it ends, and the list follows it.
     const active = () =>
-      !controller.signal.aborted &&
       latest.current.source.projectId === source.projectId &&
       latest.current.source.selfUserId === source.selfUserId &&
       (latest.current.source.isCurrent?.() ?? true);
@@ -65,7 +58,7 @@ export function ProjectNameCard({
     setSent(request);
     setConflict(false);
     setError(undefined);
-    setSaved(undefined);
+    setSaved(false);
     try {
       const answer = ProjectSummarySchema.parse(
         await requestProjectSettings(
@@ -77,7 +70,7 @@ export function ProjectNameCard({
             onUnavailable: (reason) =>
               latest.current.source.auth.onUnavailable?.(reason),
           },
-          controller.signal,
+          new AbortController().signal,
           active,
         ),
       );
@@ -85,7 +78,8 @@ export function ProjectNameCard({
         throw new Error("The answer was about another change.");
       setSent(undefined);
       setDraft(undefined);
-      setSaved({ name: answer.name, version: answer.version });
+      setSaved(true);
+      setAnswered({ name: answer.name, version: answer.version });
       latest.current.source.onChanged?.();
     } catch (cause) {
       if (!active()) return;
@@ -149,7 +143,7 @@ export function ProjectNameCard({
         onChange={(event) => {
           setDraft(event.currentTarget.value);
           setError(undefined);
-          setSaved(undefined);
+          setSaved(false);
         }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -172,9 +166,9 @@ export function ProjectNameCard({
           Saving…
         </span>
       )}
-      {saved && saved.name === current.name && (
+      {saved && answered && answered.name === current.name && (
         <span role="status" className="ps-saved">
-          Saved · {quoted(saved.name)}
+          Saved · {quoted(answered.name)}
         </span>
       )}
       {error && (
