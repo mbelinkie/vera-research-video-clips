@@ -1231,6 +1231,7 @@ export async function openDesign(
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
+    "tl1104-shell-r2-research-848",
     "tl1106-settings-r7",
   ].includes(design.id);
   if (shell) {

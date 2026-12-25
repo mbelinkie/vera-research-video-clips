@@ -64,6 +64,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
+    "tl1104-shell-r2-research-848",
     "tl1106-settings-r7",
   ]);
 });
@@ -629,7 +630,11 @@ test("the VERA header is locked with only the original five and #644 differences
       region.authority,
       region.id === "research.frame.project-settings"
         ? "tl1106-settings-r7"
-        : "tl1104-shell-r2",
+        : ["research.frame.row1", "research.frame.row1.home"].includes(
+              region.id,
+            )
+          ? "tl1104-shell-r2-research-848"
+          : "tl1104-shell-r2",
       region.id,
     );
   }
@@ -2073,7 +2078,9 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
     const authority =
       id === "tl1104.project-settings"
         ? "tl1106-settings-r7"
-        : "tl1104-shell-r2";
+        : /^tl1104\.research-/.test(id)
+          ? "tl1104-shell-r2-research-848"
+          : "tl1104-shell-r2";
     assert.equal(state.design, authority);
     assert.equal(state.governing, authority);
     assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
@@ -2854,7 +2861,7 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.equal(differences(editor, [was, 10], [now, 11]), 1);
 });
 
-test("631 and 802 copy revisions are exact and scoped to one approved state each", async () => {
+test("631, 802 and 848 revisions are exact, and the sign-in pages use the newest", async () => {
   const original = inputs.references.designs.find(
     (d) => d.id === "tl1104-shell-r2",
   );
@@ -2886,24 +2893,45 @@ test("631 and 802 copy revisions are exact and scoped to one approved state each
       .replace("last tried 10:25 ·", "last tried 10:25 am ·")
       .replace("Last tried 10:24 ·", "Last tried 10:24 am ·"),
   );
-  for (const [design, state] of [
-    [revision, "signin-failed"],
-    [time, "signin-unavailable"],
+  // #848 starts from the #802 file and changes only the logo and the switch.
+  const logo = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2-research-848",
+  );
+  const before = (await readDesign(time)).split("\n");
+  const after = (await readDesign(logo)).split("\n");
+  const added = after.findIndex((line) => line.startsWith("const side = "));
+  assert.match(before[added], /^const seg = /);
+  after.splice(added, 1);
+  assert.equal(after.length, before.length);
+  assert.deepEqual(
+    after.flatMap((line, i) =>
+      line === before[i] ? [] : [line.trim().slice(0, 28)],
+    ),
+    [
+      '<a href="#/" data-vera-home=',
+      '<sc-if value="{{ showSignin ',
+      'swR: { href: href("research"',
+      'swA: { href: href("authoring',
+    ],
+  );
+  // The four sign-in pages all show the logo, so #848 owns them now.
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => [revision.id, time.id].includes(r.authority))
+      .map((r) => r.id),
+    [],
+  );
+  for (const state of [
+    "signin-welcome",
+    "signin-returning",
+    "signin-failed",
+    "signin-unavailable",
   ]) {
-    const id = `research.account.${state}`;
-    assert.deepEqual(
-      inputs.regions.regions
-        .filter((r) => r.authority === design.id)
-        .map((r) => r.id),
-      [
-        id,
-        ...["1280x800", "1024x768"].map(
-          (size) => `state.tl1104.${state}.${size}`,
-        ),
-      ],
+    const region = inputs.regions.regions.find(
+      (r) => r.id === `research.account.${state}`,
     );
-    const region = inputs.regions.regions.find((r) => r.id === id);
-    assert.equal(region.reference.design, design.id);
+    assert.equal(region.authority, logo.id);
+    assert.equal(region.reference.design, logo.id);
     assert.equal(region.status, "locked");
   }
   const map = clone(inputs.regions);

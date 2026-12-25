@@ -2446,7 +2446,7 @@ h1 {
 
 .vera-brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 5px;
 }
@@ -2456,7 +2456,6 @@ h1 {
   letter-spacing: 0.12em;
 }
 
-.vera-brand span,
 .vera-project-control label > span,
 .vera-product-heading > span {
   overflow: hidden;
@@ -2712,10 +2711,6 @@ h1 {
     max-width: min(320px, 55vw);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .vera-brand span {
-    display: none;
   }
 
   .vera-brand {
