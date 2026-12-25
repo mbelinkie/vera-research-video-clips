@@ -3,6 +3,12 @@ import { expect, it } from "vitest";
 import { trackRequestWork, UsageControl } from "./usage-control.ts";
 import { usageLimits } from "./usage-limits.ts";
 
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+};
+
 it("shares ordinary read and write slots without spending the write allowance on reads", async () => {
   const app = Fastify();
   const usage = new UsageControl({
@@ -10,8 +16,8 @@ it("shares ordinary read and write slots without spending the write allowance on
     inFlight: { perPerson: 1, perProject: 1 },
     count: { perPerson: 1, perProject: 1, windowMs: 60_000 },
   });
-  const entered = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
+  const entered = deferred();
+  const finish = deferred();
   trackRequestWork(app, usage, (request) => request.method === "GET");
   app.addHook("onRequest", async (request) => {
     const { person, project } = request.query as {
