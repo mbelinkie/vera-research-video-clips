@@ -11,6 +11,7 @@ import {
   SavedPageVersion,
   type SavedPage,
   type SavedPageLayout,
+  type SavedPageQuote,
   type SavedPageRefusal,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
@@ -436,5 +437,60 @@ export async function readSavedPageStrip(
     savedPageObjectKey(projectId, savedPageId, index, row.sha256),
     row,
     row.mime_type,
+  );
+}
+
+type QuoteRow = {
+  item_id: string;
+  saved_page_id: string;
+  word_start: number;
+  word_end: number;
+};
+const mapQuote = (row: QuoteRow): SavedPageQuote => ({
+  itemId: row.item_id,
+  savedPageId: row.saved_page_id,
+  words: { start: row.word_start, end: row.word_end },
+});
+
+/** Where a quote's words are, or nothing for a quote made any other way. */
+export async function findSavedPageQuote(
+  db: Session,
+  projectId: string,
+  itemId: string,
+) {
+  const { rows } = await db.query<QuoteRow>(
+    `SELECT item_id,saved_page_id,word_start,word_end
+     FROM library_saved_page_quotes WHERE project_id=$1 AND item_id=$2`,
+    [projectId, itemId],
+  );
+  return rows[0] && mapQuote(rows[0]);
+}
+
+export async function listSavedPageQuotes(
+  db: Session,
+  projectId: string,
+  savedPageId: string,
+) {
+  const { rows } = await db.query<QuoteRow>(
+    `SELECT item_id,saved_page_id,word_start,word_end
+     FROM library_saved_page_quotes WHERE project_id=$1 AND saved_page_id=$2
+     ORDER BY word_start,word_end,item_id`,
+    [projectId, savedPageId],
+  );
+  return rows.map(mapQuote);
+}
+
+export async function putSavedPageQuote(
+  tx: Session,
+  projectId: string,
+  { itemId, savedPageId, words }: SavedPageQuote,
+) {
+  await tx.query(
+    `INSERT INTO library_saved_page_quotes(
+       project_id,item_id,saved_page_id,word_start,word_end
+     ) VALUES($1,$2,$3,$4,$5)
+     ON CONFLICT(project_id,item_id)
+     DO UPDATE SET word_start=EXCLUDED.word_start,word_end=EXCLUDED.word_end`,
+    [projectId, itemId, savedPageId, words.start, words.end],
   );
 }

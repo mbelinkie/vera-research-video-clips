@@ -73,18 +73,13 @@ export function computerTranslation(
     : undefined;
 }
 
-/** Where clips can be picked, when it isn't the track on screen. `logged` is the
- * one track they can be logged from now, if there is one. */
+/** Explain unavailable required language evidence, not which track to read. */
 export function clipPickingHint(
   published: PublishedClipEvidenceTracks,
-  shown: NormalizedTranscript,
   logged: NormalizedTranscript | undefined,
 ): string | undefined {
   const { original, english, preferred, preferredLanguage } = published;
-  if (logged)
-    return logged !== shown && (logged === original || logged === english)
-      ? `To pick a clip, show ${languageName(logged.track.language)}.`
-      : undefined;
+  if (logged) return undefined;
   const missing =
     !preferred &&
     ![original, english].some(

@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -60,6 +61,8 @@ import {
   type CaptureCropTarget,
 } from "./still-workspace-values.ts";
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
+import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
+import { SavedPageWorkspace } from "./saved-page-workspace.tsx";
 
 const failedControls =
   '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4, [data-f="lq-edit"]';
@@ -331,6 +334,43 @@ export function WebPageWorkspace({
     refresh + retry,
     true,
   );
+  // A page saved with its words shows them, unless the open quote has a
+  // picture of its own or the person chose another picture.
+  // Once opened it stays, out of sight, so leaving loses nothing unsaved.
+  const [wordsOpened, setWordsOpened] = useState(false);
+  const loadWords = useCallback(
+    (signal: AbortSignal) =>
+      readPageWithWords(request, projectId, sourceId, signal),
+    [request, projectId, sourceId],
+  );
+  const withWords = useResearchRead(
+    loadWords,
+    view === "picture" || wordsOpened,
+    refresh + retry,
+  );
+  const wordsPage = withWords.data ?? undefined;
+  const openQuoteId = selectedQuote?.id;
+  const loadQuoteWords = useCallback(
+    async (signal: AbortSignal) =>
+      openQuoteId
+        ? readQuoteWords(request, projectId, openQuoteId, signal)
+        : null,
+    [request, projectId, openQuoteId],
+  );
+  const quoteWords = useResearchRead(
+    loadQuoteWords,
+    (view === "picture" || wordsOpened) && !!wordsPage,
+    refresh + retry,
+  );
+  const [pictureChoice, setPictureChoice] = useState<{
+    quoteId: string | undefined;
+    words: boolean;
+  }>();
+  const choice =
+    pictureChoice?.quoteId === openQuoteId ? pictureChoice?.words : undefined;
+  const chooseWords = (words: boolean) =>
+    setPictureChoice({ quoteId: openQuoteId, words });
+
   const capture = picture.data;
   const asset =
     capture?.assets.find(
@@ -360,8 +400,42 @@ export function WebPageWorkspace({
   }, [view, page.data, page.refused, request, sourceId]);
   const retainedPage =
     openedPage?.request === request && openedPage.sourceId === sourceId;
+  const quoteWordsKnown = quoteWords.loaded || !!quoteWords.error;
+  const known = quoteWordsKnown && (page.loaded || !!page.error);
+  const byDefault =
+    !!quoteWords.data ||
+    (!page.data &&
+      !retainedPage &&
+      (!pictureItemId || (picture.loaded && asset?.role !== "passage")));
+  const decided =
+    choice ??
+    (known && (quoteWords.data || !pictureItemId || picture.loaded)
+      ? byDefault
+      : undefined);
+  // While another quote's words load, the page stays as it is.
+  const wordsShown = useRef(false);
+  const showWords =
+    view === "picture" && !!wordsPage && (decided ?? wordsShown.current);
+  useEffect(() => {
+    if (view === "picture") wordsShown.current = showWords;
+    if (!showWords) return;
+    setWordsOpened(true);
+    // A Page that someone saves meanwhile doesn't take over the view.
+    if (choice === undefined && decided)
+      setPictureChoice({ quoteId: openQuoteId, words: true });
+  }, [view, showWords, choice, decided, openQuoteId]);
+  // Don't show another picture for the moment it takes to find the words.
+  const findingWords =
+    view === "picture" &&
+    !page.data &&
+    !retainedPage &&
+    !showWords &&
+    !picture.error &&
+    (wordsPage ? decided === undefined : !withWords.loaded && !withWords.error);
   const showPageWorkspace =
     view === "picture" &&
+    !showWords &&
+    !findingWords &&
     !page.refused &&
     (page.loaded || page.error || retainedPage) &&
     (!pictureItemId ||
@@ -371,7 +445,7 @@ export function WebPageWorkspace({
       ((picture.loaded || picture.error) && !asset));
 
   useLayoutEffect(() => {
-    if (showPageWorkspace && workspace.current) {
+    if ((showPageWorkspace || showWords) && workspace.current) {
       workspace.current.scrollTop = 0;
       // Bring the real Article views and picture section into view on entry,
       // rather than requiring a screenshot or the user to scroll past Text.
@@ -379,7 +453,7 @@ export function WebPageWorkspace({
         .querySelector(".research-page-view")
         ?.scrollIntoView({ block: "start", inline: "nearest" });
     }
-  }, [showPageWorkspace]);
+  }, [showPageWorkspace, showWords]);
 
   useEffect(() => {
     if (
@@ -539,6 +613,54 @@ export function WebPageWorkspace({
     </div>
   );
 
+  // The list can hold a newer version of the open quote.
+  const listedQuote = quotes.data?.find(({ id }) => id === openQuoteId);
+  const openQuote =
+    listedQuote && selectedQuote && listedQuote.version > selectedQuote.version
+      ? listedQuote
+      : selectedQuote;
+  const pageBehind = !!page.data || retainedPage;
+  const wordsButton = (
+    <button
+      type="button"
+      aria-pressed={showWords}
+      onClick={() => chooseWords(true)}
+    >
+      Select words
+    </button>
+  );
+  const pictureTools = (
+    <nav aria-label="Picture views">
+      {wordsButton}
+      {pageBehind && (
+        <button
+          type="button"
+          aria-pressed={false}
+          onClick={() => chooseWords(false)}
+        >
+          {canWrite ? "Draw box" : "Page picture"}
+        </button>
+      )}
+      {!pageBehind &&
+        (["passage", "top"] as const).map(
+          (role) =>
+            capture?.assets.some((each) => each.role === role) && (
+              <button
+                key={role}
+                type="button"
+                aria-pressed={false}
+                onClick={() => {
+                  setTopPicture(role === "top");
+                  chooseWords(false);
+                }}
+              >
+                {role === "top" ? "Top picture" : "Quote picture"}
+              </button>
+            ),
+        )}
+    </nav>
+  );
+
   const quoteForm = canWrite && pending && (
     <form
       className="research-quote-form"
@@ -603,7 +725,7 @@ export function WebPageWorkspace({
   return (
     <div
       ref={workspace}
-      className={`video-source-view research-article${showPageWorkspace ? " research-article--page" : ""}`}
+      className={`video-source-view research-article${showPageWorkspace || showWords ? " research-article--page" : ""}`}
     >
       <div className="video-source-frame video-source-body web-page-body">
         {text ? (
@@ -701,6 +823,37 @@ export function WebPageWorkspace({
               </button>
             </p>
           )}
+          {(showWords || wordsOpened) && wordsPage && (
+            <SavedPageWorkspace
+              key={JSON.stringify([projectId, sourceId, userId])}
+              request={request}
+              source={source}
+              canWrite={canWrite}
+              newest={wordsPage}
+              quote={openQuote}
+              words={quoteWords.data}
+              wordsError={quoteWords.error}
+              quotes={quotes.data ?? []}
+              tools={pictureTools}
+              hidden={!showWords}
+              onCloseQuote={() => {
+                setSelectedQuote(undefined);
+                setPictureChoice({ quoteId: undefined, words: true });
+              }}
+              onOpenQuote={(quote) => {
+                setSelectedQuote(quote);
+                setTopPicture(false);
+              }}
+              onSaved={(quote) => {
+                setSelectedQuote(quote);
+                setTopPicture(false);
+                setQuotePage(0);
+                setPictureChoice({ quoteId: quote.id, words: true });
+                onLogged();
+              }}
+              onReload={onLogged}
+            />
+          )}
           {showPageWorkspace && (
             <PagePictureWorkspace
               key={JSON.stringify([projectId, sourceId, userId])}
@@ -721,6 +874,15 @@ export function WebPageWorkspace({
               }
               onBack={onBackToSources}
               onEdited={() => setRetry((n) => n + 1)}
+              {...(wordsPage
+                ? { onSelectWords: () => chooseWords(true) }
+                : {
+                    wordsOff: withWords.error
+                      ? wordsFailedReason + " Use Draw box."
+                      : withWords.loaded
+                        ? noWordsReason + " Use Draw box."
+                        : "Looking for this page’s words…",
+                  })}
               headReadFailed={!!page.error}
             />
           )}
@@ -734,29 +896,47 @@ export function WebPageWorkspace({
         {quotePagination}
         <div
           className={
-            showPageWorkspace
+            showPageWorkspace || showWords
               ? "research-page-legacy-navigation"
               : "research-detail"
           }
         >
-          {view === "picture" && (
+          {findingWords && <p role="status">Loading picture…</p>}
+          {view === "picture" && !showWords && !findingWords && (
             <>
-              {selectedQuote && (
+              {(selectedQuote || (!showPageWorkspace && asset)) && (
                 <nav aria-label="Picture views">
-                  <button
-                    type="button"
-                    aria-pressed={!topPicture}
-                    onClick={() => setTopPicture(false)}
-                  >
-                    Quote picture
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={topPicture}
-                    onClick={() => setTopPicture(true)}
-                  >
-                    Top picture
-                  </button>
+                  {wordsPage
+                    ? wordsButton
+                    : !showPageWorkspace &&
+                      asset && (
+                        <NoWords
+                          reason={
+                            withWords.error ? wordsFailedReason : noWordsReason
+                          }
+                          {...(withWords.error
+                            ? { onRetry: () => setRetry((n) => n + 1) }
+                            : {})}
+                        />
+                      )}
+                  {selectedQuote && (
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={!topPicture}
+                        onClick={() => setTopPicture(false)}
+                      >
+                        Quote picture
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={topPicture}
+                        onClick={() => setTopPicture(true)}
+                      >
+                        Top picture
+                      </button>
+                    </>
+                  )}
                 </nav>
               )}
               {picture.error && !showPageWorkspace && (
@@ -830,6 +1010,40 @@ export function WebPageWorkspace({
         {records}
       </div>
     </div>
+  );
+}
+
+const noWordsReason = "This page was saved without selectable words.";
+const wordsFailedReason = "The words saved with this page couldn’t be loaded.";
+
+/** Select words, off, with its reason in view. */
+function NoWords({
+  reason,
+  onRetry,
+}: {
+  reason: string;
+  onRetry?: () => void;
+}) {
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        aria-disabled="true"
+        aria-pressed={false}
+        aria-describedby={id}
+      >
+        Select words
+      </button>
+      <span id={id} className="muted">
+        {reason}
+      </span>
+      {onRetry && (
+        <button type="button" onClick={onRetry}>
+          Try again
+        </button>
+      )}
+    </>
   );
 }
 

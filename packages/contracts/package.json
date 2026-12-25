@@ -12,6 +12,9 @@
     },
     "./page-library": {
       "node": "./src/page-library.ts"
+    },
+    "./research-pdf-page-manifest": {
+      "node": "./src/research-pdf-page-manifest.ts"
     }
   }
 }

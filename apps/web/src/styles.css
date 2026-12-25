@@ -4643,6 +4643,26 @@ h1 {
   pointer-events: none;
 }
 
+/* A saved web page (#865). Its words use the PDF page's text layer. */
+.saved-page-workspace:not([hidden]) {
+  /* Full height from the start, so opening it doesn't move what is in view. */
+  min-block-size: calc(75vh + 4rem);
+}
+.saved-page {
+  overflow: clip;
+  outline: none;
+}
+.pdf-page-scroll:has(> .saved-page:focus-visible) {
+  outline: 2px solid #c49b50;
+}
+.saved-page-text ::selection {
+  background: transparent;
+}
+/* Selected words on a white page are light blue (design rule 14). */
+.saved-page-selection .pdf-highlight {
+  background: #b9d3f5;
+}
+
 .pdf-quote-form blockquote {
   white-space: pre-wrap;
 }

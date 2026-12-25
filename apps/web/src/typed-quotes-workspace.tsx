@@ -21,6 +21,7 @@ import {
   type Project,
 } from "@research-video/contracts";
 
+import { readQuoteWords } from "./saved-page-quotes.ts";
 import { shownLocation } from "./quote-location.ts";
 import {
   researchCloudFetch as cloudFetch,
@@ -559,6 +560,29 @@ export function TypedQuotesWorkspace({
     quotesRetry,
     quoteOffset,
   ]);
+
+  // A quote made from a saved page keeps that page's words (#865). The server
+  // refuses other text, so the field says so before anything is typed.
+  const [pageQuoteId, setPageQuoteId] = useState<string>();
+  const webQuoteId =
+    open && selectedSource?.kind === "web_page" ? editingItem?.id : undefined;
+  useEffect(() => {
+    if (!webQuoteId) return;
+    const controller = new AbortController();
+    readQuoteWords(
+      researchRequest(auth),
+      projectId,
+      webQuoteId,
+      controller.signal,
+    )
+      .then((words) => {
+        if (words && !controller.signal.aborted) setPageQuoteId(webQuoteId);
+      })
+      // The server still protects the text.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [auth, projectId, webQuoteId]);
+  const fromPage = !!editingItem && pageQuoteId === editingItem.id;
 
   useEffect(() => {
     if (open && editingItem)
@@ -1294,6 +1318,7 @@ export function TypedQuotesWorkspace({
                 ref={quoteTextRef}
                 readOnly={
                   personOnly ||
+                  fromPage ||
                   (selectedSource?.kind === "pdf" &&
                     Boolean(editingItem?.content.highlight?.page))
                 }
@@ -1308,6 +1333,11 @@ export function TypedQuotesWorkspace({
                 placeholder="Enter the exact words, including punctuation and line breaks"
               />
             </label>
+            {fromPage && (
+              <p className="muted">
+                To change these words, select others in Page picture.
+              </p>
+            )}
             <div className="typed-quotes-grid">
               <label>
                 Speaker name
