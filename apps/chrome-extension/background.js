@@ -5,6 +5,7 @@ import {
   normalizeYouTubeUrl,
   pendingKey,
   safePageUrl,
+  textField,
 } from "./src/capture-utils.mjs";
 import {
   highlightFromVisibleRects,
@@ -20,6 +21,9 @@ const lastScreenshotAt = new Map();
 const MEDIA_PATH =
   /\.(?:aac|aiff?|flac|m4a|m4v|mp3|mp4|mpeg|oga|ogg|opus|wav|webm)(?:$|[?#])/i;
 const SCREENSHOT_INTERVAL_MS = 550;
+const LOCAL_PDF_MESSAGE = "Add this file in Research.";
+const PDF_UNAVAILABLE_MESSAGE =
+  "VERA couldn't open this PDF. Download it, then add the file in Research.";
 // Off until the Producer approves the new progress words (#905). See README.md.
 const LONG_PAGE_DEFAULT = false;
 const YOUTUBE_SESSION_PREFIX = "veraYoutubeCapture:";
@@ -58,6 +62,8 @@ function rememberStatus(status) {
 
 function statusError(error) {
   const message = error instanceof Error ? error.message : "";
+  if (message === LOCAL_PDF_MESSAGE || message === PDF_UNAVAILABLE_MESSAGE)
+    return message;
   if (
     /^(Select|This page|Keep the full|The linked resource|Choose a direct|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
       message,
@@ -87,7 +93,7 @@ async function sourceTab(tabId) {
   return tab;
 }
 
-async function activeTab(expectedTabId) {
+async function activeTab(expectedTabId, allowUnsupported = false) {
   const tabs = await chromeApi().tabs.query({
     active: true,
     currentWindow: true,
@@ -99,7 +105,8 @@ async function activeTab(expectedTabId) {
   ) {
     throw new CaptureSafetyError("The capture tab is no longer active");
   }
-  if (!supportedPage(tab)) throw new Error("This page cannot be captured");
+  if (!allowUnsupported && !supportedPage(tab))
+    throw new Error("This page cannot be captured");
   return tab;
 }
 
@@ -707,7 +714,66 @@ async function captureYouTube(context) {
   };
 }
 
+// Only inspect the active tab after the toolbar or keyboard gesture grants
+// activeTab. Chrome may refuse injection into its built-in PDF viewer; the
+// pathname fallback still works there, without requesting more permissions.
+async function isPdfTab(tab) {
+  if (!tab?.url) return false;
+  let address;
+  try {
+    address = new URL(tab.url);
+  } catch {
+    return false;
+  }
+  if (!["http:", "https:", "file:"].includes(address.protocol)) return false;
+  if (supportedPage(tab)) {
+    try {
+      const [main] = await chromeApi().scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => document.contentType,
+      });
+      if (main?.result === "application/pdf") return true;
+    } catch {
+      // Restricted viewers may not allow script injection.
+    }
+  }
+  return /\.pdf$/i.test(address.pathname);
+}
+
+async function pdfDraft(tab) {
+  if (tab.url?.startsWith("file:")) throw new Error(LOCAL_PDF_MESSAGE);
+  const url = safePageUrl(tab.url);
+  if (!url) throw new Error(PDF_UNAVAILABLE_MESSAGE);
+  const address = new URL(url);
+  const file = address.pathname.split("/").pop();
+  let filename = file;
+  try {
+    filename = decodeURIComponent(file);
+  } catch {
+    // Keep the encoded path component when it is not valid UTF-8.
+  }
+  const title =
+    textField(
+      /\.pdf$/i.test(filename) ? filename : tab.title || filename,
+      500,
+    ) || "PDF";
+  // Do not use a PDF classification from a tab that has since navigated.
+  const current = await activeTab(tab.id, true);
+  if (current.url !== tab.url)
+    throw new CaptureSafetyError("The capture page changed");
+  return { kind: "pdf", requestId: requestId(), url, title };
+}
+
 async function startCapture({ kind, tabId, sourceUrl, title }) {
+  if (kind === "page" || kind === "pdf") {
+    const tab = await activeTab(tabId, true);
+    if (await isPdfTab(tab)) {
+      const payload = await pdfDraft(tab);
+      await openConfirmation(payload);
+      return payload.requestId;
+    }
+    if (kind === "pdf") throw new Error(PDF_UNAVAILABLE_MESSAGE);
+  }
   const context = await captureContext(
     tabId,
     kind === "quote" || kind === "page",
@@ -735,7 +801,8 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   return payload.requestId;
 }
 
-function actionKindForTab(tab) {
+async function actionKindForTab(tab) {
+  if (await isPdfTab(tab)) return "pdf";
   if (normalizeYouTubeUrl(tab?.url ?? "")) return "youtube";
   return "quote";
 }
@@ -810,7 +877,7 @@ chromeApi().contextMenus.onClicked.addListener((info, tab) => {
 
 chromeApi().commands.onCommand.addListener((command) => {
   void (async () => {
-    const tab = await activeTab();
+    const tab = await activeTab(undefined, true);
     if (command === "save-page") await invokeCapture("page", tab.id);
     else if (command === "log-quote") await invokeCapture("quote", tab.id);
   })().catch((error) =>
@@ -904,6 +971,19 @@ async function sampleYouTube(requestIdValue, sender) {
 
 chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return undefined;
+  if (message.type === "vera.capture.tab-kind") {
+    if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void activeTab(undefined, true)
+      .then(isPdfTab)
+      .then(
+        (pdf) => sendResponse({ ok: true, pdf }),
+        () => sendResponse({ ok: false }),
+      );
+    return true;
+  }
   if (message.type === "vera.capture.start") {
     const popupUrl = chromeApi().runtime.getURL("popup.html");
     if (sender.url !== popupUrl) {
@@ -916,14 +996,14 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     const kind = message.kind === "auto" ? null : message.kind;
     if (
       kind !== null &&
-      !["quote", "page", "still", "audio", "youtube"].includes(kind)
+      !["quote", "page", "still", "audio", "youtube", "pdf"].includes(kind)
     ) {
       sendResponse({ ok: false, error: "Unknown capture action" });
       return false;
     }
     void (async () => {
-      const tab = await activeTab();
-      const selectedKind = kind ?? actionKindForTab(tab);
+      const tab = await activeTab(undefined, true);
+      const selectedKind = kind ?? (await actionKindForTab(tab));
       return invokeCapture(selectedKind, tab.id, undefined, tab.title);
     })().then(
       (value) => sendResponse({ ok: true, requestId: value }),

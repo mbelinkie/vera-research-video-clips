@@ -571,3 +571,74 @@ it("ignores a late lookup from another project and retains the active own-note d
     "fixture",
   );
 });
+
+it.each(["created", "reused"])(
+  "confirms a PDF using only the URL and request ID (%s)",
+  async (sourceDisposition) => {
+    const url = "https://example.test/download?edition=2";
+    const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+    const sourceId = "22222222-2222-4222-8222-222222222222";
+    const fixture = await runConfirmation({
+      draft: { kind: "pdf", requestId, url, title: "report.pdf" },
+      captureResponses: [{ sourceId, sourceDisposition }],
+    });
+    expect(fixture.byId("heading").textContent).toBe("Save PDF");
+    expect(fixture.byId("source").textContent).toBe(
+      "report.pdf — example.test",
+    );
+    expect(fixture.byId("quote-fields").hidden).toBe(true);
+    expect(fixture.byId("video-reason").hidden).toBe(true);
+    fixture.byId("project").value = "11111111-1111-4111-8111-111111111111";
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.gateway).toHaveBeenCalledWith(
+      "https://vera.example",
+      "projects/11111111-1111-4111-8111-111111111111/pdf",
+      { url, requestId },
+      "fixture",
+    );
+    expect(fixture.byId("status").textContent).toBe(
+      sourceDisposition === "reused"
+        ? "Already in this project."
+        : "Saved to Editorial.",
+    );
+  },
+);
+
+it.each([
+  [
+    400,
+    "VERA couldn't open this PDF. Download it, then add the file in Research.",
+  ],
+  [
+    422,
+    "VERA couldn't open this PDF. Download it, then add the file in Research.",
+  ],
+  [413, "This PDF is over the 20 MB limit."],
+  [
+    504,
+    "VERA couldn't open this PDF. Download it, then add the file in Research.",
+  ],
+] as const)(
+  "uses a PDF-specific failure message for status %s",
+  async (status, message) => {
+    const script = await readFile(
+      new URL("../connect.js", import.meta.url),
+      "utf8",
+    );
+    const gateway = runInNewContext(
+      script.replaceAll("export ", "") + "\ngateway;",
+      {
+        URL,
+        AbortSignal,
+        fetch: async () => ({ ok: false, status }),
+      },
+    );
+    await expect(
+      gateway("https://vera.example", "projects/p/pdf", {}, "key"),
+    ).rejects.toThrow(message);
+    if (status === 422)
+      await expect(
+        gateway("https://vera.example", "projects/p/captures", {}, "key"),
+      ).rejects.toThrow("The video details are unavailable. Try again later.");
+  },
+);

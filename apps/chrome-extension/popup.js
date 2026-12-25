@@ -4,7 +4,24 @@ function show(message) {
   status.textContent = message;
 }
 
-for (const button of document.querySelectorAll("button[data-kind]")) {
+const buttons = [...document.querySelectorAll("button[data-kind]")];
+void (async () => {
+  let pdf = false;
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: "vera.capture.tab-kind",
+    });
+    pdf = result?.ok === true && result.pdf === true;
+  } catch {
+    // Keep the ordinary actions available when detection is unavailable.
+  }
+  for (const button of buttons) {
+    button.hidden = pdf !== (button.dataset.kind === "pdf");
+    button.disabled = button.hidden;
+  }
+})();
+
+for (const button of buttons) {
   button.addEventListener("click", async () => {
     for (const candidate of document.querySelectorAll("button"))
       candidate.disabled = true;
@@ -25,7 +42,7 @@ for (const button of document.querySelectorAll("button[data-kind]")) {
           : "The capture could not be prepared",
       );
       for (const candidate of document.querySelectorAll("button"))
-        candidate.disabled = false;
+        candidate.disabled = candidate.hidden;
     }
   });
 }

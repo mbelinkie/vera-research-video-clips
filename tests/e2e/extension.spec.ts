@@ -350,7 +350,9 @@ async function triggerPopupCapture(
       const button = popup.document.querySelector<HTMLButtonElement>(
         `button[data-kind="${captureKind}"]`,
       );
-      if (!button) return false;
+      // The toolbar classifies the active tab asynchronously before enabling
+      // its actions. A DOM click on a disabled button is silently ignored.
+      if (!button || button.hidden || button.disabled) return false;
       button.click();
       return true;
     }, kind);

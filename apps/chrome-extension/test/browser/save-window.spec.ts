@@ -71,7 +71,7 @@ async function press(
       popup.document.querySelector<HTMLButtonElement>(
         `button[data-kind="${wanted}"]`,
       );
-    if (!button) return false;
+    if (!button || button.hidden || button.disabled) return false;
     button.click();
     return true;
   }, kind);
