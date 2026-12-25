@@ -4132,7 +4132,8 @@ h1 {
 /* Inter has no ⋯ or ✕, so they fall back to a system font. The r14
    design leaves font-synthesis at its initial value, so Chromium
    synthesizes their bold in every Library detail (RS-DF-17, #915). */
-.research-library-detail > section {
+.research-library-detail > section,
+.research-still-detail > section {
   font-synthesis: weight style small-caps;
 }
 /* The YouTube embed covers the design's player box while the range plays. */
