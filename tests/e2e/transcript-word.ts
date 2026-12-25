@@ -2,17 +2,13 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 // The lifted transcript merges adjacent equally styled words into one run.
 // Click the rendered word's actual text range, not the centre of that run.
-export async function clickTranscriptWord(
-  page: Page,
-  transcript: Locator,
-  word: string,
-) {
+export async function transcriptWordPoint(transcript: Locator, word: string) {
   const run = transcript
     .locator("[data-c]")
     .filter({ hasText: new RegExp("\\b" + word + "\\b", "u") });
   await expect(run).toHaveCount(1);
   await run.scrollIntoViewIfNeeded();
-  const point = await run.evaluate((element, word) => {
+  return run.evaluate((element, word) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     const matches: DOMRect[] = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -32,5 +28,13 @@ export async function clickTranscriptWord(
       throw new Error("Word has no rendered geometry: " + word);
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   }, word);
+}
+
+export async function clickTranscriptWord(
+  page: Page,
+  transcript: Locator,
+  word: string,
+) {
+  const point = await transcriptWordPoint(transcript, word);
   await page.mouse.click(point.x, point.y);
 }
