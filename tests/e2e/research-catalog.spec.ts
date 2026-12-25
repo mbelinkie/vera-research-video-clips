@@ -6804,6 +6804,7 @@ for (const viewport of [
       page,
     }) => {
       const { sent, sources } = await research(page, {
+        role: "researcher",
         failedArticle: true,
         articleUrl: savedOriginalUrl,
       });
@@ -7004,6 +7005,7 @@ for (const viewport of [
         }) => {
           const { sent } = await research(page, {
             reader,
+            role: reader ? "viewer" : "researcher",
             failedArticle: true,
             articleUrl,
           });
