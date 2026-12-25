@@ -251,6 +251,25 @@ describe("previewBatch against the real API", () => {
     expect(statuses).toEqual(Array(25).fill(200));
   });
 
+  it("stops after a permanent preview refusal without asking again", async () => {
+    slowPreviews(moment);
+    for (let i = 0; i < usageLimits.writes.count.perPerson - 10; i++)
+      await app.inject({
+        method: "DELETE",
+        url: "/api/extension-connections",
+        headers: { authorization },
+      });
+    const wait = vi.fn(async () => undefined);
+    await expect(previewBatch(clips(25), send, wait)).rejects.toThrow(
+      /^Nothing was exported\. Clip \d+ of 25 could not be checked: You have made too many changes in a short time\. .*Try again in about 5 minutes\.$/u,
+    );
+    await expect
+      .poll(() => statuses.filter((status) => status === 200).length)
+      .toBe(10);
+    expect(statuses.length).toBeLessThan(25);
+    expect(wait).not.toHaveBeenCalled();
+  });
+
   it("asks again when the person's other work fills the limit, and loses no clip", async () => {
     let release!: () => void;
     const held = new Promise<void>((done) => (release = done));
