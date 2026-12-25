@@ -1635,7 +1635,7 @@ export class SharedProjectCatalog {
         input.producerSubject !== this.hostedProjectCreation.ownerSubject)
     )
       throw new AuthorizationError(
-        "Only the VERA owner can change project creation permission.",
+        "Only the VERA administrator can change project creation permission.",
       );
     const { producerSubject, projectId, subject } = input;
     return withAuthorityWriter(
@@ -3559,7 +3559,7 @@ export class SharedProjectCatalog {
       );
       if (!this.allowsProjectCreation(actor, registered.rows[0]))
         throw new AuthorizationError(
-          "Ask the VERA owner to add you to a project.",
+          "Ask the VERA administrator to add you to a project.",
         );
       await this.database.query(
         `INSERT INTO projects

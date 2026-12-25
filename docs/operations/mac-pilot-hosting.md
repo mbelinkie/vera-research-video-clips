@@ -166,9 +166,9 @@ No owner/admin invitation, password reset, automatic resend or self-sign-up
 is offered. The initial Cognito account may require an initial password
 change; the panel does not claim that the invitation email was received.
 
-The configured VERA Owner can grant or revoke **Can start projects** in
+The configured VERA Administrator can grant or revoke **Can start projects** in
 People. It applies to the account across projects, not its project role.
-The Owner always has permission. An unchecked invitation leaves existing
+The Administrator always has permission. An unchecked invitation leaves existing
 account permission unchanged; newly invited accounts default to off.
 Checking the invitation box records the grant in the durable invite intent.
 For an existing member, use the roster checkbox instead. Unknown account

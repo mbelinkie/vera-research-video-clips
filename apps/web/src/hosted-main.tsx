@@ -2957,7 +2957,7 @@ function App() {
     currentProjectScope: () => boolean = () => true,
   ) {
     if (!canStartProjects)
-      throw new Error("Ask the VERA owner to add you to a project.");
+      throw new Error("Ask the VERA administrator to add you to a project.");
     const scope = linkedScope;
     const navigation = homeOpen.current;
     const active = () =>

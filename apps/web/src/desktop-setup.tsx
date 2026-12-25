@@ -454,7 +454,7 @@ export function DesktopSetup({
               </button>
             </div>
           ) : profileState === "ready" && !projects.length ? (
-            <p>Ask the VERA owner to add you to a project.</p>
+            <p>Ask the VERA administrator to add you to a project.</p>
           ) : null}
         </fieldset>
 

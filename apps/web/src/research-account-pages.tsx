@@ -176,7 +176,7 @@ export function FirstProjectPage({
             emptyBody={
               canStartProjects
                 ? "When a Producer adds you to a project, it appears here. You can also start your own."
-                : "Ask the VERA owner to add you to a project."
+                : "Ask the VERA administrator to add you to a project."
             }
             canStartProjects={canStartProjects}
             openNew={openNew}

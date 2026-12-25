@@ -48,7 +48,9 @@ test("944 hides project creation and explains how to get access", () => {
         onRefresh={vi.fn(async () => {})}
       />,
     );
-    expect(markup).toContain("Ask the VERA owner to add you to a project.");
+    expect(markup).toContain(
+      "Ask the VERA administrator to add you to a project.",
+    );
     expect(markup).not.toContain("data-newp-btn");
     expect(markup).not.toContain("New project");
     expect(markup).not.toContain(
