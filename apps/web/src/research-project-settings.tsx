@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { dialogTabStops } from "./dialog-focus.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 import {
@@ -234,6 +235,14 @@ export function ResearchProjectSettings(
       }
     }
   }
+  useLayoutEffect(() => {
+    if (!ui.menu) return;
+    const menu = document.querySelector<HTMLElement>(
+      "#tl-settings [data-mem-menu]",
+    );
+    if (menu) dialogTabStops(menu)[0]?.focus();
+  }, [ui.menu]);
+
   // Escape closes a person's open ⋯ menu first, back to its button, as the
   // Library's ⋯ menu does (#836). A menu left open in a hidden section is not
   // on screen, so Escape then closes the panel.

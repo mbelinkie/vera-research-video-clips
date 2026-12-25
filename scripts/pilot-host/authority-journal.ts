@@ -983,13 +983,19 @@ export const markJournalReplaced = (folder: string, by: string) =>
     at: new Date().toISOString(),
   });
 
+/** One change as the journal recorded it: all of it was made, or none of it. */
 export type LaterChange = {
-  action: ExactAuthorityAction;
-  /** The number it took, or the one before it when it was never confirmed. */
-  generation: number;
+  /** The database's own receipt is in the journal. Without it nobody knows. */
+  confirmed: boolean;
+  actions: {
+    action: ExactAuthorityAction;
+    /** The number it took, or the one before it when it was never confirmed. */
+    generation: number;
+  }[];
 };
 /** Every removal, role change and closed account since a backup, oldest first.
- * One that was never confirmed counts as done: access is only ever taken away. */
+ * One that was never confirmed counts as done: access is only ever taken away.
+ * Only a permanent closure needs the confirmation, because it can't be undone. */
 export function changesSince(
   snapshot: JournalCheckpoint,
   latest: VerifiedJournal,
@@ -1004,19 +1010,21 @@ export function changesSince(
   const changes: LaterChange[] = [];
   for (const action of later) {
     if (action.kind !== "intent" || aborted.has(action.op)) continue;
-    // A permanent closure needs the product's own closing step (#286).
+    // The older "closure" record, which no release has ever written. A real
+    // one is the owner's removal, together with everyone else's (#286).
     if (action.denial.kind !== "exact-actions") throw refuse();
     const proof = later.find(
       (a) => a.kind === "receipt-committed" && a.op === action.op,
     );
-    for (const [index, exact] of action.denial.actions.entries())
-      changes.push({
+    const receipts =
+      proof?.kind === "receipt-committed" ? proof.proof.receipts : undefined;
+    changes.push({
+      confirmed: receipts !== undefined,
+      actions: action.denial.actions.map((exact, index) => ({
         action: exact,
-        generation:
-          (proof?.kind === "receipt-committed"
-            ? proof.proof.receipts[index]?.generation
-            : undefined) ?? exact.generation,
-      });
+        generation: receipts?.[index]?.generation ?? exact.generation,
+      })),
+    });
   }
   return changes;
 }

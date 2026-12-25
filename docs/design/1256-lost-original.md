@@ -51,14 +51,22 @@ record beyond the anchor, which is what a power cut can leave, and counts unconf
 changes as done. It must vouch for this exact backup, and must know every shared backup
 in the folder; otherwise it is an old copy, and refuses.
 
-|                                   | With the journal                     | `--journal-lost`                                  |
-| --------------------------------- | ------------------------------------ | ------------------------------------------------- |
-| Accounts shut out since           | Shut out again                       | Every open account needs `--keep` or `--shut-out` |
-| Someone removed or shut out since | Cannot be named Owner                | Only the operator can know                        |
-| A project handed on since         | Its later Owner, or nobody           | Only the operator can know                        |
-| A project closed for good since   | Refused until #286 supplies the step | Only the operator can know                        |
+|                                   | With the journal                   | `--journal-lost`                                  |
+| --------------------------------- | ---------------------------------- | ------------------------------------------------- |
+| Accounts shut out since           | Shut out again                     | Every open account needs `--keep` or `--shut-out` |
+| Someone removed or shut out since | Cannot be named Owner              | Only the operator can know                        |
+| A project handed on since         | Its later Owner, or nobody         | Only the operator can know                        |
+| A project deleted since (#286)    | Closed again, or left shut (below) | Only the operator can know                        |
 
 A private project goes to its own Owner or to nobody.
+
+**Deleted projects (#286).** The journal records a deletion as the removal of everyone, the
+Owner included. If it also has the database's receipt, the project is closed in the copy. If
+not, the deletion may never have happened, and closing cannot be undone: the project is left
+with nobody in it, and the preview says so. One already deleted in the backup stays closed.
+None of the three needs `--owner`, and none accepts a person. Without the journal a project
+deleted since opens again for the Owner named; the preview warns about it, and `=nobody`
+keeps it shut.
 
 ## A new installation
 
