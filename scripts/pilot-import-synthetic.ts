@@ -46,6 +46,7 @@ const tablesInFkOrder = [
   "extension_capture_assets",
   "library_saved_pages",
   "library_saved_page_strips",
+  "library_saved_page_quotes",
 ] as const;
 const keyColumns: Record<string, string[]> = {
   users: ["id"],
@@ -78,6 +79,7 @@ const keyColumns: Record<string, string[]> = {
   library_still_assets: ["project_id", "item_id", "role"],
   library_saved_pages: ["project_id", "saved_page_id"],
   library_saved_page_strips: ["project_id", "saved_page_id", "strip_index"],
+  library_saved_page_quotes: ["project_id", "item_id"],
 };
 
 const normalize = (value: unknown): unknown => {

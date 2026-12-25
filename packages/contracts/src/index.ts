@@ -13,6 +13,7 @@ export * from "./library.js";
 export * from "./pdf.js";
 export * from "./page-capture.js";
 export * from "./saved-page.js";
+export * from "./saved-page-quote.js";
 export type { PdfPageRepresentationV1 } from "./pdf-page-representation.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";

@@ -5,6 +5,8 @@ import {
   readSavedPageRequest,
   SavedPageMaxRequestBytes,
   SavedPageMaxStrips,
+  SavedPageQuoteRequestSchema,
+  SavedPageQuoteUpdateSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import {
@@ -25,6 +27,7 @@ const ProjectParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectParams.extend({ captureId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
 const PageParams = ProjectParams.extend({ savedPageId: z.uuid() });
+const QuoteParams = ProjectParams.extend({ itemId: z.uuid() });
 const StripParams = PageParams.extend({
   index: z
     .string()
@@ -165,5 +168,40 @@ export function registerSavedPageRoutes(
       .header("x-content-type-options", "nosniff")
       .type(object.contentType)
       .send(Buffer.from(object.bytes));
+  });
+
+  // Quotes made by selecting words on a page (#865).
+  app.post(`${base}/quotes`, async (request, reply) => {
+    const { projectId, savedPageId } = PageParams.parse(request.params);
+    const quote = await catalog.library.captureSavedPageQuote(
+      await authenticate(request),
+      projectId,
+      savedPageId,
+      SavedPageQuoteRequestSchema.parse(request.body),
+    );
+    return reply.code(201).send(quote);
+  });
+  const quotes = "/api/projects/:projectId/saved-page-quotes/:itemId";
+  app.get(quotes, async (request, reply) => {
+    const { projectId, itemId } = QuoteParams.parse(request.params);
+    const words = await catalog.library.getSavedPageQuote(
+      await authenticate(request),
+      projectId,
+      itemId,
+    );
+    // A bare null would be sent as an empty body.
+    return reply
+      .header("cache-control", "private, no-store")
+      .type("application/json; charset=utf-8")
+      .send(JSON.stringify(words));
+  });
+  app.patch(quotes, async (request) => {
+    const { projectId, itemId } = QuoteParams.parse(request.params);
+    return catalog.library.updateSavedPageQuote(
+      await authenticate(request),
+      projectId,
+      itemId,
+      SavedPageQuoteUpdateSchema.parse(request.body),
+    );
   });
 }
