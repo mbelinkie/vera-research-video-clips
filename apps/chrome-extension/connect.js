@@ -54,9 +54,12 @@ export async function gateway(origin, path, body, key) {
       422: "The video details are unavailable. Try again later.",
       429: "VERA is busy. Try again shortly.",
     };
-    throw new Error(
-      messages[response.status] ??
-        "VERA could not save this request. Check the server and try again.",
+    throw Object.assign(
+      new Error(
+        messages[response.status] ??
+          "VERA could not save this request. Check the server and try again.",
+      ),
+      { status: response.status },
     );
   }
   return response.json();

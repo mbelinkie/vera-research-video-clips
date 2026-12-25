@@ -1197,6 +1197,8 @@ A long page saved from Chrome is a picture in strips with every visible word in 
 - POST `/api/projects/:projectId/extension-captures/:captureId/saved-page` saves one. The paired extension uses `/extension/v1/projects/:projectId/captures/:captureId/saved-page`. Every limit and every picture is checked before anything is stored. A refusal has a `saved_page_*` code and never repeats the page's text or address.
 - GET `/api/projects/:projectId/saved-pages/:savedPageId`, then `/words` or `/strips/:index`, reads one exact version. GET `/api/projects/:projectId/sources/:sourceId/saved-pages` lists a source's pages, newest first. A capture with a page also has a `savedPage` field.
 
+The extension makes it from the save window, after the quick picture and attached to it (#905). It checks every photograph against the words read from the page, never saves words over a picture that doesn't match them, and never removes or scrolls past a box that covers the page. It is off by default; see [its README](apps/chrome-extension/README.md#whole-pages-switched-off).
+
 One transaction makes all of a page readable, and it never changes. A failed save removes the files it wrote, unless the server itself stops; those leftovers are private and nothing refers to them. A page belongs to its source: deleting the quote it was saved for keeps it, because other highlights can use its words. Backups and project exports include it.
 
 ### Kept stills
