@@ -1,4 +1,4 @@
-import type { RebuiltSourceTarget } from "./source-route.ts";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -134,7 +134,7 @@ function App() {
     projectId: string;
     sourceId: string;
     scope: object;
-    target?: RebuiltSourceTarget | undefined;
+    target?: SourceOpenTarget | undefined;
   }>();
   const notificationAccount = useMemo(() => ({}), [authorization, user?.id]);
   const [notificationTarget, setNotificationTarget] = useState<{
@@ -690,7 +690,7 @@ function App() {
     onSync: setProjectSync,
   });
 
-  function openResearchSource(sourceId: string, target?: RebuiltSourceTarget) {
+  function openResearchSource(sourceId: string, target?: SourceOpenTarget) {
     if (currentSourceScope.current !== sourceScope || !activeProject) return;
     if (
       target &&
@@ -869,6 +869,7 @@ function App() {
                 desktopExportAuthorization={authorization}
                 localImport
                 canWrite={activeProject.currentUserRole !== "viewer"}
+                viewer={activeProject.currentUserRole === "viewer"}
                 canHide={
                   activeProject.currentUserRole === "owner" ||
                   activeProject.currentUserRole === "administrator"
@@ -890,6 +891,10 @@ function App() {
                 onOpenLibrary={() => {
                   setResearchSource(undefined);
                   setDestination("clips");
+                }}
+                onOpenSources={() => {
+                  setResearchSource(undefined);
+                  setDestination("videos");
                 }}
                 bulkPolicy={{
                   transcriptionExecutionPolicy,

@@ -157,16 +157,21 @@ describe("Add source template values", () => {
       meta: "Audio",
       on: true,
     });
-    const pdf = liftedAddSourceValues(state({ kind: "pdf" }));
+    // The design draws no PDF fields: off until the app's own panel is ready.
+    expect(liftedAddSourceValues(state({ kind: "pdf" })).addOff).toBe(true);
+    const pdf = liftedAddSourceValues(state({ kind: "pdf", ready: true }));
     expect(pdf.addIsPdf).toBe(true);
     expect(pdf.addOff).toBe(false);
     expect(pdf.addShowWhy).toBe(false);
-    expect(pdf.addGoLabel).toBe("Continue");
+    expect(pdf.addGoLabel).toBe("Add source");
     expect(
-      liftedAddSourceValues(state({ kind: "pdf", canWrite: false })).addOff,
+      liftedAddSourceValues(
+        state({ kind: "pdf", ready: true, canWrite: false }),
+      ).addOff,
     ).toBe(true);
     expect(
-      liftedAddSourceValues(state({ kind: "pdf", busy: true })).addOff,
+      liftedAddSourceValues(state({ kind: "pdf", ready: true, busy: true }))
+        .addOff,
     ).toBe(true);
   });
 

@@ -1,0 +1,99 @@
+{
+  "manifest": {
+    "schema": "vera.research-pdf-page-manifest.v1",
+    "source": {
+      "kind": "research_page_revision",
+      "researchProjectId": "00000000-0000-4000-8000-000000000011",
+      "sourceId": "00000000-0000-4000-8000-000000000012",
+      "pageId": "00000000-0000-4000-8000-000000000013",
+      "revision": 4,
+      "revisionHash": "sha256:12b26feaa080258294a68c56f9606252a822e80a97f6cd101ffed331c2b79362",
+      "captureId": "00000000-0000-4000-8000-000000000014",
+      "rasterDigest": "sha256:fbf8fe64f04376fbcbfa8693140c55b66a4b51f67eacc43947d9c2a67b2bd9db",
+      "width": 1920,
+      "height": 4320
+    },
+    "raster": {
+      "artifactId": "00000000-0000-4000-8000-000000000004",
+      "digest": "sha256:fbf8fe64f04376fbcbfa8693140c55b66a4b51f67eacc43947d9c2a67b2bd9db",
+      "byteLength": 23,
+      "width": 1920,
+      "height": 4320
+    },
+    "profile": {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "version": 4,
+      "digest": "sha256:12b26feaa080258294a68c56f9606252a822e80a97f6cd101ffed331c2b79362"
+    },
+    "logicalRegion": {
+      "x": 0,
+      "y": 0,
+      "width": 640,
+      "height": 1440
+    },
+    "viewport": {
+      "width": 640,
+      "height": 1440
+    },
+    "scrollOrigin": {
+      "x": 0,
+      "y": 0
+    },
+    "deviceScaleFactor": 3,
+    "pdf": {
+      "version": 1,
+      "mimeType": "application/pdf",
+      "artifactId": "00000000-0000-4000-8000-000000000006",
+      "digest": "sha256:12b26feaa080258294a68c56f9606252a822e80a97f6cd101ffed331c2b79362",
+      "byteLength": 35,
+      "pageIndex": 2,
+      "rotation": 0,
+      "userUnit": 1,
+      "pageBox": {
+        "x": 0,
+        "y": 0,
+        "width": 480,
+        "height": 1080
+      },
+      "logicalToRaster": {
+        "scaleX": 3,
+        "scaleY": 3,
+        "translateX": 0,
+        "translateY": 0
+      },
+      "logicalToPdf": {
+        "scaleX": 0.75,
+        "scaleY": 0.75,
+        "translateX": 0,
+        "translateY": 0
+      },
+      "playerRect": {
+        "x": 40,
+        "y": 100,
+        "width": 560,
+        "height": 315
+      }
+    }
+  },
+  "pin": {
+    "source": {
+      "kind": "research_page_revision",
+      "researchProjectId": "00000000-0000-4000-8000-000000000011",
+      "sourceId": "00000000-0000-4000-8000-000000000012",
+      "pageId": "00000000-0000-4000-8000-000000000013",
+      "revision": 4,
+      "revisionHash": "sha256:12b26feaa080258294a68c56f9606252a822e80a97f6cd101ffed331c2b79362",
+      "captureId": "00000000-0000-4000-8000-000000000014",
+      "rasterDigest": "sha256:fbf8fe64f04376fbcbfa8693140c55b66a4b51f67eacc43947d9c2a67b2bd9db",
+      "width": 1920,
+      "height": 4320
+    },
+    "manifestDigest": "sha256:6bf0fded132c7cb701e66f9588336fbc3db387389f47fd7e25dbdfdadc56bb8a",
+    "rasterArtifactId": "00000000-0000-4000-8000-000000000004",
+    "pdfArtifactId": "00000000-0000-4000-8000-000000000006",
+    "pdfDigest": "sha256:12b26feaa080258294a68c56f9606252a822e80a97f6cd101ffed331c2b79362",
+    "pageIndex": 2
+  },
+  "pdfBytesUtf8": "%PDF-1.4 synthetic descriptor bytes",
+  "rasterBytesUtf8": "registered raster bytes"
+}

@@ -806,7 +806,9 @@ test("Add source search checks real candidate inputs after Continue, requires cr
     await keepPicking();
   }
   await search.getByRole("tab", { name: "PDF", exact: true }).click();
-  await search.getByRole("button", { name: "Continue", exact: true }).click();
+  await search.getByRole("radio", { name: "Public URL" }).click();
+  await search.getByLabel("PDF URL").fill("https://example.org/report.pdf");
+  await search.getByRole("button", { name: "Add source", exact: true }).click();
   await keepPicking();
   await search.getByRole("tab", { name: "Typed", exact: true }).click();
   await search.getByLabel("Article title · required").fill("Fixture article");
@@ -1334,7 +1336,7 @@ for (const source of ["caption", "asr", "failed"] as const) {
       },
     );
     await page.route(
-      `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+      `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}*`,
       (route) => {
         evidenceReads++;
         return completed
@@ -1965,7 +1967,7 @@ test("rebuilt source rejects a mismatched published video without showing any tr
     scopedVideo(liveProject, liveVideo, catalogVideo, "Scoped video"),
   ]);
   await page.route(
-    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}*`,
     (route) => route.fulfill({ json: publication("abcdefghijk", "caption") }),
   );
   await connectFakeProject(page);
@@ -2095,7 +2097,7 @@ for (const refusal of [
         },
       );
       await page.route(
-        `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+        `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}*`,
         async (route) => {
           workerReads++;
           await held;
@@ -3855,7 +3857,7 @@ test("rebuilt desktop player waits for readiness and plays from a transcript wor
   ]);
   const fixture = normalizeTranscriptFixture(englishFixture);
   await page.route(
-    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}*`,
     (route) =>
       route.fulfill({
         json: {

@@ -1,27 +1,38 @@
 import {
+  LibraryItemSchema,
+  libraryPageSize,
   LibraryQuoteLocationSchema,
   type LibraryEntry,
 } from "@research-video/contracts";
 import {
   includePages,
   projectPath,
+  readItemSnapshot,
   readResearch,
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import type { LibraryClip } from "./library-clip-metadata.ts";
 import type { QuoteItem } from "./typed-quote-model.ts";
+
+/** What a source can open in Library: a quote, or a clip it just logged. */
+export type LibraryTargetItem = QuoteItem | LibraryClip;
+export type LibraryItemTarget = {
+  request: ResearchRequest;
+  item: LibraryTargetItem;
+};
 
 export type LibraryQuoteTarget = {
   request: ResearchRequest;
   item: QuoteItem;
 };
 
-export function matchesLibraryQuote(
-  target: QuoteItem,
+export function matchesLibraryQuote<T extends LibraryTargetItem>(
+  target: T,
   row: LibraryEntry,
-): row is QuoteItem {
+): row is T {
   return (
-    row.kind === "quote" &&
+    row.kind === target.kind &&
     row.projectId === target.projectId &&
     row.sourceId === target.sourceId &&
     row.id === target.id &&
@@ -31,7 +42,7 @@ export function matchesLibraryQuote(
 
 /** A detail fetched in parallel must be at least as current as the page. */
 export function matchesLocatedQuoteDetail(
-  row: QuoteItem,
+  row: LibraryTargetItem,
   detail: LibraryEntry,
 ): boolean {
   return (
@@ -60,4 +71,41 @@ export async function locateLibraryQuote(
     hidden: receipt.item.hidden === true,
     page: receipt.page,
   };
+}
+
+/** The clip as it is now, and its page in Library's default newest-first list:
+ * its place among the items that are as hidden, or as visible, as it is. */
+async function locateLibraryClip(
+  { request, item }: { request: ResearchRequest; item: LibraryClip },
+  signal: AbortSignal,
+) {
+  const [latest, order] = await Promise.all([
+    readResearch(
+      request,
+      `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}`,
+      LibraryItemSchema,
+      { signal },
+    ),
+    readItemSnapshot(request, item.projectId, signal),
+  ]);
+  if (!matchesLibraryQuote(item, latest))
+    throw new ResearchScopeError(
+      "The Library clip did not match this source or version.",
+    );
+  const hidden = latest.hidden === true;
+  const place = order
+    .filter((row) => row.hidden === hidden)
+    .findIndex((row) => row.id === latest.id);
+  if (place < 0)
+    throw new ResearchScopeError("This clip is no longer in Library.");
+  return { item: latest, hidden, page: Math.floor(place / libraryPageSize) };
+}
+
+export async function locateLibraryItem(
+  { request, item }: LibraryItemTarget,
+  signal: AbortSignal,
+): Promise<{ item: LibraryTargetItem; hidden: boolean; page: number }> {
+  return item.kind === "quote"
+    ? locateLibraryQuote({ request, item }, signal)
+    : locateLibraryClip({ request, item }, signal);
 }

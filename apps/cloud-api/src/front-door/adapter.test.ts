@@ -22,6 +22,8 @@ import {
   MemorySessionStore,
   SESSION_COOKIE,
 } from "../browser-auth/sessions.ts";
+import { UsageControl } from "../usage-control.ts";
+import { usageLimits } from "../usage-limits.ts";
 import { guardPilotRelease, PilotWriteGate } from "../pilot-operations.ts";
 import {
   ANSWER_HEADER,
@@ -242,26 +244,32 @@ async function frontDoor(
     idleMs?: number;
     now?: () => number;
     recheckMs?: number;
+    browsersPerAccount?: number;
     authoring?: Awaited<ReturnType<typeof standIn>>;
     extra?: Partial<CloudApiDependencies>;
   } = {},
 ) {
   const authoring = options.authoring ?? (await standIn());
   const { state, catalog } = fakeCatalog();
+  const revoked: string[] = [];
   const provider = {
-    revoke: async () => undefined,
+    revoke: async (token: string) => void revoked.push(token),
     logoutUrl: () => "https://idp.example/logout",
   } as never;
   const sessions = new MemorySessionStore(
     provider,
     options.now,
     options.idleMs,
+    undefined,
+    undefined,
+    undefined,
+    options.browsersPerAccount,
   );
   const now = options.now ?? Date.now;
-  const signIn = () => {
+  const signIn = (account = "one") => {
     const { id, session } = sessions.create(
       {
-        subject: "cognito:issuer#one",
+        subject: `cognito:issuer#${account}`,
         expiresAtMs: now() + 86_400_000,
         refreshToken: "r",
       } as never,
@@ -317,6 +325,7 @@ async function frontDoor(
     authoring,
     state,
     sessions,
+    revoked,
     signIn,
     start,
     headers,
@@ -852,6 +861,47 @@ describe("ending a session", () => {
     expect(await typing.closed).toBe(4401);
   });
 
+  it("closes the oldest browser's connection when its account signs in once too often", async () => {
+    let now = Date.now();
+    const f = await frontDoor({ now: () => now, browsersPerAccount: 2 });
+    await f.start();
+    const colleague = f.signIn("two");
+    now++;
+    const typist = f.signIn();
+    typist.session.tokens = {
+      ...typist.session.tokens,
+      refreshToken: "typist's",
+    };
+    now++;
+    const oldest = f.signIn();
+    oldest.session.tokens = {
+      ...oldest.session.tokens,
+      refreshToken: "oldest's",
+    };
+    const theirs = await upgrade(f.port, live, f.headers(colleague, true));
+    const typing = await upgrade(f.port, live, f.headers(typist, true));
+    const resting = await upgrade(f.port, live, f.headers(oldest, true));
+    // Typing is activity, so the browser that signed in first is not the oldest.
+    now++;
+    typing.socket!.write(edit);
+    await vi.waitFor(() => expect(typist.session.lastSeenMs).toBe(now));
+    now++;
+    const newest = f.signIn();
+    expect(await resting.closed).toBe(4401);
+    expect(f.revoked).toEqual(["oldest's"]);
+    expect(f.authoring.ended).toHaveLength(1);
+    expect((await upgrade(f.port, live, f.headers(oldest, true))).status).toBe(
+      401,
+    );
+    for (const who of [colleague, typist, newest])
+      expect(
+        (await send(f.port, "GET", "/authoring/account", f.headers(who)))
+          .status,
+      ).toBe(200);
+    expect(typing.socket!.destroyed).toBe(false);
+    expect(theirs.socket!.destroyed).toBe(false);
+  });
+
   it("ends access when the account is disabled or admitted afresh", async () => {
     for (const change of ["disabled", "generation"] as const) {
       const f = await frontDoor({ recheckMs: 20 });
@@ -1117,6 +1167,57 @@ describe("living with the rest of the service", () => {
       (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
         .status,
     ).toBe(200);
+  });
+
+  it("counts a problem report as a change, but never a save or typing in Authoring", async () => {
+    const f = await frontDoor({
+      extra: {
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          count: { perPerson: 1, perProject: 1, windowMs: 60_000 },
+          inFlight: { perPerson: 1, perProject: 1 },
+        }),
+      },
+    });
+    await f.start();
+    const who = f.signIn();
+    const post = (path: string, headers: OutgoingHttpHeaders, body?: string) =>
+      send(f.port, "POST", path, headers, body);
+    const change = f.headers(who, true);
+    const report = "/api/problem-reports";
+    // Refused before it can use up the person's allowance.
+    for (const forged of [
+      { ...change, origin: "https://elsewhere.example" },
+      { ...change, "x-vera-csrf": "x".repeat(43) },
+    ])
+      expect((await post(report, forged, "{}")).status).toBe(403);
+    expect((await post(report, change, "{}")).status).toBe(200);
+    const refused = await post(report, change, "{}");
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBeDefined();
+    expect(refused.body).toContain("person_write_limit");
+    expect(f.authoring.seen.filter(({ url }) => url === report)).toHaveLength(
+      1,
+    );
+
+    for (let save = 0; save < 5; save++) {
+      expect(
+        (await post("/authoring/command", change, `{"n":${save}}`)).status,
+      ).toBe(200);
+      expect(f.authoring.seen.at(-1)!.body).toBe(`{"n":${save}}`);
+    }
+    // No body and no stated length: the byte counter must not swallow the end.
+    const ticket = `/authoring/projects/${project}/collaboration-ticket`;
+    const { "content-type": _json, ...bodyless } = change as Record<
+      string,
+      string
+    >;
+    expect((await post(ticket, bodyless)).status).toBe(200);
+    const tab = await upgrade(f.port, live, change);
+    expect(tab.status).toBe(101);
+    for (let key = 0; key < 50; key++) tab.socket!.write(edit);
+    expect((await post("/authoring/command", change, "{}")).status).toBe(200);
+    expect(tab.socket!.destroyed).toBe(false);
   });
 
   it("applies the pilot's update hold to requests and upgrades", async () => {

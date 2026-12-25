@@ -200,6 +200,8 @@ export async function readSpending(
   db: CloudDatabase,
   projectId: string,
   now: Date,
+  /** A request being started or paid for must not count against itself. */
+  exceptRequestId?: string,
 ): Promise<SpendingSnapshot> {
   const [start, end] = monthBounds(now);
   const result = await db.query(
@@ -211,19 +213,47 @@ export async function readSpending(
        JOIN cloud_provider_operations o ON o.id=u.operation_id
        WHERE o.project_id=$1 AND u.recorded_at >= $2::timestamptz AND u.recorded_at < $3::timestamptz
        GROUP BY u.service
+     ), holds(service, micros) AS (
+       -- An operation whose job stopped without a final answer may still be
+       -- charged, so it counts for the month it began, then stops. Retry can
+       -- still recover it. A translation runs inside one request, so an old
+       -- open one was cut off.
+       SELECT o.service, o.hold_micros FROM cloud_provider_operations o
+       WHERE o.project_id=$1 AND o.state IN ('staging','submitted','running')
+         AND NOT (o.created_at < $2::timestamptz AND (
+           (o.service='translation'
+             AND o.created_at < $4::timestamptz - interval '1 day')
+           OR EXISTS (SELECT 1 FROM jobs j
+             WHERE j.id=o.id AND j.state IN ('failed','canceled'))))
+       UNION ALL
+       -- An approval holds its maximum until its own operation takes over, it
+       -- expires, or its job can no longer reach the paid step.
+       SELECT r.service, r.maximum_micros FROM project_paid_service_requests r
+       JOIN project_members m ON m.project_id=r.project_id AND m.user_id=r.requested_by
+         AND m.role<>'viewer' AND m.created_at=r.member_since
+       WHERE r.project_id=$1 AND r.id IS DISTINCT FROM $5::uuid
+         AND r.operation_id IS NULL
+         AND ((r.state='approved' AND r.expires_at > $4::timestamptz)
+           OR (r.state='started' AND EXISTS (
+             SELECT 1 FROM transcription_batch_items i
+             LEFT JOIN jobs j ON j.id=i.job_id
+             WHERE i.batch_id=r.batch_id
+               AND (j.id IS NULL OR j.state NOT IN ('complete','failed','canceled'))
+               AND (i.state IN ('queued','resolving','acquiring','transcribing',
+                                'translating','aligning','uploading')
+                 OR (i.state IN ('needs_language_confirmation','blocked')
+                   AND r.expires_at > $4::timestamptz)))))
      ), held AS (
-       SELECT service, COALESCE(SUM(hold_micros),0) AS micros,
-         COUNT(*) FILTER (WHERE hold_micros IS NULL) AS unknown_count
-       FROM cloud_provider_operations
-       WHERE project_id=$1 AND state IN ('staging','submitted','running')
-       GROUP BY service
+       SELECT service, COALESCE(SUM(micros),0) AS micros,
+         COUNT(*) FILTER (WHERE micros IS NULL) AS unknown_count
+       FROM holds GROUP BY service
      ), services(service) AS (VALUES ('transcription'), ('translation'), ('narration'))
      SELECT services.service, l.limit_micros, COALESCE(l.version,0) AS version,
        COALESCE(spent.micros,0) AS spent_micros, COALESCE(held.micros,0) AS held_micros,
        COALESCE(spent.unknown_count,0) + COALESCE(held.unknown_count,0) AS unknown_count
      FROM services LEFT JOIN spent USING(service) LEFT JOIN held USING(service)
      LEFT JOIN project_paid_service_limits l ON l.project_id=$1`,
-    [projectId, start, end],
+    [projectId, start, end, now.toISOString(), exceptRequestId ?? null],
   );
   const first = result.rows[0];
   if (!first) throw new Error("Missing spending snapshot");
@@ -377,7 +407,10 @@ export function projectBatchBudget(
       : PaidServiceEstimateSchema.parse({
           currency: "USD",
           estimateMicros: estimate.estimateMicros,
-          fits: fitsEstimate(snapshot, estimate.estimateMicros),
+          // Nothing paid starts without an estimate, even with No limit.
+          fits:
+            estimate.estimateMicros !== null &&
+            fitsEstimate(snapshot, estimate.estimateMicros),
           ...(producer ? { warning: snapshot.warning } : {}),
         });
   if (refuse && paidEstimate && !paidEstimate.fits) {

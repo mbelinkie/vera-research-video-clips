@@ -787,3 +787,22 @@ test("#286 an old link or list opens the project list, with the reason", async (
   }
   await stale.close();
 });
+
+test("#286 a project archived while the sign-in had ended is explained after signing in again", async () => {
+  const id = await create("Archived meanwhile", ["editor"]);
+  const page = await openProject("editor", id);
+  const { context } = signedIn.editor;
+  const cookies = await context.cookies();
+  const recheck = () =>
+    page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await context.clearCookies();
+  await recheck();
+  await expect(page.locator('[data-notice="expired"]')).toBeVisible();
+  expect((await change("owner", id, "archive")).status).toBe(200);
+  await context.addCookies(cookies);
+  await recheck();
+  await expect(left(page)).toContainText("“Archived meanwhile” is archived.");
+  await expect(page.locator(`[data-popen="${id}"]`)).toHaveCount(0);
+  expect(new URL(page.url()).pathname).toBe("/");
+  await page.close();
+});

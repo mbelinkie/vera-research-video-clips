@@ -76,8 +76,8 @@ open against a removal, and the primary key orders two opens, so nothing here ne
 - One name rule for create and rename: trimmed, 1 to 160 characters. Authoring's field uses
   the same limit in shared mode. Two projects may share a name on the server, as today; only
   the create screen advises against it.
-- Migration 0103 widens the audit event check. No row is rewritten. (It was 0100 until main
-  took that number and 0102; an open pull request holds 0101. No kept database ran it.)
+- Migration 0107 widens the audit event check. No row is rewritten. (It was 0100, then 0103,
+  until main reached 0106. No kept database ran it.)
 - **How it reaches Authoring:** Authoring reads `name` and `version` from the catalog row
   in the same transaction as the membership check. There is no copy to refresh, so no
   message can be lost. Its login alone gains `SELECT` on those two columns, and no write.
@@ -232,6 +232,12 @@ refuses to start shared maintenance. After the first closure, go forward only.
   projects and require that they have no member.
 - **A backup from before an archive or a rename** brings back the earlier state or name. No
   access changes. The operator sees it as any other lost edit.
+- **The original database is gone** (`restore-lost`, #1256). The journal gives each change
+  whole, with or without the database's receipt. With it, the project is closed in the copy.
+  Without it the deletion may never have happened, and closing is final, so the project is only
+  left with nobody in it. No Owner is asked for, or accepted, for either, nor for a project
+  already closed in the backup. If the journal is lost too, nobody can tell: the preview says
+  that a project deleted since would open again for the Owner named.
 - **A crash part-way through a delete** is reconciled like any removal: made or not made.
 - **The migration replaces functions that shared provisioning gives to another owner.** It must
   be in the release that is provisioned at cutover. Shared mode is off, so none exists yet.

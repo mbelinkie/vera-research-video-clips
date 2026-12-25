@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useHelpWidth } from "./help/help-state.ts";
 import type {
   ProjectRole,
   ProjectSourceCaptions,
@@ -20,6 +21,7 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import {
   ProjectClosureDialog,
@@ -683,7 +685,7 @@ export function ResearchSettingsR7({
 }) {
   const [sectionId, setSection] = useState("members");
   const [sub, setSub] = useState<{ id: string }>();
-  const dialog = useRef<HTMLElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const [closing, setClosing] = useState<ClosureKind>();
   const closingBusy = useRef(false);
@@ -718,11 +720,20 @@ export function ResearchSettingsR7({
   function show(id: string, card?: string) {
     setSection(id);
     setSub(card ? { id: card } : undefined);
-    if (!card && body.current) body.current.scrollTop = 0;
+    if (card) return;
+    // Members is the design's own scrolling pane, in place of this panel's body.
+    const pane =
+      body.current ??
+      dialog.current?.querySelector<HTMLElement>('[data-scroll="1"]:not(nav)');
+    if (pane) pane.scrollTop = 0;
   }
   useEffect(() => {
     function keys(event: KeyboardEvent) {
+      // Help is read beside this window (#840): its keys are its own, and Tab
+      // goes through both.
+      const help = document.querySelector<HTMLElement>("[data-help-panel]");
       if (event.key === "Escape") {
+        if (help?.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
         if (closing) {
@@ -730,18 +741,23 @@ export function ResearchSettingsR7({
         } else if (!onEscape?.()) onClose();
         return;
       }
+      if (event.key !== "Tab" || !dialog.current) return;
       // An open question keeps the keyboard until it is answered.
-      const within =
-        dialog.current?.querySelector<HTMLElement>("[data-closure]") ??
-        dialog.current;
-      if (event.key !== "Tab" || !within) return;
-      const nodes = [
-        ...within.querySelectorAll<HTMLElement>(
-          'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]',
-        ),
-      ].filter((el) => el.offsetParent !== null);
+      const question =
+        dialog.current.querySelector<HTMLElement>("[data-closure]");
+      const areas = question ? [question] : [dialog.current, help];
+      const nodes = areas
+        .flatMap((area) => [
+          ...(area?.querySelectorAll<HTMLElement>(
+            'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]',
+          ) ?? []),
+        ])
+        .filter((el) => el.getClientRects().length);
       const focus = document.activeElement;
-      const from = focus && within.contains(focus) ? focus : within;
+      const from =
+        focus && areas.some((area) => area?.contains(focus))
+          ? focus
+          : areas[0]!;
       const next = event.shiftKey
         ? nodes.findLast((node) =>
             Boolean(from.compareDocumentPosition(node) & 2),
@@ -754,33 +770,37 @@ export function ResearchSettingsR7({
     document.addEventListener("keydown", keys, true);
     return () => document.removeEventListener("keydown", keys, true);
   }, [onClose, onEscape, closing, cancelClosing]);
+  const besideHelp = useHelpWidth() > 0;
   return (
     <div className="ps-scrim">
-      <section
+      <div
         ref={dialog}
         className="ps-dialog"
         id="tl-settings"
         data-pop="settings"
         role="dialog"
-        aria-modal="true"
+        aria-modal={besideHelp ? undefined : "true"}
         aria-label={`Project settings · ${source.projectName}`}
         tabIndex={-1}
       >
         <div className="ps-dialog-head" inert={closing !== undefined}>
           <div className="ps-dialog-heading">
             <span className="ps-dialog-title" title={source.projectName}>
-              Project settings · {source.projectName}
+              {"Project settings · "}
+              {fill(source.projectName)}
             </span>
             <span className="ps-about">
-              {role && canEditSourceCaptions(role)
-                ? "Decisions for this project. Only Producers change them and manage members."
-                : "Decisions for this project. Only a Producer can change project settings."}{" "}
-              Your own preferences and this computer are in Your settings, under
-              your name.
+              {fill(
+                (role && canEditSourceCaptions(role)
+                  ? "Decisions for this project. Only Producers change them and manage members."
+                  : "Decisions for this project. Only a Producer can change project settings.") +
+                  " Your own preferences and this computer are in Your settings, under your name.",
+              )}
             </span>
           </div>
           <span className="ps-role">
-            You: {role ? roleName[role] : "Read only"}
+            {"You: "}
+            {fill(role ? roleName[role] : "Read only")}
           </span>
           <button
             type="button"
@@ -802,8 +822,8 @@ export function ResearchSettingsR7({
                   className="ps-nav-section"
                   onClick={() => show(item.id)}
                 >
-                  <span className="ps-nav-label">{item.label}</span>
-                  <span className="ps-nav-access">{item.access}</span>
+                  <span className="ps-nav-label">{fill(item.label)}</span>
+                  <span className="ps-nav-access">{fill(item.access)}</span>
                 </button>
                 {item.subs && (
                   <div className="ps-nav-subs">
@@ -817,7 +837,7 @@ export function ResearchSettingsR7({
                           data-set-sub={id}
                           onClick={() => show(item.id, id)}
                         >
-                          <span>{card[4] ?? card[1]}</span>
+                          <span>{fill(card[4] ?? card[1])}</span>
                           {card[3] && (
                             <span className="ps-nav-later">Later</span>
                           )}
@@ -829,63 +849,51 @@ export function ResearchSettingsR7({
               </div>
             ))}
           </nav>
-          <div
-            className={
-              sectionId === "members" ? "ps-body ps-members" : "ps-body"
-            }
-            ref={body}
-            data-set-body="1"
-          >
-            {sectionId === "members" ? (
-              members
-            ) : (
-              <>
-                <div className="ps-heading">
-                  <span className="ps-section">{section.label}</span>
-                  <span className="ps-about">{section.about}</span>
-                </div>
-                {section.cards.map(([id, label, reason, deferred]) =>
-                  id === "transcripts" && role ? (
-                    <SourceCaptionsCard
-                      key={source.projectId}
-                      source={source}
-                      role={role}
-                    />
-                  ) : (id === "archive" || id === "delete") &&
-                    source.onClosed &&
-                    ask ? (
-                    <ClosureCard
-                      key={id}
-                      kind={id}
-                      role={role}
-                      onOpen={setClosing}
-                    />
-                  ) : (
-                    <section
-                      key={id}
-                      className="ps-card"
-                      data-sub={id}
-                      tabIndex={-1}
-                    >
-                      <div className="ps-head">
-                        <span className="ps-title">{label}</span>
-                        {deferred && <span className="ps-later">Later</span>}
-                      </div>
-                      <UnavailableControls
-                        id={id}
-                        source={source}
-                        role={role}
-                      />
-                      <span className="ps-note">
-                        {reason ||
-                          "Unavailable until project membership is verified."}
-                      </span>
-                    </section>
-                  ),
-                )}
-              </>
-            )}
-          </div>
+          {sectionId === "members" ? (
+            members
+          ) : (
+            <div className="ps-body" ref={body} data-set-body="1">
+              <div className="ps-heading">
+                <span className="ps-section">{section.label}</span>
+                <span className="ps-about">{section.about}</span>
+              </div>
+              {section.cards.map(([id, label, reason, deferred]) =>
+                id === "transcripts" && role ? (
+                  <SourceCaptionsCard
+                    key={source.projectId}
+                    source={source}
+                    role={role}
+                  />
+                ) : (id === "archive" || id === "delete") &&
+                  source.onClosed &&
+                  ask ? (
+                  <ClosureCard
+                    key={id}
+                    kind={id}
+                    role={role}
+                    onOpen={setClosing}
+                  />
+                ) : (
+                  <section
+                    key={id}
+                    className="ps-card"
+                    data-sub={id}
+                    tabIndex={-1}
+                  >
+                    <div className="ps-head">
+                      <span className="ps-title">{label}</span>
+                      {deferred && <span className="ps-later">Later</span>}
+                    </div>
+                    <UnavailableControls id={id} source={source} role={role} />
+                    <span className="ps-note">
+                      {reason ||
+                        "Unavailable until project membership is verified."}
+                    </span>
+                  </section>
+                ),
+              )}
+            </div>
+          )}
         </div>
         {closing && ask && source.onClosed && (
           <ProjectClosureDialog
@@ -900,7 +908,7 @@ export function ResearchSettingsR7({
             onDone={source.onClosed}
           />
         )}
-      </section>
+      </div>
     </div>
   );
 }

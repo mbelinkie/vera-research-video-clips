@@ -66,6 +66,18 @@ export function hostUnreachable(response: Response): boolean {
   );
 }
 
+const responseScopes = new WeakMap<Response, () => boolean>();
+
+function requireCurrent(isCurrent?: () => boolean) {
+  if (isCurrent && !isCurrent())
+    throw new DOMException("Research request scope changed.", "AbortError");
+}
+
+/** A body can finish after the request's original scope has retired. */
+export function requireCurrentResponse(response: Response) {
+  requireCurrent(responseScopes.get(response));
+}
+
 /** The server still holds this sign-in, but could not renew it just now. It
  * answers this only after checking that the person has not been removed. */
 export function signInUnconfirmed(status: number, payload: unknown): boolean {
@@ -84,8 +96,11 @@ export async function cloudFetch(
     authorization: string;
     csrfToken?: string | undefined;
     onUnavailable?: UnavailableHandler | undefined;
+    isCurrent?: (() => boolean) | undefined;
   },
 ): Promise<Response> {
+  const isCurrent = browserMode ? auth.isCurrent : undefined;
+  requireCurrent(isCurrent);
   try {
     const headers = new Headers(init.headers);
     // Managed requests may never override the proxy's private bearer.
@@ -103,14 +118,18 @@ export async function cloudFetch(
       credentials: "same-origin",
       headers,
     });
+    requireCurrent(isCurrent);
+    if (isCurrent) responseScopes.set(response, isCurrent);
     if (
       (browserMode || managedResearch) &&
       !init.signal?.aborted &&
       (response.status === 401 || hostUnreachable(response))
     )
       auth.onUnavailable?.(response.status === 401 ? "expired" : "unavailable");
+    requireCurrent(isCurrent);
     return response;
   } catch (error) {
+    requireCurrent(isCurrent);
     // An intentional project/video switch aborts the old request, not the session.
     if (
       (browserMode || managedResearch) &&

@@ -281,9 +281,9 @@ function syntheticAuthoring(
 }
 
 /** The real Script to Timeline services and migrations from a checkout. */
-async function realAuthoring(
+export async function realAuthoring(
   checkout: string,
-  postgres: DisposablePostgres,
+  postgres: Pick<DisposablePostgres, "url">,
   database: SharedDatabaseIdentity,
   started: boolean,
 ): Promise<AuthoringSide> {

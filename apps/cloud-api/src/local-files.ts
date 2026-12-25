@@ -13,6 +13,7 @@ import {
 import { prepareReferenceThumbnail } from "@research-video/media/still-images";
 import { verifyReferencePreview } from "@research-video/media/local-file-video";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
 import { localFilesUnavailableInPilot } from "./browser-auth/routes.ts";
 
 const base = "/api/projects/:projectId/local-files";
@@ -42,10 +43,8 @@ export function registerLocalFilePublication(
   { catalog, authenticate, browserAuth }: CloudApiDependencies,
 ) {
   const writers = new WeakMap<FastifyRequest, AuthenticatedActor>();
-  let active = 0;
-  const finish = (request: FastifyRequest) => {
-    if (writers.delete(request)) active--;
-  };
+  const enterSlot = mediaSlots();
+  const finish = (request: FastifyRequest) => writers.delete(request);
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
     if (
@@ -57,7 +56,7 @@ export function registerLocalFilePublication(
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (active >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw Object.assign(
         new Error("Other files are being registered. Try again shortly."),
         {
@@ -65,11 +64,14 @@ export function registerLocalFilePublication(
           code: "local_file_registration_busy",
         },
       );
-    active++;
     writers.set(request, actor);
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   app.post(
     base,

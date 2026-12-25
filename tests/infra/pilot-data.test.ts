@@ -216,6 +216,19 @@ it("requires a backup policy for each stored-object column in the migrated catal
         byte_size: String(data.length),
       });
     }
+    // Representation UUIDs alias the already-inventoried document and picture.
+    await db.query(
+      `INSERT INTO library_pdf_page_representations
+        (project_id, source_id, page_number, capture_id, raster_artifact_id,
+         pdf_artifact_id, document_version_id, picture_version_id,
+         document_sha256, picture_sha256, geometry, profile)
+       SELECT d.project_id, d.source_id, p.page_number, $3, $4, $5,
+              d.object_version_id, p.object_version_id, d.sha256, p.sha256,
+              '{}'::jsonb, '{}'::jsonb
+       FROM library_pdf_documents d JOIN library_pdf_pages p USING (project_id, source_id)
+       WHERE d.project_id = $1 AND d.source_id = $2`,
+      [project.id, pdfSource.id, randomUUID(), randomUUID(), randomUUID()],
+    );
     const inventory = await readPilotObjectReferences(db);
     expect(inventory.references).toEqual(expect.arrayContaining(expected));
     expect(inventory.references).toEqual(expect.arrayContaining(pdfExpected));
@@ -233,6 +246,9 @@ it("requires a backup policy for each stored-object column in the migrated catal
         "library_page_captures",
         "library_pdf_documents",
         "library_pdf_pages",
+        "library_pdf_page_representations",
+        "library_saved_pages",
+        "library_saved_page_strips",
         "local_model_feed_snapshots",
         "local_model_candidates",
         "local_model_evaluations",

@@ -57,14 +57,16 @@ if (
   mode !== undefined &&
   !homeMode &&
   mode !== "library-export" &&
+  mode !== "library-extra-details" &&
   mode !== "local-video" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
   throw new Error("Unknown isolated app fixture mode: " + mode);
 
-const webRoot = resolve("dist/web");
+// The Help tests (#840) serve their own build: Help is off in dist/web.
+const webRoot = resolve(process.env.VERA_FIDELITY_WEB_ROOT || "dist/web");
 if (!existsSync(join(webRoot, "index.html")))
-  throw new Error("dist/web is missing: run `npm run build:web` first.");
+  throw new Error(`${webRoot} is missing: run \`npm run build:web\` first.`);
 
 // Records get times from a clock that starts at the gate's fixed time and moves
 // one minute per read, so seeded rows always sort the same way. The seed pins
@@ -162,6 +164,7 @@ const { project, pageSourceId } = await seedSampleProject(
   actor,
   pinClock,
   database,
+  mode === "library-extra-details",
 );
 await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
@@ -259,6 +262,7 @@ const pageFixture =
   mode === undefined ||
   homeMode ||
   mode === "library-export" ||
+  mode === "library-extra-details" ||
   mode === "local-video"
     ? undefined
     : await seedPageFixture(

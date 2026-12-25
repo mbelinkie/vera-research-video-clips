@@ -13,12 +13,14 @@ import { listenSharedAuthorityBroker } from "./authority-broker-ipc.ts";
 import { AuthorityJournal } from "./authority-journal.ts";
 import { ownerStillRunning, type GateOwner } from "./operations.ts";
 import { readState, writeState } from "./files.ts";
+import { secretForms } from "./log-redaction.ts";
 import {
   hostContract,
   intakeTokenFile,
   readSharedSecret,
   sharedDatabaseUrl,
   SharedRefusal,
+  type SharedSecret,
   type SharedSettings,
 } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
@@ -44,6 +46,20 @@ const jobSecrets = {
   authoring: ["authoring.password", "front-door.secret"],
   broker: ["broker.password"],
 } as const;
+
+/** What a service reads from its private files, for removing from its log. */
+export async function fileSecrets(
+  settings: Pick<SharedSettings, "secretsDir">,
+  job: keyof typeof jobSecrets,
+): Promise<string[]> {
+  const names: SharedSecret[] = [...jobSecrets[job]];
+  if (job === "authoring" && (await intakeTokenFile(settings)))
+    names.push("intake.token");
+  const values = await Promise.all(
+    names.map((name) => readSharedSecret(settings, name)),
+  );
+  return values.flatMap(secretForms);
+}
 
 export const infrastructureOf = (
   settings: SharedSettings,

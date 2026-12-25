@@ -1,4 +1,11 @@
-import { useCallback, useRef, useState, type FormEvent } from "react";
+import { useExpiryField } from "./project-expiry-drafts.tsx";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { z } from "zod";
 import {
   CreateItemRequestSchema,
@@ -16,6 +23,7 @@ import {
   LocalOriginalStatus,
   LocalVideoPlayer,
   localFilePath,
+  originalHelp,
   registeredFile,
   useLocalOriginal,
 } from "./local-file-player.tsx";
@@ -35,6 +43,7 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { seekLocalSource } from "./local-file-player-values.ts";
+import { savedRangeOutside, type LocalClipTarget } from "./source-route.ts";
 import {
   useMemberNames,
   recordAuthorDescription,
@@ -47,6 +56,7 @@ const TranscriptResponse = z.object({
 
 export function LocalFilesWorkspace({
   source,
+  openClip,
   request,
   canWrite,
   userId,
@@ -54,6 +64,8 @@ export function LocalFilesWorkspace({
   onLogged,
 }: {
   source: LibrarySource;
+  /** The Library clip this source was opened from. */
+  openClip?: LocalClipTarget | undefined;
   request: ResearchRequest;
   canWrite: boolean;
   userId?: string | undefined;
@@ -87,8 +99,10 @@ export function LocalFilesWorkspace({
           request={request}
           path={path}
           source={source}
+          openClip={openClip}
           durationMs={durationMs}
           originalUrl={original.url}
+          pastPreviewHelp={originalHelp(original, canWrite)}
           onOriginalError={original.refresh}
           originalChecks={original.checks}
           canWrite={canWrite}
@@ -105,8 +119,10 @@ function LocalVideoWorkspace({
   request,
   path,
   source,
+  openClip,
   durationMs,
   originalUrl,
+  pastPreviewHelp,
   onOriginalError,
   originalChecks,
   canWrite,
@@ -119,8 +135,10 @@ function LocalVideoWorkspace({
   request: ResearchRequest;
   path: string;
   source: LibrarySource;
+  openClip: LocalClipTarget | undefined;
   durationMs: number;
   originalUrl: string | undefined;
+  pastPreviewHelp: string;
   canWrite: boolean;
   userId?: string | undefined;
   refreshFromProject?: number;
@@ -128,26 +146,87 @@ function LocalVideoWorkspace({
 }) {
   const player = useRef<HTMLVideoElement>(null);
   const anchor = useRef<TranscriptSelectionBoundary>(undefined);
-  const idempotencyKey = useRef(crypto.randomUUID());
+  const clipKey = `local-clip:${source.id}:${source.version}`;
+  const [intent, setIntent] = useExpiryField(
+    clipKey + ":intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const idempotencyKey = useRef(intent);
   const write = useResearchMutation();
   const [transcriptRefresh, setTranscriptRefresh] = useState(0);
   const [clipRefresh, setClipRefresh] = useState(0);
   const [busy, setBusy] = useState<"save" | "speech">();
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [start, setStart] = useState("0");
-  const [end, setEnd] = useState(String(durationMs / 1000));
-  const [selected, setSelected] = useState<{
-    startMs: number;
-    endMs: number;
-    text: string;
-  }>();
+  const [start, setStart] = useExpiryField(
+    clipKey + ":start",
+    "0",
+    canWrite,
+    "Local clip bounds",
+  );
+  const [end, setEnd] = useExpiryField(
+    clipKey + ":end",
+    String(durationMs / 1000),
+    canWrite,
+    "Local clip bounds",
+  );
+  const [title, setTitle] = useExpiryField(
+    clipKey + ":title",
+    "",
+    canWrite,
+    "Local clip title",
+  );
+  const [topics, setTopics] = useExpiryField(
+    clipKey + ":topics",
+    "",
+    canWrite,
+    "Local clip Topics",
+  );
+  const [notes, setNotes] = useExpiryField(
+    clipKey + ":notes",
+    "",
+    canWrite,
+    "Local clip note",
+  );
+  const [selectedDraft, setSelectedDraft] = useExpiryField<
+    | {
+        trackId: string;
+        contentSha256: string;
+        excerpt: { startMs: number; endMs: number; text: string };
+      }
+    | undefined
+  >(clipKey + ":selection", undefined, canWrite, "Local transcript selection");
   const [range, setRange] = useState<{
     sourcePath: string;
     id: string;
     startMs: number;
     endMs: number;
   }>();
+  const [openNotice, setOpenNotice] = useState("");
+  // Where a saved clip opens, and the video element that has gone there: the
+  // original can replace the shared preview a moment later.
+  const openAt = useRef<number>(undefined);
+  const openedIn = useRef<HTMLVideoElement>(null);
+  const openedClip = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (!openClip || openedClip.current === openClip.intentId) return;
+    openedClip.current = openClip.intentId;
+    const { clipId, startMs, endMs } = openClip;
+    if (startMs < 0 || endMs <= startMs || endMs > durationMs) {
+      setOpenNotice(savedRangeOutside);
+      return;
+    }
+    setRange({ sourcePath: path, id: clipId, startMs, endMs });
+    setStart(String(startMs / 1000));
+    setEnd(String(endMs / 1000));
+    setOpenNotice("Opened at the saved clip range.");
+    openAt.current = startMs;
+    openedIn.current = null;
+    showOpenClip();
+  }, [openClip, durationMs, path]);
   const transcriptPath = path + "/transcript";
   const loadTranscript = useCallback(
     async (signal: AbortSignal) => {
@@ -171,6 +250,13 @@ function LocalVideoWorkspace({
   );
   const stored = useResearchRead(loadTranscript, true, transcriptRefresh);
   const transcript = stored.data;
+  const selected =
+    selectedDraft &&
+    selectedDraft.trackId === transcript?.track.id &&
+    selectedDraft.contentSha256 === transcript.track.contentSha256
+      ? selectedDraft.excerpt
+      : undefined;
+  const selectionUnverified = Boolean(selectedDraft && !selected);
   const loadClips = useCallback(
     (signal: AbortSignal) =>
       listAllItems(request, source.projectId, signal, {
@@ -215,15 +301,28 @@ function LocalVideoWorkspace({
     }
   }
 
-  function seek(ms: number) {
+  function move(ms: number) {
     const element = player.current;
-    if (!element) return;
+    if (!element) return false;
     const offset = element.dataset.convertedOffsetMs;
-    seekLocalSource(
+    return seekLocalSource(
       element,
       ms,
       offset === undefined ? undefined : Number(offset),
     );
+  }
+
+  /** Go to the opened clip's In, once in each video element that can. */
+  function showOpenClip() {
+    if (openAt.current === undefined || openedIn.current === player.current)
+      return;
+    if (move(openAt.current)) openedIn.current = player.current;
+  }
+
+  function seek(ms: number) {
+    openAt.current = undefined;
+    setOpenNotice("");
+    move(ms);
   }
 
   function selectWords(
@@ -237,19 +336,25 @@ function LocalVideoWorkspace({
       focus: last,
       sourceDurationMs: durationMs,
     });
-    setSelected({
-      startMs: passage.transcriptStartMs,
-      endMs: passage.transcriptEndMs,
-      text: passage.text,
+    setSelectedDraft({
+      trackId: transcript.track.id,
+      contentSha256: transcript.track.contentSha256,
+      excerpt: {
+        startMs: passage.transcriptStartMs,
+        endMs: passage.transcriptEndMs,
+        text: passage.text,
+      },
     });
     setStart(String(passage.exportStartMs / 1000));
     setEnd(String(passage.exportEndMs / 1000));
     idempotencyKey.current = crypto.randomUUID();
+    setIntent(idempotencyKey.current);
     seek(passage.exportStartMs);
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (selectionUnverified) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     void mutate("save", async (signal) => {
@@ -303,8 +408,12 @@ function LocalVideoWorkspace({
       );
       if (signal.aborted) return;
       form.reset();
-      setSelected(undefined);
+      setTitle("");
+      setTopics("");
+      setNotes("");
+      setSelectedDraft(undefined);
       idempotencyKey.current = crypto.randomUUID();
+      setIntent(idempotencyKey.current);
       setClipRefresh((value) => value + 1);
       setMessage("Clip saved to Library.");
       onLogged();
@@ -323,7 +432,10 @@ function LocalVideoWorkspace({
         durationMs={durationMs}
         range={range?.sourcePath === path ? range : undefined}
         rangeIdentity={range?.sourcePath === path ? range.id : undefined}
+        onReady={showOpenClip}
+        pastPreviewHelp={pastPreviewHelp}
       />
+      {openNotice && <p role="status">{openNotice}</p>}
       <section aria-label="Local video transcript">
         <h3>Transcript</h3>
         {stored.error && (
@@ -394,12 +506,19 @@ function LocalVideoWorkspace({
           onSubmit={save}
           onChange={() => {
             idempotencyKey.current = crypto.randomUUID();
+            setIntent(idempotencyKey.current);
           }}
         >
           <h3>Log a clip</h3>
           <fieldset disabled={Boolean(busy)}>
             <label>
-              Title <input name="title" maxLength={500} />
+              Title{" "}
+              <input
+                name="title"
+                maxLength={500}
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+              />
             </label>
             <div className="audio-bounds">
               <label>
@@ -428,13 +547,43 @@ function LocalVideoWorkspace({
               </label>
             </div>
             <label>
-              Topics (comma separated) <input name="topics" />
+              Topics (comma separated){" "}
+              <input
+                name="topics"
+                value={topics}
+                onChange={(event) => setTopics(event.target.value)}
+              />
             </label>
             <label>
-              Notes <textarea name="notes" />
+              Notes{" "}
+              <textarea
+                name="notes"
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+              />
             </label>
           </fieldset>
-          <button type="submit" disabled={Boolean(busy) || !durationMs}>
+          {selectionUnverified && (
+            <p role="status">
+              The previous transcript selection has not been verified. Select it
+              again, or{" "}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDraft(undefined);
+                  idempotencyKey.current = crypto.randomUUID();
+                  setIntent(idempotencyKey.current);
+                }}
+              >
+                use time bounds only
+              </button>
+              .
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={Boolean(busy) || !durationMs || selectionUnverified}
+          >
             {busy === "save" ? "Saving…" : "Log clip"}
           </button>
         </form>

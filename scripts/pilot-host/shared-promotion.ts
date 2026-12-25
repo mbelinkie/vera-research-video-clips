@@ -10,7 +10,10 @@ import {
   type PromotionRecord,
   type VerifiedJournal,
 } from "./authority-journal.ts";
-import { closedProject } from "./authority-receipts.ts";
+import {
+  closedProject,
+  type ExactAuthorityAction,
+} from "./authority-receipts.ts";
 import type { ReconciliationInput } from "./authority-reconciliation.ts";
 import type {
   AdmissionFence,
@@ -66,7 +69,7 @@ export async function reserveGenerations(
 
 /** One transaction by the separately authenticated offline login, on exactly
  * the named database, starting as the protected-state owner. */
-async function withMaintenance<T>(
+export async function withMaintenance<T>(
   connect: ConnectMaintenance,
   database: SharedDatabaseIdentity,
   work: (
@@ -184,9 +187,103 @@ export type RestoredAuthority = {
   ceiling: number;
   replayed: string[];
   closed: string[];
+  /** Removed or shut out since, but made after the backup: this copy does not
+   * know them, so it cannot refuse them if they register again. */
+  unknownAccounts: string[];
   owners: Record<string, string>;
   authorityDigest: string;
 };
+
+type CatalogSession = Pick<MaintenanceConnection, "query">;
+
+/** Close an account under a number above every earlier one. One made after
+ * the backup is not in this copy, and nothing happens. */
+export async function disableAccount(
+  db: CatalogSession,
+  user: string,
+  generation: number,
+): Promise<void> {
+  await db.query(
+    `UPDATE public.pilot_admission_clock SET generation=GREATEST(generation,$1::bigint,
+       (SELECT max(admission_generation) FROM public.users))+1 WHERE singleton`,
+    [generation],
+  );
+  await db.query(
+    `UPDATE public.users SET admission_disabled=true,
+       admission_generation=(SELECT generation FROM public.pilot_admission_clock WHERE singleton)
+     WHERE id=$1`,
+    [user],
+  );
+}
+
+/** A project deleted for good (#286), in a copy that may still have it open.
+ * Nothing happens to one already closed, or made after the backup. */
+export async function closeProject(
+  db: CatalogSession,
+  project: string,
+): Promise<void> {
+  await db.query("DELETE FROM public.project_members WHERE project_id=$1", [
+    project,
+  ]);
+  await db.query(
+    `UPDATE public.project_invitations SET state='revoked',version=version+1,updated_at=pg_catalog.clock_timestamp()
+     WHERE project_id=$1 AND state='pending'`,
+    [project],
+  );
+  await db.query(
+    `UPDATE public.projects SET state='closed',version=version+1,updated_at=pg_catalog.clock_timestamp(),
+       visibility=CASE kind WHEN 'shared' THEN 'invitation_only' ELSE visibility END
+     WHERE id=$1 AND state<>'closed'`,
+    [project],
+  );
+}
+
+/** Everyone the journal last removed from some project, or shut out. A role change
+ * is not a removal, and one after a removal shows that the person came back. */
+export function leftOut(changes: readonly ExactAuthorityAction[]): string[] {
+  const last = new Map<string, ExactAuthorityAction>();
+  for (const action of changes)
+    last.set(
+      "project" in action ? `${action.project}:${action.user}` : action.user,
+      action,
+    );
+  return [
+    ...new Set(
+      [...last.values()]
+        .filter(({ kind }) => kind !== "member-role")
+        .map(({ user }) => user),
+    ),
+  ];
+}
+
+/** What an ordinary removal also does, and the delete trigger does not: nobody
+ * who was removed may walk back in when the project is opened to join. `later`
+ * are removals of people this copy may never have listed as members. */
+export async function blockRemovedFromJoining(
+  db: CatalogSession,
+  later: readonly { project: string; user: string; generation: number }[],
+  /** The journal is lost: anyone may have been removed from anything since. */
+  everyone = false,
+) {
+  if (everyone)
+    await db.query(
+      `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
+       SELECT p.id,u.id,1,true FROM public.projects p CROSS JOIN public.users u
+       WHERE NOT EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=p.id AND m.user_id=u.id)
+       ON CONFLICT (project_id,user_id) DO NOTHING`,
+    );
+  for (const { project, user, generation } of later)
+    await db.query(
+      `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
+       SELECT p.id,u.id,$3,true FROM public.projects p CROSS JOIN public.users u WHERE p.id=$1 AND u.id=$2
+       ON CONFLICT (project_id,user_id) DO NOTHING`,
+      [project, user, generation],
+    );
+  await db.query(
+    `UPDATE public.revoked_project_member_versions r SET open_join_blocked=NOT EXISTS
+       (SELECT 1 FROM public.project_members m WHERE m.project_id=r.project_id AND m.user_id=r.user_id)`,
+  );
+}
 
 /**
  * Bring a restored copy up to date with every removal recorded after its
@@ -242,19 +339,14 @@ export async function applyRestoredAuthority(input: {
         [project, user],
       );
     };
-    const disable = async (user: string, generation: number) => {
-      await db.query(
-        `UPDATE public.pilot_admission_clock SET generation=GREATEST(generation,$1::bigint,
-           (SELECT max(admission_generation) FROM public.users))+1 WHERE singleton`,
-        [generation],
-      );
-      await db.query(
-        `UPDATE public.users SET admission_disabled=true,
-           admission_generation=(SELECT generation FROM public.pilot_admission_clock WHERE singleton)
-         WHERE id=$1`,
-        [user],
-      );
-    };
+    // Left shut on purpose by an earlier restore (`--owner PROJECT=nobody`).
+    const { rows: shut } = await db.query<{ project: string }>(
+      `SELECT p.id::text AS project FROM public.projects p
+       WHERE NOT EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=p.id)`,
+    );
+    const shutProjects = shut.map(({ project }) => project);
+    const removed: { project: string; user: string; generation: number }[] = [];
+    const replayed: ExactAuthorityAction[] = [];
     const closedProjects: string[] = [];
     for (const { op, denial } of denies) {
       switch (denial.kind) {
@@ -266,16 +358,26 @@ export async function applyRestoredAuthority(input: {
           )?.action;
           if (record?.kind !== "receipt-committed") throw refuse();
           for (const { action, generation } of record.proof.receipts) {
+            replayed.push(action);
             if (
               action.kind === "member-remove" ||
               action.kind === "member-role"
-            )
+            ) {
               await removeMember(action.project, action.user);
-            else if (
+              removed.push({
+                project: action.project,
+                user: action.user,
+                generation: generation ?? action.generation,
+              });
+            } else if (
               action.kind === "user-disable" ||
               action.kind === "user-delete"
             ) {
-              await disable(action.user, generation ?? action.generation);
+              await disableAccount(
+                db,
+                action.user,
+                generation ?? action.generation,
+              );
               if (action.kind === "user-delete")
                 await db.query(
                   "DELETE FROM public.project_members WHERE user_id=$1 AND role<>'owner'",
@@ -289,21 +391,7 @@ export async function applyRestoredAuthority(input: {
             record.proof.receipts.map(({ action }) => action),
           );
           if (closing !== undefined) {
-            await db.query(
-              "DELETE FROM public.project_members WHERE project_id=$1",
-              [closing],
-            );
-            await db.query(
-              `UPDATE public.project_invitations SET state='revoked',version=version+1,updated_at=$2
-               WHERE project_id=$1 AND state='pending'`,
-              [closing, authorNow[0]!.now],
-            );
-            await db.query(
-              `UPDATE public.projects SET state='closed',version=version+1,updated_at=$2,
-                 visibility=CASE kind WHEN 'shared' THEN 'invitation_only' ELSE visibility END
-               WHERE id=$1 AND state<>'closed'`,
-              [closing, authorNow[0]!.now],
-            );
+            await closeProject(db, closing);
             closedProjects.push(closing);
           }
           break;
@@ -332,7 +420,7 @@ export async function applyRestoredAuthority(input: {
          AND NOT EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id
            WHERE m.project_id=p.id AND m.role='owner' AND NOT u.admission_disabled)
        ORDER BY 1`,
-      [closedProjects],
+      [[...closedProjects, ...shutProjects]],
     );
     for (const { project } of ownerless) {
       const user = owners[project];
@@ -357,6 +445,15 @@ export async function applyRestoredAuthority(input: {
     await db.query("DELETE FROM public.chrome_capture_connections");
     // A name for a project that still has its owner is a mistake, not a hint.
     if (Object.keys(owners).length) throw refuse();
+    const out = leftOut(replayed);
+    const { rows: known } = await db.query<{ id: string }>(
+      "SELECT id::text AS id FROM public.users WHERE id=ANY($1::uuid[])",
+      [out],
+    );
+    const unknownAccounts = out.filter(
+      (user) => !known.some(({ id }) => id === user),
+    );
+    await blockRemovedFromJoining(db, removed);
     // The clock, not this statement, supplies each new number.
     await db.query("UPDATE public.project_members SET version=version+1");
     const { rows: checks } = await db.query<{ safe: boolean }>(
@@ -368,7 +465,7 @@ export async function applyRestoredAuthority(input: {
          AND NOT EXISTS (SELECT 1 FROM public.project_invitations WHERE state='pending')
          AND NOT EXISTS (SELECT 1 FROM public.chrome_capture_connections)
          AND NOT EXISTS (SELECT 1 FROM public.projects WHERE visibility='open_to_join') AS safe`,
-      [floor, closedProjects],
+      [floor, [...closedProjects, ...shutProjects]],
     );
     if (checks[0]?.safe !== true) throw refuse();
     const authority = await readCanonicalAuthority(
@@ -385,6 +482,7 @@ export async function applyRestoredAuthority(input: {
       ceiling: latest.ceiling,
       replayed: denies.map(({ op }) => op),
       closed: closedProjects,
+      unknownAccounts,
       owners: Object.fromEntries(
         ownerless.map(({ project }) => [project, input.owners![project]!]),
       ),

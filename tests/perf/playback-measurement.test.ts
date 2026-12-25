@@ -18,6 +18,8 @@ const providerWindow = (media: string) => ({
 const sample = (): PlaybackSample => ({
   openMs: 400,
   switchMs: 410,
+  openWholeMs: 450,
+  switchWholeMs: 460,
   seekMs: [10, 20, 30],
   findMs: 40,
   highlightMs: Array(12).fill(50),
@@ -124,18 +126,22 @@ describe("active playback budget", () => {
     missed[0]!.afterLog.transcriptReads = 0;
     expect(() => summarizePlayback(missed)).toThrow(/refresh evidence/);
   });
-  it("reports open and switch misses without gating playback", () => {
-    const slow = rows();
-    for (const row of slow) {
-      row.openMs = 1135;
-      row.switchMs = 940;
+  it("fails when opening or switching takes half a second", () => {
+    for (const [key, metric] of [
+      ["openMs", "saved open p50"],
+      ["switchMs", "saved switch p50"],
+    ] as const) {
+      const slow = rows();
+      for (const row of slow.slice(0, 3)) row[key] = 500;
+      const report = summarizePlayback(slow);
+      expect(report.passed).toBe(false);
+      expect(report.targets.filter((target) => !target.pass)).toEqual([
+        { metric, actual: 500, limit: 500, pass: false },
+      ]);
+      // The median of five decides, so two slow samples do not.
+      slow[0]![key] = 499;
+      expect(summarizePlayback(slow).passed).toBe(true);
     }
-    const report = summarizePlayback(slow);
-    expect(report.passed).toBe(true);
-    expect(report.advisoryTargets).toEqual([
-      { metric: "saved open p50", actual: 1135, limit: 500, pass: false },
-      { metric: "saved switch p50", actual: 940, limit: 500, pass: false },
-    ]);
   });
   it("rejects missing, short or invalid samples", () => {
     expect(() => summarizePlayback(rows().slice(1))).toThrow(/five/);

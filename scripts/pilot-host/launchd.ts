@@ -38,6 +38,14 @@ export function hasEnabledOverride(output: string, job: ServiceJob): boolean {
   );
 }
 
+/** macOS plainly says the job is switched off, rather than not listing it. */
+export function hasDisabledOverride(output: string, job: ServiceJob): boolean {
+  const off = ["true", "disabled"].map(
+    (value) => `"${labelFor(job)}" => ${value}`,
+  );
+  return output.split(/\r?\n/u).some((line) => off.includes(line.trim()));
+}
+
 export type LaunchdSettings = {
   nodePath: string;
   repoRoot: string;

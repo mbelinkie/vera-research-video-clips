@@ -115,14 +115,15 @@ const walkthroughs = {
     await page.getByRole("button", { name: "+ Add source" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a source" });
     await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
-    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
     await page.getByLabel("PDF file").setInputFiles({
       name: PDF_TITLE,
       mimeType: "application/pdf",
       buffer: pdfBytes,
     });
     await snap("pdf-add");
-    await page.getByRole("button", { name: "Add PDF", exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
     await READY.pdf(page).waitFor(WAIT);
     await snap("pdf-added");
     await page.reload();

@@ -115,6 +115,8 @@ const codes = [
   "live276owner",
   "expiry622owner",
   "expiry622editor",
+  "expiry772owner",
+  "expiry772other",
   "onboarding573wide",
   "onboarding573compact",
   "profile538",

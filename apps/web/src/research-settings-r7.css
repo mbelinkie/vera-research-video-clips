@@ -73,8 +73,9 @@
     sans-serif;
   white-space: nowrap;
 }
-.ps-close {
+.ps-dialog .ps-btn.ps-close {
   flex: 0 0 auto;
+  white-space: normal;
 }
 .ps-columns {
   display: grid;
@@ -210,19 +211,6 @@
 .ps-card[data-sub="pace"] {
   gap: 12px;
 }
-.ps-card.ps-own {
-  margin-top: 16px;
-}
-.ps-group {
-  display: grid;
-  gap: 2px;
-  margin-top: 18px;
-  padding-top: 12px;
-  border-top: 1px solid #262b33;
-}
-.ps-group:focus {
-  outline: none;
-}
 .ps-head {
   display: flex;
   align-items: center;
@@ -243,20 +231,6 @@
     sans-serif;
   color: #9aa1ab;
   text-wrap: pretty;
-}
-.ps-light {
-  color: #c3c8d0;
-}
-.ps-bright {
-  color: #f2efe8;
-}
-.ps-caps {
-  font:
-    700 11px/1.2 Inter,
-    sans-serif;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #c3c8d0;
 }
 .ps-later {
   flex: 0 0 auto;
@@ -289,46 +263,9 @@
 .ps-dialog .ps-who .ps-select {
   width: 180px;
 }
-.ps-field-title {
-  gap: 6px;
-}
-.ps-offered {
-  font:
-    500 11.5px/1.45 Inter,
-    sans-serif;
-  color: #c3c8d0;
-  text-wrap: pretty;
-}
-.ps-when {
-  display: flex;
-  gap: 4px 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
-}
-.ps-when-label {
-  font:
-    700 10.5px/1.4 Inter,
-    sans-serif;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #c3c8d0;
-  white-space: nowrap;
-}
-.ps-when-text {
-  font:
-    400 11.5px/1.45 Inter,
-    sans-serif;
-  color: #f2efe8;
-  text-wrap: pretty;
-  min-width: 0;
-}
 .ps-stack {
   display: grid;
   gap: 8px;
-}
-.ps-tight {
-  display: grid;
-  gap: 4px;
 }
 
 .ps-dialog .ps-text,
@@ -373,33 +310,15 @@
     Menlo,
     monospace;
 }
-.ps-dialog .ps-number.ps-short {
-  width: 60px;
-}
-.ps-dialog .ps-number.ps-dollars {
-  width: 80px;
-}
 .ps-dialog input[type="radio"],
 .ps-dialog input[type="checkbox"] {
   font: inherit;
   color: inherit;
   accent-color: #c49b50;
 }
-.ps-dialog .ps-limit input,
+
 .ps-dialog input.ps-flush {
   margin: 0;
-}
-.ps-color {
-  font: inherit;
-  color: inherit;
-  width: 40px;
-  height: 28px;
-  margin: 0;
-  padding: 2px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #1c2028;
-  cursor: pointer;
 }
 .ps-dialog .ps-btn {
   height: 28px;
@@ -415,11 +334,6 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.ps-dialog .ps-btn-small {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11.5px;
-}
 .ps-dialog .ps-btn-gold {
   padding: 0 12px;
   border-color: #d1ad67;
@@ -429,42 +343,12 @@
     700 12.5px/1 Inter,
     sans-serif;
 }
-.ps-dialog .ps-btn-danger {
-  padding: 0 12px;
-  border-color: #c98a8a;
-  background: #2a1a1c;
-  color: #f6d4d4;
-  font-size: 12.5px;
-}
-.ps-dialog .ps-btn-tall {
-  height: 30px;
-}
-.ps-dialog .ps-btn-drive {
-  height: 30px;
-  padding: 0 12px;
-  border-color: #2f7d46;
-  background: #2f7d46;
-  color: #fff;
-}
 /* Outranks the header's button reset, as the navigation does. */
 .ps-dialog .ps-start {
   justify-self: start;
 }
-.ps-grow {
-  flex: 1 1 220px;
-}
-.ps-invite .ps-grow {
-  flex-basis: auto;
-}
 .ps-dialog
-  :is(
-    .ps-text,
-    .ps-textarea,
-    .ps-select,
-    .ps-number,
-    .ps-color,
-    .ps-btn
-  ):disabled {
+  :is(.ps-text, .ps-textarea, .ps-select, .ps-number, .ps-btn):disabled {
   border-color: #2f353e;
   background: #171a20;
   color: #7b828c;
@@ -474,16 +358,10 @@
   display: flex;
   gap: 6px;
 }
-.ps-wrap {
-  flex-wrap: wrap;
-}
-.ps-row,
-.ps-inline {
+.ps-row {
   display: flex;
   gap: 8px;
   align-items: center;
-}
-.ps-row {
   flex-wrap: wrap;
 }
 .ps-radios {
@@ -491,9 +369,6 @@
   gap: 16px;
   flex-wrap: wrap;
   align-items: center;
-}
-.ps-radios.ps-plain {
-  align-items: normal;
 }
 .ps-choice {
   display: flex;
@@ -504,22 +379,6 @@
     sans-serif;
   color: #f2efe8;
 }
-.ps-muted {
-  color: #9aa1ab;
-}
-.ps-unit {
-  font:
-    500 12px/1 Inter,
-    sans-serif;
-  color: #9aa1ab;
-}
-.ps-mono {
-  font:
-    500 11.5px/1 ui-monospace,
-    Menlo,
-    monospace;
-  color: #9aa1ab;
-}
 
 .ps-saved {
   display: flex;
@@ -529,9 +388,6 @@
     500 11.5px/1.4 Inter,
     sans-serif;
   color: #9aa1ab;
-}
-.ps-check {
-  color: #6fbf8a;
 }
 .ps-failed,
 .ps-conflict {
@@ -566,54 +422,6 @@
     sans-serif;
   color: #f0d39b;
 }
-
-.ps-option {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 1px 8px;
-  align-items: start;
-}
-.ps-dialog .ps-option input {
-  margin: 2px 0 0;
-}
-.ps-option-text {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-.ps-option-name {
-  font:
-    600 12.5px/1.35 Inter,
-    sans-serif;
-  color: #f2efe8;
-}
-.ps-limits {
-  display: flex;
-  gap: 8px 14px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.ps-limit {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  font:
-    500 12.5px/1.3 Inter,
-    sans-serif;
-  color: #f2efe8;
-}
-.ps-amount {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.ps-dollar {
-  font:
-    500 12.5px/1 ui-monospace,
-    Menlo,
-    monospace;
-  color: #c3c8d0;
-}
 .ps-order {
   font:
     600 12px/1.5 Inter,
@@ -621,278 +429,23 @@
   color: #f2efe8;
   text-wrap: pretty;
 }
-.ps-keyword-add {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ps-crops {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-}
-.ps-crop {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.ps-silhouette {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #2b3038 center / cover no-repeat;
-}
-.ps-in-use {
-  padding: 8px 10px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #1c2028;
-  font:
-    600 12.5px/1.4 Inter,
-    sans-serif;
-  color: #f2efe8;
-}
-.ps-fieldset {
-  display: grid;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  min-width: 0;
-}
-.ps-legend {
-  padding: 0;
-  margin-bottom: 6px;
-}
-.ps-now {
-  display: grid;
-  gap: 3px;
-  padding-top: 10px;
-  border-top: 1px solid #262b33;
-}
-.ps-now-text {
-  font:
-    400 12px/1.5 Inter,
-    sans-serif;
-  color: #f2efe8;
-  text-wrap: pretty;
-}
-.ps-scope {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #1c2028;
-}
 .ps-formats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 10px;
 }
-.ps-resolve {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border: 1px solid #262b33;
-  border-radius: 6px;
-  background: #12151a;
-}
-.ps-cuts {
-  display: grid;
-}
-.ps-cut {
-  display: grid;
-  grid-template-columns: minmax(130px, 1fr) auto auto;
-  gap: 6px 10px;
-  align-items: center;
-  padding: 6px 0;
-  border-top: 1px solid #262b33;
-}
-.ps-cut .ps-option-name {
-  line-height: 1.3;
-}
-.ps-cut .ps-inline {
-  gap: 6px;
-}
-.ps-frames {
-  width: 96px;
-  font:
-    500 11.5px/1.2 ui-monospace,
-    Menlo,
-    monospace;
-  color: #9aa1ab;
-}
-.ps-template {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
-}
-.ps-template + .ps-template {
-  padding-top: 8px;
-  border-top: 1px solid #262b33;
-}
-.ps-template-choice {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.ps-preview {
-  width: 96px;
-  aspect-ratio: 16 / 9;
-  display: grid;
-  place-items: center;
-  border: 1px solid #3a4048;
-  border-radius: 4px;
-  background: repeating-linear-gradient(
-    135deg,
-    #12151a 0 10px,
-    #0f1116 10px 20px
-  );
-}
-.ps-preview-text {
-  font:
-    500 10.5px/1.2 ui-monospace,
-    Menlo,
-    monospace;
-  color: #9aa1ab;
-}
-.ps-facts {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: 6px 10px;
-  font:
-    400 12.5px/1.4 Inter,
-    sans-serif;
-  color: #f2efe8;
-}
-.ps-fact {
-  font-weight: 600;
-  color: #9aa1ab;
-}
-.ps-anywhere {
-  overflow-wrap: anywhere;
-}
-.ps-invite {
-  display: grid;
-  gap: 6px;
-  padding: 6px 0 10px;
-}
-.ps-roster {
-  display: grid;
-}
-.ps-band {
-  margin-top: 10px;
-  padding: 6px 0;
-  border-bottom: 2px solid #f2efe8;
-  font:
-    700 11px/1.2 Inter,
-    sans-serif;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-.ps-group-head {
-  display: grid;
-  gap: 2px;
-  padding: 10px 0 6px;
-}
-.ps-group-title {
-  font:
-    700 13px/1.3 Inter,
-    sans-serif;
-}
-.ps-group-can {
-  font:
-    400 11.5px/1.4 Inter,
-    sans-serif;
-  color: #9aa1ab;
-}
-.ps-people {
-  display: grid;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.ps-person {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  padding: 6px 0;
-  border-top: 1px solid #262b33;
-}
-.ps-initials {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  display: inline-grid;
-  place-items: center;
-  background: #3a4048;
-  color: #e7e4dd;
-  font:
-    700 10px/1 Inter,
-    sans-serif;
-}
-.ps-person-name {
-  font:
-    600 12.5px/1.3 Inter,
-    sans-serif;
-  overflow-wrap: anywhere;
-}
 
-/* Dim and Feather are not in r7; they use its card and field styles. */
-.ps-appearance-field {
-  display: flex;
-  gap: 8px 12px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.ps-appearance-label {
-  width: 140px;
-}
-.ps-problem {
-  font:
-    500 12px/1.45 Inter,
-    sans-serif;
-  color: #f6d4d4;
-}
 .ps-dialog [aria-invalid="true"] {
   border-color: #c98a8a;
 }
 
-.ps-dialog [data-ps-na] {
-  cursor: default;
-}
-.ps-na-tip {
-  position: fixed;
-  z-index: 1;
-  padding: 4px 8px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #101318;
-  color: #e7e4dd;
-  font:
-    500 11.5px/1.3 Inter,
-    sans-serif;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-/* The existing verified Research Members region is lifted separately.
-   Let its own scroll/grid rules remain in charge of the roster. */
-.ps-body.ps-members {
-  padding: 0;
-  grid-template-rows: minmax(0, 1fr);
-}
-.ps-members > [data-scroll="1"] {
-  min-height: 0;
+/* r7 dims a control that does nothing. The lifted Members region sets its
+   colors inline, so these need the design's own !important. */
+.ps-dialog :is([data-own-pick], [data-own-go]):disabled {
+  border-color: #2f353e !important;
+  background: #171a20 !important;
+  color: #7b828c !important;
+  cursor: not-allowed !important;
 }
 
 /* #286: the New project dialog's box (TL1104 r2) with this panel's controls. */

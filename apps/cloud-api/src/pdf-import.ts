@@ -18,6 +18,8 @@ import {
   SystemDnsResolver,
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { downloadSlots } from "./usage-limits.ts";
 
 const base = "/api/projects/:projectId/pdfs";
 const ProjectParams = z.object({ projectId: z.uuid() });
@@ -48,19 +50,18 @@ export function createPublicPdfReader(
     { maxRedirects: 5, maxResponseBytes: MaxPdfBytes },
   ),
 ) {
-  let active = 0;
-  return async (url: string) => {
-    if (active >= 2)
+  const enterDownload = downloadSlots();
+  /** `person` is whose share of the download places is used. */
+  return async (url: string, person?: string) => {
+    const release = enterDownload(person);
+    if (!release)
       throw new PdfRequestError(
         429,
         "Other PDFs are downloading. Try again shortly.",
       );
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    active++;
-    const fetch = guard
-      .fetch(url, "GET", controller.signal)
-      .finally(() => active--);
+    const fetch = guard.fetch(url, "GET", controller.signal).finally(release);
     try {
       const response = await Promise.race([
         fetch,
@@ -146,9 +147,9 @@ export function registerPdfRoutes(
 ) {
   const readPublicPdf = publicPdfReader ?? createPublicPdfReader();
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
-  let inFlight = 0;
+  const enterSlot = mediaSlots();
   function finish(request: FastifyRequest) {
-    if (writes.delete(request)) inFlight--;
+    writes.delete(request);
   }
   app.addContentTypeParser(
     "multipart/form-data",
@@ -161,16 +162,19 @@ export function registerPdfRoutes(
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (inFlight >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw new PdfRequestError(
         429,
         "Other PDFs are being processed. Try again shortly.",
       );
     writes.set(request, actor);
-    inFlight++;
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   function writer(request: FastifyRequest) {
     const actor = writes.get(request);
@@ -236,7 +240,7 @@ export function registerPdfRoutes(
         "Use a public PDF URL without credentials.",
       );
     address.hash = "";
-    const bytes = await readPublicPdf(address.href);
+    const bytes = await readPublicPdf(address.href, writer(request).userId);
     return reply
       .code(201)
       .send(
@@ -266,9 +270,31 @@ export function registerPdfRoutes(
       sourceId,
       PdfQuoteRequestSchema.parse(request.body),
       (bytes, page) => processor.renderPage(bytes, page),
+      processor.inspectPage
+        ? (bytes, page) => processor.inspectPage!(bytes, page)
+        : undefined,
     );
     return reply.code(201).send(quote);
   });
+
+  // Discover a pin from an explicitly selected native PDF quote. This does
+  // not change the legacy quote payload, nor create a representation on read.
+  app.get(
+    base + "/:sourceId/quotes/:quoteId/pdf-representation",
+    async (request, reply) => {
+      const { projectId, sourceId, quoteId } = SourceParams.extend({
+        quoteId: z.uuid(),
+      }).parse(request.params);
+      const { manifest, manifestDigest } =
+        await catalog.library.getPdfQuoteRepresentation(
+          await authenticate(request),
+          projectId,
+          quoteId,
+          { sourceId },
+        );
+      return reply.send({ manifest, manifestDigest });
+    },
+  );
 
   app.get(base + "/:sourceId/pages/:page/picture", async (request, reply) => {
     const { projectId, sourceId, page } = PageParams.parse(request.params);

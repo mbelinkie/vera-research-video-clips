@@ -56,6 +56,25 @@ describe("Sources row added date", () => {
 
 describe("ordinary Sources row subtitles", () => {
   it.each([true, false])(
+    "allows unbroken title and metadata to shrink without dropping text at wide=%s",
+    (wide) => {
+      const title = "W".repeat(360);
+      const listSub = "M".repeat(240);
+      const r = liftedSourceRowValues(
+        { ...row, title, listSub },
+        { ...options, wide },
+      );
+      const markup = renderToStaticMarkup(
+        createElement(LiftedSourceRow, { r, sWide: wide, sNarrow: !wide }),
+      );
+      expect(markup).toContain("overflow-wrap:anywhere");
+      expect(markup).toContain(`title="${title}"`);
+      expect(markup).toContain(`aria-label="Hide source: ${title}"`);
+      expect(markup).toContain(listSub);
+    },
+  );
+
+  it.each([true, false])(
     "renders saved metadata and fallback at wide=%s",
     (wide) => {
       for (const [input, expected] of [

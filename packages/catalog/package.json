@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./language-services": "./src/language-services.ts",
-    "./local-model-operation-runner": "./src/local-model-operation-runner.ts"
+    "./local-model-operation-runner": "./src/local-model-operation-runner.ts",
+    "./public-page-capture": "./src/public-page-capture.ts"
   },
   "dependencies": {
     "@research-video/auth": "*",

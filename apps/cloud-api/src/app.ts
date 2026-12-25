@@ -24,6 +24,8 @@ import {
   CatalogKeywordExistsError,
   CatalogPhraseOwnedError,
   PaidServiceNotAllowedError,
+  PaidServiceRequestError,
+  requireShownEstimate,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
@@ -40,6 +42,11 @@ import {
   PaidServiceSchema,
   UpdatePaidServicePolicySchema,
   UpdatePaidServiceLimitSchema,
+  CreatePaidServiceRequestSchema,
+  DecidePaidServiceRequestSchema,
+  EstimatePaidServiceRequestSchema,
+  PaidServiceRequestCommandSchema,
+  StartPaidServiceRequestSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   ChangeProjectMemberRoleRequestSchema,
@@ -65,6 +72,7 @@ import {
   PublishedEnglishTranscriptSchema,
   ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
+  encodeCompactClipEvidence,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   ProjectInvitationListQuerySchema,
@@ -250,6 +258,13 @@ import {
   PilotWritesPausedError,
   type OperatorCounters,
 } from "./pilot-operations.ts";
+import {
+  installUsageLimits,
+  onWorkEnd,
+  trackRequestWork,
+  UsageControl,
+  UsageLimitError,
+} from "./usage-control.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -274,7 +289,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
-  publicPdfReader?: (url: string) => Promise<Uint8Array>;
+  publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
   transcribePublicAudio?: LibraryAudioTranscriber;
@@ -288,6 +303,11 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  /**
+   * Write and storage limits. Browser listeners always have them; the Mac
+   * shares one instance across its listeners.
+   */
+  usage?: UsageControl;
   /** Bounded operator diagnostics; never records identities or URLs. */
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
@@ -410,8 +430,11 @@ export async function authenticateDevBearer(
 }
 
 export function createCloudApi(
-  dependencies?: CloudApiDependencies,
+  options?: CloudApiDependencies,
 ): FastifyInstance {
+  const usage =
+    options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
+  const dependencies = options && { ...options, ...(usage && { usage }) };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
@@ -435,6 +458,7 @@ export function createCloudApi(
       dependencies.sharedAdmission,
       dependencies.authoring ? isAuthoringPageFile : undefined,
     );
+  trackRequestWork(app, usage);
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -449,6 +473,8 @@ export function createCloudApi(
     }
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (error instanceof UsageLimitError)
+      reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({
       error: {
         code:
@@ -458,7 +484,8 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
-        ...(error instanceof MonthlyLimitReachedError
+        ...(error instanceof MonthlyLimitReachedError ||
+        error instanceof PaidServiceRequestError
           ? { details: error.details }
           : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
@@ -548,16 +575,13 @@ export function createCloudApi(
       if (await gate.diskPaused()) throw new PilotWritesPausedError();
       registered.add(request);
       gate.inFlightWrites++;
+      // Not onResponse or onRequestAbort: neither runs for a client that left
+      // once its body had arrived, and the write itself may still be running.
+      onWorkEnd(request, () => finish(request));
       if (await pilotBackupGateIsActive(objectRoot)) {
         finish(request);
         throw new PilotWritesBlockedError();
       }
-    });
-    app.addHook("onResponse", async (request) => {
-      finish(request);
-    });
-    app.addHook("onRequestAbort", async (request) => {
-      finish(request);
     });
     // Behind the tunnel every request arrives from loopback, so the browser
     // (public) listener never serves maintenance state; the separate
@@ -604,13 +628,29 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const write = () =>
-            store.put({
+          const sha256 = createHash("sha256").update(data).digest("hex");
+          const write = async () => {
+            // The access check has passed, so its project may be charged.
+            const project = /(?:^|\/)projects\/([0-9a-f-]{36})\//u.exec(
+              capability.key,
+            )?.[1];
+            if (project) usage?.attachProject(request, project);
+            // Repeating a finished upload is the same upload, not a new
+            // immutable version on the shared disk.
+            const current = await store.head?.(capability.key);
+            if (
+              current?.sha256 === sha256 &&
+              current.byteSize === data.byteLength &&
+              current.contentType === contentType
+            )
+              return current;
+            return store.put({
               key: capability.key,
               bytes: data,
               contentType,
-              sha256: createHash("sha256").update(data).digest("hex"),
+              sha256,
             });
+          };
           // The browser hook has already checked origin, session and CSRF.
           // Workers never use a browser listener, so their path is unchanged.
           const stored = browserAuth
@@ -658,6 +698,13 @@ export function createCloudApi(
       });
     });
   }
+
+  // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
+  // and disk, so they cover `/api/` (a problem report included) and uploads.
+  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
+  // limits those itself. Sign-in and browser limits hold for both.
+  if (usage && browserAuth)
+    installUsageLimits(app, { usage, catalog, authenticate });
 
   if (browserAuth && dependencies.authoring)
     registerAuthoringFrontDoor(app, {
@@ -1435,6 +1482,136 @@ export function createCloudApi(
       projectId,
       UpdatePaidServiceLimitSchema.parse(request.body),
     );
+  });
+
+  /** Looked up at YouTube each time: a stored length can come from a client. */
+  const paidSourceDuration = async (
+    actor: AuthenticatedActor,
+    projectId: string,
+    sourceId: string,
+  ) => {
+    const videoId = await catalog.paidSourceVideoId(actor, projectId, sourceId);
+    if (!videoId || !dependencies.videoMetadataProvider) return undefined;
+    const metadata = await dependencies.videoMetadataProvider
+      .resolve(videoId)
+      .catch(() => undefined);
+    return metadata?.videoId === videoId ? metadata.durationMs : undefined;
+  };
+  const paidRequestsPath = "/api/projects/:projectId/paid-service-requests";
+  const PaidRequestParamsSchema = IdParamsSchema.extend({
+    requestId: z.uuid(),
+  });
+
+  app.get(paidRequestsPath, async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.listPaidServiceRequests(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
+  app.post(`${paidRequestsPath}/estimate`, async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const body = EstimatePaidServiceRequestSchema.parse(request.body);
+    const actor = await authenticate(request);
+    return catalog.estimatePaidServiceRequest(
+      actor,
+      projectId,
+      body,
+      await paidSourceDuration(actor, projectId, body.sourceId),
+    );
+  });
+
+  app.post(paidRequestsPath, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const body = CreatePaidServiceRequestSchema.parse(request.body);
+    const actor = await authenticate(request);
+    // Without the provider's own access the requester could never start.
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    await languageServices.requireApprovedProviderAccess(
+      actor,
+      body.providerId,
+      body.service,
+    );
+    return reply
+      .status(201)
+      .send(
+        await catalog.createPaidServiceRequest(
+          actor,
+          projectId,
+          body,
+          await paidSourceDuration(actor, projectId, body.sourceId),
+        ),
+      );
+  });
+
+  app.post(`${paidRequestsPath}/:requestId/decision`, async (request) => {
+    const { projectId, requestId } = PaidRequestParamsSchema.parse(
+      request.params,
+    );
+    return catalog.decidePaidServiceRequest(
+      await authenticate(request),
+      projectId,
+      requestId,
+      DecidePaidServiceRequestSchema.parse(request.body),
+    );
+  });
+
+  for (const action of ["withdraw", "release"] as const)
+    app.post(`${paidRequestsPath}/:requestId/${action}`, async (request) => {
+      const { projectId, requestId } = PaidRequestParamsSchema.parse(
+        request.params,
+      );
+      return catalog.closePaidServiceRequest(
+        await authenticate(request),
+        projectId,
+        requestId,
+        action,
+        PaidServiceRequestCommandSchema.parse(request.body).expectedVersion,
+      );
+    });
+
+  app.post(`${paidRequestsPath}/:requestId/start`, async (request, reply) => {
+    const { projectId, requestId } = PaidRequestParamsSchema.parse(
+      request.params,
+    );
+    const body = StartPaidServiceRequestSchema.parse(request.body);
+    const actor = await authenticate(request);
+    const context = await catalog.paidServiceRequestStartContext(
+      actor,
+      projectId,
+      requestId,
+    );
+    if (context.batchId)
+      return catalog.getTranscriptionBatch(actor, projectId, context.batchId);
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    const access = await languageServices.requireApprovedProviderAccess(
+      actor,
+      context.providerId,
+      context.service,
+    );
+    const grant = await languageServices.requireActiveLaunchGrant(
+      actor,
+      context.providerId,
+      context.service,
+      access.id,
+    );
+    const started = await catalog.startPaidServiceRequest(
+      actor,
+      projectId,
+      {
+        requestId,
+        expectedVersion: body.expectedVersion,
+        estimateMicros: body.estimateMicros,
+        durationMs: await paidSourceDuration(
+          actor,
+          projectId,
+          context.sourceId,
+        ),
+      },
+      { accessRequestId: access.id, grantId: grant.id },
+    );
+    return reply.status(201).send(started);
   });
 
   app.post("/api/projects", async (request, reply) => {
@@ -3271,6 +3448,13 @@ export function createCloudApi(
             ),
           },
         );
+        // Creating the batch is the explicit start, so it must repeat the
+        // estimate the person was shown.
+        if (preflight.paidEstimate)
+          requireShownEstimate(
+            preflight.paidEstimate.estimateMicros,
+            body.acceptedEstimateMicros,
+          );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,
@@ -3569,10 +3753,12 @@ export function createCloudApi(
     );
     const operation = {
       operationId,
+      callerId: actor.userId,
       jobId,
       projectId,
       grantId,
       estimatedQuantity,
+      quantityMeasured: true,
       providerId: body.consent.provider,
       service: "translation" as const,
       attempt: body.attempt,
@@ -4028,13 +4214,16 @@ export function createCloudApi(
       reply.header("cache-control", "no-store");
       const { projectId, youtubeVideoId } =
         PublishedTranscriptParamsSchema.parse(request.params);
-      return PublishedClipEvidenceTracksSchema.parse(
-        await catalog.readPublishedClipEvidenceTracks(
-          await authenticate(request),
-          projectId,
-          youtubeVideoId,
-        ),
+      const tracks = await catalog.readPublishedClipEvidenceTracks(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
       );
+      // Only a page that asks for the smaller form gets it (#777). Older pages
+      // and installed desktop apps never do.
+      return (request.query as { form?: unknown }).form === "compact"
+        ? encodeCompactClipEvidence(tracks)
+        : PublishedClipEvidenceTracksSchema.parse(tracks);
     },
   );
 

@@ -24,6 +24,7 @@ import {
   UserHandleValidationMessage,
   ClipEvidenceVersionSchema,
   isCurrentClipEvidence,
+  ClipEvidenceTracksResponseSchema,
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptionBatchResponse,
   type TranscriptManifest,
@@ -4911,6 +4912,38 @@ describe("cloud API", () => {
         english,
         ...(sourceLanguage === "en" ? { original: english } : {}),
       });
+      // Older pages and installed apps ask for nothing, and get it unchanged.
+      for (const query of ["?form=", "?form=other", "?form=compact&form=x"])
+        expect(
+          (
+            await app.inject({
+              method: "GET",
+              url: url + query,
+              headers: { authorization },
+            })
+          ).body,
+        ).toBe(response.body);
+      const compact = await app.inject({
+        method: "GET",
+        url: `${url}?form=compact`,
+        headers: { authorization },
+      });
+      expect(compact.statusCode).toBe(200);
+      expect(compact.headers["cache-control"]).toBe("no-store");
+      expect(compact.json().original).toBe(
+        sourceLanguage === "en" ? "english" : undefined,
+      );
+      const read = ClipEvidenceTracksResponseSchema.parse(compact.json());
+      expect(read).toStrictEqual(
+        PublishedClipEvidenceTracksSchema.parse(response.json()),
+      );
+      expect(read.original).toBe(
+        sourceLanguage === "en" ? read.english : undefined,
+      );
+      expect(
+        (await app.inject({ method: "GET", url: `${url}?form=compact` }))
+          .statusCode,
+      ).toBe(401);
       const legacy = await app.inject({
         method: "GET",
         url: `/api/projects/${projectId}/transcripts/english/${youtubeVideoId}`,
@@ -5184,6 +5217,19 @@ describe("cloud API", () => {
       original,
       english,
     });
+    /** A foreign video reads the same in the compact form, track by track. */
+    const expectSameCompact = async (full: { json(): unknown }) => {
+      const compact = await app.inject({
+        method: "GET",
+        url: `${evidenceUrl}?form=compact`,
+        headers: { authorization },
+      });
+      expect(compact.json().original).toMatchObject({ track: original.track });
+      expect(
+        ClipEvidenceTracksResponseSchema.parse(compact.json()),
+      ).toStrictEqual(PublishedClipEvidenceTracksSchema.parse(full.json()));
+    };
+    await expectSameCompact(beforePreferred);
     const readVersion = (headers = { authorization }) =>
       app.inject({
         method: "GET",
@@ -5260,6 +5306,7 @@ describe("cloud API", () => {
       preferred: spanish,
       preferredTranslationVersionId: published.json().manifest.id,
     });
+    await expectSameCompact(readPreferred);
     // The base version is unchanged: only the translation tells them apart.
     const versionAfter = await readVersion();
     expect(versionAfter.json()).toEqual({

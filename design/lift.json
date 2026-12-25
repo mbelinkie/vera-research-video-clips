@@ -929,6 +929,20 @@
       "component": "LiftedVeraSignin"
     },
     {
+      "id": "vera-session-expired-notice",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<div data-notice-pos=\"1\"",
+      "component": "LiftedVeraSessionExpiredNotice",
+      "props": {
+        "nRole": "\"alertdialog\"",
+        "nKind": "\"expired\"",
+        "nBox": "string",
+        "nTitleStyle": "string",
+        "nBtns": "readonly { k: string; label: string; style: string; go: () => void }[]"
+      }
+    },
+    {
       "id": "vera-onboarding",
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
@@ -1029,7 +1043,8 @@
         "The page changed. Revision {{ rev }} stays in use until you review each region against the new picture.": "{{ recaptureMessage }}",
         ">Review recapture</button>": ">{{ reviewLabel }}</button>",
         "Prototype: acquisition is simulated and shows the fixture article.": "{{ preparationNote }}",
-        "Prototype: autosave and revisions are simulated in this session.": "{{ saveNote }}"
+        "Prototype: autosave and revisions are simulated in this session.": "{{ saveNote }}",
+        "No regions. Select words or draw a box on the page, then choose this group.": "No regions. Draw a box on the page, then choose this group."
       },
       "code": [
         {

@@ -203,6 +203,32 @@ const objectSources = [
   },
   directObjects("library_pdf_documents"),
   directObjects("library_pdf_pages"),
+  {
+    table: "library_pdf_page_representations",
+    columns: ["pdf_artifact_id", "raster_artifact_id"],
+    read: async (db: Database) => {
+      const missing = await db.query(`
+        SELECT 1 FROM library_pdf_page_representations AS representation
+        WHERE NOT EXISTS (
+          SELECT 1 FROM library_pdf_documents AS document
+          JOIN library_pdf_pages AS picture USING (project_id, source_id)
+          WHERE document.project_id = representation.project_id
+            AND document.source_id = representation.source_id
+            AND picture.page_number = representation.page_number
+            AND document.object_version_id = representation.document_version_id
+            AND document.sha256 = representation.document_sha256
+            AND picture.object_version_id = representation.picture_version_id
+            AND picture.sha256 = representation.picture_sha256
+        ) LIMIT 1`);
+      if (missing.rows.length)
+        throw new Error("Catalog PDF page representation reference is missing");
+      // Artifact UUIDs are aliases, not object keys. Both exact versions are
+      // already backed up by library_pdf_documents and library_pdf_pages.
+      return [];
+    },
+  },
+  directObjects("library_saved_pages"),
+  directObjects("library_saved_page_strips"),
 ];
 
 const excludedColumns = [

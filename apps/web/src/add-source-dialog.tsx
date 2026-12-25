@@ -1,4 +1,6 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useSyncExternalStore,
@@ -41,6 +43,25 @@ import {
   type AdmittedYouTubeIdentity,
 } from "./source-bulk-intake.ts";
 export { verifyAdmittedYouTubeIdentity } from "./source-bulk-intake.ts";
+import {
+  addAudio,
+  addImage,
+  addPdf,
+  addWebPage,
+  copyKind,
+  emptyAddDetails,
+  fileTitle,
+  type AddDetails,
+  type AddedSource,
+  type AddWrite,
+} from "./add-source-intake.ts";
+import {
+  AddAudioFields,
+  AddCopyFile,
+  AddImageFields,
+  AddPdfPanel,
+  type PdfMode,
+} from "./add-source-panels.tsx";
 import { SourceIngestPanel, useYouTubeSearch } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
@@ -64,6 +85,7 @@ import {
   type QuoteItem,
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
+import { researchError } from "./research-refresh.ts";
 import {
   getResearchSource,
   jsonWrite,
@@ -102,8 +124,7 @@ function linkCandidate(value: string): string {
   return LINK_SCHEME.test(value) ? value : `https://${value}`;
 }
 
-/** r14's Link field takes any link: route it to the existing intake for its
- * kind. Plain words are not a link; they search YouTube instead. */
+/** r14's Link field takes any link: route it to the add for its kind. Plain words are not a link; they search YouTube instead. */
 export function linkAction(text: string): LinkAction {
   const value = text.trim();
   if (!value || /\s/.test(value) || TYPED_WORD.test(value)) return "search";
@@ -135,7 +156,7 @@ export function linkHandoffUrl(action: AddAction, text: string): string {
     action !== "pdf"
   )
     return value;
-  // Preserve explicit spelling and let existing intake validation handle
+  // Preserve explicit spelling and let the add's own validation handle
   // unusual or unsupported inputs. Only supply the inferred HTTPS scheme.
   if (
     LINK_SCHEME.test(value) ||
@@ -311,18 +332,21 @@ export function AddSourceActions({
  */
 export function AddFileWebPanel({
   web,
+  copying = false,
   canWrite,
   busy,
   launch,
   onOpenDesktop,
 }: {
   web: boolean;
+  /** The copy's own fields are open below, so its button has done its job. */
+  copying?: boolean;
   canWrite: boolean;
   busy: boolean;
   launch(action: AddAction): void;
   onOpenDesktop: ComponentProps<"button">["onClick"];
 }) {
-  const actions = (
+  const actions = !copying && (
     <AddSourceActions
       kind="file"
       canWrite={canWrite}
@@ -534,13 +558,15 @@ export function AddSourceDialog({
   canWrite,
   pilot,
   canChooseFile,
+  localImport = false,
   authorization = "",
   bulkPolicy,
   bulkDraft = "",
   onBulkDraftChange,
   onBatchCreated,
   onClose,
-  onLaunch,
+  onChooseTypedSource,
+  onAdded,
   onSaved,
 }: {
   request: ResearchRequest;
@@ -548,13 +574,17 @@ export function AddSourceDialog({
   canWrite: boolean;
   pilot: boolean;
   canChooseFile: boolean;
+  /** Read web pages through this Mac's own service. */
+  localImport?: boolean;
   authorization?: string;
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
   onBatchCreated(): void;
   onClose(): void;
-  onLaunch(action: AddAction, url: string, why?: string): void;
+  onChooseTypedSource(): void;
+  /** A web page, image, audio or PDF is saved: open it. */
+  onAdded(source: AddedSource): void;
   /** `another`: Save and add another, which continues in the source's panel. */
   onSaved(
     id?: string,
@@ -565,25 +595,108 @@ export function AddSourceDialog({
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const [kind, setKind] = useState<AddKind>("link");
-  const [typedKind, setTypedKind] = useState<AddTypedKind>("article");
-  const [source, setSource] = useState(emptyOfflineDraft);
-  const [quote, setQuote] = useState(emptyTypedQuoteDraft);
-  const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
-  const [url, setUrl] = useState("");
-  const [bulk, setBulk] = useState<string>();
+  const [kind, setKind] = useExpiryField<AddKind>("add:kind", "link", canWrite);
+  const [typedKind, setTypedKind] = useExpiryField<AddTypedKind>(
+    "add:typed-kind",
+    "article",
+    canWrite,
+  );
+  const [source, setSource] = useExpiryField(
+    "add:source",
+    emptyOfflineDraft,
+    canWrite,
+    "Typed source details",
+  );
+  const [quote, setQuote] = useExpiryField(
+    "add:quote",
+    emptyTypedQuoteDraft,
+    canWrite,
+    "Typed quote",
+  );
+  const [locationKind, setLocationKind] = useExpiryField<AddLocationKind>(
+    "add:location-kind",
+    "Page",
+    canWrite,
+  );
+  const [url, setUrl] = useExpiryField(
+    "add:url",
+    "",
+    canWrite,
+    "Source address",
+  );
   const [searchReview, setSearchReview] = useState<{
     query: string;
     picks: readonly SourceSearchCandidate[];
   }>();
-  // Outlives the review step, so Back to search keeps the name and options.
-  const [searchReviewDraft, setSearchReviewDraft] = useState(
-    defaultSearchReviewDraft,
+  const [bulk, setBulk] = useExpiryField<string | undefined>(
+    "add:bulk",
+    undefined,
+    canWrite && !searchReview,
+    "Bulk source inputs",
   );
-  const [why, setWhy] = useState("");
+  // Outlives the review step, so Back to search keeps the name and options.
+  const [searchReviewDraft, setSearchReviewDraft] = useExpiryField(
+    "add:search-review",
+    defaultSearchReviewDraft,
+    canWrite,
+    "Batch options",
+  );
+  const [why, setWhy] = useExpiryField(
+    "add:why",
+    "",
+    canWrite,
+    "Source reason",
+  );
   const [whyOver, setWhyOver] = useState(false);
-  const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
-  const [directVideo, setDirectVideo] = useState(false);
+  // A link and a file copy each keep their own details.
+  const [linkDetails, setLinkDetails] = useExpiryField(
+    "add:link-details",
+    emptyAddDetails,
+    canWrite,
+    "Link details",
+  );
+  const [copyDetails, setCopyDetails] = useExpiryField(
+    "add:copy-details",
+    emptyAddDetails,
+    canWrite,
+    "File details",
+  );
+  const [copyOpen, setCopyOpen] = useExpiryField(
+    "add:copy-open",
+    false,
+    canWrite,
+  );
+  const [copyFile, setCopyFile] = useState<File>();
+  const [pdfMode, setPdfMode] = useExpiryField<PdfMode>(
+    "add:pdf-mode",
+    "file",
+    canWrite,
+  );
+  const [pdfFile, setPdfFile] = useState<File>();
+  const [pdfUrl, setPdfUrl] = useExpiryField(
+    "add:pdf-url",
+    "",
+    canWrite,
+    "PDF address",
+  );
+  // Once a Why note was typed it stays on screen, so it can be cleared for a
+  // link that cannot keep one.
+  const [whyTyped, setWhyTyped] = useExpiryField(
+    "add:why-typed",
+    false,
+    canWrite,
+  );
+  const addIntent = useRef<{ entry: string; file?: File; key: string }>(
+    undefined,
+  );
+  const [singleReasonDraft, setSingleReasonDraft] = useExpiryField<
+    string | undefined
+  >("add:single-reason", undefined, canWrite, "Source reason");
+  const [directVideo, setDirectVideo] = useExpiryField(
+    "add:direct-video",
+    false,
+    canWrite,
+  );
   function openBulk(
     inputs: string,
     note?: string,
@@ -647,7 +760,17 @@ export function AddSourceDialog({
     autoSearch,
   });
   // A review snapshot is private to the same project/session/write scope.
+  const reviewScope = useRef({ projectId, request, authorization, canWrite });
   useLayoutEffect(() => {
+    const previous = reviewScope.current;
+    if (
+      previous.projectId === projectId &&
+      previous.request === request &&
+      previous.authorization === authorization &&
+      previous.canWrite === canWrite
+    )
+      return;
+    reviewScope.current = { projectId, request, authorization, canWrite };
     stayPicking();
     setSearchReviewDraft(defaultSearchReviewDraft);
     if (searchReview) {
@@ -662,8 +785,22 @@ export function AddSourceDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [existingSourceId, setExistingSourceId] = useState<string>();
-  const sourceKey = useRef(crypto.randomUUID());
-  const quoteKey = useRef(crypto.randomUUID());
+  const [sourceIntent, setSourceIntent] = useExpiryField(
+    "add:source-intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const [quoteIntent, setQuoteIntent] = useExpiryField(
+    "add:quote-intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const sourceKey = useRef(sourceIntent);
+  const quoteKey = useRef(quoteIntent);
   const operation = useRef<AbortController | null>(null);
   const singleAdmission = useRef<RetainedSingleAdmission | undefined>(
     undefined,
@@ -738,12 +875,50 @@ export function AddSourceDialog({
   useLayoutEffect(() => {
     if (!canWrite) operation.current?.abort();
   }, [canWrite]);
+  // Saving switches the pressed button off, and the browser would then drop
+  // focus out of the window: Escape and Tab must keep working throughout.
+  const returnFocus = useRef<HTMLElement>(undefined);
+  function startBusy() {
+    const active = document.activeElement;
+    returnFocus.current =
+      active instanceof HTMLElement && root.current?.contains(active)
+        ? active
+        : undefined;
+    setBusy(true);
+  }
+  useLayoutEffect(() => {
+    const frame = root.current;
+    if (!frame) return;
+    const active = document.activeElement;
+    const lost =
+      !frame.contains(active) ||
+      active === frame ||
+      !!active?.matches(":disabled");
+    if (busy) {
+      if (lost) frame.focus({ preventScroll: true });
+    } else if (returnFocus.current) {
+      if (lost) returnFocus.current.focus();
+      returnFocus.current = undefined;
+    }
+  }, [busy]);
+  useEffect(() => {
+    if (error)
+      root.current
+        ?.querySelector('[role="alert"]')
+        ?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  useEffect(() => {
+    if (copyOpen)
+      root.current
+        ?.querySelector<HTMLElement>('[data-f="add-copy-file"]')
+        ?.focus();
+  }, [copyOpen]);
   useLayoutEffect(() => () => operation.current?.abort(), [projectId, request]);
   async function launchYouTube() {
     if (!canWrite || busy || operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    setBusy(true);
+    startBusy();
     setError("");
     try {
       const result = await openSingleYouTube({
@@ -784,6 +959,100 @@ export function AddSourceDialog({
     }
   }
 
+  /** The same entry keeps its key, so trying again cannot add it twice. */
+  function intentKey(entry: string, file?: File) {
+    const last = addIntent.current;
+    if (last?.entry !== entry || last.file !== file)
+      addIntent.current = {
+        entry,
+        ...(file ? { file } : {}),
+        key: crypto.randomUUID(),
+      };
+    return addIntent.current!.key;
+  }
+  async function runAdd(
+    entry: unknown,
+    file: File | undefined,
+    fallback: string,
+    add: (write: AddWrite) => Promise<AddedSource>,
+  ) {
+    if (!canWrite || busy || operation.current) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    startBusy();
+    setError("");
+    try {
+      const added = await add({
+        request,
+        projectId,
+        key: intentKey(JSON.stringify(entry), file),
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) onAdded(added);
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(researchError(cause, fallback));
+    } finally {
+      if (operation.current === controller) {
+        operation.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  function addLink(action: Exclude<LinkAction, "youtube" | "search">) {
+    const link = linkHandoffUrl(action, url);
+    const entry = [action, link];
+    if (action === "web") {
+      const note = why.trim();
+      return runAdd(entry, undefined, "The page could not be added.", (write) =>
+        addWebPage(write, link, note, localImport),
+      );
+    }
+    if (action === "pdf")
+      return runAdd(entry, undefined, "The PDF could not be added.", (write) =>
+        addPdf(write, link),
+      );
+    return action === "image"
+      ? runAdd(
+          [...entry, linkDetails],
+          undefined,
+          "The image could not be added.",
+          (write) => addImage(write, link, linkDetails),
+        )
+      : runAdd(
+          [...entry, linkDetails],
+          undefined,
+          "The audio could not be added.",
+          (write) => addAudio(write, link, linkDetails),
+        );
+  }
+  function addCopy() {
+    if (!copyFile) return;
+    const copy = copyKind(copyFile);
+    return copy === "image"
+      ? runAdd(
+          ["image-file", copyDetails],
+          copyFile,
+          "The image could not be added.",
+          (write) => addImage(write, copyFile, copyDetails),
+        )
+      : runAdd(
+          ["audio-file", copyDetails],
+          copyFile,
+          "The audio could not be added.",
+          (write) => addAudio(write, copyFile, copyDetails),
+        );
+  }
+  function addPdfTab() {
+    const pdf = pdfMode === "file" ? pdfFile : pdfUrl;
+    if (!pdf) return;
+    return runAdd(
+      ["pdf", pdfMode, pdfMode === "url" ? pdfUrl : ""],
+      pdfMode === "file" ? pdfFile : undefined,
+      "The PDF could not be added.",
+      (write) => addPdf(write, pdf),
+    );
+  }
+
   function launch(action: AddAction) {
     if (
       !canWrite ||
@@ -804,16 +1073,15 @@ export function AddSourceDialog({
       );
       return;
     }
-    afterDiscard(() =>
-      dispatchAddAction(
-        canWrite,
-        busy || !!operation.current || (action === "file" && fileBusy),
-        action,
-        (next, link) =>
-          onLaunch(next, link, next === "web" ? why.trim() : undefined),
-        linkHandoffUrl(action, url),
-      ),
-    );
+    if (action === "file") {
+      setError("");
+      setCopyOpen(true);
+      return;
+    }
+    afterDiscard(() => {
+      if (action === "quote") onChooseTypedSource();
+      else void addLink(action);
+    });
   }
   function finishClose() {
     if (file.snapshot().pending === "commit") return;
@@ -847,16 +1115,17 @@ export function AddSourceDialog({
     }
     if (kind === "file") {
       if (canChooseFile) await file.commit((id) => onSaved(id));
+      else await addCopy();
       return;
     }
     if (kind === "pdf") {
-      dispatchAddAction(canWrite, busy, "pdf", onLaunch);
+      await addPdfTab();
       return;
     }
     if (kind !== "typed") return;
     const controller = new AbortController();
     operation.current = controller;
-    setBusy(true);
+    startBusy();
     setError("");
     try {
       const item = await saveAddTyped({
@@ -897,6 +1166,23 @@ export function AddSourceDialog({
     quote,
     existingSourceId,
   );
+  // An image or audio link needs a name before it can be saved.
+  const linkNeeds =
+    kind === "link"
+      ? (["image", "audio-url"] as const).find(
+          (action) => action === linkAction(url),
+        )
+      : undefined;
+  const copy = copyFile ? copyKind(copyFile) : undefined;
+  const ready =
+    kind === "link"
+      ? // With a Why note the button stays on, to say why that must go first.
+        !linkNeeds || !!why.trim() || !!linkDetails.title.trim()
+      : kind === "file"
+        ? copyOpen && !!copy && !!copyDetails.title.trim()
+        : pdfMode === "file"
+          ? !!pdfFile
+          : !!pdfUrl.trim();
   const compact = typeof window !== "undefined" && window.innerHeight <= 768;
   const values = liftedAddSourceValues({
     // The design names its ids after its frame: F1280, or F1024 compact.
@@ -925,6 +1211,7 @@ export function AddSourceDialog({
         ]
       : [],
     selectedFileId: fileState.selection?.token ?? null,
+    ready,
     onKind: (next) => {
       if (
         !busy &&
@@ -932,7 +1219,13 @@ export function AddSourceDialog({
         !singleAdmission.current &&
         !file.snapshot().pending
       ) {
-        if (next !== kind) file.reset();
+        if (next !== kind) {
+          file.reset();
+          // A browser file field cannot show an earlier choice again.
+          setCopyOpen(false);
+          setCopyFile(undefined);
+          setPdfFile(undefined);
+        }
         setKind(next);
         stayPicking();
         setError("");
@@ -946,6 +1239,7 @@ export function AddSourceDialog({
           subtype: next === "book" ? "book" : "print_article",
         });
         sourceKey.current = crypto.randomUUID();
+        setSourceIntent(sourceKey.current);
       }
     },
     onUrl: (next) => {
@@ -961,24 +1255,28 @@ export function AddSourceDialog({
       ) {
         setWhy(next);
         setWhyOver(over);
+        if (next) setWhyTyped(true);
       }
     },
     onSourceField: (field, value) => {
       if (!busy && !existingSourceId) {
         setSource((current) => ({ ...current, [field]: value }));
         sourceKey.current = crypto.randomUUID();
+        setSourceIntent(sourceKey.current);
       }
     },
     onQuoteField: (field, value) => {
       if (!busy) {
         setQuote((current) => ({ ...current, [field]: value }));
         quoteKey.current = crypto.randomUUID();
+        setQuoteIntent(quoteKey.current);
       }
     },
     onLocationKind: (next) => {
       if (!busy) {
         setLocationKind(next);
         quoteKey.current = crypto.randomUUID();
+        setQuoteIntent(quoteKey.current);
       }
     },
     onFile: () => {},
@@ -986,6 +1284,38 @@ export function AddSourceDialog({
     onClose: close,
     onSubmit: (another) => void submit(another),
   });
+  const enter = () => {
+    if (!values.addOff) void submit(false);
+  };
+  const detailFields = (
+    needs: "image" | "audio-url" | "audio",
+    fromFile: boolean,
+  ) => {
+    const Fields = needs === "image" ? AddImageFields : AddAudioFields;
+    const change = fromFile ? setCopyDetails : setLinkDetails;
+    return (
+      <Fields
+        file={fromFile}
+        details={fromFile ? copyDetails : linkDetails}
+        busy={busy}
+        onChange={(field: keyof AddDetails, value: string) =>
+          change((current) => ({ ...current, [field]: value }))
+        }
+        onEnter={enter}
+      />
+    );
+  };
+  function chooseCopy(next: File | undefined) {
+    setCopyFile(next);
+    const chosen = next && copyKind(next);
+    setError(
+      next && !chosen
+        ? "Choose a JPEG, PNG or WebP image, or an audio file."
+        : "",
+    );
+    if (next && chosen === "audio")
+      setCopyDetails((current) => ({ ...current, title: fileTitle(next) }));
+  }
   const pickerAction = (
     <AddSourceActions
       kind="file"
@@ -1086,7 +1416,11 @@ export function AddSourceDialog({
     );
     const first = controls[0],
       last = controls.at(-1);
-    if (event.shiftKey && document.activeElement === first) {
+    if (
+      event.shiftKey &&
+      (document.activeElement === first ||
+        document.activeElement === root.current)
+    ) {
       event.preventDefault();
       last?.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
@@ -1097,6 +1431,7 @@ export function AddSourceDialog({
   return (
     <div
       ref={root}
+      tabIndex={-1}
       className={
         "research-add-dialog" +
         (kind === "search" && bulk === undefined ? " research-add-search" : "")
@@ -1195,7 +1530,9 @@ export function AddSourceDialog({
           // placeholder using the existing content slot.
           addIsPdf={false}
           // This slot also carries the message, which every tab must show.
-          addShowWhy={values.addIsPdf || values.addShowWhy || !!error}
+          addShowWhy={
+            values.addIsPdf || values.addShowWhy || copyOpen || !!error || busy
+          }
           addIsLink={kind === "search" || values.addIsLink}
           addGoLabel={
             kind === "link" && url.trim() && linkAction(url) === "search"
@@ -1222,7 +1559,20 @@ export function AddSourceDialog({
               />
             ) : (
               <>
-                <LiftedAddSourceLink {...values} />
+                <LiftedAddSourceLink
+                  {...values}
+                  addKey={(event) => {
+                    // Enter goes on to what is missing, or adds the source.
+                    if (event.key === "Enter" && linkNeeds && !ready) {
+                      event.preventDefault();
+                      root.current
+                        ?.querySelector<HTMLElement>(
+                          '[data-f="addi-title"], [data-f="adda-title"]',
+                        )
+                        ?.focus();
+                    } else values.addKey?.(event);
+                  }}
+                />
                 <div className="research-add-actions">
                   <button
                     type="button"
@@ -1253,6 +1603,7 @@ export function AddSourceDialog({
           }
           webFilePanel={
             <AddFileWebPanel
+              copying={copyOpen}
               // VERA Web is any window without the desktop bridge.
               web={pilot || (typeof window !== "undefined" && !desktopBridge())}
               canWrite={canWrite}
@@ -1262,20 +1613,36 @@ export function AddSourceDialog({
             />
           }
           whyPanel={
-            kind === "search" ? null : kind === "pdf" ? (
+            kind === "search" ? null : (
               <>
-                <div className="research-add-actions">
-                  <strong>Add a PDF</strong>
-                  <p>
-                    Continue to choose a PDF file or enter a public PDF URL.
-                  </p>
-                </div>
-                {error && <p role="alert">{error}</p>}
-              </>
-            ) : (
-              <>
+                {linkNeeds && detailFields(linkNeeds, false)}
+                {kind === "pdf" && (
+                  <AddPdfPanel
+                    mode={pdfMode}
+                    url={pdfUrl}
+                    ready={ready}
+                    busy={busy}
+                    onMode={(next) => {
+                      setPdfMode(next);
+                      setPdfFile(undefined);
+                      setError("");
+                    }}
+                    onUrl={setPdfUrl}
+                    onFile={(next) => {
+                      setPdfFile(next);
+                      setError("");
+                    }}
+                    onEnter={enter}
+                  />
+                )}
+                {kind === "file" && copyOpen && (
+                  <>
+                    <AddCopyFile busy={busy} onFile={chooseCopy} />
+                    {copy && detailFields(copy, true)}
+                  </>
+                )}
                 {/* Only a video or web page can keep a shared Why note. */}
-                {kind === "link" && (
+                {kind === "link" && (!linkNeeds || whyTyped) && (
                   <LiftedAddSourceWhy
                     {...values}
                     whyHelp={<LiftedAddSourceWhyHelp />}
