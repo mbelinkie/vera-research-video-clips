@@ -2055,7 +2055,7 @@ function parseStrictManualTimedText(
         "manual_import_cue_out_of_bounds",
       );
     }
-    if (previous && cue.startMs <= previous.startMs) {
+    if (previous && cue.startMs < previous.startMs) {
       throw new ManualTimedTranscriptImportError(
         "manual_import_cue_order_invalid",
       );
