@@ -605,6 +605,7 @@
       "viewports": ["1280x800"],
       "design": {
         "selector": "#F1280 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "frame": "#F1280",
         "window": {
           "width": 1600,
           "height": 1000
@@ -635,6 +636,7 @@
       "viewports": ["1024x768"],
       "design": {
         "selector": "#F1024 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "frame": "#F1024",
         "window": {
           "width": 1600,
           "height": 1000
@@ -665,6 +667,7 @@
       "viewports": ["1280x800"],
       "design": {
         "selector": "#F1280 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "frame": "#F1280",
         "window": {
           "width": 1600,
           "height": 1000
@@ -678,7 +681,10 @@
           }
         ]
       },
-      "app": null
+      "app": {
+        "state": "add-file-desktop",
+        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])"
+      }
     },
     {
       "id": "research.add.file.1024",
@@ -692,6 +698,7 @@
       "viewports": ["1024x768"],
       "design": {
         "selector": "#F1024 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "frame": "#F1024",
         "window": {
           "width": 1600,
           "height": 1000
@@ -705,7 +712,10 @@
           }
         ]
       },
-      "app": null
+      "app": {
+        "state": "add-file-desktop",
+        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])"
+      }
     },
     {
       "id": "research.add.typed.1280",
@@ -719,6 +729,7 @@
       "viewports": ["1280x800"],
       "design": {
         "selector": "#F1280 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "frame": "#F1280",
         "window": {
           "width": 1600,
           "height": 1000
@@ -757,6 +768,7 @@
       "viewports": ["1024x768"],
       "design": {
         "selector": "#F1024 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "frame": "#F1024",
         "window": {
           "width": 1600,
           "height": 1000
@@ -797,6 +809,10 @@
         "selector": {
           "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
           "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -875,6 +891,10 @@
         "selector": {
           "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
           "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -960,6 +980,10 @@
           "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
           "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
         },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -983,7 +1007,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "add-file-desktop",
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]"
+      }
     },
     {
       "id": "research.source.video.list",

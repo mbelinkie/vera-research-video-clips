@@ -1286,20 +1286,41 @@ test("desktop File region and state book reach the selected panel at both sizes 
   }
 });
 
-test("the six add regions are measured in the app's add state", () => {
+test("all ten pending Add a source regions compare the matching app state and pixel-aligned design frame", () => {
   const ids = [
     "research.add.link.1280",
     "research.add.link.1024",
+    "research.add.file.1280",
+    "research.add.file.1024",
     "research.add.typed.1280",
     "research.add.typed.1024",
     "research.add.link",
     "research.add.typed",
+    "research.add.file",
+    "research.add.typed.filled",
   ];
   for (const id of ids) {
     const region = inputs.regions.regions.find((entry) => entry.id === id);
     assert.ok(region, id);
-    assert.equal(region.app?.state, "add", id);
-    assert.ok(region.app.selector, id);
+    const file = id.startsWith("research.add.file");
+    assert.equal(region.app?.state, file ? "add-file-desktop" : "add", id);
+    for (const viewport of region.viewports) {
+      const mapped = regionAt(region, viewport);
+      assert.equal(mapped.design.frame, `#F${viewport.split("x")[0]}`, id);
+      assert.ok(mapped.app.selector, id);
+      assert.match(
+        mapped.app.selector,
+        /\[role="dialog"\]\[aria-modal="true"\]/,
+      );
+      if (file) {
+        assert.ok(
+          mapped.design.setup.some((step) =>
+            step.target.selector?.includes("jump: add-file"),
+          ),
+          id,
+        );
+      }
+    }
   }
 });
 
