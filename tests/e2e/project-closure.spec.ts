@@ -772,7 +772,7 @@ for (const size of sizes)
     await page.close();
   });
 
-test("#286 an old link or list opens the project list, with the reason", async () => {
+test("#286 an old list says why a project is not open, and its link opens it to read", async () => {
   const id = await create("Old link", ["viewer"]);
   const stale = await home("viewer");
   await expect(stale.locator(`[data-popen="${id}"]`)).toHaveCount(1);
@@ -781,10 +781,22 @@ test("#286 an old link or list opens the project list, with the reason", async (
   await expect(left(stale)).toContainText("“Old link” is archived.");
   await expect(stale.locator(`[data-popen="${id}"]`)).toHaveCount(0);
 
+  // Its link still opens it. Home again, it is not in the main list.
   await stale.goto(`/p/${id}/research`);
+  await expect(stale.getByLabel("Target project")).toHaveValue(id);
+  await stale.locator("[data-vera-home]").click();
+  await expect(stale.locator("[data-archived-link]")).toBeVisible();
+  await expect(stale.locator(`[data-popen="${id}"]`)).toHaveCount(0);
+  await stale.evaluate(
+    (value) => sessionStorage.setItem("vera:project-left", value),
+    JSON.stringify({
+      userId: signedIn.viewer.id,
+      kind: "archived",
+      name: "Old link",
+    }),
+  );
+  await stale.goto("/");
   await expect(left(stale)).toContainText("“Old link” is archived.");
-  expect(new URL(stale.url()).pathname).toBe("/");
-  await expect(stale.getByLabel("Target project")).toHaveCount(0);
 
   // Dismissed is dismissed, and a reload does not bring it back.
   await left(stale).getByRole("button", { name: "Dismiss" }).click();
@@ -808,6 +820,107 @@ test("#286 an old link or list opens the project list, with the reason", async (
     ).toBeNull();
   }
   await stale.close();
+});
+
+test("#286 everyone can read an archived project, and nobody can change it", async () => {
+  const id = await create("Read only", ["producer", "editor", "viewer"]);
+  expect((await change("owner", id, "archive")).status).toBe(200);
+  const pages: [Role, Page][] = [];
+  for (const who of ["owner", "producer", "editor", "viewer"] as const) {
+    const page = await home(who);
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.url().includes("/api/projects/" + id) &&
+        !["GET", "HEAD"].includes(request.method())
+      )
+        writes.push(request.method() + " " + request.url());
+    });
+    await page.locator("[data-archived-link]").click();
+    if (who === "owner") await keep(page, "archived-open");
+    await page.locator(`[data-archived-open="${id}"]`).click();
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    expect(new URL(page.url()).pathname).toBe(`/p/${id}/research`);
+    await expect(page.locator(".research-frame-header"), who).toContainText(
+      "Viewer",
+    );
+    await expect(page.getByText("No sources match this view.")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "+ Add source" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    // It stays open: being archived is no news to someone reading it.
+    await page.waitForTimeout(6_000);
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    if (who === "owner") await keep(page, "archived-reading");
+    await page.reload();
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    await page.locator("[data-gear]").click();
+    await page.locator('[data-set-nav="general"]').click();
+    await expect(page.locator("[data-closure-note]"), who).toHaveText([
+      "This project is archived. Any Producer can restore it from the project list.",
+      "Restore this project before you delete it. Only the owner can delete a project.",
+    ]);
+    await expect(page.locator("[data-closure-open]")).toHaveCount(0);
+    if (who === "owner") await keep(page, "archived-settings");
+    await page.keyboard.press("Escape");
+    expect(
+      writes.filter((write) => !write.includes("/seen")),
+      who,
+    ).toEqual([]);
+    pages.push([who, page]);
+  }
+  // Restored while they read it: each has their own role again.
+  expect((await change("producer", id, "restore")).status).toBe(200);
+  for (const [who, page] of pages) {
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      page.getByRole("button", { name: "+ Add source" }),
+      who,
+    ).toBeEnabled({ enabled: who !== "viewer", timeout: 15_000 });
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    await page.close();
+  }
+});
+
+test("#286 an archived project being read comes back after signing in again", async () => {
+  const id = await create("Read across sign-in", ["editor"]);
+  expect((await change("owner", id, "archive")).status).toBe(200);
+  const page = await home("editor");
+  await page.goto(`/p/${id}/research`);
+  await expect(page.getByLabel("Target project")).toHaveValue(id);
+  const { context } = signedIn.editor;
+  const cookies = await context.cookies();
+  const recheck = () =>
+    page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await context.clearCookies();
+  await recheck();
+  await expect(page.locator('[data-notice="expired"]')).toBeVisible();
+  await context.addCookies(cookies);
+  await recheck();
+  await expect(page.getByLabel("Target project")).toHaveValue(id);
+  await expect(page.getByText("No sources match this view.")).toBeVisible();
+  await page.close();
+});
+
+test("#286 a person’s own archive is not reported as someone else’s", async () => {
+  const id = await create("Own archive");
+  const page = await openProject("owner", id);
+  await openGeneral(page);
+  await page.route(`**/api/projects/${id}/state/archive`, async (route) => {
+    const response = await route.fetch();
+    // The page looks every five seconds, and whenever it is looked at.
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await new Promise((done) => setTimeout(done, 6_000));
+    await route.fulfill({ response });
+  });
+  await page.locator('[data-closure-open="archive"]').click();
+  await page.locator("[data-closure-confirm]:enabled").click();
+  await expect(left(page)).toContainText("“Own archive” is archived.", {
+    timeout: 15_000,
+  });
+  await expect(left(page)).not.toContainText("hadn’t saved");
+  await page.close();
 });
 
 test("#286 a project archived while the sign-in had ended is explained after signing in again", async () => {

@@ -134,7 +134,13 @@ export function ProjectClosureDialog({
       setProblem(`${words.not} The project is in use. Try again.`);
       return;
     }
-    if (status === "unknown" || status === "busy") {
+    if (status === "limited" && !unclear.current) {
+      setProblem(
+        `${words.not} You made many changes in a short time. Try again in a few minutes.`,
+      );
+      return;
+    }
+    if (status === "unknown" || status === "busy" || status === "limited") {
       unclear.current = true;
       setProblem(
         `VERA didn’t confirm this. The project may or may not be ${kind}d. Try again to find out.`,

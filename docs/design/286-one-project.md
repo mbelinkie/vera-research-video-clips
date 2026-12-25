@@ -362,8 +362,8 @@ exact name, and an Archived link under the project list shows archived projects 
 - **Deleted, or removed?** The server does not tell a non-member which, so the page says either.
 - **Authoring to the list.** It leaves `vera:project-left` in this tab's session storage: who it is
   for, the kind and the name. The list shows it once, to that person only.
-- **Opened while archived.** Research goes to the list with the reason. Authoring still opens it
-  read-only.
+- **Opened while archived.** Both open it read-only, from its link or from Open in the Archived list.
+  The page treats everyone as a Viewer there. Restored, it gives each person their own role back.
 - **All projects archived.** The empty list says "You have no open projects", with the Archived link
   under it. Someone with no projects at all keeps the approved "You haven’t been added to a project
   yet". It is an exception in the design rules, decided on December 24, 2026. Neither sentence shows

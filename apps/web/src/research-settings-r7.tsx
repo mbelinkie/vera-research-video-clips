@@ -430,10 +430,12 @@ function SourceCaptionsCard({
 function ClosureCard({
   kind,
   role,
+  archived,
   onOpen,
 }: {
   kind: ClosureKind;
   role: ProjectRole | undefined;
+  archived: boolean | undefined;
   onOpen(kind: ClosureKind): void;
 }) {
   const archive = kind === "archive";
@@ -457,10 +459,14 @@ function ClosureCard({
           {archive ? "Archive project…" : "Delete project…"}
         </button>
       ) : (
-        <span className="ps-note">
-          {archive
-            ? "Only Producers can archive a project."
-            : "Only the owner can delete a project."}
+        <span className="ps-note" data-closure-note={kind}>
+          {archived
+            ? archive
+              ? "This project is archived. Any Producer can restore it from the project list."
+              : "Restore this project before you delete it. Only the owner can delete a project."
+            : archive
+              ? "Only Producers can archive a project."
+              : "Only the owner can delete a project."}
         </span>
       )}
     </section>
@@ -897,6 +903,7 @@ export function ResearchSettingsR7({
                     key={id}
                     kind={id}
                     role={role}
+                    archived={source.archived}
                     onOpen={setClosing}
                   />
                 ) : (

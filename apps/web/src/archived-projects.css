@@ -35,7 +35,7 @@
 }
 .archived-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 140px 110px 170px;
+  grid-template-columns: minmax(0, 1fr) 140px 110px 200px;
   gap: 14px;
   align-items: center;
   padding: 13px 14px;

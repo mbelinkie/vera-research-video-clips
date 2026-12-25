@@ -46,6 +46,8 @@ export type ProjectSettingsSource = Readonly<{
   selfUserId: string;
   openToJoin: boolean;
   projectVersion?: number | undefined;
+  /** Nobody changes an archived project, so each person sees a Viewer's panel. */
+  archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
   /** Leaves for the project list once this person has archived or deleted the
@@ -114,9 +116,13 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
-    const roster = ProjectMemberRosterEntrySchema.array().parse(
-      await request(controller, "/members"),
-    );
+    const roster = ProjectMemberRosterEntrySchema.array()
+      .parse(await request(controller, "/members"))
+      .map((member) =>
+        props.archived && member.userId === props.selfUserId
+          ? { ...member, role: "viewer" as const }
+          : member,
+      );
     const me = roster.find((m) => m.userId === props.selfUserId);
     const pending =
       me?.role === "owner" || me?.role === "administrator"

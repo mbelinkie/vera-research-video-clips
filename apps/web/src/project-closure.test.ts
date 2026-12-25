@@ -1,13 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   accessDenied,
+  archivedIn,
   changeProjectState,
   takeHandedOver,
+  withArchived,
 } from "./project-closure.ts";
 import {
   linkedProjectAccess,
   projectAccessFrom,
 } from "./research-project-access.ts";
+
+import { ProjectSummarySchema } from "@research-video/contracts";
 
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee40";
 const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
@@ -79,7 +83,8 @@ it("286 says a change worked only when the project now shows it", async () => {
     ["delete", [refusal(403), access("active")], "unknown"],
     ["delete", [refusal(403), refusal(500)], "unknown"],
     ["archive", [refusal(400)], "unknown"],
-    ["archive", [refusal(429)], "unknown"],
+    // Refused before anything was tried.
+    ["archive", [refusal(429)], "limited"],
     // Perhaps this very request, sent before and still running.
     ["delete", [refusal(409, "project_busy")], "busy"],
     ["delete", [refusal(503)], "unknown"],
@@ -104,10 +109,30 @@ it("286 takes only the server's own refusal for a closed project", () => {
 
 it("286 tells an archived project from one that cannot be checked", () => {
   const scope = { projectId: id, userId };
-  expect(projectAccessFrom(200, access("archived"), scope)).toBe("archived");
-  expect(projectAccessFrom(200, access("active"), scope)).toBe("member");
-  expect(linkedProjectAccess("archived", "loaded", false)).toBe("archived");
-  expect(linkedProjectAccess("archived", "pending", false)).toBe("pending");
+  // Still a member: it opens, to be read.
+  expect(projectAccessFrom(200, access("archived"), scope)).toBe("member");
+  expect(archivedIn(access("archived"))).toBe(true);
+  expect(archivedIn(access("active"))).toBe(false);
+  expect(linkedProjectAccess("member", "loaded", false)).toBe("unknown");
+});
+
+it("286 adds an archived project to the list for reading only", async () => {
+  const active = ProjectSummarySchema.parse(summary(undefined, userId));
+  const read = vi.fn(async () => [summary("archived")]);
+  expect(await withArchived([active], undefined, read)).toEqual([active]);
+  expect(await withArchived([active], userId, read)).toEqual([active]);
+  expect(read).not.toHaveBeenCalled();
+  // Its owner reads it as a Viewer too.
+  expect(await withArchived([active], id, read)).toEqual([
+    active,
+    expect.objectContaining({
+      id,
+      state: "archived",
+      currentUserRole: "viewer",
+    }),
+  ]);
+  // Deleted, or restored between the two reads.
+  expect(await withArchived([active], id, async () => [])).toEqual([active]);
 });
 
 it("286 shows Authoring's note once, to the person it is for", () => {

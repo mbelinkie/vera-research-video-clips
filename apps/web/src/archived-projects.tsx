@@ -10,6 +10,7 @@ import {
   type ProjectRole,
   type ProjectSummary,
 } from "@research-video/contracts";
+import { projectAddress } from "./project-address.ts";
 import { changeProjectState, type ProjectLeft } from "./project-closure.ts";
 
 const ROLE: Record<ProjectRole, string> = {
@@ -73,6 +74,7 @@ export function ArchivedProjects({
   const [busy, setBusy] = useState<string>();
   const [message, setMessage] = useState<{ text: string; failed?: boolean }>();
   const working = useRef(false);
+  const pressed = useRef<string>(undefined);
   // A new list, or a closed one, retires every earlier answer.
   const reading = useRef(0);
   const requests = useRef(
@@ -130,16 +132,18 @@ export function ArchivedProjects({
     );
     if (reading.current < 0) return;
     // The same request is asked again while it may still be running.
-    const busy = status === "busy" && !own.unclear;
-    const unknown = status === "unknown" || (status === "busy" && !busy);
+    const waits = status === "busy" || status === "limited";
+    const again = waits && !own.unclear;
+    const unknown = status === "unknown" || (waits && !again);
     if (unknown) own.unclear = true;
-    if (!unknown && !busy) {
+    if (!unknown && !again) {
       requests.current.delete(project.id);
       await Promise.all([read(), onRestored()]);
     }
     working.current = false;
     if (reading.current < 0) return;
     setBusy(undefined);
+    pressed.current = project.id;
     setMessage(
       status === "done"
         ? { text: `“${project.name}” is back in everyone’s project list.` }
@@ -147,8 +151,12 @@ export function ArchivedProjects({
             failed: true,
             text: unknown
               ? `VERA didn’t confirm this. “${project.name}” may or may not be restored. Try again to find out.`
-              : busy
-                ? `“${project.name}” wasn’t restored. The project is in use. Try again.`
+              : again
+                ? `“${project.name}” wasn’t restored. ${
+                    status === "busy"
+                      ? "The project is in use. Try again."
+                      : "You made many changes in a short time. Try again in a few minutes."
+                  }`
                 : status === "gone"
                   ? `“${project.name}” can’t be restored. It was deleted, or you were removed from it.`
                   : status === "refused"
@@ -156,20 +164,23 @@ export function ArchivedProjects({
                     : `“${project.name}” had just changed, so nothing was restored here. Both lists are up to date now.`,
           },
     );
-    // The button that was pressed may be gone. Keep the keyboard close by.
-    if (
-      !document.activeElement ||
-      document.activeElement === document.body ||
-      root.current?.contains(document.activeElement)
-    )
-      requestAnimationFrame(() =>
-        (
-          root.current?.querySelector<HTMLElement>(
-            `[data-restore="${project.id}"]`,
-          ) ?? root.current?.querySelector<HTMLElement>("[data-archived-link]")
-        )?.focus(),
-      );
   }
+  // The button that was pressed may be gone. Keep the keyboard close by, once
+  // the new list is on the page.
+  useEffect(() => {
+    const id = pressed.current;
+    pressed.current = undefined;
+    const focus = document.activeElement;
+    if (
+      id &&
+      message &&
+      (!focus || focus === document.body || root.current?.contains(focus))
+    )
+      (
+        root.current?.querySelector<HTMLElement>(`[data-restore="${id}"]`) ??
+        root.current?.querySelector<HTMLElement>("[data-archived-link]")
+      )?.focus();
+  }, [message]);
 
   return (
     <section ref={root} className="archived-projects" aria-label="Archived">
@@ -252,6 +263,14 @@ export function ArchivedProjects({
                       {project.memberCount === 1 ? "member" : "members"}
                     </span>
                     <div role="cell">
+                      <a
+                        className="archived-link"
+                        data-archived-open={project.id}
+                        aria-label={`Open ${project.name}`}
+                        href={projectAddress(project.id)}
+                      >
+                        Open
+                      </a>{" "}
                       {producer ? (
                         <button
                           type="button"
@@ -298,7 +317,7 @@ export function ProjectLeftNotice({
     left.kind === "archived"
       ? [
           `“${left.name}” is archived.`,
-          "It has left everyone’s project list. Any Producer can restore it from Archived, at the bottom of this page.",
+          "It has left everyone’s project list. Under Archived, at the bottom of this page, you can still read it and any Producer can restore it.",
         ]
       : left.kind === "deleted"
         ? [`“${left.name}” was deleted.`, "Nobody can open it any more."]

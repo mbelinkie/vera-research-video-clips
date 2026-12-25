@@ -8,11 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import { ApiErrorSchema, ProjectMemberSchema } from "@research-video/contracts";
 
 import { cloudFetch } from "./browser-api.ts";
-import { archivedIn } from "./project-closure.ts";
 
-/** "archived": still a member, but the project has left the project list. */
-export type ProjectAccess =
-  "pending" | "member" | "archived" | "denied" | "unknown";
+export type ProjectAccess = "pending" | "member" | "denied" | "unknown";
 
 // Object identity distinguishes repeated visits and sessions, even A -> B -> A.
 export type ProjectAccessScope = Readonly<{
@@ -42,7 +39,7 @@ export function projectAccessFrom(
       parsed.data.projectId === scope.projectId &&
       parsed.data.userId === scope.userId
     )
-      return archivedIn(payload) ? "archived" : "member";
+      return "member";
   }
   if (status === 403) {
     const parsed = ApiErrorSchema.safeParse(payload);
@@ -69,7 +66,7 @@ export function linkedProjectAccess(
 ): ProjectAccess {
   if (membership === "pending" || list === "pending") return "pending";
   if (list !== "loaded") return "unknown";
-  if (membership === "denied" || membership === "archived") return membership;
+  if (membership === "denied") return "denied";
   return membership === "member" && listed ? "member" : "unknown";
 }
 

@@ -54,6 +54,7 @@ import { keepReloadPlace, placeInTab, reloadedPlace } from "./reload-place.ts";
 import {
   accessDenied,
   archivedIn,
+  withArchived,
   takeHandedOver,
   useProjectWatch,
   type ProjectLeft,
@@ -331,6 +332,8 @@ function App() {
         outagePresentation: RetainedOutagePresentation | undefined;
         /** Covered while the tab is out of view, until a fresh session read. */
         covered: boolean;
+        /** It was open here to be read, already archived (#286). */
+        archived: boolean;
         signInStarted: boolean;
         url: string;
         query: string;
@@ -582,6 +585,7 @@ function App() {
             presentation,
             outagePresentation,
             covered: document.visibilityState === "hidden",
+            archived: listed?.state === "archived",
             signInStarted: false,
             drafts:
               registry?.generation === accountScope.capture() &&
@@ -1019,7 +1023,9 @@ function App() {
   }
   const [projects, setProjects] = useState<
     (Project &
-      Partial<Pick<ProjectSummary, "currentUserRole" | "memberCount">>)[]
+      Partial<
+        Pick<ProjectSummary, "currentUserRole" | "memberCount" | "state">
+      >)[]
   >([]);
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
@@ -1110,7 +1116,11 @@ function App() {
             ? OwnProjectMembershipSchema.safeParse(payload.membership)
             : undefined;
         return membership && row?.success
-          ? { status: "admitted", membership, role: row.data.role }
+          ? {
+              status: "admitted",
+              membership,
+              role: archivedIn(payload) ? "viewer" : row.data.role,
+            }
           : { status: "unavailable" };
       } catch (error) {
         return admissionReadFailure(error);
@@ -1161,13 +1171,24 @@ function App() {
     const active = () =>
       accountScope.current(generation) && projectRead.current === read;
     try {
-      const loaded = ProjectSummarySchema.array().parse(
-        await accountRequest("/api/projects"),
+      const open = latestProjects.current.find(
+        (project) => project.id === currentSettingsProject.current,
+      );
+      // An archived project someone is reading stays open. One archived while
+      // they had it open does not: they are told, on the project list.
+      const loaded = await withArchived(
+        ProjectSummarySchema.array().parse(
+          await accountRequest("/api/projects"),
+        ),
+        open?.state === "archived"
+          ? open.id
+          : pendingProjectExpiry.current?.archived
+            ? pendingProjectExpiry.current.scope.projectId
+            : undefined,
+        () => accountRequest("/api/projects?state=archived"),
       );
       if (!active()) return;
-      const leaving = latestProjects.current.find(
-        (project) => project.id === currentSettingsProject.current,
-      )?.name;
+      const leaving = open?.name;
       latestProjects.current = loaded;
       setProjects(loaded);
       const retained = pendingProjectExpiry.current;
@@ -1547,23 +1568,28 @@ function App() {
       !controller.signal.aborted && latestLinkedScope.current === linkedScope;
     void (async () => {
       try {
-        const response = await cloudFetch(
-          "/cloud-api/api/projects",
-          {
-            signal: controller.signal,
-            headers: { accept: "application/json" },
-          },
-          {
-            authorization,
-            csrfToken,
-            onUnavailable: (reason?: AccountFailure) => {
-              if (active()) loseSession(reason);
+        const read = async (path: string): Promise<unknown> => {
+          const response = await cloudFetch(
+            "/cloud-api" + path,
+            {
+              signal: controller.signal,
+              headers: { accept: "application/json" },
             },
-          },
-        );
-        if (!response.ok) throw new Error("Unable to load projects.");
-        const loaded = ProjectSummarySchema.array().parse(
-          await response.json(),
+            {
+              authorization,
+              csrfToken,
+              onUnavailable: (reason?: AccountFailure) => {
+                if (active()) loseSession(reason);
+              },
+            },
+          );
+          if (!response.ok) throw new Error("Unable to load projects.");
+          return response.json();
+        };
+        const loaded = await withArchived(
+          ProjectSummarySchema.array().parse(await read("/api/projects")),
+          linkedScope.projectId,
+          () => read("/api/projects?state=archived"),
         );
         if (!active()) return;
         latestProjects.current = loaded;
@@ -2876,6 +2902,7 @@ function App() {
       !unresolvedLinkedProject
         ? projectId
         : "",
+    archived: activeProject?.state === "archived",
     read: async (id, signal) => {
       const answer = await accountRequest(
         `/api/projects/${encodeURIComponent(id)}/my-membership`,
@@ -2894,21 +2921,13 @@ function App() {
           "This project",
         interrupted: true,
       }),
+    onRestored: () => void refreshAccountProjects(),
   });
-  // A link, a bookmark or a reload of a project archived since.
-  useEffect(() => {
-    if (projectAccess !== "archived" || !linkedProjectId) return;
-    setResearchTab("sources");
-    openFreshProject("");
-    void explainLeaving(linkedProjectId);
-    // openFreshProject belongs to this render's link.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectAccess, linkedProjectId, explainLeaving]);
   const homeProjects = useMemo(
     () =>
       projects.flatMap((project) => {
         const summary = ProjectSummarySchema.safeParse(project);
-        return summary.success ? [summary.data] : [];
+        return summary.success && !summary.data.state ? [summary.data] : [];
       }),
     [projects],
   );
@@ -3039,6 +3058,7 @@ function App() {
           selfUserId: session.user.id,
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
+          archived: activeProject.state === "archived",
           isCurrent: () =>
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,

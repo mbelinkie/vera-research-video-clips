@@ -12,6 +12,7 @@ import {
   ProjectSummarySchema,
   type ProjectRole,
   type ProjectStateCommand,
+  type ProjectSummary,
 } from "@research-video/contracts";
 
 /** `path` is under the project's own address. Refusals reject with a status. */
@@ -41,6 +42,8 @@ export type ProjectStateOutcome =
   | { status: "refused" }
   /** The project is closed to this person now: deleted, or they were removed. */
   | { status: "gone" }
+  /** Nothing changed: too many changes in a short time. The same request can be sent again. */
+  | { status: "limited" }
   /** This request gave way, but the same one, sent before, may still be running. */
   | { status: "busy" }
   /** No usable answer. The same request can be sent again safely. */
@@ -79,6 +82,26 @@ export function archivedIn(payload: unknown) {
     .safeParse(payload).success;
 }
 
+/**
+ * The project list, with `projectId` added if it is archived (#286). Everyone
+ * only reads an archived project, so the page treats each of them as a Viewer,
+ * as Authoring does. The server refuses changes either way.
+ */
+export async function withArchived(
+  active: ProjectSummary[],
+  projectId: string | undefined,
+  readArchived: () => Promise<unknown>,
+): Promise<ProjectSummary[]> {
+  if (!projectId || active.some((project) => project.id === projectId))
+    return active;
+  const archived = ProjectSummarySchema.array()
+    .parse(await readArchived())
+    .find((project) => project.id === projectId);
+  return archived?.state === "archived"
+    ? [...active, { ...archived, currentUserRole: "viewer" }]
+    : active;
+}
+
 /** The server refuses a stranger and a member with too small a role alike. */
 async function whyRefused(
   ask: ProjectAsk,
@@ -95,7 +118,31 @@ async function whyRefused(
   }
 }
 
+/** What this page asked for and has no answer to yet. */
+const asking = new Set<string>();
+
 export async function changeProjectState(
+  ask: ProjectAsk,
+  projectId: string,
+  command: ProjectStateCommand,
+  expectedVersion: number,
+  idempotencyKey: string,
+): Promise<ProjectStateOutcome> {
+  asking.add(projectId);
+  try {
+    return await decide(
+      ask,
+      projectId,
+      command,
+      expectedVersion,
+      idempotencyKey,
+    );
+  } finally {
+    asking.delete(projectId);
+  }
+}
+
+async function decide(
   ask: ProjectAsk,
   projectId: string,
   command: ProjectStateCommand,
@@ -122,6 +169,7 @@ export async function changeProjectState(
             ? "busy"
             : "changed",
       };
+    if (status === 429) return { status: "limited" };
     if (status === 403) return whyRefused(ask, projectId, command);
     return { status: "unknown" };
   }
@@ -144,37 +192,51 @@ export const projectWatchMs = 5_000;
  * Asks every few seconds, and whenever the page is looked at again, whether the
  * open project is still open to this person. A dropped or unclear answer
  * changes nothing. The first question waits, because opening just asked it.
+ * While this person archives or deletes it here, that answer says what happened.
  */
 export function useProjectWatch({
   projectId,
+  archived,
   read,
   onLeft,
+  onRestored,
 }: {
   /** Empty while no project is open. */
   projectId: string;
+  /** It was archived already when it was opened here, to be read. */
+  archived: boolean;
   read(projectId: string, signal: AbortSignal): Promise<unknown>;
   onLeft(projectId: string, kind: "archived" | "gone"): void;
+  onRestored(): void;
 }) {
-  const latest = useRef({ read, onLeft });
-  latest.current = { read, onLeft };
+  const latest = useRef({ archived, read, onLeft, onRestored });
+  latest.current = { archived, read, onLeft, onRestored };
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    let asking = false;
+    let looking = false;
     async function look() {
-      if (asking || signal.aborted || document.visibilityState !== "visible")
+      if (
+        looking ||
+        signal.aborted ||
+        asking.has(projectId) ||
+        document.visibilityState !== "visible"
+      )
         return;
-      asking = true;
+      looking = true;
       try {
         const answer = await latest.current.read(projectId, signal);
-        if (!signal.aborted && archivedIn(answer))
-          latest.current.onLeft(projectId, "archived");
+        if (signal.aborted || asking.has(projectId)) return;
+        const now = archivedIn(answer);
+        if (now === latest.current.archived) return;
+        if (now) latest.current.onLeft(projectId, "archived");
+        else latest.current.onRestored();
       } catch (error) {
-        if (!signal.aborted && accessDenied(error))
-          latest.current.onLeft(projectId, "gone");
+        if (signal.aborted || asking.has(projectId)) return;
+        if (accessDenied(error)) latest.current.onLeft(projectId, "gone");
       } finally {
-        asking = false;
+        looking = false;
       }
     }
     const now = () => void look();
