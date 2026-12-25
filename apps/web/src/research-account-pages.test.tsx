@@ -322,3 +322,15 @@ test("611 New project validates duplicate and description, blocks same-tick subm
     await panel.unmount();
   }
 });
+
+test("848 the welcome page has the small logo, without the full name", async () => {
+  const panel = await renderPanel(<ProfileSetup {...profile()} />);
+  try {
+    const main = panel.find("main[data-onb]");
+    expect(panel.find("main .vera-logo").getAttribute("width")).toBe("26");
+    expect(main.textContent).toMatch(/^Welcome to VERA/);
+    expect(main.textContent).not.toContain("Video Essay");
+  } finally {
+    await panel.unmount();
+  }
+});

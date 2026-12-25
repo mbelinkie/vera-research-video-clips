@@ -10,6 +10,7 @@ import {
   type HomeSort,
   type HomeStatus,
 } from "./lifted/vera-home-values.ts";
+import { VeraLogo } from "./vera-logo.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
@@ -37,6 +38,9 @@ export function ProfileSetup({
   return (
     <div className="research-frame-page">
       <LiftedVeraOnboarding
+        // In place of the design’s old badge (#848). The full name stays on
+        // the login page.
+        onbLogo={<VeraLogo size={26} />}
         onbLead="Your VERA account is ready. Choose the name others will see."
         onbName={name}
         setOnbName={(event) => onName(event.currentTarget.value)}

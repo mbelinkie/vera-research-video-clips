@@ -52,6 +52,14 @@ export type ProjectStateOutcome =
 const statusOf = (error: unknown) =>
   error instanceof Error && "status" in error ? error.status : undefined;
 
+/** Every archived project this person is in. */
+export const readArchived = async (
+  request: (path: string) => Promise<unknown>,
+): Promise<ProjectSummary[]> =>
+  ProjectSummarySchema.array()
+    .parse(await request("/api/projects?state=archived"))
+    .filter((project) => project.state === "archived");
+
 /** Only the server's own refusal shows that a project is closed to someone. */
 export const accessDenied = (error: unknown) =>
   statusOf(error) === 403 &&

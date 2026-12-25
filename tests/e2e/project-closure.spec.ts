@@ -423,6 +423,10 @@ for (const size of sizes) {
           document.documentElement.clientWidth,
       ),
     ).toBe(true);
+    // The column holds Open as well as Restore.
+    await expect(page.locator(".archived-head [role=columnheader]")).toHaveText(
+      ["Project", "Your role", "Members", "Actions"],
+    );
     await restore.scrollIntoViewIfNeeded();
     await keep(page, "archived-list");
     await restore.focus();
@@ -627,6 +631,39 @@ test("#286 Project settings say so when their code can’t load, and open after 
   await page.reload();
   await expect(page.getByLabel("Target project")).toHaveValue(id);
   await openGeneral(page);
+  await page.close();
+});
+
+test("#955 Archived says so when its code can’t load, and opens after a reload", async () => {
+  const id = await create("Archived list that loads late");
+  expect((await change("owner", id, "archive")).status).toBe(200);
+  const page = await home("owner");
+  const code = "**/*archived-list*";
+  const link = page.locator("[data-archived-link]");
+  await page.route(code, (route) => route.abort());
+  await link.click();
+  await expect(page.locator(".archived-body [role=alert]")).toHaveText(
+    "Archived projects didn’t load. Reload the page, then open them again.",
+  );
+  await expect(link).toBeFocused();
+  await keep(page, "archived-not-loaded");
+  await page.unroute(code);
+  await page.reload();
+
+  // A slow download says what it is waiting for.
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  await page.route(code, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await link.click();
+  await expect(page.locator(".archived-body [role=status]")).toHaveText(
+    "Loading archived projects…",
+  );
+  release();
+  await expect(page.locator(`[data-restore="${id}"]`)).toBeVisible();
+  await expect(link).toBeFocused();
   await page.close();
 });
 

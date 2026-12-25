@@ -302,7 +302,7 @@ export function SourceBulkIntakePanel({
     try {
       if (file.size > MAX_CSV_BYTES)
         throw new Error("CSV files must be 2 MB or smaller.");
-      const document = parseCsvImport(await file.text());
+      const document = await parseCsvImport(await file.text());
       if (!controller.signal.aborted && current.current === key) {
         setCsv(document);
         setColumn(
