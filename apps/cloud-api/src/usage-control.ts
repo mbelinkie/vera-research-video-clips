@@ -56,6 +56,7 @@ export function onWorkEnd(request: FastifyRequest, release: () => void) {
 type Charge = {
   person: string;
   project?: string;
+  writes: number;
   bodyBytes: number;
   /** Body bytes already charged that stored bytes may still use. */
   credit: number;
@@ -106,6 +107,7 @@ export class UsageControl {
   private enter(
     request: FastifyRequest,
     keys: (readonly ["person" | "project", string])[],
+    writes: number,
   ) {
     const release = this.running.enter(
       keys.map(([scope, key]) => [
@@ -118,30 +120,40 @@ export class UsageControl {
     if (typeof release === "string")
       throw new UsageLimitError(
         release.startsWith("person:") ? "person_busy" : "project_busy",
-        "Too many changes are still being saved. This one was not saved. Try again shortly.",
+        writes
+          ? "Too many changes are still being saved. This one was not saved. Try again shortly."
+          : "Too many requests are still running. Try again shortly.",
         5,
       );
     onWorkEnd(request, release);
   }
 
-  /** Admits one change. `project` must already be proven writable. */
+  /** Admits one request. Reads share the running limit, not the write budget.
+   * `project` must already be authorized for the kind of work being admitted. */
   admit(
     request: FastifyRequest,
-    input: { person: string; project?: string | undefined; bytes?: number },
+    input: {
+      person: string;
+      project?: string | undefined;
+      bytes?: number;
+      read?: boolean;
+    },
   ) {
+    const writes = input.read ? 0 : 1;
     const bytes = input.bytes ?? 0;
     const scopes: (readonly ["person" | "project", string])[] = [
       ["person", input.person],
       ...(input.project ? [["project", input.project] as const] : []),
     ];
-    for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
-    this.enter(request, scopes);
+    for (const [scope, key] of scopes) this.check(scope, key, writes, bytes);
+    this.enter(request, scopes, writes);
     for (const [scope, key] of scopes) {
-      this.counts[scope].add(key);
+      this.counts[scope].add(key, writes);
       this.bytes[scope].add(key, bytes);
     }
     this.charges.set(request, {
       person: input.person,
+      writes,
       ...(input.project ? { project: input.project } : {}),
       bodyBytes: bytes,
       credit: bytes,
@@ -152,9 +164,9 @@ export class UsageControl {
   attachProject(request: FastifyRequest, project: string) {
     const charge = this.charges.get(request);
     if (!charge || charge.project) return;
-    this.check("project", project, 1, charge.bodyBytes);
-    this.enter(request, [["project", project]]);
-    this.counts.project.add(project);
+    this.check("project", project, charge.writes, charge.bodyBytes);
+    this.enter(request, [["project", project]], charge.writes);
+    this.counts.project.add(project, charge.writes);
     this.bytes.project.add(project, charge.bodyBytes);
     charge.project = project;
   }
@@ -215,14 +227,18 @@ export class MeteredLocalObjectStore extends LocalTranscriptObjectStore {
  * does not stop its handler, so leaving early must not free a slot: repeating
  * that would run unlimited work. Install before any route.
  */
-export function trackRequestWork(app: FastifyInstance, usage?: UsageControl) {
+export function trackRequestWork(
+  app: FastifyInstance,
+  usage?: UsageControl,
+  trackRead?: (request: FastifyRequest) => boolean,
+) {
   const settle = (state: Work) => {
     if (!state.workEnded || !state.transportEnded || state.handlerRunning)
       return;
     for (const release of state.releases.splice(0)) release();
   };
   app.addHook("onRequest", async (request, reply) => {
-    if (!changes.has(request.method)) return;
+    if (!changes.has(request.method) && !trackRead?.(request)) return;
     const state: Work = {
       releases: [],
       handlerRunning: false,

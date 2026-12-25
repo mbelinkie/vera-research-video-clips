@@ -228,7 +228,7 @@ function fakeCatalog() {
     getOwnMembership: async (_actor: unknown, id: string) => {
       if (!state.members.has(id))
         throw Object.assign(new Error("no"), { statusCode: 403 });
-      return {};
+      return { role: "owner" };
     },
   };
   return {
@@ -1169,12 +1169,12 @@ describe("living with the rest of the service", () => {
     ).toBe(200);
   });
 
-  it("counts a problem report as a change, but never a save or typing in Authoring", async () => {
+  it("shares the write allowance with Authoring but leaves reads and sign-out available", async () => {
     const f = await frontDoor({
       extra: {
         usage: new UsageControl({
           ...usageLimits.writes,
-          count: { perPerson: 1, perProject: 1, windowMs: 60_000 },
+          count: { perPerson: 2, perProject: 2, windowMs: 60_000 },
           inFlight: { perPerson: 1, perProject: 1 },
         }),
       },
@@ -1192,6 +1192,7 @@ describe("living with the rest of the service", () => {
     ])
       expect((await post(report, forged, "{}")).status).toBe(403);
     expect((await post(report, change, "{}")).status).toBe(200);
+    expect((await post("/authoring/command", change, "{}")).status).toBe(200);
     const refused = await post(report, change, "{}");
     expect(refused.status).toBe(429);
     expect(refused.headers["retry-after"]).toBeDefined();
@@ -1200,24 +1201,44 @@ describe("living with the rest of the service", () => {
       1,
     );
 
-    for (let save = 0; save < 5; save++) {
-      expect(
-        (await post("/authoring/command", change, `{"n":${save}}`)).status,
-      ).toBe(200);
-      expect(f.authoring.seen.at(-1)!.body).toBe(`{"n":${save}}`);
-    }
-    // No body and no stated length: the byte counter must not swallow the end.
-    const ticket = `/authoring/projects/${project}/collaboration-ticket`;
-    const { "content-type": _json, ...bodyless } = change as Record<
+    const otherBrowser = f.signIn();
+    expect(
+      (await post("/authoring/command", f.headers(otherBrowser, true), "{}"))
+        .status,
+    ).toBe(429);
+    expect(
+      f.authoring.seen.filter(({ url }) => url === "/authoring/command"),
+    ).toHaveLength(1);
+    expect(
+      (
+        await send(
+          f.port,
+          "GET",
+          `/authoring/projects/${project}/document`,
+          f.headers(who),
+        )
+      ).status,
+    ).toBe(200);
+    const { "content-type": _json, ...signOut } = change as Record<
       string,
       string
     >;
-    expect((await post(ticket, bodyless)).status).toBe(200);
+    // Resuming ordinary editing is not itself a saved change.
+    expect(
+      (
+        await post(
+          `/authoring/projects/${project}/collaboration-ticket`,
+          signOut,
+        )
+      ).status,
+    ).toBe(200);
     const tab = await upgrade(f.port, live, change);
     expect(tab.status).toBe(101);
-    for (let key = 0; key < 50; key++) tab.socket!.write(edit);
-    expect((await post("/authoring/command", change, "{}")).status).toBe(200);
+    tab.socket!.write(edit);
     expect(tab.socket!.destroyed).toBe(false);
+    expect((await post("/authoring/account/sign-out", signOut)).status).toBe(
+      200,
+    );
   });
 
   it("applies the pilot's update hold to requests and upgrades", async () => {

@@ -246,6 +246,7 @@ import {
 } from "./browser-auth/routes.ts";
 import {
   isAuthoringPageFile,
+  isAuthoringHttpRead,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
@@ -274,7 +275,10 @@ export interface CloudApiDependencies {
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
   /** Absent, no Authoring address exists (#287). */
-  authoring?: Omit<AuthoringFrontDoorOptions, "catalog" | "writesPaused">;
+  authoring?: Omit<
+    AuthoringFrontDoorOptions,
+    "catalog" | "writesPaused" | "usage"
+  >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
@@ -455,7 +459,11 @@ export function createCloudApi(
       dependencies.sharedAdmission,
       dependencies.authoring ? isAuthoringPageFile : undefined,
     );
-  trackRequestWork(app, usage);
+  trackRequestWork(
+    app,
+    usage,
+    dependencies?.authoring ? isAuthoringHttpRead : undefined,
+  );
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -685,8 +693,8 @@ export function createCloudApi(
 
   // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
   // and disk, so they cover `/api/` (a problem report included) and uploads.
-  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
-  // limits those itself. Sign-in and browser limits hold for both.
+  // Ordinary Authoring HTTP requests use the same instance after the front
+  // door's session checks. Sign-in and browser limits hold for both.
   if (usage && browserAuth)
     installUsageLimits(app, { usage, catalog, authenticate });
 
@@ -694,6 +702,7 @@ export function createCloudApi(
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
       catalog,
+      ...(usage && { usage }),
       writesPaused: async () => {
         const local = dependencies.localArtifacts;
         return Boolean(

@@ -16,6 +16,7 @@ import type {
   FrontDoorSessions,
 } from "../browser-auth/routes.ts";
 import { proxyHeaderPattern } from "../pilot-operations.ts";
+import type { UsageControl } from "../usage-control.ts";
 import {
   matchAuthoringAddress,
   type AuthoringAddressKind,
@@ -43,6 +44,8 @@ export type AuthoringFrontDoorOptions = {
   throughTunnel: boolean;
   sessions: FrontDoorSessions;
   catalog: Pick<SharedProjectCatalog, "getOwnMembership">;
+  /** The same per-person and per-project budget as Research. */
+  usage?: UsageControl;
   /** Saving is paused or blocked, so live editing must stop as well. */
   writesPaused?: () => Promise<boolean>;
   /** Tests only. */
@@ -95,6 +98,16 @@ const unavailable = () =>
 export const isAuthoringPageFile = (request: FastifyRequest) =>
   matchAuthoringAddress(request.raw.method ?? "", request.raw.url ?? "")
     ?.kind === "asset";
+/** Track ordinary authenticated Authoring reads until their responses end. */
+export const isAuthoringHttpRead = (request: FastifyRequest) => {
+  const address = matchAuthoringAddress(request.method, request.raw.url ?? "");
+  return (
+    request.method === "GET" &&
+    (address?.kind === "page" ||
+      address?.kind === "account" ||
+      address?.kind === "data")
+  );
+};
 /** Any other `Upgrade` request stays the ordinary request it always was. */
 export const isLiveConnection = (request: IncomingMessage) =>
   request.headers.upgrade?.toLowerCase() === "websocket" &&
@@ -285,6 +298,45 @@ export function registerAuthoringFrontDoor(
     if (!session) throw signedOut();
     if (method !== "GET" && !csrfMatches(request, session.csrf))
       throw forbidden();
+    // Problem reports already enter the shared API budget in the parent hook.
+    // Sign-out and page files were handled above; live connections have their
+    // own lifetime and must not occupy an ordinary HTTP slot indefinitely.
+    if (
+      options.usage &&
+      address.kind !== "live" &&
+      address.path !== "/api/problem-reports"
+    ) {
+      options.usage.admit(request, {
+        person: session.actor.userId,
+        // A connection ticket is needed to resume typing and is not a save.
+        read: method === "GET" || address.kind === "ticket",
+        bytes:
+          method === "GET" ? 0 : Number(request.headers["content-length"] ?? 0),
+      });
+      if (address.project && address.kind !== "page") {
+        let membership:
+          | Awaited<ReturnType<typeof options.catalog.getOwnMembership>>
+          | undefined;
+        try {
+          membership = await options.catalog.getOwnMembership(
+            session.actor,
+            address.project,
+          );
+        } catch (error) {
+          // Authoring still owns the route's authorization and response.
+          if ((error as { statusCode?: number }).statusCode !== 403)
+            throw error;
+        }
+        if (
+          membership &&
+          (method === "GET" ||
+            address.kind === "ticket" ||
+            membership.role === "owner" ||
+            membership.role === "editor")
+        )
+          options.usage.attachProject(request, address.project);
+      }
+    }
     if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
     return { ...address, known: session, session };
   }
@@ -340,6 +392,7 @@ export function registerAuthoringFrontDoor(
           // Research already explains having no access, or no such project.
           return reply.code(303).redirect(`/p/${project}/research`);
         }
+        options.usage?.attachProject(request, project!);
         target.pathname = "/next/";
         target.searchParams.set("project", project!);
       }
