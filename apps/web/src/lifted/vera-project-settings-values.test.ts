@@ -508,6 +508,41 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
 });
 
 describe("versioned Members commands", () => {
+  it.each([false, true])(
+    "explains removal consequences when Open to join is %s",
+    (openToJoin) => {
+      const onUi = vi.fn();
+      const onCommand = vi.fn();
+      const row = projectSettingsValues(input({ openToJoin, onUi, onCommand }))
+        .memGroups.flatMap((group) => group.rows)
+        .find((r) => r.k === "wren")!;
+      row.items[0]!.go?.({} as never);
+      expect(onUi.mock.calls[0]![0].confirm).toMatchObject({
+        command: { kind: "remove", userId: "wren", version: 1 },
+        text:
+          "Remove Wren Ortiz from this project? They lose access at once. Their work in the project stays." +
+          (openToJoin
+            ? " Open to join won’t let them back in. They’d need a new invitation."
+            : ""),
+        label: "Remove",
+      });
+      expect(onCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it("names the project and actual Researcher capabilities before opening it", () => {
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    projectSettingsValues(
+      input({ projectVersion: 7, onUi, onCommand }),
+    ).otjToggle?.({} as never);
+    expect(onUi.mock.calls[0]![0].confirm).toMatchObject({
+      command: { kind: "visibility", version: 7, open: true },
+      text: "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read and write Research items.",
+    });
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it("keeps the destructive removal button typography and cancellation", () => {
     const onUi = vi.fn();
     const onCommand = vi.fn();
@@ -645,6 +680,9 @@ describe("versioned Members commands", () => {
       version: 1,
       ownerVersion: 1,
     });
+    expect(onUi.mock.calls[1]![0].confirm.text).toBe(
+      "Make Mira Chen the owner of Harbor Lights Explainer? You stay a Producer. Only the owner can delete the project, hand ownership on, or turn on Open to join.",
+    );
     const owner = values.memGroups[0]!.rows[0]!;
     owner.setRole?.({ target: { value: "V" } } as never);
     expect(owner.ctl).toBe(false);

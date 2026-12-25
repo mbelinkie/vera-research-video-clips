@@ -312,7 +312,15 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               panel.locator("[data-mem-row]").getByText("Invitation pending", {
                 exact: true,
               }),
-            ).toHaveCount(0);
+            ).toHaveCount(pending ? 1 : 0);
+            if (pending) {
+              await expect(
+                group
+                  .locator("[data-mem-row]")
+                  .first()
+                  .getByText("Invitation pending", { exact: true }),
+              ).toHaveCount(1);
+            }
             const initialGeometry = await checkHorizontal(
               pane,
               state + " initially collapsed",
@@ -423,22 +431,22 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               }),
             );
             if (pending) {
-              const last = group.locator("[data-mem-row]").last();
+              const pendingRow = group.locator("[data-mem-row]").first();
               await expect(
-                last.getByText("Invitation pending", { exact: true }),
+                pendingRow.getByText("Invitation pending", { exact: true }),
               ).toHaveCount(1);
-              await expect(last.locator("[data-mem-name]")).toHaveText(
+              await expect(pendingRow.locator("[data-mem-name]")).toHaveText(
                 "theo.osei@harbormuseum.org",
               );
               await expect(
-                last.locator("[data-mem-role],[data-mem-menu-btn]"),
+                pendingRow.locator("[data-mem-role],[data-mem-menu-btn]"),
               ).toHaveCount(0);
-              await expect(last.locator("[data-mem-right]")).toHaveText(
+              await expect(pendingRow.locator("[data-mem-right]")).toHaveText(
                 "Researcher",
               );
-              await expect(last.locator("[data-mem-email]")).toBeEmpty();
+              await expect(pendingRow.locator("[data-mem-email]")).toBeEmpty();
               await checkReachable(
-                last.locator("[data-mem-withdraw]"),
+                pendingRow.locator("[data-mem-withdraw]"),
                 pane,
                 "Withdraw",
               );

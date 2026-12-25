@@ -1616,14 +1616,15 @@ async function openShellMembers(page, app, state) {
   switch (state) {
     case "members-long":
       // The real app collapses the researcher group after six rows and
-      // appends pending invitations. Wait for the group count, not the
-      // hidden invitation row; leave the approved collapsed state intact.
+      // puts pending invitations first, as in the approved design.
+      // Wait for both the group count and the visible pending row.
       await panel
         .getByRole("list", {
           name: "Researchers · 11 · 1 pending",
           exact: true,
         })
         .waitFor(APP_WAIT);
+      await pendingBadge.waitFor(APP_WAIT);
       break;
     case "members-pending":
       await pendingBadge.waitFor(APP_WAIT);

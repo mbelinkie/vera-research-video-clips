@@ -170,7 +170,10 @@ export function projectSettingsValues(
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            `Remove ${n} from “${input.projectName}”? They lose access at once.`,
+            `Remove ${n} from this project? They lose access at once. Their work in the project stays.` +
+              (input.openToJoin
+                ? " Open to join won’t let them back in. They’d need a new invitation."
+                : ""),
             "Remove",
           ),
       });
@@ -251,7 +254,6 @@ export function projectSettingsValues(
   const memGroups = (["P", "E", "R", "V"] as const).flatMap((r) => {
     const pending = pendingInvitations.filter((i) => KEY[i.role] === r);
     let list = [
-      ...by[r].map((x) => mk(x, r)),
       ...pending.map((i) => ({
         ...mk(
           {
@@ -274,6 +276,7 @@ export function projectSettingsValues(
         withdraw: () =>
           action({ kind: "withdraw", id: i.id, version: i.version }),
       })),
+      ...by[r].map((x) => mk(x, r)),
     ];
     if (mq)
       list = list.filter((m) => (m.n + " " + m.e).toLowerCase().includes(mq));
@@ -401,7 +404,7 @@ export function projectSettingsValues(
             version: target.version,
             ownerVersion: owner.version,
           },
-          `Hand ownership of “${input.projectName}” to ${nm(target)}? You remain a Producer.`,
+          `Make ${nm(target)} the owner of ${input.projectName}? You stay a Producer. Only the owner can delete the project, hand ownership on, or turn on Open to join.`,
           "Hand ownership on",
         );
     },
@@ -422,7 +425,7 @@ export function projectSettingsValues(
           },
           input.openToJoin
             ? "Close this project to new members?"
-            : "Anyone with a VERA account can join as a Researcher. Open this project?",
+            : `Turn on Open to join? Anyone with a VERA account will be able to join ${input.projectName} as a Researcher. Researchers can read and write Research items.`,
           "Confirm",
         );
     },

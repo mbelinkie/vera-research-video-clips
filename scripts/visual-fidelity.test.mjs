@@ -2501,7 +2501,8 @@ test("538 reaches real pending, invitation and removal states using approved sam
       `[data-popen="${project}"]`,
       "[data-gear]",
     ]);
-    assert.match(page.waited.at(-1), wait);
+    assert.ok(page.waited.some((entry) => wait.test(entry)));
+    assert.match(page.waited.at(-1), /Invitation pending/);
   }
   for (const [state, address, role, wait] of [
     [
