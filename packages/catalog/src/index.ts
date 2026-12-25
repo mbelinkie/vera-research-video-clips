@@ -1529,8 +1529,13 @@ export class SharedProjectCatalog {
             project_id: string;
             role: ProjectRole;
             version: number;
+            name: string;
+            kind: ProjectKind;
+            state: "active" | "archived" | "closed";
           }>(
-            "SELECT project_id, role, version FROM project_members WHERE user_id = $1 ORDER BY project_id",
+            `SELECT pm.project_id, pm.role, pm.version, p.name, p.kind, p.state
+             FROM project_members pm JOIN projects p ON p.id = pm.project_id
+             WHERE pm.user_id = $1 ORDER BY pm.project_id`,
             [userId],
           )
         ).rows
@@ -1565,6 +1570,9 @@ export class SharedProjectCatalog {
             member.project_id,
             member.role,
             Number(member.version),
+            member.name,
+            member.kind,
+            member.state,
           ]),
         ),
       )
@@ -1584,6 +1592,20 @@ export class SharedProjectCatalog {
       ),
       pending,
       canStartProjects: user?.can_start_projects === true,
+      // A read-only confirmation snapshot, available only to the configured
+      // hosted Owner. This does not authorize any ownership or removal write.
+      ...(this.hostedProjectCreation?.ownerSubject === producerSubject
+        ? {
+            removalInventory: members.map((member) => ({
+              projectId: member.project_id,
+              name: member.name,
+              kind: member.kind,
+              state: member.state,
+              role: member.role,
+              version: Number(member.version),
+            })),
+          }
+        : {}),
       revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}:${user?.can_start_projects === true ? 1 : 0}:${disabled ? 1 : 0}:${pending ? 1 : 0}:${membershipRevision}`,
     };
   }

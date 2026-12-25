@@ -101,6 +101,28 @@ it("enforces a live account permission across project roles, with the configured
     );
     expect(afterCreate.revision).not.toBe(granted.revision);
     expect(afterCreate.otherMemberships).toBe(1);
+    expect(afterCreate.removalInventory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          projectId: project.id,
+          role: "viewer",
+          name: "Owner project",
+          kind: "shared",
+          state: "active",
+        }),
+        expect.objectContaining({
+          projectId: owned.id,
+          role: "owner",
+          name: "Allowed",
+          kind: "shared",
+          state: "active",
+        }),
+      ]),
+    );
+    expect(afterCreate.removalInventory).toHaveLength(2);
+    await expect(
+      hosted.pilotPeopleState(guest.externalSubject, owned.id, ownerSubject),
+    ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
       hosted.changePilotPerson({
         ...input,

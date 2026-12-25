@@ -86,6 +86,24 @@ const catalogSchema = z.strictObject({
   otherMemberships: z.number().int().nonnegative(),
   protected: z.boolean(),
   canStartProjects: z.boolean().optional(),
+  removalInventory: z
+    .array(
+      z.strictObject({
+        projectId: uuid,
+        name: z.string(),
+        kind: z.enum(["personal", "shared"]),
+        state: z.enum(["active", "archived", "closed"]),
+        role: z.enum([
+          "owner",
+          "administrator",
+          "editor",
+          "researcher",
+          "viewer",
+        ]),
+        version: z.number().int().positive(),
+      }),
+    )
+    .optional(),
   pending: z.boolean(),
   revision: z.string().max(256),
 });
