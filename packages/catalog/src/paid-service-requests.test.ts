@@ -782,6 +782,37 @@ describe("one-job paid requests", () => {
     ).rejects.toThrow("no longer active");
   });
 
+  it("says a new approval is needed once a paid attempt has failed", async () => {
+    h.at("2026-12-10T12:00:00.000Z");
+    const p = await h.project();
+    const attempt = async (state: "failed" | "canceled" | "succeeded") => {
+      const jobId = await p.jobOf((await p.start(await p.approved())).batch.id);
+      await h.control.beginProviderOperation(p.operation(jobId));
+      await h.control.finishProviderOperation({
+        operationId: jobId,
+        attempt: 1,
+        state,
+        cleanup: "completed",
+        ...(state === "succeeded" ? { quantity: 900 } : {}),
+      });
+      const retry = { ...p.operation(jobId), attempt: 2 };
+      return [
+        () => h.control.checkProviderOperation(retry),
+        () => h.control.beginProviderOperation(retry),
+      ];
+    };
+    for (const state of ["failed", "canceled"] as const)
+      for (const again of await attempt(state))
+        await expect(again()).rejects.toMatchObject({
+          code: "paid_approval_used",
+          retryable: false,
+          message: expect.stringContaining("Ask a Producer for a new approval"),
+        });
+    // Work that finished is not a failure to approve again.
+    for (const again of await attempt("succeeded"))
+      await expect(again()).rejects.toThrow("already terminal");
+  });
+
   it("counts a paid job stopped mid-run for its month only", async () => {
     h.at("2026-12-10T12:00:00.000Z");
     const p = await h.project();

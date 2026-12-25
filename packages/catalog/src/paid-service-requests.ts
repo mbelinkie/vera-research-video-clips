@@ -53,6 +53,7 @@ export class PaidServiceRequestError extends Error {
     readonly code:
       | "paid_estimate_changed"
       | "paid_estimate_rose"
+      | "paid_approval_used"
       | "paid_request_not_open"
       | "paid_request_duplicate"
       | "paid_request_source_unavailable",
@@ -94,6 +95,14 @@ export function estimateRose(estimate: number, maximum: number) {
     "paid_estimate_rose",
     "The estimate is now above the approved maximum. Ask a Producer again.",
     { estimateMicros: estimate, maximumMicros: maximum },
+  );
+}
+
+/** One approval covers one paid attempt, even when the provider then fails. */
+export function approvalUsed() {
+  return new PaidServiceRequestError(
+    "paid_approval_used",
+    "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
   );
 }
 

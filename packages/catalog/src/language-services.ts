@@ -55,6 +55,7 @@ import {
 import {
   endPaidRequestAsRose,
   estimateRose,
+  approvalUsed,
   findJobPaidRequest,
   spendPaidRequest,
   type JobPaidRequest,
@@ -1051,6 +1052,8 @@ export class LanguageServiceControlPlane {
           );
         // A completed provider operation cannot be restarted with the same
         // durable ID; only a verified publication receipt may replay its result.
+        if (approval && existing && existing.state !== "succeeded")
+          throw approvalUsed();
         if (existing)
           throw new LanguageServiceConflictError(
             "The provider operation is already terminal.",
