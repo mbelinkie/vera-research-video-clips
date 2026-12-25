@@ -433,15 +433,15 @@ describe.each(services)("project authority for paid %s", (service) => {
     await setDisclosure(service, 2);
     await expect(begin()).rejects.toThrow(inactive);
     await setDisclosure(service, 1);
+    expect(await recorded()).toEqual(before);
+    // The authority lasts as long as its batch, however long the job waits.
     const started = clock;
     clock = new Date(started.getTime() + 16 * 60_000);
     try {
-      await expect(begin()).rejects.toThrow(inactive);
+      await expect(begin()).resolves.toBeUndefined();
     } finally {
       clock = started;
     }
-    expect(await recorded()).toEqual(before);
-    await expect(begin()).resolves.toBeUndefined();
   });
 
   it("creates and runs no paid work in an archived or deleted project", async () => {

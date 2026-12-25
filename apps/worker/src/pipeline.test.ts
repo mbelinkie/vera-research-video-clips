@@ -1827,6 +1827,13 @@ describe("transcript pipeline", () => {
       }
       await execution;
 
+      expect(publication.finalize).toHaveBeenCalledWith(
+        claimed.job.id,
+        expect.objectContaining({
+          paidTranslationMissed:
+            mode === "execution" ? "paid_translation_failed" : mode,
+        }),
+      );
       expect(cloudTranslate).toHaveBeenCalledOnce();
       expect(localTranslate).toHaveBeenCalledOnce();
       expect(localTranslate).toHaveBeenCalledWith(

@@ -50,6 +50,7 @@ import {
   AccountPaidServicesSchema,
   type AccountPaidServices,
   type PaidService,
+  type PaidTranslationMissed,
   type PaidServiceEntry,
   type ProjectPaidServices,
   type UpdatePaidServicePolicy,
@@ -547,6 +548,7 @@ import {
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 import {
   batchProviderConsents,
+  deterministicProviderOperationId,
   insertBatchProviderAuthority,
 } from "./language-services.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
@@ -1064,6 +1066,24 @@ const translationOffered = {
   message: "This video is not in English.",
   retryable: false,
 };
+
+/** Paid translation was chosen, but the free translator made the English (#963).
+ * The transcript is ready; its item says why it is not the paid one. */
+const paidTranslationMissedCode = "paid_translation_missed";
+const paidTranslationMissedMessage = (reason: PaidTranslationMissed) =>
+  `${
+    {
+      monthly_limit_reached:
+        "Paid translation did not run because this project's monthly limit is reached.",
+      paid_estimate_unavailable:
+        "Paid translation did not run because its cost could not be estimated.",
+      paid_terms_changed:
+        "Paid translation did not run because the service or its terms changed after this was started.",
+      paid_approval_used:
+        "Paid translation did not run because its approval was already used.",
+      paid_translation_failed: "Paid translation did not finish.",
+    }[reason]
+  } The free translator made this English instead.`;
 
 /** Work of a batch `b` that may start: a paused batch holds everything back but
  * a video someone has asked to translate since the pause. */
@@ -14584,6 +14604,7 @@ export class SharedProjectCatalog {
 
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
+      await this.lockProjectAgainstPaidStart(projectId);
       await requireRevivedHoldFits(this.database, projectId, this.now, {
         itemId,
       });
@@ -14823,6 +14844,7 @@ export class SharedProjectCatalog {
     const updatedAt = this.now().toISOString();
     await this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
+      await this.lockProjectAgainstPaidStart(projectId);
       if (command.action === "retry_failed")
         await requireRevivedHoldFits(this.database, projectId, this.now, {
           batchId,
@@ -17484,7 +17506,11 @@ export class SharedProjectCatalog {
   async finalizeTranscript(
     actor: AuthenticatedActor,
     request: FinalizeTranscriptRequest,
-    claim?: { jobId: string; attempt: number },
+    claim?: {
+      jobId: string;
+      attempt: number;
+      paidTranslationMissed?: PaidTranslationMissed;
+    },
   ): Promise<ActiveTranscriptBundle> {
     const upload = await this.loadUpload(request.uploadId);
     await this.authorize(actor, String(upload.project_id), "write");
@@ -17794,11 +17820,23 @@ export class SharedProjectCatalog {
           `UPDATE transcription_batch_items
            SET state = 'ready_for_review',
                active_transcript_version_id = $1,
-               error_code = NULL, error_message = NULL,
+               error_code = $5, error_message = $6, error_retryable = $7,
                version = version + 1, updated_at = $2
            WHERE job_id = $3 AND attempt = $4
              AND state NOT IN ('canceling', 'canceled')`,
-          [manifest.id, this.now().toISOString(), claim.jobId, claim.attempt],
+          [
+            manifest.id,
+            this.now().toISOString(),
+            claim.jobId,
+            claim.attempt,
+            ...(claim.paidTranslationMissed
+              ? [
+                  paidTranslationMissedCode,
+                  paidTranslationMissedMessage(claim.paidTranslationMissed),
+                  false,
+                ]
+              : [null, null, null]),
+          ],
         );
         await this.database.query(
           `UPDATE transcription_batch_items
@@ -21048,6 +21086,16 @@ export class SharedProjectCatalog {
       throw new AuthorizationError("Write access is required.");
   }
 
+  /** A paid Start replaces failed jobs with the project locked. Retry waits for
+   * it here, before it locks any item, so the two can neither deadlock nor
+   * both run the same paid work. */
+  private async lockProjectAgainstPaidStart(projectId: string) {
+    await this.database.query(
+      "SELECT id FROM projects WHERE id = $1 FOR KEY SHARE",
+      [projectId],
+    );
+  }
+
   private async lockPilotScheduler() {
     const scheduler = await this.database.query(
       "SELECT singleton FROM pilot_transcription_scheduler WHERE singleton FOR UPDATE",
@@ -21557,6 +21605,12 @@ export class SharedProjectCatalog {
             catalogVideoId,
             payload,
           );
+          if ((transcriptionGrantId || translationGrantId) && !paidRequestId)
+            idempotencyKey = await this.paidStartKey(
+              projectId,
+              idempotencyKey,
+              batchId,
+            );
           const candidateJobId = randomUUID();
           const insertedJob = await this.database.query<DbRow>(
             `INSERT INTO jobs
@@ -21668,6 +21722,74 @@ export class SharedProjectCatalog {
       ],
     );
     return catalogVideoId;
+  }
+
+  /** The job key for a new paid Start, called with the project locked, which
+   * also keeps Retry out. A finished job's key would only attach the Start to
+   * that old result, so it gets its own (#963), unless that could pay for the
+   * same work twice. */
+  private async paidStartKey(
+    projectId: string,
+    key: string,
+    batchId: string,
+  ): Promise<string> {
+    const sameWork = `project_id = $1 AND kind = 'transcription'
+      AND (idempotency_key = $2 OR starts_with(idempotency_key, $2 || ':start-'))`;
+    const earlier = await this.database.query<DbRow>(
+      `SELECT j.id, j.idempotency_key,
+              j.payload->'translationConsent'->>'provider' AS translation_provider,
+              (j.state = 'failed' AND j.payload->'lastError'->>'retryable' = 'true'
+                AND EXISTS (
+                  SELECT 1 FROM amazon_transcribe_operations saved
+                  WHERE saved.work_id = j.id::text AND saved.state = 'succeeded'
+                    AND saved.normalized_result IS NOT NULL
+                )) AS holds_paid_result,
+              (j.state IN ('failed', 'canceled') OR EXISTS (
+                SELECT 1 FROM transcription_batch_items bi
+                WHERE bi.job_id = j.id AND bi.error_code = $3
+              )) AS ended_unpaid
+       FROM jobs j WHERE ${sameWork}
+       ORDER BY j.created_at DESC, j.id`,
+      [projectId, key, paidTranslationMissedCode],
+    );
+    const newest = earlier.rows[0];
+    if (!newest) return key;
+    const operationIds = (job: DbRow) => [
+      String(job.id),
+      ...(job.translation_provider
+        ? [
+            deterministicProviderOperationId(
+              String(job.id),
+              "translation",
+              String(job.translation_provider),
+            ),
+          ]
+        : []),
+    ];
+    const charging = await this.database.query<DbRow>(
+      `SELECT id FROM cloud_provider_operations
+       WHERE id = ANY($1::uuid[])
+         AND state IN ('staging', 'submitted', 'running')`,
+      [earlier.rows.flatMap(operationIds)],
+    );
+    const mayStillCharge = new Set(charging.rows.map((row) => String(row.id)));
+    // Retry recovers what these already bought or may still be charged for.
+    const recoverable = earlier.rows.find(
+      (job) =>
+        job.holds_paid_result ||
+        operationIds(job).some((id) => mayStillCharge.has(id)),
+    );
+    if (recoverable) return String(recoverable.idempotency_key);
+    if (!newest.ended_unpaid) return String(newest.idempotency_key);
+    // Retry on a replaced job would pay for the same work beside the new one.
+    await this.database.query(
+      `UPDATE transcription_batch_items
+       SET error_retryable = false, version = version + 1
+       WHERE job_id = ANY($1::uuid[]) AND state = 'failed'
+         AND error_retryable = true`,
+      [earlier.rows.map((job) => String(job.id))],
+    );
+    return `${key}:start-${batchId}`;
   }
 
   private async upsertProjectVideo(

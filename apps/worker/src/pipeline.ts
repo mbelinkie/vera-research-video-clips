@@ -31,6 +31,8 @@ import {
   type FinalizedObject,
   type KeepOriginalTranscriptRequest,
   type LanguageCapabilityResult,
+  PaidTranslationMissedSchema,
+  type PaidTranslationMissed,
   type ProviderLanguageEvidence,
   type NormalizedTranscript,
   type TranscriptArtifact,
@@ -99,6 +101,7 @@ export interface TranscriptPublicationClient {
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
       wordTiming?: boolean;
+      paidTranslationMissed?: PaidTranslationMissed;
     },
   ): Promise<ActiveTranscriptBundle>;
   /** Saves a foreign original and hands its job to a person to decide. */
@@ -252,6 +255,16 @@ export class PaidServiceDeniedError extends Error {
   readonly retryable = false;
   constructor() {
     super("This project does not allow this paid service for your role.");
+  }
+}
+
+/** What was accepted at Start no longer stands. Only a new Start can show and
+ * accept the current terms, so Retry failed cannot help. */
+export class PaidTermsChangedError extends Error {
+  readonly code = "paid_terms_changed";
+  readonly retryable = false;
+  constructor() {
+    super("The paid service or its terms changed after this was started.");
   }
 }
 
@@ -450,7 +463,11 @@ export function createTranscriptPipelineExecutor(
         };
       }
       const resolvedEnglish = settledEnglish
-        ? { transcript: settledEnglish, serverArtifacts: [] }
+        ? {
+            transcript: settledEnglish,
+            serverArtifacts: [],
+            paidTranslationMissed: undefined,
+          }
         : await resolveEnglishTranscript(
             options,
             claimed,
@@ -542,6 +559,9 @@ export function createTranscriptPipelineExecutor(
             !requiresTranslation &&
             options.media !== undefined &&
             options.alignment?.supports(source) === true,
+          ...(resolvedEnglish.paidTranslationMissed
+            ? { paidTranslationMissed: resolvedEnglish.paidTranslationMissed }
+            : {}),
         }),
       );
     } catch (error) {
@@ -1126,7 +1146,12 @@ async function resolveEnglishTranscript(
   uploadedSource:
     (FinalizedObject & { type: "original-normalized" }) | undefined,
   context: TranscriptionExecutionContext,
-) {
+): Promise<{
+  transcript: NormalizedTranscript;
+  serverArtifacts: (FinalizedObject & { type: UploadArtifactType })[];
+  /** Set when paid translation was chosen but the free one made this. */
+  paidTranslationMissed?: PaidTranslationMissed;
+}> {
   if (
     primaryLanguage(source.track.language) ===
     primaryLanguage(payload.targetLanguage)
@@ -1182,8 +1207,13 @@ async function resolveEnglishTranscript(
       }
       if (context.signal.aborted || !options.translation) throw error;
       // A cloud failure discards all remote partial output and makes exactly one
-      // local attempt. It never selects a second cloud provider.
+      // local attempt. It never selects a second cloud provider, and the result
+      // says that the paid translation is not what made it.
+      const missed = PaidTranslationMissedSchema.safeParse(code);
       return {
+        paidTranslationMissed: missed.success
+          ? missed.data
+          : "paid_translation_failed",
         transcript: await timeTranscriptStage(
           context.timing,
           "translation",
@@ -1518,6 +1548,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
       wordTiming?: boolean;
+      paidTranslationMissed?: PaidTranslationMissed;
     },
   ) {
     const body = WorkerFinalizeTranscriptRequestSchema.parse(input);

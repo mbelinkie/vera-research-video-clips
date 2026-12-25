@@ -146,6 +146,23 @@ describe("immediate Research transcript adapter", () => {
       kind: "failed",
       message: expect.stringContaining("canceled"),
     });
+    // Refused paid work says why, not that something broke (#963).
+    expect(
+      immediateProgress(
+        item({
+          state: "failed",
+          error: {
+            code: "paid_terms_changed",
+            message: "/private/detail",
+            retryable: false,
+          },
+        }),
+      ),
+    ).toEqual({
+      kind: "failed",
+      message:
+        "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
+    });
     expect(
       immediateProgress(
         item({

@@ -10159,9 +10159,20 @@ export const WorkerUploadTranscriptArtifactRequestSchema = z
   })
   .strict();
 
+/** Why the free translator made this English although paid translation was
+ * chosen. */
+export const PaidTranslationMissedSchema = z.enum([
+  "monthly_limit_reached",
+  "paid_estimate_unavailable",
+  "paid_terms_changed",
+  "paid_approval_used",
+  "paid_translation_failed",
+]);
+
 export const WorkerFinalizeTranscriptRequestSchema =
   FinalizeTranscriptRequestSchema.extend({
     attempt: z.number().int().positive(),
+    paidTranslationMissed: PaidTranslationMissedSchema.optional(),
   });
 
 export const WorkerTranslateTranscriptRequestSchema = z
@@ -11361,6 +11372,7 @@ export type WorkerCreateTranscriptUploadRequest = z.infer<
 export type WorkerUploadTranscriptArtifactRequest = z.infer<
   typeof WorkerUploadTranscriptArtifactRequestSchema
 >;
+export type PaidTranslationMissed = z.infer<typeof PaidTranslationMissedSchema>;
 export type WorkerFinalizeTranscriptRequest = z.infer<
   typeof WorkerFinalizeTranscriptRequestSchema
 >;
