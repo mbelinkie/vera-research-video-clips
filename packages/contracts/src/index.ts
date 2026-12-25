@@ -1044,6 +1044,18 @@ export const OwnProjectMembershipSchema = ProjectMemberSchema.extend({
   admissionEpoch: z.number().int().positive(),
 });
 
+/** What a member's page needs to act on the project itself: its current name,
+ * version and whether it is archived (#286). Nobody can read a deleted one. */
+export const OwnProjectAccessSchema = z.object({
+  membership: OwnProjectMembershipSchema,
+  project: z.object({
+    id: IdSchema,
+    name: ProjectNameSchema,
+    version: z.number().int().positive(),
+    state: z.enum(["active", "archived"]),
+  }),
+});
+
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
   projectId: true,
@@ -10298,6 +10310,7 @@ export type UpdateSessionProfileRequest = z.infer<
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
+export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;

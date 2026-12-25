@@ -61,7 +61,7 @@ import {
   type PaidServiceRequestList,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
-  OwnProjectMembershipSchema,
+  OwnProjectAccessSchema,
   ProjectMemberConflictCurrentSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
@@ -269,6 +269,7 @@ import {
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
+  type OwnProjectAccess,
   type OwnProjectMembership,
   type YouTubeCaptureDetails,
   type ActiveTranscriptBundle,
@@ -537,6 +538,7 @@ import {
   CatalogConflictError,
   editorialConflict,
   CatalogProjectArchivedError,
+  CatalogProjectBusyError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
@@ -8690,7 +8692,7 @@ export class SharedProjectCatalog {
         const code = (error as { code?: unknown }).code;
         if (permit.asked || (code !== "55P03" && code !== "40P01")) throw error;
         if (attempt === 5)
-          throw new CatalogConflictError(
+          throw new CatalogProjectBusyError(
             "The project is busy. Nothing changed; try again.",
           );
         await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
@@ -8851,9 +8853,20 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
   ): Promise<OwnProjectMembership> {
+    return (await this.getOwnProjectAccess(actor, projectId)).membership;
+  }
+
+  /** The person's own membership and the project's state, read as one. */
+  async getOwnProjectAccess(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<OwnProjectAccess> {
     const found = await this.database.query<DbRow>(
-      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch
+      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch,
+              p.name AS project_name, p.version AS project_version,
+              p.state AS project_state
        FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id
        JOIN users u ON u.id = pm.user_id
        LEFT JOIN revoked_project_member_versions r
          ON r.project_id = pm.project_id AND r.user_id = pm.user_id
@@ -8863,9 +8876,17 @@ export class SharedProjectCatalog {
     const row = found.rows[0];
     if (!row)
       throw new AuthorizationError("You do not have access to this project.");
-    return OwnProjectMembershipSchema.parse({
-      ...memberFields(row),
-      admissionEpoch: Number(row.admission_epoch),
+    return OwnProjectAccessSchema.parse({
+      membership: {
+        ...memberFields(row),
+        admissionEpoch: Number(row.admission_epoch),
+      },
+      project: {
+        id: row.project_id,
+        name: row.project_name,
+        version: Number(row.project_version),
+        state: row.project_state,
+      },
     });
   }
 
@@ -16626,7 +16647,7 @@ export class SharedProjectCatalog {
     videoId: string,
     batchItemId: string,
   ): Promise<ManualTimedTranscriptImportStatus> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorizeWriterToRead(actor, projectId);
     const result = await this.database.query<DbRow>(
       `SELECT mi.id
        FROM manual_timed_transcript_imports mi
@@ -16655,7 +16676,7 @@ export class SharedProjectCatalog {
     // Corrected candidate text is remediation evidence, not a general project
     // transcript read. Compatibility viewers cannot approve the candidate and
     // therefore do not receive this pre-activation review surface.
-    await this.authorize(actor, projectId, "write");
+    await this.authorizeWriterToRead(actor, projectId);
     const query = ManualTimedTranscriptCandidateReviewQuerySchema.parse(input);
     const verified = await this.loadVerifiedManualTimedTranscriptCandidate(
       projectId,
@@ -21088,6 +21109,7 @@ export class SharedProjectCatalog {
              FROM pilot_transcription_admissions a JOIN jobs j ON j.id = a.job_id
              WHERE j.state IN ('queued', 'claimed', 'processing')
                AND a.project_id IN (SELECT project_id FROM owned_projects)
+               AND ${inActiveProject("j")}
            ), daily AS (
              SELECT e.project_id, e.submitter_id
              FROM pilot_transcription_admission_events e
@@ -23227,6 +23249,20 @@ export class SharedProjectCatalog {
     );
     requirePermission(result.rows[0]?.role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
+  }
+
+  /** For what only people who can write may read. It stays readable while the
+   * project is archived, when `authorize` refuses them a write (#286). */
+  private async authorizeWriterToRead(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ) {
+    await this.authorize(actor, projectId, "read");
+    const result = await this.database.query<{ role: ProjectRole }>(
+      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, "write");
   }
 
   /** #286. In a statement of its own, so after a wait it reads the present

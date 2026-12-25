@@ -339,3 +339,37 @@ leases at closure; the `project-close` journal action; new versions of the lock 
 re-reading the member set (the project row lock already fixes it). The reviewer suggested one
 close action without per-member records instead. Keeping a record for each member needs no new
 kind of record, and #1256 asks for it.
+
+## 12. The screens
+
+Approved by the Producer on December 23, 2026: Archive asks once, Delete needs the project's
+exact name, and an Archived link under the project list shows archived projects with Restore.
+
+- **What a page reads.** `GET /api/projects/:id/my-membership` also returns the project's name,
+  version and state (`active` or `archived`). The dialogs, the check below and Authoring all use it.
+  Authoring knows Producers but not which one is the owner, so it asks before offering Delete.
+- **When a page says it worked.** A repeated request gets its first answer again, which may be out
+  of date. After an archive or restore the page reads the project before saying so. An unclear
+  answer is asked for again with the same key. A deletion is final, so its receipt is enough.
+- **When a page says it did not work.** The server refuses a stranger and a member with too small a
+  role with the same 403, so the page reads the project before it says which. "The project is busy" is
+  its own answer (`project_busy`): the same request, sent before, may still be running, so the page
+  keeps that request and does not say that nothing happened after an unclear answer.
+- **An open page.** Research asks every five seconds and when the window is looked at again.
+  Authoring hears it on its live connection. Both go to the project list with the reason.
+  Research drops what was being typed there and says so. In Authoring, words never saved make the
+  browser ask first, and stay on the page to copy if the person stays.
+- **Deleted, or removed?** The server does not tell a non-member which, so the page says either.
+- **Authoring to the list.** It leaves `vera:project-left` in this tab's session storage: who it is
+  for, the kind and the name. The list shows it once, to that person only.
+- **Opened while archived.** Both open it read-only, from its link or from Open in the Archived list.
+  The page treats everyone as a Viewer there. Restored, it gives each person their own role back.
+- **All projects archived.** The empty list says "You have no open projects", with the Archived link
+  under it. Someone with no projects at all keeps the approved "You haven’t been added to a project
+  yet". It is an exception in the design rules, decided on December 24, 2026. Neither sentence shows
+  until the archived list has answered; if that read fails, the approved one does.
+- **Someone else signs in.** The address keeps the project (#287), and this tab remembers whose it was
+  (#810). A different person gets their own list, the address is dropped, and nothing asks about that
+  project. A link opened in a tab without that memory still says they have no access.
+- **Not here:** the desktop app's settings keep both buttons off, and an archived project must be
+  restored before it can be deleted on screen (the server allows either).

@@ -26,11 +26,8 @@ import {
   type ResearchTabKey,
   type VeraHeaderUi,
 } from "./lifted/vera-header-values.ts";
-import {
-  ResearchProjectSettings,
-  SETTINGS_DRAFT,
-  type ProjectSettingsSource,
-} from "./research-project-settings.tsx";
+import { ProjectSettings, SETTINGS_DRAFT } from "./project-settings-entry.tsx";
+import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import {
   HeaderProjectAction,
   NEW_PROJECT_DRAFT,
@@ -354,7 +351,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         gearTip={props.settings ? values.gearTip : false}
         settingsPanel={
           props.settings && ui.open === "settings" ? (
-            <ResearchProjectSettings
+            <ProjectSettings
               key={JSON.stringify([
                 props.settings.projectId,
                 props.settings.selfUserId,
