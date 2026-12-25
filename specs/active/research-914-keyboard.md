@@ -1,53 +1,33 @@
 # RS-DF-24 Research keyboard and screen-reader pass (#914)
 
-Baseline: e8ace83e2372426141390a4e63bcb71211fc675b. Static source inspection precedes edits; browser evidence is separate and must be recorded against the committed candidate. Authoring #1173 is the model for focused keyboard journeys and an explicit inventory, not permission to add fidelity exceptions.
+Goal: someone can do the everyday Research jobs with only a keyboard, and a
+screen reader names every control. Authoring's pass
+(mbelinkie/vera-script-to-timeline#1173) is the model. The pull request carries
+the full list of screens, faults and results; this file keeps the decisions.
 
-## Initial fault inventory
+## Decisions
 
-| Screen                                                          | Source-inspected finding / existing coverage                                                                                                                                  | Planned treatment                                                                                                          |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Home / New project                                              | Named project links and member buttons; duplicated modal Tab wrap does not exclude hidden or negative-tab-index controls.                                                     | Reuse shared focus-order helper; retain existing opener handling.                                                          |
-| Sources                                                         | Named open/hide buttons and existing keyboard undo/return tests.                                                                                                              | Exercise Add opener/return and source navigation in keyboard journey.                                                      |
-| Add a source / bulk                                             | Existing inert background and Escape logic; duplicated focus selector; fallback root can leave reverse/forward Tab asymmetric.                                                | Share Tab wrapping, keep nested Escape and saving guards.                                                                  |
-| YouTube, web page, PDF, audio, still, local file, offline quote | Shared Why note opens without focusing its dialog and closes without returning focus. Source-specific selection, media and metadata have differing existing keyboard support. | Fix common Why behavior; inspect remaining source controls; preserve draft safeguards and leave Select words (#865) alone. |
-| Clip / quote logging                                            | Local video range fields and transcript buttons are keyboard-operated; typed quote panel focuses text but saved-close differs from cancel-close.                              | Restore opener on saved-close as appropriate; exercise add/log/find journey.                                               |
-| Library / item details                                          | Existing listbox keyboard navigation and return-to-row logic; item menu and account menu use separate navigation code.                                                        | Review menu/disabled reasons and keep existing detail return behavior.                                                     |
-| Project settings                                                | Loading renders nothing; Tab trap uses offsetParent and does not filter negative tabindex; gear return already exists.                                                        | Announce loading, share visible focus order, retain nested menu Escape and help coexistence.                               |
-| Source comments / account / project access / downtime           | Native dialog focus and Escape; explicit close paths differ.                                                                                                                  | Verify opener return, retain in-flight write guards.                                                                       |
+- **One shared helper for each job.** `dialog-focus.ts` has the dialog Tab order
+  and the menu arrow keys. `off-reason.ts` says why a control is off. Menus do
+  not use the dialog Tab order, because menu items may be out of it.
+- **A control that is off carries its reason in `aria-description`.** Lifted
+  buttons have no slot for it, so a layout effect sets it.
+- **Escape closes a Why note nobody has changed.** Changed words still need
+  Cancel, as before. The same rule already held for the Type a quote panel.
+- **A save that opens or focuses the new item keeps doing that.** Focus goes to
+  the saved quote or source, not back to a button that may be gone.
 
-The inventory is not a completed browser or screen-reader audit. No locked design change or exception is authorized. A dirty draft is not discarded by Escape; existing explicit Cancel is retained.
+## Left alone because the design is locked
 
-## Phase 1 dispositions
+"If a fix would change a locked design, list it instead of changing it."
 
-- Shared modal Tab order is now used by Add (including bulk), New project, and Project settings; disabled/hidden/inert controls and nonsequential tabindex are skipped. Menu arrows and Home/End use one helper across account, item, and member menus.
-- Home returns from New project to the actual still-mounted opener. The Why note now moves focus into the editor or read-only popover, and returns to its trigger on explicit close. Existing Escape safeguards for unsaved Why/typed-quote drafts and busy writes remain unchanged.
-- Added explicit accessible disabled descriptions to Library item actions, offline quote actions, Why editing, local-video and audio clip forms, and PDF controls. Project settings announces its loading state without moving the layout.
-- Existing source comments, project access, native account, downtime, and type-quote controls keep their existing native or explicit focus handoffs. A saved typed quote intentionally focuses the resulting receipt row, rather than disrupting that continuation. Select words remains outside this ticket.
-- Focused unit tests cover shared Tab and menu navigation. Browser regressions cover the actual Home card opener, Why focus and Escape return, and a Web journey that adds a web source, logs a timed clip from a separate synthetic local-video source, and finds/opens that clip in Library. The keyboard journey performs no pointer actions after fixture sign-in/setup.
-- Phase 2 must run those browser cases and existing per-screen cases, verify reading order/visible focus, accessible names and announcements (including native/desktop-only cases where applicable), and verify every locked design. Do not treat this source inventory as completed screen-reader or locked-design evidence. No design exceptions were added. Phase 1 did not perform a full compile: the shared dependency installation lacks the Linux TypeScript platform package; the managed final checkout is the correct environment.
+| Fault                                                                                                             | Region that would differ                |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| "Try reading it again" and "Open original" show why they are off on hover and focus, but have no description.     | `research.source.web-page.failed`       |
+| Opening a Why added note to read it leaves focus on the button. Tab goes into the note next, and Escape closes.   | `research.source.video.head` route      |
+| Previous match and Next match on an article do not say why they are off. They are off only while nothing matches. | `research.source.web-page.article`      |
+| "Hand ownership on" does not carry its reason when there is no other Producer. The sentence above it says so.     | `research.account.members-first-invite` |
 
-## Phase 2: current-main reconciliation and additional inspection
+## Not proven
 
-Main advanced to c91868b37f2d5f38c2e695f1a9fa171bfbdb1998 and replaced Project settings with the approved r7 shell (#735). The superseded panel was not restored: the existing r7 loading announcement, Help coexistence, geometry, member operations and captions preference remain. The shared focus filter is used in r7, opening a member menu moves focus to its first action, arrows/Home/End use the shared menu navigation and Escape returns to its opener before closing settings. Deferred cards and unavailable caption controls now carry their existing user-facing reasons in the accessibility tree.
-
-Additional source inspection after the merge found tooltip-only reasons in YouTube capture transport, failed article actions and saved Page picture controls. Reuse their existing reasons for accessible descriptions; remove descriptions when the action becomes available. Announce YouTube player loading in the existing visually hidden status. No Select words implementation or generated markup/design-lock edit. Existing Page picture drawing, PDF, local video/audio, offline typed quotes, still detail, and Library navigation are otherwise retained. Existing focus outlines in the Research frame, dialogs, workspace and r7 are preserved rather than adding new styles.
-
-### Evidence and intentionally retained behavior
-
-| Surface                                          | Focused verification target                                                                                                               |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Home/New project                                 | Existing onboarding and New project keyboard cycles; actual card and header openers.                                                      |
-| Sources/Add (Link, File, Typed, Search and bulk) | Keyboard-only Web journey, existing Add branches and transient atlas return/scroll/loading checks; same-modal Tab filtering.              |
-| YouTube                                          | Existing transport and Why note tests, now assert viewer accessible description and dialog/opener focus.                                  |
-| Web article and failed extraction                | Existing exact-selection/failed article test; disabled retry accessible description and Why note focus/return.                            |
-| PDF                                              | Existing synthetic PDF recovery and retained-page checks; named page/navigation controls and disabled reason changes; no live files.      |
-| Saved Page/Spotlight                             | Existing saved Page and Spotlight test; shared disabled reasons, no Select words change.                                                  |
-| Local video, audio and still                     | Web time-bounds clip journey plus existing audio retry and Library detail cases; existing named playback and saved status/alert controls. |
-| Offline quote and typed Add                      | Existing typed Add and Offline source receipt focus checks.                                                                               |
-| Library and item details                         | Existing listbox navigation and each-kind detail close tests, keyboard journey, unavailable reasons.                                      |
-| Project settings and Members                     | Existing r7 and #632 cycles, loading/disabled reasons and new nested menu entry/return assertions.                                        |
-| Source comments, account and downtime            | Existing comments Escape and failure tests, Desktop account menu and signed-in account tests.                                             |
-
-A successful save that navigates to a newly created source/item or deliberately focuses its saved receipt cannot return to an opener that no longer exists; preserve the accepted workflow. Escape does not discard an unsaved Why or typed-quote draft, and close actions do not interrupt an in-flight write. Explicit Cancel remains keyboard-reachable. No help instructions change: keyboard semantics and accessible metadata only.
-
-The source inspection and regression assertions are not a complete manual assistive-technology or image review. Synthetic Web/browser tests exercise accessible names/descriptions, real Tab focus, visible focus on Add, focus return and status roles. Manual native screen-reader speech/visual inspection was not performed on this Linux runner; require the actual delegated browser and fidelity receipts, including all locked regions on hosted CI at both viewports with no new exception.
+No person listened with a real screen reader. The packaged Mac app was not run.

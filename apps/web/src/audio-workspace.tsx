@@ -1,3 +1,4 @@
+import { offReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
@@ -990,6 +991,10 @@ export function AudioWorkspace({
             <button
               type="button"
               disabled={page === 0}
+              aria-description={offReason([
+                page === 0,
+                "Already on the first page.",
+              ])}
               onClick={() => setPage(page - 1)}
             >
               Previous
@@ -1000,6 +1005,10 @@ export function AudioWorkspace({
               disabled={
                 selections.data?.length !== itemPageSize || page >= 3333
               }
+              aria-description={offReason([
+                selections.data?.length !== itemPageSize || page >= 3333,
+                "Already on the last page.",
+              ])}
               onClick={() => setPage(page + 1)}
             >
               Next

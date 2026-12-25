@@ -1,3 +1,4 @@
+import { describeOff, offReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -1861,6 +1862,10 @@ export function ResearchCatalog({
                         <button
                           type="button"
                           disabled={!filters.page}
+                          aria-description={offReason([
+                            !filters.page,
+                            "Already on the first page.",
+                          ])}
                           onClick={() => turnPage("previous")}
                         >
                           Previous
@@ -1872,6 +1877,11 @@ export function ResearchCatalog({
                             data?.length !== researchPageSize ||
                             filters.page >= 3333
                           }
+                          aria-description={offReason([
+                            data?.length !== researchPageSize ||
+                              filters.page >= 3333,
+                            "Already on the last page.",
+                          ])}
                           onClick={() => turnPage("next")}
                         >
                           Next
@@ -2260,6 +2270,10 @@ export function ResearchCatalog({
                       <button
                         type="button"
                         disabled={!filters.page}
+                        aria-description={offReason([
+                          !filters.page,
+                          "Already on the first page.",
+                        ])}
                         onClick={() => update("page", filters.page - 1)}
                       >
                         Previous
@@ -2271,6 +2285,11 @@ export function ResearchCatalog({
                           data?.length !== researchPageSize ||
                           filters.page >= 3333
                         }
+                        aria-description={offReason([
+                          data?.length !== researchPageSize ||
+                            filters.page >= 3333,
+                          "Already on the last page.",
+                        ])}
                         onClick={() => update("page", filters.page + 1)}
                       >
                         Next
@@ -2737,6 +2756,18 @@ function LibraryDetail({
       );
     }
   }, [canHide, menuOpen, onDelete, canWrite, item.kind]);
+  // The lifted Previous and Next have no slot for why they are off.
+  useLayoutEffect(() => {
+    for (const [name, reason] of [
+      ["prev", "Already on the first item."],
+      ["next", "Already on the last item."],
+    ] as const) {
+      const button = section.current?.querySelector<HTMLButtonElement>(
+        `button[data-f="${name}"]`,
+      );
+      describeOff(button, offReason([button?.disabled, reason]));
+    }
+  });
   useEffect(() => {
     if (menuOpen)
       section.current
@@ -3020,7 +3051,12 @@ function AudioItemPlayer({
     [path, request],
   );
   const { data, error } = useResearchRead(load);
-  if (error) return <p className="muted">{error}</p>;
+  if (error)
+    return (
+      <p role="alert" className="muted">
+        {error}
+      </p>
+    );
   if (!data) return <p role="status">Loading waveform…</p>;
   return (
     <AudioPlayer

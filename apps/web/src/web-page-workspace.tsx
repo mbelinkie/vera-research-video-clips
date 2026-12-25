@@ -1,3 +1,4 @@
+import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -91,14 +92,8 @@ function FailedArticle({
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
-      const reason = reasonFor(button);
-      if (reason) {
-        button.setAttribute("aria-disabled", "true");
-        button.setAttribute("aria-description", reason);
-      } else {
-        button.removeAttribute("aria-disabled");
-        button.removeAttribute("aria-description");
-      }
+      if (reasonFor(button)) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
     }
   });
   function pointTo(event: SyntheticEvent) {
@@ -1321,6 +1316,11 @@ function CitationForm({
         <button
           type="submit"
           disabled={busy || conflict || !Object.keys(draft).length}
+          aria-description={offReason(
+            [busy, waitReason],
+            [conflict, "Resolve the conflicting change first."],
+            [!Object.keys(draft).length, "Change a citation field first."],
+          )}
         >
           Save citation
         </button>

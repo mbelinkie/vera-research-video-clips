@@ -60,14 +60,24 @@ export function useWhyControls(head: SourceReasonHead) {
     previous.current = { open: state.open, editing: state.editing };
     const frame = root.current;
     if (!frame) return;
-    if (state.open && (!was.open || was.editing !== state.editing)) {
+    if (state.open && was.editing !== state.editing) {
+      // Editing starts in the text box; after Save the button is gone, so go to
+      // Edit. Opening a note to read it leaves focus on Why added, as the locked
+      // design does, and Tab goes into the note next (#914).
       const dialog = frame.querySelector<HTMLElement>('[data-f="whypop"]');
-      if (dialog) {
-        dialog.tabIndex = -1;
-        const text = state.editing
+      const active = frame.ownerDocument.activeElement;
+      // A note that finishes loading must not pull focus from elsewhere.
+      const here =
+        !active ||
+        active === frame.ownerDocument.body ||
+        dialog?.contains(active) ||
+        active.matches('[data-f="why"]');
+      if (dialog && here) {
+        const next = state.editing
           ? dialog.querySelector<HTMLElement>('[data-f="whytext"]')
-          : undefined;
-        (text ?? dialogTabStops(dialog)[0] ?? dialog).focus();
+          : dialogTabStops(dialog)[0];
+        if (!next) dialog.tabIndex = -1;
+        (next ?? dialog).focus();
       }
     } else if (was.open && !state.open) {
       const active = frame.ownerDocument.activeElement;

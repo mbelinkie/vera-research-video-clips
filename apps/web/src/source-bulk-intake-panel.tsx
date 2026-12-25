@@ -1,3 +1,4 @@
+import { offReason, viewerReason, waitReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useLayoutEffect,
@@ -598,6 +599,10 @@ export function SourceBulkIntakePanel({
             <button
               type="button"
               disabled={!validInputs}
+              aria-description={offReason([
+                !validInputs,
+                "Enter at least one link first, and at most 500.",
+              ])}
               onClick={() => void perform("preflight")}
             >
               {searchOrigin
@@ -732,6 +737,22 @@ export function SourceBulkIntakePanel({
                   !validName ||
                   (searchOrigin ? addable === 0 : false)
                 }
+                aria-description={offReason(
+                  [!canWrite, viewerReason],
+                  [busy, waitReason],
+                  [
+                    uncertain,
+                    "The last try may have gone through. Check that first.",
+                  ],
+                  [admission, "This batch was already created."],
+                  [!reviewed, "Check the links first."],
+                  [!eligible, "The paid estimate is over budget."],
+                  [!validName, "Name the batch, in at most 160 characters."],
+                  [
+                    searchOrigin && addable === 0,
+                    "None of these videos can be added.",
+                  ],
+                )}
                 onClick={() => void perform("create")}
               >
                 {searchOrigin

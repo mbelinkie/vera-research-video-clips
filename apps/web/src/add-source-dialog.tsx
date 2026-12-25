@@ -1,3 +1,9 @@
+import {
+  describeOff,
+  offReason,
+  viewerReason,
+  waitReason,
+} from "./off-reason.ts";
 import { wrapDialogTab } from "./dialog-focus.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
@@ -295,6 +301,10 @@ export function AddSourceActions({
     <button
       type="button"
       disabled={!canWrite || busy}
+      aria-description={offReason(
+        [!canWrite, viewerReason],
+        [busy, waitReason],
+      )}
       onClick={() => dispatchAddAction(canWrite, busy, action, launch)}
     >
       {label}
@@ -1354,6 +1364,25 @@ export function AddSourceDialog({
       "Open VERA Desktop directly to add local files.",
     );
   });
+  // The lifted Add and Save buttons have no slot for why they are off.
+  const addOffReason = offReason(
+    [!values.addOff, ""],
+    [!canWrite, viewerReason],
+    [busy || (kind === "file" && fileBusy), waitReason],
+    [kind === "link" && !url.trim(), "Enter a link first."],
+    [kind === "link", "Give the file a title first."],
+    [kind === "typed", String(values.addTReq)],
+    [kind === "pdf" && pdfMode === "file", "Choose a PDF first."],
+    [kind === "pdf", "Enter the PDF’s link first."],
+    [kind === "file" && copy, "Give the file a title first."],
+    [true, "Choose a file first."],
+  );
+  useLayoutEffect(() => {
+    for (const button of root.current?.querySelectorAll(
+      '[data-f="addgo"], [data-f="addgo-more"]',
+    ) ?? [])
+      describeOff(button, addOffReason);
+  });
   // There is no registered browser-to-desktop launch workflow in this view.
   const pointTo = (event: SyntheticEvent) => {
     const why = (event.target as Element).closest?.(
@@ -1555,6 +1584,14 @@ export function AddSourceDialog({
                   <button
                     type="button"
                     disabled={!canWrite || busy || !!singleAdmission.current}
+                    aria-description={offReason(
+                      [!canWrite, viewerReason],
+                      [busy, waitReason],
+                      [
+                        singleAdmission.current,
+                        "Finish adding this source first.",
+                      ],
+                    )}
                     onClick={() => {
                       if (
                         !operation.current &&

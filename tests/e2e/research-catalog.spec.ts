@@ -1426,11 +1426,15 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
   await expect(add).toBeFocused();
   await activate(add);
   await expect(link).toBeFocused();
+  const submit = dialog.getByRole("button", {
+    name: "Add source",
+    exact: true,
+  });
+  await expect(submit).toHaveAccessibleDescription("Enter a link first.");
   const url = "https://example.org/keyboard-research";
   await page.keyboard.type(url);
-  await activate(
-    dialog.getByRole("button", { name: "Add source", exact: true }),
-  );
+  await expect(submit).toHaveAccessibleDescription("");
+  await activate(submit);
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
   await expect(workspace.getByRole("heading").first()).toContainText(url);
@@ -1458,7 +1462,7 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
   await enter(page.getByLabel("Out (seconds)"), "2");
   await enter(page.getByLabel("Topics (comma separated)"), "Keyboard");
   await enter(
-    page.getByLabel("Notes", { exact: true }),
+    page.getByRole("textbox", { name: "Notes", exact: true }),
     "Keyboard-only fixture",
   );
   await activate(page.getByRole("button", { name: "Log clip", exact: true }));
@@ -1499,6 +1503,90 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
   await expect(
     page.getByRole("region", { name: "Library item detail" }),
   ).toContainText("Keyboard research clip");
+});
+
+test("#914 every dialog here takes focus and gives it back to its opener", async ({
+  page,
+}) => {
+  await research(page, { failedArticle: true });
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${articleId}/reason`,
+    (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          sourceId: articleId,
+          reasonVersion: 0,
+          reason: null,
+        },
+      }),
+  );
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  // Opens with Enter, checks focus moved in, closes, and checks it came back.
+  async function returns(
+    opener: Locator,
+    dialog: Locator,
+    close: () => Promise<void> = () => page.keyboard.press("Escape"),
+  ) {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() =>
+        dialog.evaluate((el) => el.contains(el.ownerDocument.activeElement)),
+      )
+      .toBe(true);
+    await close();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  }
+
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  const adding = sources.getByRole("dialog", { name: "Add a source" });
+  await returns(add, adding);
+  for (const tab of ["Search YouTube", "File", "Typed", "PDF"])
+    await returns(add, adding, async () => {
+      await adding.getByRole("tab", { name: tab, exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    });
+  const bulk = page.getByRole("dialog", { name: /bulk|batch|links/i });
+  await add.press("Enter");
+  await adding.getByRole("button", { name: "Bulk add" }).press("Enter");
+  await expect(bulk).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bulk).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await sources
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .press("Enter");
+  await returns(
+    page.getByRole("button", { name: /^Comments/ }),
+    page.getByRole("dialog", { name: "Source comments" }),
+  );
+  await returns(
+    page.getByRole("button", { name: /Why this|Why added/ }),
+    page.getByRole("dialog", { name: "Why this source is here" }),
+  );
+  const editor = page.getByRole("region", { name: "Typed quotes" });
+  await returns(
+    page.getByRole("button", { name: "Type a quote instead" }),
+    editor,
+    () =>
+      editor.getByRole("button", { name: "Close", exact: true }).press("Enter"),
+  );
+
+  await workspace
+    .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+    .press("Enter");
+  await sources
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .press("Enter");
+  await returns(
+    workspace.getByRole("button", { name: "Type a quote" }),
+    workspace.getByRole("dialog", { name: "Type a quote" }),
+  );
 });
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
@@ -6919,9 +7007,6 @@ for (const viewport of [
       const retry = page.getByRole("button", { name: "Try reading it again" });
       // Preserve the approved control appearance while refusing an unmounted action.
       await expect(retry).toHaveAttribute("aria-disabled", "true");
-      await expect(retry).toHaveAccessibleDescription(
-        "No same-source extraction retry is available. Type a quote instead.",
-      );
       await retry.focus();
       await expect(page.getByRole("tooltip")).toHaveText(
         "No same-source extraction retry is available. Type a quote instead.",
@@ -7412,7 +7497,7 @@ for (const viewport of [
     const wordControl = panel.locator('[data-f="m-words"]');
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
     await expect(wordControl).toHaveAccessibleDescription(
-      "Word selection on the page picture is not available yet. Use Draw box.",
+      "This page was saved without selectable words. Use Draw box.",
     );
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
@@ -13809,7 +13894,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const dialog = page.getByRole("dialog", {
       name: "Why this source is here",
     });
-    await expect(dialog).toBeFocused();
+    await expect(dialog).toBeVisible();
+    // The locked design keeps focus on Why added while the note is read.
+    await expect(opener).toBeFocused();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
     );
