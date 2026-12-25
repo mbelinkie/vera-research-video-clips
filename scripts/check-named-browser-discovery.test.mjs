@@ -354,7 +354,7 @@ test("required Check wiring preflights before install and preserves all actual s
     core: ["run: npm run check"],
     browser: [
       install,
-      '- name: Workspace browser tests\n        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium --shard=${{ matrix.shard }}\n        env:\n          VITE_BROWSER_AUTH: "false"\n          VITE_MANAGED_RESEARCH: "false"',
+      '- name: Workspace browser tests\n        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts tests/e2e/saved-page-words.spec.ts --project=chromium --shard=${{ matrix.shard }}\n        env:\n          VITE_BROWSER_AUTH: "false"\n          VITE_MANAGED_RESEARCH: "false"',
     ],
     "signed-in": [
       "- name: Verify named browser test discovery\n        timeout-minutes: 3\n        run: npm run test:browser-selectors:ci",
