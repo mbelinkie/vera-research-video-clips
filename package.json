@@ -84,6 +84,7 @@
     "fidelity:local-files:verify": "node scripts/check-local-file-fidelity.mjs",
     "test:paid-service-policy:postgres": "node scripts/test-paid-service-policy-postgres.mjs",
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs",
+    "test:library-import:postgres": "node scripts/test-library-import-postgres.mjs",
     "test:library-seen:postgres": "node scripts/test-library-seen-postgres.mjs",
     "test:library-seen:mutations": "node scripts/test-library-seen-mutations.mjs",
     "test:keyword-settings:postgres": "node scripts/test-keyword-settings-postgres.mjs",

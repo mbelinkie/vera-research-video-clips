@@ -326,6 +326,10 @@ async function readSnapshot(
         : []),
     ];
     const snapshotTables = new Set(legacyTables);
+    if (schemaVersions.includes("0107_library_import")) {
+      snapshotTables.add("library_import_receipts");
+      snapshotTables.add("library_import_provenance");
+    }
     if (format === currentFormat) {
       for (const table of inventory.tables) snapshotTables.add(table);
     }
