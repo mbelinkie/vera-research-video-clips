@@ -47,9 +47,10 @@ const invite = (
   role,
   state,
   version: 7,
-  expiresAt: "2026-12-25T12:00:00.000Z",
-  createdAt: "2026-12-18T12:00:00.000Z",
-  updatedAt: "2026-12-18T12:00:00.000Z",
+  // Rows show the viewer's local day. 09:00 UTC is 18 Dec in every zone tested.
+  expiresAt: "2026-12-25T09:00:00.000Z",
+  createdAt: "2026-12-18T09:00:00.000Z",
+  updatedAt: "2026-12-18T09:00:00.000Z",
 });
 const invitations = [
   invite("z", "zulu"),
