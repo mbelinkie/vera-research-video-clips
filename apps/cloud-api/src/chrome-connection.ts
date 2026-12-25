@@ -1,9 +1,10 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   ExtensionDraftSchema,
   StillUploadSchema,
+  SavedPageMaxRequestBytes,
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -13,12 +14,15 @@ import {
 } from "./app.ts";
 import { accessIdentity } from "./cloudflare-access.ts";
 import { mediaSlots } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture } from "./extension-capture.ts";
+import { saveChromePage } from "./saved-pages.ts";
 
 const originPattern = /^chrome-extension:\/\/[a-p]{32}$/u;
 const hexKey = z.string().regex(/^[0-9a-f]{64}$/u);
 const captureProjectParams = z.object({ projectId: z.uuid() });
+const savedPageParams = captureProjectParams.extend({ captureId: z.uuid() });
 const minute = 60_000;
 /**
  * Who a pending pairing counts against. Everyone behind the tunnel shares its
@@ -185,7 +189,6 @@ export function registerChromeConnection(
         await catalog.disconnectChrome(actor, digest);
         return { disconnected: true };
       });
-      const enterSlot = mediaSlots();
       const admitted = new Map<
         FastifyRequest,
         { actor: AuthenticatedActor; projectId: string }
@@ -196,23 +199,52 @@ export function registerChromeConnection(
       gateway.addHook("onRequestAbort", async (request) => {
         admitted.delete(request);
       });
+      const admit =
+        (enterSlot: ReturnType<typeof mediaSlots>) =>
+        async (request: FastifyRequest, reply: FastifyReply) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          await catalog.authorizeSourceWrite(actor, projectId);
+          // Before the upload is charged: being told to wait costs nothing.
+          if (!enterSlot(request, actor.userId, projectId)) {
+            reply.header("retry-after", 5);
+            fail(429, "Other captures are saving. Try again shortly.");
+          }
+          deps.usage?.admit(request, {
+            person: actor.userId,
+            project: projectId.toLowerCase(),
+            bytes: Number(request.headers["content-length"] ?? 0),
+          });
+          admitted.set(request, { actor, projectId });
+        };
+      // The long page for a capture this connection already saved (#904).
+      gateway.post(
+        "/projects/:projectId/captures/:captureId/saved-page",
+        {
+          bodyLimit: SavedPageMaxRequestBytes,
+          onRequest: admit(mediaSlots(usageLimits.savedPages)),
+        },
+        async (request, reply) => {
+          const { actor, projectId } = admitted.get(request)!;
+          const { captureId } = savedPageParams.parse(request.params);
+          return reply
+            .code(201)
+            .send(
+              await saveChromePage(
+                catalog,
+                actor,
+                projectId,
+                captureId,
+                request.body,
+              ),
+            );
+        },
+      );
       gateway.post(
         "/projects/:projectId/captures",
         {
           bodyLimit: 29 * 1024 * 1024,
-          onRequest: async (request) => {
-            const { actor } = await authenticate(request);
-            const { projectId } = captureProjectParams.parse(request.params);
-            await catalog.authorizeSourceWrite(actor, projectId);
-            deps.usage?.admit(request, {
-              person: actor.userId,
-              project: projectId.toLowerCase(),
-              bytes: Number(request.headers["content-length"] ?? 0),
-            });
-            if (!enterSlot(request, actor.userId, projectId))
-              fail(429, "Other captures are saving. Try again shortly.");
-            admitted.set(request, { actor, projectId });
-          },
+          onRequest: admit(mediaSlots()),
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
