@@ -2641,12 +2641,12 @@ test("735 the five Members views are locked against r7 at both sizes", () => {
 test("632 plain backdrop is limited to the locked Members panels", () => {
   const map = clone(inputs.regions);
   const find = (id) => map.regions.find((r) => r.id === id);
-  find("research.account.members-owner").plainBackdrop = true;
+  find("research.account.members-20").plainBackdrop = true;
   assert.throws(
     () => validateRegionMap(map, inputs.references),
     /plainBackdrop requires/,
   );
-  delete find("research.account.members-owner").plainBackdrop;
+  delete find("research.account.members-20").plainBackdrop;
   find("research.account.members-leave").plainBackdrop = "yes";
   assert.throws(
     () => validateRegionMap(map, inputs.references),
@@ -2936,8 +2936,19 @@ test("537 only the two profile onboarding roots retain the reduced content canva
     "new-name-taken",
     "new-create-failed",
   ];
-  // Compared with the r7 Project settings window (#735).
+  // Compared with the r7 Project settings window (#735, #918).
   const settingsStates = [
+    "members-owner",
+    "members-producer-view",
+    "members-editor-view",
+    "members-researcher-view",
+    "members-viewer",
+    "members-invite-sent",
+    "members-make-producer",
+    "members-remove",
+    "members-owner-protected",
+    "members-hand-ownership",
+    "members-open-to-join",
     "members-conflict",
     "members-first-invite",
     "members-leave",
@@ -3005,6 +3016,75 @@ test("537 only the two profile onboarding roots retain the reduced content canva
         region.id + " " + viewport,
       );
     }
+  }
+});
+
+test("918 pending Members comparisons use the approved r7 harness without new exceptions", () => {
+  const byState = (state) =>
+    inputs.regions.regions.find((r) => r.id === "research.account." + state);
+  const click = (selector) => ({ action: "click", target: { selector } });
+  const button = (name) => ({
+    action: "click",
+    target: { role: "button", name, nth: 0 },
+  });
+  const select = (selector, value) => ({
+    action: "select",
+    value,
+    target: { selector },
+  });
+  const states = {
+    "members-owner": [],
+    "members-producer-view": [button("Producer (Mira)")],
+    "members-editor-view": [button("Editor (Jonah)")],
+    "members-researcher-view": [button("Researcher (Wren)")],
+    "members-viewer": [button("Viewer (Dana)")],
+    "members-invite-sent": [
+      ...Array.from("noor.haddad@harborlights.org", (key) => ({
+        action: "press",
+        key,
+        target: { selector: "[data-invite-email]" },
+      })),
+      select("[data-invite-role]", "E"),
+      click("[data-invite-go]"),
+    ],
+    "members-make-producer": [select('[data-mem-role="JL"]', "P")],
+    "members-remove": [
+      click('[data-mem-menu-btn="WO"]'),
+      click('[data-mem-act="remove"]'),
+    ],
+    "members-owner-protected": [button("Producer (Mira)")],
+    "members-hand-ownership": [click("[data-own-go]")],
+    "members-open-to-join": [click("[data-otj-box]")],
+  };
+  for (const [state, actions] of Object.entries(states)) {
+    const r = byState(state);
+    assert.equal(r.status, "pending");
+    assert.equal(r.reference.design, "tl1106-settings-r7");
+    assert.equal(r.authority, "tl1106-settings-r7");
+    assert.equal(r.plainBackdrop, undefined);
+    const wide = [
+      select("[data-hstate]", "members"),
+      button("Research"),
+      ...actions,
+      click("[data-h-showing]"),
+    ];
+    assert.deepEqual(r.design.setup["1280x800"], wide);
+    assert.deepEqual(r.design.setup["1024x768"], [
+      button("1024 × 768"),
+      ...wide,
+    ]);
+  }
+  // The r7 harness does not expose these populated roster fixtures.
+  for (const state of [
+    "members-20",
+    "members-long",
+    "members-owner-long",
+    "members-pending",
+  ]) {
+    const r = byState(state);
+    assert.equal(r.status, "pending");
+    assert.equal(r.authority, "tl1104-shell-r2");
+    assert.equal(r.reference.design, "tl1104-shell-r2");
   }
 });
 
