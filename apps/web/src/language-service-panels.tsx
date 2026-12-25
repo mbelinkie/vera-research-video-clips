@@ -318,17 +318,31 @@ export function currentProjectProvider(
   );
 }
 
+type ProjectLanguageResult = {
+  identity: object;
+  read?: ProjectLanguageRead;
+  status: string;
+};
+
+/** One failed background check must not undo an accepted choice and its
+ * reviewed estimate. Start checks the project's current settings again. */
+export function afterFailedLanguageRead(
+  prior: ProjectLanguageResult | undefined,
+  identity: object,
+  status: string,
+): ProjectLanguageResult {
+  return prior?.identity === identity && prior.read
+    ? prior
+    : { identity, status };
+}
+
 export function useProjectLanguageServices(
   client: LanguageServiceClient,
   projectId: string | undefined,
   identity: object,
   refresh: number,
 ) {
-  const [result, setResult] = useState<{
-    identity: object;
-    read?: ProjectLanguageRead;
-    status: string;
-  }>();
+  const [result, setResult] = useState<ProjectLanguageResult>();
   const [selection, setSelection] = useState<ProjectLanguageSelection>();
   useEffect(() => {
     if (!projectId) return;
@@ -379,14 +393,11 @@ export function useProjectLanguageServices(
         );
       } catch (error) {
         if (controller.signal.aborted) return;
-        setResult({
-          identity,
-          status: errorMessage(
-            error,
-            "Project language services are unavailable.",
-          ),
-        });
-        setSelection(undefined);
+        const status = errorMessage(
+          error,
+          "Project language services are unavailable.",
+        );
+        setResult((prior) => afterFailedLanguageRead(prior, identity, status));
       } finally {
         inFlight = false;
       }

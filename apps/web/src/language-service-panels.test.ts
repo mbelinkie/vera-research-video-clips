@@ -11,6 +11,7 @@ import type {
 
 import {
   directProviderOptions,
+  afterFailedLanguageRead,
   currentProjectProvider,
   BatchTranscriptionProviderPanel,
   localTranscriptionPolicy,
@@ -211,6 +212,18 @@ describe("dynamic language-service UI seams", () => {
         "translation",
       ),
     ).toBeUndefined();
+    // One failed background check keeps the choice, but never across projects.
+    const identity = {};
+    const prior = { identity, read, status: "Current" };
+    expect(afterFailedLanguageRead(prior, identity, "Offline")).toBe(prior);
+    for (const [before, scope] of [
+      [prior, {}],
+      [undefined, identity],
+    ] as const)
+      expect(afterFailedLanguageRead(before, scope, "Offline")).toEqual({
+        identity: scope,
+        status: "Offline",
+      });
     const markup = renderToStaticMarkup(
       createElement(BatchTranscriptionProviderPanel, {
         choices: {
