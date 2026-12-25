@@ -3183,7 +3183,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .getByRole("menuitem", { name: /Remove from project/ })
       .click();
     await expect(carolRow.locator("[data-mem-confirm]")).toContainText(
-      "Members acceptance",
+      "Remove carol from this project? They lose access at once. Their work in the project stays.",
     );
     await carolRow.locator("[data-mem-confirm-ok]").click();
     await expect(carolRow).toHaveCount(0);
