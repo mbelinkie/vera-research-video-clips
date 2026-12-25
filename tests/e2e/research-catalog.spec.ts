@@ -12436,6 +12436,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           }),
         });
       });
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              Reflect.set(window, "copiedCapture", value);
+            },
+          },
+        });
+      });
       const logWords = async (
         expected: string,
         trackId: string,
@@ -12456,6 +12466,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         }
         await expect(tools.getByLabel("Selected text")).toHaveText(
           `“${expected}”`,
+        );
+        await tools.getByRole("button", { name: "Copy with citation" }).click();
+        await expect(
+          page.getByText("Copied with citation.", { exact: true }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => Reflect.get(window, "copiedCapture")),
+        ).toBe(
+          `“${expected}”\n0:00.0 – 5:00.0\nA fixture video. YouTube, https://www.youtube.com/watch?v=M7lc1UVf-VE&t=0`,
         );
         const log = tools.getByRole("button", { name: /Log clip/ });
         await expect(log).toBeEnabled();
