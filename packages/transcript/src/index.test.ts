@@ -2100,6 +2100,107 @@ describe("manual timed bilingual import", () => {
     expect(parseSrt(imported.englishSrt)).toEqual(cues);
   });
 
+  it("keeps nested player attachments and preferred translated clip evidence complete", async () => {
+    const { original, english } = await normalizeManualTimedBilingualImport({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee61",
+      videoId: "fixture-dzongkha",
+      sourceLanguage: "dz",
+      durationMs: 5000,
+      original: {
+        format: "vtt",
+        bytes: new TextEncoder().encode(
+          "WEBVTT\n\n00:00.000 --> 00:04.000\nNative first\n\n00:00.500 --> 00:01.000\nNative second\n\n00:02.000 --> 00:03.000\nNative later\n",
+        ),
+      },
+      english: {
+        format: "vtt",
+        bytes: new TextEncoder().encode(
+          "WEBVTT\n\n00:00.000 --> 00:04.000\nEnglish first\n\n00:00.500 --> 00:01.000\nEnglish second\n",
+        ),
+      },
+    });
+    for (const endMs of [3500, 4000, 4500]) {
+      const attachment = derivePlayerRangeTranscriptAttachment({
+        transcript: english,
+        sourceStartMs: 0,
+        sourceEndMs: endMs,
+        exportStartMs: 0,
+        exportEndMs: endMs,
+      })!;
+      expect(attachment).toMatchObject({
+        transcriptStartMs: 0,
+        transcriptEndMs: Math.min(4000, endMs),
+        exportEndMs: endMs,
+        text: "English first English second",
+        timingPrecision: "cue",
+      });
+      expect(
+        buildClipLanguageEvidence({
+          original,
+          english,
+          startMs: attachment.transcriptStartMs,
+          endMs: attachment.transcriptEndMs,
+        }),
+      ).toMatchObject({
+        native: { text: "Native first Native second Native later" },
+        english: { text: "English first English second" },
+      });
+    }
+    const french = await normalizeTranslatedTranscript({
+      sourceTranscript: original,
+      targetLanguage: "fr",
+      provider: "fixture",
+      translations: original.segments.map((segment, index) => ({
+        sourceSegmentId: segment.id,
+        text: ["Premier", "Deuxieme", "Plus tard"][index]!,
+      })),
+    });
+    const preferred = await resolvePreferredTranscript({
+      preferredLanguage: "fr",
+      original,
+      english,
+      findLocal: async () => french,
+    });
+    expect(preferred).toMatchObject({ state: "ready", transcript: french });
+    if (preferred.state !== "ready") throw new Error("Missing preferred track");
+    const selection = deriveTranscriptSelection({
+      transcript: preferred.transcript,
+      anchor: { segmentId: french.segments[0]!.id },
+      focus: { segmentId: french.segments[1]!.id },
+    });
+    expect(selection).toMatchObject({
+      transcriptEndMs: 4000,
+      exportEndMs: 4000,
+      text: "Premier Deuxieme",
+    });
+    expect(
+      buildClipLanguageEvidence({
+        original,
+        english,
+        preferred: french,
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      }),
+    ).toMatchObject({
+      native: { text: "Native first Native second Native later" },
+      english: { text: "English first English second" },
+      preferred: { text: "Premier Deuxieme Plus tard" },
+    });
+    expect(
+      parseSrt(
+        clipRelativeSrt({
+          transcript: french,
+          startMs: selection.exportStartMs,
+          endMs: selection.exportEndMs,
+        }),
+      ),
+    ).toEqual([
+      { startMs: 0, endMs: 4000, text: "Premier" },
+      { startMs: 500, endMs: 1000, text: "Deuxieme" },
+      { startMs: 2000, endMs: 3000, text: "Plus tard" },
+    ]);
+  });
+
   it.each([
     [
       "00:01.000 --> 00:01.500\nLater\n\n00:00.000 --> 00:00.500\nEarlier",

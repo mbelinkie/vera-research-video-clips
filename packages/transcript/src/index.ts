@@ -1394,11 +1394,15 @@ export function deriveTranscriptSelection(input: {
   const hasDerivedEnd =
     tokenBounds !== undefined && lastToken?.endTiming === "derived";
   const transcriptStartMs = tokenBounds?.startMs ?? firstSegment.startMs;
-  // Manual subtitle cues can overlap or be nested. Include the entire
+  // Manual subtitle cues and their cue-only translations can overlap or be nested. Include the entire
   // selected cue range, even if the last cue ends before an earlier one.
   // Keep existing word-timed and acquired-caption selection semantics.
   let cueEndMs = lastSegment.endMs;
-  if (!tokenBounds && transcript.track.source === "manual-import") {
+  if (
+    !tokenBounds &&
+    (transcript.track.source === "manual-import" ||
+      transcript.track.source === "translated")
+  ) {
     for (
       let index = first.segmentIndex;
       index < last.segmentIndex;
@@ -1517,7 +1521,15 @@ export function derivePlayerRangeTranscriptAttachment(input: {
   );
   const transcriptEndMs = Math.min(
     sourceEndMs,
-    useWordEvidence ? lastToken!.endMs! : lastSegment.endMs,
+    useWordEvidence
+      ? lastToken!.endMs!
+      : transcript.track.source === "manual-import" ||
+          transcript.track.source === "translated"
+        ? segments.reduce(
+            (end, segment) => Math.max(end, segment.endMs),
+            lastSegment.endMs,
+          )
+        : lastSegment.endMs,
   );
   if (transcriptEndMs <= transcriptStartMs) return undefined;
   const text = (useWordEvidence ? timedTokens : segments)
