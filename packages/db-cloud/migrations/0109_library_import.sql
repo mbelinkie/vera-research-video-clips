@@ -77,3 +77,9 @@ ALTER TABLE extension_capture_assets DROP CONSTRAINT extension_capture_assets_pr
 CREATE UNIQUE INDEX extension_capture_assets_native_object_version
   ON extension_capture_assets(project_id, object_key, object_version_id)
   WHERE published_project_id IS NULL;
+
+-- New target-owned content tables follow the existing project state policy.
+CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON library_import_receipts
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
+CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON library_import_provenance
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
