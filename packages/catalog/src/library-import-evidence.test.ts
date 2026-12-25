@@ -144,6 +144,7 @@ it("retains exact still, picture, audio and transcript publications without stor
       origin,
       CreateClipCandidateRequestSchema.parse({
         idempotencyKey: "fixture-clip",
+        notes: "Fixture clip without speech evidence",
         video,
         selection: {
           selectionType: "player_time_range",
