@@ -1611,6 +1611,10 @@ for (const viewport of [
       return panel;
     };
     const panel = await openFile();
+    const picker = panel.getByRole("button", { name: "File from this Mac" });
+    await expect(picker).toHaveCSS("height", "30px");
+    await expect(picker).toHaveCSS("font-size", "12.5px");
+    await expect(picker).toHaveCSS("font-weight", "600");
     await test.info().attach("desktop-file-add", {
       body: await dialog.screenshot(),
       contentType: "image/png",
@@ -4640,7 +4644,20 @@ test("Bulk add menus sit side by side without overlapping (#814)", async ({
   await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await catalog.getByRole("button", { name: "+ Add source" }).click();
-  await catalog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulkAdd = catalog.getByRole("button", {
+    name: "Bulk add",
+    exact: true,
+  });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(bulkAdd).toHaveCSS("height", "30px");
+    await expect(bulkAdd).toHaveCSS("font-size", "12.5px");
+    await expect(bulkAdd).toHaveCSS("font-weight", "600");
+  }
+  await bulkAdd.click();
   const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
   for (const viewport of [
     { width: 1280, height: 800 },
