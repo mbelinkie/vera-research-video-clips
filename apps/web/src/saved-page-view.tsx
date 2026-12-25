@@ -92,7 +92,11 @@ const PageText = memo(function PageText({
       );
     }
     paragraphs.push(
-      <p key={paragraph} dir={page.paragraphs[paragraph]!.rtl ? "rtl" : "ltr"}>
+      <p
+        key={paragraph}
+        style={{ margin: 0 }}
+        dir={page.paragraphs[paragraph]!.rtl ? "rtl" : "ltr"}
+      >
         {parts}
       </p>,
     );
@@ -137,10 +141,28 @@ function Strip({
     if (settled) onDone();
   }, [settled, onDone]);
   return (
-    <div ref={place} className="saved-page-strip" style={{ top, height }}>
+    <div
+      ref={place}
+      style={{
+        position: "absolute",
+        insetInline: 0,
+        top,
+        // A strip that failed offers a button, which the words would cover.
+        ...(image && !image.url
+          ? { zIndex: 1, background: "#ffffff" }
+          : { height }),
+        color: "#16181c",
+        userSelect: "none",
+      }}
+    >
       {image?.url ? (
         // The words say what the picture shows.
-        <img src={image.url} alt="" draggable={false} />
+        <img
+          src={image.url}
+          alt=""
+          draggable={false}
+          style={{ height: "100%" }}
+        />
       ) : image ? (
         <p role="alert">
           This part of the page couldn’t be loaded. Its words still work.{" "}
@@ -599,9 +621,11 @@ export function SavedPageView({
           </div>
           {typing && (
             <span
-              className="saved-page-caret"
               aria-hidden="true"
               style={{
+                position: "absolute",
+                boxShadow: "0 0 0 1.5px #2f6fd0",
+                pointerEvents: "none",
                 left: typing.x * scale,
                 top: typing.y * scale,
                 width: typing.width * scale,
@@ -611,8 +635,9 @@ export function SavedPageView({
           )}
           <div
             ref={layer}
-            className="saved-page-text"
+            className="pdf-text-layer saved-page-text"
             style={{
+              fontFamily: "sans-serif",
               width: captured.width,
               height: captured.height,
               transform: `scale(${scale})`,

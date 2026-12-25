@@ -4907,60 +4907,17 @@ h1 {
   pointer-events: none;
 }
 
-/* A saved web page: strips of one picture, its words invisible on top (#865).
-   The words are laid out in the page's own points and scaled as one. */
-/* Its full height from the start, so opening it doesn't move what is in view. */
-.saved-page-workspace {
+/* A saved web page (#865). Its words use the PDF page's text layer. */
+.saved-page-workspace:not([hidden]) {
+  /* Full height from the start, so opening it doesn't move what is in view. */
   min-block-size: calc(75vh + 4rem);
 }
-.saved-page-workspace[hidden] {
-  display: none;
-}
 .saved-page {
-  cursor: text;
-  user-select: text;
   overflow: clip;
-}
-.saved-page:focus {
   outline: none;
 }
 .pdf-page-scroll:has(> .saved-page:focus-visible) {
   outline: 2px solid #c49b50;
-  outline-offset: 2px;
-}
-.saved-page-strip {
-  position: absolute;
-  inset-inline: 0;
-  color: #16181c;
-  user-select: none;
-}
-.saved-page-strip img {
-  height: 100%;
-}
-.saved-page-strip p {
-  margin: 0;
-  padding: 16px;
-}
-/* A strip that failed offers a button, which the words would cover. */
-.saved-page-strip:has(button) {
-  z-index: 1;
-  block-size: fit-content;
-  background: #ffffff;
-}
-.saved-page-text {
-  position: absolute;
-  inset: 0 auto auto 0;
-  transform-origin: left top;
-  font-family: sans-serif;
-}
-.saved-page-text p {
-  margin: 0;
-}
-.saved-page-text span {
-  position: absolute;
-  color: transparent;
-  white-space: pre;
-  transform-origin: left top;
 }
 .saved-page-text ::selection {
   background: transparent;
@@ -4968,11 +4925,6 @@ h1 {
 /* Selected words on a white page are light blue (design rule 14). */
 .saved-page-selection .pdf-highlight {
   background: #b9d3f5;
-}
-.saved-page-caret {
-  position: absolute;
-  box-shadow: 0 0 0 1.5px #2f6fd0;
-  pointer-events: none;
 }
 
 .pdf-quote-form blockquote {
