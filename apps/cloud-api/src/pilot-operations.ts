@@ -214,7 +214,8 @@ const peopleRequest = z.discriminatedUnion("action", [
   peopleTarget.extend({ action: z.literal("inspect") }).strict(),
   peopleTarget
     .extend({
-      action: z.enum(["grant", "remove"]),
+      action: z.enum(["grant", "remove", "permission"]),
+      canStartProjects: z.boolean().optional(),
       expectedRevision: z.string().min(1).max(256),
       role: z.enum(["editor", "researcher", "viewer"]),
     })
@@ -376,6 +377,9 @@ export function createOperatorApi(options: {
             action: input.action,
             role: input.role,
             expectedRevision: input.expectedRevision,
+            ...(input.canStartProjects === undefined
+              ? {}
+              : { canStartProjects: input.canStartProjects }),
           });
           people.sessions.invalidateSubject(state.subject, state.generation);
           return state;

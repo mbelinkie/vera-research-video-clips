@@ -85,6 +85,7 @@ const catalogSchema = z.strictObject({
   version: z.number().int().positive().nullable(),
   otherMemberships: z.number().int().nonnegative(),
   protected: z.boolean(),
+  canStartProjects: z.boolean().optional(),
   pending: z.boolean(),
   revision: z.string().max(256),
 });
