@@ -321,6 +321,9 @@ async function readSnapshot(
       ...(schemaVersions.includes("0105_library_saved_page_quotes")
         ? ["library_saved_page_quotes"]
         : []),
+      ...(schemaVersions.includes("0106_pdf_page_representations")
+        ? ["library_pdf_quote_revisions"]
+        : []),
     ];
     const snapshotTables = new Set(legacyTables);
     if (format === currentFormat) {

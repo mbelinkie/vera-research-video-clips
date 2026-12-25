@@ -6,6 +6,10 @@ import {
   readPdfDocumentRow,
   readPdfPageRow,
   assertPdfPagePicture,
+  retainQualifiedPdfObservation,
+  publishPdfQuoteRevision,
+  findPdfQuoteRepresentation,
+  readPdfQuoteRepresentationAssets,
 } from "./library-pdf-assets.ts";
 import {
   createLibraryPage,
@@ -24,6 +28,7 @@ import {
   readPageCaptureMetadata,
   type ConfirmedPageRaster,
 } from "./library-pages.ts";
+import type { QualifiedPdfPageGeometry } from "@research-video/contracts/research-pdf-page-manifest";
 import type {
   CreatePageRequest,
   SetPendingPageCapture,
@@ -860,7 +865,19 @@ export class ProjectLibrary {
     hash?: string,
   ) {
     await this.authorizeRead(actor, projectId);
-    return getPageRevision(this.db, projectId, pageId, revision, hash);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      hash,
+    );
+    if (native && !hash)
+      throw new CatalogNotFoundError("Exact PDF Page revision hash required.");
+    return (
+      native?.revision ??
+      getPageRevision(this.db, projectId, pageId, revision, hash)
+    );
   }
   async getPageRaster(
     actor: Actor,
@@ -869,8 +886,31 @@ export class ProjectLibrary {
     revision: number,
     hash?: string,
   ) {
-    const rev = await this.getPageRevision(
-      actor,
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      hash,
+    );
+    if (native) {
+      if (!hash)
+        throw new CatalogNotFoundError(
+          "Exact PDF Page revision hash required.",
+        );
+      const { raster } = await readPdfQuoteRepresentationAssets(
+        this.db,
+        this.store,
+        projectId,
+        native,
+        "raster",
+      );
+      await this.authorizeRead(actor, projectId);
+      return raster;
+    }
+    const rev = await getPageRevision(
+      this.db,
       projectId,
       pageId,
       revision,
@@ -883,6 +923,61 @@ export class ProjectLibrary {
       rev.sourceId,
       rev.capture,
     );
+  }
+  // Separate negotiated endpoints; old Page/PNG responses remain unchanged.
+  async getPdfQuoteRepresentation(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    expected:
+      | { sourceId: string }
+      | { revision: number; revisionHash: string; manifestDigest: string },
+    artifactId?: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      "revision" in expected ? expected.revision : undefined,
+      "revision" in expected ? expected.revisionHash : undefined,
+    );
+    if (
+      !native ||
+      ("sourceId" in expected
+        ? expected.sourceId !== native.revision.sourceId
+        : expected.manifestDigest !== native.manifestDigest) ||
+      (artifactId !== undefined &&
+        artifactId !== native.manifest.pdf.artifactId)
+    )
+      throw new CatalogNotFoundError(
+        "Exact PDF page representation not found.",
+      );
+    const assets = await readPdfQuoteRepresentationAssets(
+      this.db,
+      this.store,
+      projectId,
+      native,
+      "both",
+    );
+    // Project permission and exact quote scope are not cache grants.
+    await this.authorizeRead(actor, projectId);
+    const current = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      native.revision.revision,
+      native.revision.revisionHash,
+    );
+    if (!current || current.manifestDigest !== native.manifestDigest)
+      throw new CatalogNotFoundError(
+        "Exact PDF page representation not found.",
+      );
+    return {
+      manifest: native.manifest,
+      manifestDigest: native.manifestDigest,
+      original: assets.original!,
+    };
   }
   async getItem(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
@@ -1266,6 +1361,10 @@ export class ProjectLibrary {
     sourceId: string,
     quote: PdfQuoteRequest,
     render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
+    inspect?: (
+      bytes: Uint8Array,
+      page: number,
+    ) => Promise<QualifiedPdfPageGeometry | null>,
   ) {
     quote = PdfQuoteRequestSchema.parse(quote);
     const { page } = quote.content.highlight;
@@ -1335,6 +1434,14 @@ export class ProjectLibrary {
       ? undefined
       : await render(original.bytes, page);
     if (picture) assertPdfPagePicture(picture);
+    // Optional qualification must not invalidate a usable legacy PNG.
+    const geometry =
+      picture &&
+      inspect &&
+      original.bytes.byteLength <= 16 * 1024 * 1024 &&
+      prepared.ref.pageCount <= 100
+        ? await inspect(original.bytes, page).catch(() => null)
+        : null;
 
     return this.write(actor, projectId, async (tx) => {
       const locked = await readPdfDocumentRow(tx, projectId, sourceId, true);
@@ -1361,6 +1468,16 @@ export class ProjectLibrary {
         await insertPdfAsset(tx, this.store, projectId, sourceId, picture, {
           page,
         });
+        if (geometry)
+          await retainQualifiedPdfObservation(
+            tx,
+            projectId,
+            sourceId,
+            page,
+            locked,
+            picture,
+            geometry,
+          );
       }
       const id = randomUUID();
       if (
@@ -1383,6 +1500,15 @@ export class ProjectLibrary {
       await tx.query(
         `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
         [projectId, id, page],
+      );
+      await publishPdfQuoteRevision(
+        tx,
+        projectId,
+        sourceId,
+        id,
+        quote,
+        locked,
+        this.now().toISOString(),
       );
       return (await readLibraryItemRow(tx, projectId, id)).item;
     });
