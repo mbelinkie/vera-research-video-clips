@@ -871,6 +871,9 @@ export async function plainBackdrop(page, selector) {
       set(outer, "background", "none");
       set(outer, "border-color", "transparent");
       set(outer, "box-shadow", "none");
+      // The design's simulated window clips the panel with its own rounded
+      // corners, which changes the panel's corner smoothing by one level.
+      set(outer, "border-radius", "0");
       inner = outer;
     }
     set(inner, "background", "#101216");
