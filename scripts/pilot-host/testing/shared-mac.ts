@@ -1,0 +1,742 @@
+// Tests only (#287): a synthetic Mac. Real built release folders, the real pilot
+// commands started from their own generated LaunchAgents, a real PostgreSQL that
+// checks passwords, and invented people. Nothing here reaches a configured host.
+import { execFile, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { request } from "node:http";
+import { createRequire } from "node:module";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { Client } from "pg";
+import {
+  createPostgresCloudDatabase,
+  runCloudMigrations,
+} from "@research-video/db-cloud";
+import { SharedProjectCatalog } from "../../../packages/catalog/src/index.ts";
+import { LocalTranscriptObjectStore } from "../../../packages/storage/src/index.ts";
+import { createKeyFile } from "../backup-crypto.ts";
+import {
+  serverBinaryFolder,
+  startDisposablePostgres,
+} from "../disposable-postgres.ts";
+import { labelFor, type PilotJob } from "../launchd.ts";
+import { migrateSharedCatalog } from "../shared-migrate.ts";
+import {
+  provisionSharedCatalog,
+  provisionSharedRoles,
+} from "../shared-provisioning.ts";
+import { authoringCheckout } from "../shared-rehearsal-fixture.ts";
+import type { DatabaseFenceConnection } from "../shared-database-fence.ts";
+
+const run = promisify(execFile);
+/** One Node runs both services on the Mac, and Authoring needs 24.19. */
+export const hostNodeIsNewEnough =
+  Number(process.versions.node.split(".")[0]) >= 24;
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const issuer =
+  "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_synthetic";
+export const producerSubject = `cognito:${issuer}#5b0f6a52-7f0e-4c57-9d5c-3f0e7a1c2b4d`;
+
+async function freePorts(count: number): Promise<number[]> {
+  const servers = await Promise.all(
+    Array.from({ length: count }, async () => {
+      const server = createServer().listen(0, "127.0.0.1");
+      await once(server, "listening");
+      return server;
+    }),
+  );
+  const ports = servers.map((s) => (s.address() as AddressInfo).port);
+  await Promise.all(servers.map((s) => new Promise((d) => s.close(d))));
+  return ports;
+}
+
+type NarrationDocument = {
+  activeDraft: { blocks: { type: string; text: string }[] };
+};
+const narration = (document: NarrationDocument) =>
+  document.activeDraft.blocks.find(({ type }) => type === "narration")!;
+
+export type SyntheticMac = Awaited<ReturnType<typeof startSyntheticMac>>;
+
+export async function startSyntheticMac() {
+  const checkout = authoringCheckout;
+  if (!checkout) throw new Error("Set VERA_AUTHORING_CHECKOUT");
+  const cleanup: (() => unknown)[] = [];
+  const stop = async () => {
+    for (const step of cleanup.splice(0).reverse())
+      await Promise.resolve()
+        .then(step)
+        .catch((error: unknown) => console.error(error));
+  };
+  try {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "vera-mac-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const second = await mkdtemp("/dev/shm/vera-mac-");
+    cleanup.push(() => rm(second, { recursive: true, force: true }));
+    // PostgreSQL's own user must be able to reach these programs.
+    const bin = await mkdtemp(join(await realpath(tmpdir()), "vera-bin-"));
+    cleanup.push(() => rm(bin, { recursive: true, force: true }));
+    await chmod(bin, 0o755);
+    const at = (...names: string[]) => join(root, ...names);
+    const home = at("pilot");
+    for (const path of [
+      home,
+      join(home, "releases"),
+      join(home, "shared"),
+      join(home, "shared", "gate"),
+      join(home, "shared", "run"),
+      at("secrets"),
+      at("journal"),
+      at("assets"),
+      at("countdowns"),
+      at("objects"),
+      at("pictures"),
+      at("backups"),
+      at("launchd"),
+      at("Library"),
+    ])
+      await mkdir(path, { mode: 0o700 });
+
+    const operatorPassword = randomBytes(24).toString("hex");
+    let postgres = await startDisposablePostgres("operator", {
+      password: operatorPassword,
+    });
+    cleanup.push(() => postgres.stop());
+    for (const tool of [
+      "initdb",
+      "pg_ctl",
+      "pg_dump",
+      "pg_restore",
+      "psql",
+      "postgres",
+    ])
+      await symlink(join(serverBinaryFolder()!, tool), join(bin, tool));
+    const fake = join(repo, "scripts/pilot-host/testing/fake-launchd.mjs");
+    await writeFile(
+      join(bin, "launchctl"),
+      `#!/bin/sh\nexec ${process.execPath} ${fake} ${at("launchd")} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const launchd = spawn(process.execPath, [fake, at("launchd"), "serve"], {
+      env: { HOME: root },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    cleanup.push(async () => {
+      launchd.kill("SIGUSR2");
+      await new Promise((done) => setTimeout(done, 300));
+      launchd.kill("SIGKILL");
+    });
+    await once(launchd.stdout, "data");
+
+    const passwords = Object.fromEntries(
+      ["research", "authoring", "broker", "maintenance"].map((who) => [
+        who,
+        randomBytes(24).toString("hex"),
+      ]),
+    ) as Record<"research" | "authoring" | "broker" | "maintenance", string>;
+    const loginPasswords: Record<string, string> = {
+      operator: operatorPassword,
+      vera_catalog_runtime: passwords.research,
+      vera_authoring_runtime: passwords.authoring,
+      vera_authority_journal_broker: passwords.broker,
+      vera_authority_maintenance: passwords.maintenance,
+    };
+    const frontDoor = randomBytes(32).toString("base64url");
+    const intakeToken = "synthetic_" + randomBytes(24).toString("hex");
+    for (const [name, value] of [
+      ...Object.entries(passwords).map(([k, v]) => [k + ".password", v]),
+      ["operator.password", operatorPassword],
+      ["front-door.secret", frontDoor],
+      ["intake.token", intakeToken],
+    ])
+      await writeFile(at("secrets", name!), value + "\n", { mode: 0o600 });
+    const [api, operatorPort, metrics, owner, authoringPort] =
+      await freePorts(5);
+    await createKeyFile(join(home, "backup.key"));
+    const origin = "https://research.example.test";
+    const pilotEnv: Record<string, string> = {
+      PILOT_HOME: home,
+      PILOT_SHARED_CATALOG: "on",
+      NODE_ENV: "production",
+      APP_RUNTIME_ROLE: "cloud-api",
+      VERA_RUNTIME_MODE: "mac-pilot",
+      CLOUD_AUTH_MODE: "browser",
+      DATABASE_MODE: "postgres",
+      OBJECT_STORE_MODE: "local",
+      // The database that was left behind. Reaching it is always a failure.
+      PILOT_PG_URL: "postgresql://old:old@127.0.0.1:1/old_catalog",
+      PILOT_OBJECT_ROOT: at("objects"),
+      LOCAL_UPLOAD_SIGNING_SECRET: randomBytes(32).toString("hex"),
+      BROWSER_PUBLIC_ORIGIN: origin,
+      BROWSER_CALLBACK_URL: origin + "/cloud-api/auth/callback",
+      BROWSER_LOGOUT_URL: origin + "/",
+      COGNITO_ISSUER: issuer,
+      COGNITO_DOMAIN: "https://signin.example.test",
+      COGNITO_CLIENT_ID: "synthetic",
+      COGNITO_CLIENT_SECRET: "synthetic",
+      CF_ACCESS_TEAM_DOMAIN: "https://synthetic.cloudflareaccess.com",
+      CF_ACCESS_AUD: "a".repeat(64),
+      CLOUD_API_PORT: String(api),
+      OPERATOR_PORT: String(operatorPort),
+      PILOT_TUNNEL_METRICS_PORT: String(metrics),
+      PILOT_OWNER_PORT: String(owner),
+      PILOT_PEOPLE_PRODUCER_SUBJECT: producerSubject,
+      PILOT_BACKUP_DESTINATION: at("backups"),
+      PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+      PILOT_PG_BIN: bin,
+      PILOT_CLOUDFLARED: "/bin/false",
+      PILOT_TRANSCRIPTION_ENABLED: "true",
+      CAPTION_PROVIDER: "yt-dlp",
+      YT_DLP_PATH: "/bin/true",
+      WORKER_EXECUTION_LOCATION: "local",
+      DATA_DIR: at("data"),
+      PILOT_DISK_PAUSE_BELOW_MB: "256",
+    };
+    const sharedEnv: Record<string, string> = {
+      SHARED_PG_PORT: String(postgres.port),
+      SHARED_OPERATOR_LOGIN: "operator",
+      SHARED_SECRETS_DIR: at("secrets"),
+      SHARED_JOURNAL_PRIMARY: at("journal"),
+      SHARED_JOURNAL_SECOND: second,
+      SHARED_ASSETS_ROOT: at("assets"),
+      SHARED_COUNTDOWN_ROOT: at("countdowns"),
+      SHARED_AUTHORING_PORT: String(authoringPort),
+      SHARED_AUTHORING_REPO: at("Library"),
+    };
+    const writeEnv = async (
+      pilot: Record<string, string | undefined> = {},
+      shared: Record<string, string | undefined> = {},
+    ) => {
+      const text = (values: Record<string, string | undefined>) =>
+        Object.entries(values)
+          .filter(([, value]) => value !== undefined)
+          .map(([key, value]) => `${key}=${value}\n`)
+          .join("");
+      await writeFile(
+        join(home, "pilot.env"),
+        text({ ...pilotEnv, ...pilot }),
+        { mode: 0o600 },
+      );
+      await writeFile(
+        join(home, "shared.env"),
+        text({ ...sharedEnv, ...shared }),
+        { mode: 0o600 },
+      );
+    };
+
+    /** A release as the updater leaves it: its own folder, a manifest, no Git. */
+    const release = async (
+      product: "research" | "authoring",
+      commit: string,
+      change?: (root: string) => Promise<void>,
+    ) => {
+      const folder = join(
+        home,
+        "releases",
+        `${commit.slice(0, 12)}-${product}`,
+      );
+      await run("cp", [
+        "-al",
+        product === "research" ? repo : checkout,
+        folder,
+      ]);
+      await rm(join(folder, ".git"), { recursive: true, force: true });
+      if (product === "research") {
+        await rm(join(folder, "dist"), { recursive: true, force: true });
+        await mkdir(join(folder, "dist/web"), { recursive: true });
+        await writeFile(join(folder, "dist/web/index.html"), "Research page");
+        await writeFile(join(folder, ".pilot-pending"), "", { mode: 0o600 });
+      }
+      await change?.(folder);
+      await writeFile(
+        join(folder, ".pilot-release.json"),
+        JSON.stringify({ commit }),
+        { mode: 0o600 },
+      );
+      return { root: folder, commit };
+    };
+    const first = {
+      research: await release("research", "1".repeat(40)),
+      authoring: await release("authoring", "2".repeat(40)),
+    };
+    pilotEnv.PILOT_AUTHORING_RELEASE = first.authoring.root;
+    await writeEnv();
+    await mkdir(join(home, "state"), { mode: 0o700 });
+    await writeFile(
+      join(home, "state/release.json"),
+      JSON.stringify(first.research),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      join(home, "state/access-intent.json"),
+      JSON.stringify({ version: 1, api: true, tunnel: false }),
+      { mode: 0o600 },
+    );
+
+    // The catalog as the cutover (#288) will leave it: migrated, provisioned,
+    // passwords set, and closed.
+    const live = "vera_catalog_live";
+    const operator = async (database: string) => {
+      const client = new Client({
+        connectionString: `postgresql://operator:${operatorPassword}@127.0.0.1:${postgres.port}/${database}`,
+      });
+      await client.connect();
+      return client;
+    };
+    const query = async <T extends Record<string, unknown>>(
+      database: string,
+      sql: string,
+      values?: unknown[],
+    ) => {
+      const client = await operator(database);
+      try {
+        return (await client.query<T>(sql, values)).rows;
+      } finally {
+        await client.end();
+      }
+    };
+    await query("postgres", "CREATE ROLE old_owner LOGIN");
+    await query("postgres", `CREATE DATABASE ${live} OWNER old_owner`);
+    const standalone = createPostgresCloudDatabase({
+      connectionString: `postgresql://operator:${operatorPassword}@127.0.0.1:${postgres.port}/${live}`,
+    });
+    const producer = {
+      userId: randomUUID(),
+      externalSubject: producerSubject,
+    };
+    let projectId: string;
+    try {
+      await runCloudMigrations(standalone);
+      const catalog = new SharedProjectCatalog(
+        standalone,
+        new LocalTranscriptObjectStore(at("objects")),
+      );
+      await catalog.registerUser(producer, "Synthetic Producer");
+      projectId = (await catalog.createProject(producer, { name: "Bridges" }))
+        .id;
+    } finally {
+      await standalone.close();
+    }
+    const db = await operator(live);
+    try {
+      const fence = {
+        query: db.query.bind(db),
+        release: () => undefined,
+      } as unknown as DatabaseFenceConnection;
+      await provisionSharedRoles(fence);
+      await provisionSharedCatalog(fence);
+      for (const [role, who] of [
+        ["vera_catalog_runtime", "research"],
+        ["vera_authoring_runtime", "authoring"],
+        ["vera_authority_journal_broker", "broker"],
+        ["vera_authority_maintenance", "maintenance"],
+      ] as const)
+        await db.query(`ALTER ROLE ${role} PASSWORD '${passwords[who]}'`);
+      const { rows } = await db.query<{
+        databaseName: string;
+        databaseOid: string;
+      }>(
+        `SELECT datname::text AS "databaseName",oid::text AS "databaseOid" FROM pg_database WHERE datname=current_database()`,
+      );
+      const maintenance = `postgresql://vera_authority_maintenance:${passwords.maintenance}@127.0.0.1:${postgres.port}/${live}`;
+      await migrateSharedCatalog(maintenance, rows[0]!);
+      const load = (path: string) =>
+        import(pathToFileURL(join(checkout, "packages", path)).href);
+      await (
+        await load("project-service-host/src/migrate-shared.ts")
+      ).migrateSharedAuthoring(maintenance, rows[0]!);
+      // First open of a script belongs to #286; these rows are what it leaves.
+      const { checkedDocument } = await load("project-documents/src/model.ts");
+      const { extrasDocumentFor } = await load(
+        "project-documents/test/helpers.ts",
+      );
+      const checked = checkedDocument(
+        { ...extrasDocumentFor(projectId).document, title: "First draft" },
+        projectId,
+      );
+      const create = randomUUID();
+      const { rows: people } = await db.query<{ id: string }>(
+        "SELECT user_id AS id FROM public.project_members WHERE project_id=$1",
+        [projectId],
+      );
+      const by = people[0]!.id;
+      await db.query(
+        "INSERT INTO stt_authoring.vera_identity_actors(id,issuer,subject) VALUES($1,'vera-catalog',$1::uuid::text)",
+        [by],
+      );
+      await db.query(
+        "INSERT INTO stt_authoring.stt_projects(id,title,created_by,client_create_request_id,create_request_digest) VALUES($1,'Synthetic',$2,$3,$4)",
+        [projectId, by, create, checked.digest],
+      );
+      await db.query(
+        "INSERT INTO stt_authoring.stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) VALUES($1,$2,0,$3,$4,$5)",
+        [
+          projectId,
+          checked.document.id,
+          checked.documentJson,
+          checked.digest,
+          by,
+        ],
+      );
+      await db.query(
+        "INSERT INTO stt_authoring.stt_document_revisions(project_id,revision,document_id,actor_id,client_mutation_id,request_digest,content_digest,document_json) VALUES($1,0,$2,$3,$4,$5,$5,$6)",
+        [
+          projectId,
+          checked.document.id,
+          by,
+          create,
+          checked.digest,
+          checked.documentJson,
+        ],
+      );
+    } finally {
+      await db.end();
+    }
+
+    const state = async <T>(name: string) =>
+      JSON.parse(
+        await readFile(join(home, "state", name + ".json"), "utf8"),
+      ) as T;
+    const researchRoot = async () =>
+      (
+        await state<{ roots: { research: string } }>("shared-release").catch(
+          () => undefined,
+        )
+      )?.roots.research ?? first.research.root;
+    const environment = {
+      HOME: root,
+      PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      PILOT_ENV_FILE: join(home, "pilot.env"),
+    };
+    /** `npm run pilot -- …`, from the release that is open. */
+    const pilot = async (...args: string[]) => {
+      const cwd = await researchRoot();
+      const child = spawn(
+        process.execPath,
+        ["--import", "tsx", join(cwd, "scripts/pilot-host/cli.ts"), ...args],
+        { cwd, env: environment, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      const [code] = (await once(child, "close")) as [number | null];
+      return { code, output };
+    };
+    /** Host code that has no command of its own, in the same environment. */
+    const script = async (source: string) => {
+      const cwd = await researchRoot();
+      return run(
+        process.execPath,
+        ["--import", "tsx", "--input-type=module", "-e", source],
+        { cwd, env: environment, maxBuffer: 8 * 1024 * 1024 },
+      );
+    };
+    const launchctl = (...args: string[]) =>
+      run(join(bin, "launchctl"), args).then(
+        ({ stdout }) => stdout,
+        (error: { stderr: string }) => error.stderr,
+      );
+    const target = (job: PilotJob) =>
+      `gui/${process.getuid!()}/${labelFor(job)}`;
+    const pid = async (job: PilotJob) =>
+      Number(
+        /pid = (\d+)/u.exec(await launchctl("print", target(job)))?.[1] ?? 0,
+      );
+
+    const ask = (
+      port: number,
+      method: string,
+      path: string,
+      headers: Record<string, string> = {},
+      body?: string,
+    ) =>
+      new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        text: string;
+      }>((done, fail) => {
+        const outgoing = request(
+          { host: "127.0.0.1", port, method, path, headers, agent: false },
+          (response) => {
+            let text = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk) => (text += chunk));
+            response.on("end", () =>
+              done({
+                status: response.statusCode!,
+                headers: response.headers,
+                text,
+              }),
+            );
+          },
+        );
+        outgoing.on("error", fail);
+        outgoing.end(body);
+      });
+    type Call = (
+      method: string,
+      path: string,
+      body?: unknown,
+    ) => Promise<{ status: number; text: string }>;
+    const { CollaborationClient } = await import(
+      pathToFileURL(
+        join(checkout, "packages/project-collaboration/src/index.ts"),
+      ).href
+    );
+    const { WebSocket: Socket } = createRequire(
+      join(checkout, "packages/project-collaboration/package.json"),
+    )("ws");
+    /** The product's own live-editing client, through the front door. */
+    async function edit(cookie: string, call: Call) {
+      const base = `/authoring/projects/${projectId}`;
+      const access = JSON.parse(
+        (await call("GET", base + "/access")).text,
+      ) as Record<string, unknown>;
+      const issued = await call("POST", base + "/collaboration-ticket", {
+        actorId: access.actorId,
+        membershipVersion: access.membershipVersion,
+        admissionGeneration: access.admissionGeneration,
+      });
+      if (issued.status !== 200) throw new Error(issued.text);
+      const { ticket } = JSON.parse(issued.text) as { ticket: string };
+      const socket = new Socket(
+        `ws://127.0.0.1:${owner}${base}/collaboration`,
+        ["vera-collaboration-v1", "vera-ticket." + ticket],
+        { headers: { cookie, origin: `http://127.0.0.1:${owner}` } },
+      );
+      const client = new CollaborationClient();
+      socket.binaryType = "nodebuffer";
+      socket.on("message", (data: Buffer) => {
+        if (data[0] !== 7) client.receive(new Uint8Array(data));
+      });
+      const closed = new Promise<number>((done) =>
+        socket.on("close", (code: number) => {
+          client.detached();
+          done(code);
+        }),
+      );
+      await new Promise<void>((done, fail) => {
+        socket.on("open", done);
+        socket.on("error", fail);
+      });
+      client.attach({
+        send: (bytes: Uint8Array) => {
+          if (socket.readyState === 1) socket.send(bytes);
+        },
+        close: () => socket.close(),
+      });
+      await client.whenSynced();
+      return {
+        closed,
+        close: () => socket.close(),
+        /** False once everything typed has been accepted by the service. */
+        unsynced: () => Boolean(client.hasUnsyncedChanges),
+        type(text: string) {
+          client.change((value: { document: NarrationDocument }) => {
+            narration(value.document).text += text;
+          });
+        },
+      };
+    }
+    /** Open the private launcher once: the one sign-in for both modes. */
+    async function signIn() {
+      const page = await readFile(join(home, "VERA Research.html"), "utf8");
+      const launch = /value="([^"]+)"/u.exec(page)![1]!;
+      const entered = await ask(
+        owner!,
+        "POST",
+        "/auth/owner",
+        { origin: "null", "content-type": "text/plain" },
+        `launch=${launch}\r\n`,
+      );
+      const cookie = String(entered.headers["set-cookie"]).split(";")[0]!;
+      const session = JSON.parse(
+        (await ask(owner!, "GET", "/api/session", { cookie })).text,
+      ) as { csrfToken: string };
+      const call = async (
+        method: string,
+        path: string,
+        body?: unknown,
+        headers = {},
+      ) =>
+        ask(
+          owner!,
+          method,
+          path,
+          {
+            cookie,
+            "sec-fetch-site": "same-origin",
+            "x-vera-authoring": "1",
+            "x-vera-csrf": session.csrfToken,
+            ...(method === "GET"
+              ? {}
+              : { origin: `http://127.0.0.1:${owner}` }),
+            ...(body === undefined
+              ? {}
+              : {
+                  "content-type": "application/json",
+                  "content-length": String(
+                    Buffer.byteLength(JSON.stringify(body)),
+                  ),
+                }),
+            ...headers,
+          },
+          body === undefined ? undefined : JSON.stringify(body),
+        );
+      const project = `/authoring/projects/${projectId}`;
+      const document = async () => {
+        const answer = await call("GET", project + "/document");
+        if (answer.status !== 200)
+          throw new Error(`${answer.status} ${answer.text}`);
+        return JSON.parse(answer.text) as {
+          revision: number;
+          document: NarrationDocument;
+        };
+      };
+      return {
+        call,
+        document,
+        edit: () => edit(cookie, call),
+        /** The narration of every saved version, oldest first, each read back. */
+        async history() {
+          const { revision } = await document();
+          const texts: string[] = [];
+          for (let n = 0; n <= revision; n++) {
+            const answer = await call("GET", `${project}/history/${n}`);
+            if (answer.status !== 200)
+              throw new Error(`${answer.status} ${answer.text}`);
+            texts.push(
+              narration(
+                (JSON.parse(answer.text) as { document: NarrationDocument })
+                  .document,
+              ).text,
+            );
+          }
+          return texts;
+        },
+      };
+    }
+
+    return {
+      root,
+      home,
+      bin,
+      at,
+      second,
+      live,
+      projectId,
+      producer,
+      ports: {
+        api: api!,
+        operator: operatorPort!,
+        owner: owner!,
+        authoring: authoringPort!,
+      },
+      secrets: [
+        ...Object.values(passwords),
+        operatorPassword,
+        frontDoor,
+        intakeToken,
+      ],
+      first,
+      release,
+      pilot,
+      script,
+      launchctl,
+      pid,
+      target,
+      state,
+      query,
+      ask,
+      signIn,
+      writeEnv,
+      stop,
+      /** One login of the running server, with its real password. */
+      url: (user: string, database: string) =>
+        `postgresql://${user}:${loginPasswords[user]}@127.0.0.1:${postgres.port}/${database}`,
+      /** The disk with PostgreSQL on it dies. A new, empty server takes over. */
+      async loseServer(encoding?: "SQL_ASCII") {
+        postgres.stop();
+        postgres = await startDisposablePostgres("operator", {
+          password: operatorPassword,
+          ...(encoding && { encoding }),
+        });
+        sharedEnv.SHARED_PG_PORT = String(postgres.port);
+        await writeEnv();
+      },
+      /** What the runbook does with \\password in psql. */
+      async setPasswords() {
+        for (const [role, password] of Object.entries(loginPasswords))
+          if (role !== "operator")
+            await query(
+              "postgres",
+              `ALTER ROLE ${role} PASSWORD '${password}'`,
+            );
+      },
+      /** Two new, empty journal folders, as the runbook asks. */
+      async newJournalFolders() {
+        const old = {
+          primary: sharedEnv.SHARED_JOURNAL_PRIMARY!,
+          second: sharedEnv.SHARED_JOURNAL_SECOND!,
+        };
+        const fresh = await mkdtemp("/dev/shm/vera-mac-");
+        cleanup.push(() => rm(fresh, { recursive: true, force: true }));
+        sharedEnv.SHARED_JOURNAL_PRIMARY = await mkdtemp(at("journal-"));
+        sharedEnv.SHARED_JOURNAL_SECOND = fresh;
+        await writeEnv();
+        return old;
+      },
+      plistPath: (job: PilotJob) =>
+        at("Library/LaunchAgents", labelFor(job) + ".plist"),
+      /** Healthy starts take seconds here; do not wait the real five minutes. */
+      async writeStartTimeout(ms: number) {
+        pilotEnv.PILOT_START_TIMEOUT_MS = String(ms);
+        await writeEnv();
+      },
+      plist: (job: PilotJob) =>
+        readFile(at("Library/LaunchAgents", labelFor(job) + ".plist"), "utf8"),
+      log: (name: string) =>
+        readFile(join(home, "logs", name), "utf8").catch(() => ""),
+      /** The host's own process, to be killed while it works. */
+      pilotProcess: async (...args: string[]) => {
+        const cwd = await researchRoot();
+        return spawn(
+          process.execPath,
+          ["--import", "tsx", join(cwd, "scripts/pilot-host/cli.ts"), ...args],
+          { cwd, env: environment, stdio: "ignore", detached: true },
+        );
+      },
+      /** What a login does: load every entry again, whatever state it finds. */
+      async login() {
+        for (const job of ["api", "worker", "authoring", "broker"] as const)
+          await launchctl(
+            "bootstrap",
+            `gui/${process.getuid!()}`,
+            at("Library/LaunchAgents", labelFor(job) + ".plist"),
+          );
+      },
+      /** Everything dies at once. launchd comes back with nothing loaded. */
+      async powerCut() {
+        launchd.kill("SIGUSR2");
+        await new Promise((done) => setTimeout(done, 500));
+      },
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}

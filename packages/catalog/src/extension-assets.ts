@@ -81,6 +81,8 @@ export type ExtensionCaptureReceipt = {
   pageUrl?: string;
   assets: ExtensionCaptureAssetReceipt[];
   missingPictures: ExtensionCaptureAssetRole[];
+  /** Present only when a long page was saved with this capture (#904). */
+  savedPage?: { id: string; words: number; strips: number };
 };
 
 type Session = Pick<SqlDatabase, "query">;
@@ -295,10 +297,13 @@ export async function readExtensionCaptureReceipt(
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,
        a.role,a.revision_id,a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
-       a.normalized_rectangles,a.pixel_rectangles,a.provenance
+       a.normalized_rectangles,a.pixel_rectangles,a.provenance,
+       p.saved_page_id,p.word_count,p.strip_count
      FROM extension_captures c
      LEFT JOIN extension_capture_assets a
        ON a.project_id=c.project_id AND a.capture_id=c.capture_id
+     LEFT JOIN library_saved_pages p
+       ON p.project_id=c.project_id AND p.capture_id=c.capture_id
      WHERE c.project_id=$1 AND c.capture_id=$2
      ORDER BY a.role`,
     [projectId, captureId],
@@ -321,6 +326,15 @@ export async function readExtensionCaptureReceipt(
     missingPictures: expected.filter(
       (role) => !assets.some((asset) => asset.role === role),
     ),
+    ...(first.saved_page_id
+      ? {
+          savedPage: {
+            id: String(first.saved_page_id),
+            words: Number(first.word_count),
+            strips: Number(first.strip_count),
+          },
+        }
+      : {}),
   };
 }
 

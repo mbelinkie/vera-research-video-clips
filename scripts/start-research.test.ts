@@ -46,6 +46,12 @@ describe("single-command private Research environment", () => {
     expect(first.NODE_ENV).toBe("development");
     expect(first.PILOT_OBJECT_ROOT).toBe(join(root, "transcript-objects"));
     expect(first.VITE_MANAGED_RESEARCH).toBe("true");
+    // Help stays off unless it is asked for by its own name (#840).
+    expect(first).not.toHaveProperty("VITE_RESEARCH_HELP");
+    expect(
+      (await managedResearchEnvironment({ VITE_RESEARCH_HELP: "on" }, root))
+        .VITE_RESEARCH_HELP,
+    ).toBe("on");
     expect((await lstat(join(root, "identity.json"))).mode & 0o077).toBe(0);
     expect((await lstat(first.PILOT_OBJECT_ROOT!)).mode & 0o077).toBe(0);
     const file = await readFile(join(root, "identity.json"), "utf8");
@@ -71,6 +77,8 @@ describe("single-command private Research environment", () => {
       { PILOT_OBJECT_ROOT: "/tmp/unrelated-objects" },
       { LOCAL_UPLOAD_SIGNING_SECRET: "malicious-secret" },
       { VITE_PUBLIC_TOKEN: "not-allowed" },
+      { VITE_RESEARCH_HELP: "on", VITE_PUBLIC_TOKEN: "not-allowed" },
+      { VITE_RESEARCH_HELP_TOKEN: "not-allowed" },
     ])
       await expect(managedResearchEnvironment(unsafe, root)).rejects.toThrow();
   });

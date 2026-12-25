@@ -7,9 +7,14 @@ import {
   MaxAudioDurationMs,
 } from "./library.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
+import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
 export * from "./pdf.js";
+export * from "./page-capture.js";
+export * from "./saved-page.js";
+export * from "./saved-page-quote.js";
+export type { PdfPageRepresentationV1 } from "./pdf-page-representation.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
 export * from "./pilot-queue.js";
@@ -234,14 +239,21 @@ const DesktopResearchImageBytes = z
 const desktopProjectPath = /^\/api\/projects\/[a-f0-9-]{36}\//iu;
 const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
+const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail)$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2})$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
   return (
     desktopProjectPath.test(pathname) &&
     desktopImageReadPath.test(pathname.replace(desktopProjectPath, ""))
+  );
+}
+
+export function isDesktopPdfDocumentRead(path: string) {
+  return /^\/api\/projects\/[a-f0-9-]{36}\/pdfs\/[a-f0-9-]{36}\/document$/iu.test(
+    path,
   );
 }
 
@@ -301,22 +313,26 @@ export const DesktopApiRequestSchema = z
       (request.bytes !== undefined ||
         request.contentType?.startsWith("multipart/"))
     ) {
+      const upload = request.path.replace(desktopProjectPath, "");
+      const sizeAllowed = desktopPdfUploadPath.test(upload)
+        ? request.bytes !== undefined &&
+          request.bytes.byteLength > 0 &&
+          request.bytes.byteLength <= MaxPdfUploadBytes
+        : desktopImageUploadPath.test(upload) &&
+          DesktopResearchImageBytes.safeParse(request.bytes).success;
       if (
-        !DesktopResearchImageBytes.safeParse(request.bytes).success ||
+        !sizeAllowed ||
         request.body !== undefined ||
         !request.contentType?.startsWith("multipart/") ||
         request.target !== "cloud" ||
         request.method !== "POST" ||
-        !desktopProjectPath.test(request.path) ||
-        !desktopImageUploadPath.test(
-          request.path.replace(desktopProjectPath, ""),
-        )
+        !desktopProjectPath.test(request.path)
       )
         context.addIssue({
           code: "custom",
           path: ["bytes"],
           message:
-            "Desktop multipart uploads are limited to Research pictures.",
+            "Desktop multipart uploads are limited to Research pictures and PDFs.",
         });
     }
     let canonical: URL;
@@ -356,8 +372,10 @@ export const DesktopApiResponseSchema = z
   .superRefine(({ bytes, contentType }, context) => {
     if (
       bytes &&
-      !AudioMimeSchema.safeParse(contentType).success &&
-      !DesktopResearchImageBytes.safeParse(bytes).success
+      (contentType === "application/pdf"
+        ? bytes.byteLength > MaxPdfBytes
+        : !AudioMimeSchema.safeParse(contentType).success &&
+          !DesktopResearchImageBytes.safeParse(bytes).success)
     ) {
       context.addIssue({
         code: "custom",
@@ -3168,6 +3186,45 @@ export const TranscriptTokenSchema = z
     { message: "Unaligned tokens cannot carry timing bounds." },
   );
 
+const TokenIdPattern = z.regexes.uuid();
+const optionalTime = (value: unknown, least: number) =>
+  value === undefined ||
+  (Number.isSafeInteger(value) && Number(value) >= least);
+
+/** True only for a word `TranscriptTokenSchema` accepts unchanged, checked some
+ * twenty times faster (#777). A word it does not recognise is not an error: it
+ * goes to the schema, which alone refuses. A randomized test compares the two,
+ * so a rule added to the schema must be added here. */
+export function isKnownValidToken(token: Record<string, unknown>): boolean {
+  const { id, segmentId, ordinal, text, startMs, endMs } = token;
+  const { endTiming, timingConfidence, alignmentStatus } = token;
+  const timed = startMs !== undefined && endMs !== undefined;
+  return (
+    typeof id === "string" &&
+    TokenIdPattern.test(id) &&
+    typeof segmentId === "string" &&
+    TokenIdPattern.test(segmentId) &&
+    Number.isSafeInteger(ordinal) &&
+    Number(ordinal) >= 0 &&
+    typeof text === "string" &&
+    text.length > 0 &&
+    optionalTime(startMs, 0) &&
+    optionalTime(endMs, 1) &&
+    (!timed || Number(endMs) > Number(startMs)) &&
+    (endTiming === undefined || (endTiming === "derived" && timed)) &&
+    (timingConfidence === undefined ||
+      (typeof timingConfidence === "number" &&
+        timingConfidence >= 0 &&
+        timingConfidence <= 1)) &&
+    (alignmentStatus === undefined ||
+      (alignmentStatus === "acoustic" && timed && endTiming === undefined) ||
+      (alignmentStatus === "unaligned" &&
+        startMs === undefined &&
+        endMs === undefined &&
+        endTiming === undefined))
+  );
+}
+
 export const NormalizedTranscriptSchema = z.object({
   track: TranscriptTrackSchema,
   segments: z.array(TranscriptSegmentSchema),
@@ -3251,6 +3308,208 @@ export const PublishedClipEvidenceTracksSchema = z
 export type PublishedClipEvidenceTracks = z.infer<
   typeof PublishedClipEvidenceTracksSchema
 >;
+
+/** The same publication for `?form=compact` (#777): an English video's words
+ * once, and every track's words as columns instead of one object each. */
+const CompactColumnSchema = z.custom<unknown[]>(Array.isArray);
+const CompactWordsSchema = z.object({
+  /** The caption of each run of words, by position in `segments` or, when it
+   * is not there, by ID; and how many words follow. */
+  runs: z.array(
+    z.tuple([
+      z.union([z.number().int().nonnegative(), IdSchema]),
+      z.number().int().positive(),
+    ]),
+  ),
+  id: CompactColumnSchema,
+  ordinal: CompactColumnSchema,
+  text: CompactColumnSchema,
+  startMs: CompactColumnSchema,
+  endMs: CompactColumnSchema,
+  endTiming: CompactColumnSchema.optional(),
+  timingConfidence: CompactColumnSchema.optional(),
+  alignmentStatus: CompactColumnSchema.optional(),
+});
+const CompactTrackSchema = z.object({
+  track: z.unknown(),
+  segments: z.array(z.unknown()),
+  words: CompactWordsSchema,
+});
+const compactOptionalColumns = [
+  "endTiming",
+  "timingConfidence",
+  "alignmentStatus",
+] as const;
+
+function compactTrack({ track, segments, tokens }: NormalizedTranscript) {
+  const positions = new Map(segments.map(({ id }, index) => [id, index]));
+  const runs: [number | string, number][] = [];
+  let previous: string | undefined;
+  for (const { segmentId } of tokens) {
+    if (segmentId === previous) runs[runs.length - 1]![1] += 1;
+    else runs.push([positions.get(segmentId) ?? segmentId, 1]);
+    previous = segmentId;
+  }
+  return {
+    track,
+    segments,
+    words: {
+      runs,
+      id: tokens.map((token) => token.id),
+      ordinal: tokens.map((token) => token.ordinal),
+      text: tokens.map((token) => token.text),
+      startMs: tokens.map((token) => token.startMs ?? null),
+      endMs: tokens.map((token) => token.endMs ?? null),
+      ...Object.fromEntries(
+        compactOptionalColumns
+          .filter((name) => tokens.some((token) => token[name] !== undefined))
+          .map((name) => [name, tokens.map((token) => token[name] ?? null)]),
+      ),
+    },
+  };
+}
+
+/** Validates a publication as it is read today, then encodes it. The original
+ * is sent as "english" only when the caller holds one track for both. */
+export function encodeCompactClipEvidence(input: PublishedClipEvidenceTracks) {
+  const { original, ...withoutOriginal } = input;
+  const shared = original !== undefined && original === input.english;
+  const published = PublishedClipEvidenceTracksSchema.parse(
+    shared ? withoutOriginal : input,
+  );
+  return {
+    ...published,
+    form: "compact" as const,
+    english: compactTrack(published.english),
+    ...(shared
+      ? { original: "english" as const }
+      : published.original
+        ? { original: compactTrack(published.original) }
+        : {}),
+    ...(published.preferred
+      ? { preferred: compactTrack(published.preferred) }
+      : {}),
+  };
+}
+
+/** The normal form of a compact track, not yet validated. */
+const ExpandedTrackSchema = CompactTrackSchema.transform(
+  ({ track, segments, words }, context) => {
+    const { runs, ...columns } = words;
+    const count = columns.id.length;
+    // Checked first, so what is built is bounded by what was received.
+    let named = 0;
+    for (const [, length] of runs) named += length;
+    if (
+      named !== count ||
+      Object.values(columns).some((column) => column && column.length !== count)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["words"],
+        message: "Transcript word columns do not match.",
+      });
+      return z.NEVER;
+    }
+    const { id, ordinal, text, startMs, endMs } = columns;
+    const optional = compactOptionalColumns.flatMap((name) => {
+      const column = columns[name];
+      return column ? [{ name, column }] : [];
+    });
+    const tokens: Record<string, unknown>[] = [];
+    let known = true;
+    for (const [caption, length] of runs) {
+      const segmentId =
+        typeof caption === "string"
+          ? caption
+          : (segments[caption] as { id?: unknown } | null | undefined)?.id;
+      for (let end = tokens.length + length; tokens.length < end;) {
+        const i = tokens.length;
+        const token: Record<string, unknown> = {
+          id: id[i],
+          segmentId,
+          ordinal: ordinal[i],
+          text: text[i],
+        };
+        // Null is never a value of its own: the word has none.
+        if (startMs[i] !== null) token.startMs = startMs[i];
+        if (endMs[i] !== null) token.endMs = endMs[i];
+        for (const { name, column } of optional)
+          if (column[i] !== null) token[name] = column[i];
+        known &&= isKnownValidToken(token);
+        tokens.push(token);
+      }
+    }
+    return { track, segments, tokens, known };
+  },
+);
+const ExpandedClipEvidenceSchema = z
+  .looseObject({
+    form: z.literal("compact"),
+    english: ExpandedTrackSchema,
+    original: z.union([z.literal("english"), ExpandedTrackSchema]).optional(),
+    preferred: ExpandedTrackSchema.optional(),
+  })
+  .transform(({ form: _form, ...publication }) => publication);
+
+/** Words already known to be valid are put back after the rest is validated.
+ * If any is not, the schema checks them all and says what is wrong. */
+function setKnownTokensAside(value: unknown) {
+  const { known, ...track } = value as z.infer<typeof ExpandedTrackSchema>;
+  return known
+    ? { track: { ...track, tokens: [] }, tokens: track.tokens }
+    : { track, tokens: undefined };
+}
+
+/** Reads either form. Every distinct track passes the same full validation,
+ * once; a track sent once is then the same object in both places. */
+export const ClipEvidenceTracksResponseSchema = z
+  .unknown()
+  .transform((input, context): PublishedClipEvidenceTracks => {
+    const fail = (error: z.ZodError) => {
+      for (const issue of error.issues)
+        context.addIssue({
+          code: "custom",
+          path: [...issue.path],
+          message: issue.message,
+        });
+      return z.NEVER;
+    };
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      !("form" in input) ||
+      input.form !== "compact"
+    ) {
+      const full = PublishedClipEvidenceTracksSchema.safeParse(input);
+      return full.success ? full.data : fail(full.error);
+    }
+    const expanded = ExpandedClipEvidenceSchema.safeParse(input);
+    if (!expanded.success) return fail(expanded.error);
+    const { english, original, preferred, ...rest } = expanded.data;
+    const parts = {
+      english: setKnownTokensAside(english),
+      ...(original && original !== "english"
+        ? { original: setKnownTokensAside(original) }
+        : {}),
+      ...(preferred ? { preferred: setKnownTokensAside(preferred) } : {}),
+    };
+    const parsed = PublishedClipEvidenceTracksSchema.safeParse({
+      ...rest,
+      ...Object.fromEntries(
+        Object.entries(parts).map(([name, { track }]) => [name, track]),
+      ),
+    });
+    if (!parsed.success) return fail(parsed.error);
+    const published = parsed.data;
+    for (const [name, { tokens }] of Object.entries(parts))
+      if (tokens)
+        published[name as keyof typeof parts]!.tokens =
+          tokens as TranscriptToken[];
+    return original === "english"
+      ? { ...published, original: published.english }
+      : published;
+  });
 
 /** What identifies a clip-evidence publication, without its transcripts. */
 export const ClipEvidenceVersionSchema = z.strictObject({
@@ -5123,8 +5382,7 @@ export const TranscriptWorkspaceResponseSchema = z
       }
     } else if (
       original.kind !== "original" ||
-      english.sourceTrackId !== original.id ||
-      english.timingPrecision !== original.timingPrecision
+      english.sourceTrackId !== original.id
     ) {
       context.addIssue({
         code: "custom",
@@ -5897,6 +6155,124 @@ export const PaidServiceBudgetDenialDetailsSchema = z
   })
   .strict();
 
+/** One paid job a person asks a Producer to approve. */
+export const PaidServiceRequestStateSchema = z.enum([
+  "pending",
+  "withdrawn",
+  "declined",
+  "approved",
+  "expired",
+  "released",
+  "revoked",
+  "estimate_rose",
+  "started",
+]);
+/** What leaves VERA for the provider. */
+export const PaidServiceSentSchema = z.discriminatedUnion("kind", [
+  z
+    .object({ kind: z.literal("audio"), seconds: z.number().int().positive() })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("transcript_text"),
+      estimatedCharacters: z.number().int().positive(),
+    })
+    .strict(),
+]);
+export const EstimatePaidServiceRequestSchema = z
+  .object({
+    sourceId: IdSchema,
+    service: LanguageServiceKindSchema,
+    providerId: ProviderIdSchema,
+  })
+  .strict();
+const PaidRequestProviderSchema = z
+  .object({ id: ProviderIdSchema, displayName: z.string().min(1) })
+  .strict();
+/** Nulls mean no estimate is possible, so nothing can be asked or started. */
+export const PaidServiceRequestEstimateSchema = z
+  .object({
+    provider: PaidRequestProviderSchema,
+    disclosureVersion: z.number().int().positive(),
+    sent: PaidServiceSentSchema.nullable(),
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    maximumMicros: PaidMicrosSchema.nullable(),
+    fits: z.boolean(),
+    freeRoute: z.literal("local"),
+  })
+  .strict();
+const PaidRequestMessageSchema = z.string().trim().min(1).max(500);
+export const CreatePaidServiceRequestSchema =
+  EstimatePaidServiceRequestSchema.extend({
+    disclosureVersion: z.number().int().positive(),
+    targetLanguage: LanguageTagSchema.default("en"),
+    fallback: z.enum(["local", "none"]).default("local"),
+    /** The amounts the person was shown. */
+    estimateMicros: PaidMicrosSchema,
+    maximumMicros: PaidMicrosSchema,
+    message: PaidRequestMessageSchema.optional(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  }).strict();
+export const PaidServiceRequestCommandSchema = z
+  .object({ expectedVersion: z.number().int().positive() })
+  .strict();
+export const DecidePaidServiceRequestSchema = z.discriminatedUnion("action", [
+  PaidServiceRequestCommandSchema.extend({
+    action: z.literal("approve"),
+  }).strict(),
+  PaidServiceRequestCommandSchema.extend({
+    action: z.literal("decline"),
+    message: PaidRequestMessageSchema.optional(),
+  }).strict(),
+  PaidServiceRequestCommandSchema.extend({
+    action: z.literal("revoke"),
+  }).strict(),
+]);
+export const StartPaidServiceRequestSchema =
+  PaidServiceRequestCommandSchema.extend({
+    /** The estimate shown beside Start. */
+    estimateMicros: PaidMicrosSchema,
+  }).strict();
+const PaidRequestPersonSchema = z
+  .object({ userId: IdSchema, displayName: z.string() })
+  .strict();
+export const PaidServiceRequestSchema = z
+  .object({
+    id: IdSchema,
+    projectId: IdSchema,
+    source: z.object({ id: IdSchema, title: z.string() }).strict(),
+    service: LanguageServiceKindSchema,
+    provider: PaidRequestProviderSchema,
+    disclosureVersion: z.number().int().positive(),
+    targetLanguage: z.string(),
+    fallback: z.enum(["local", "none"]),
+    sent: PaidServiceSentSchema,
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema,
+    maximumMicros: PaidMicrosSchema,
+    requestedBy: PaidRequestPersonSchema,
+    message: z.string().nullable(),
+    state: PaidServiceRequestStateSchema,
+    decidedBy: PaidRequestPersonSchema.nullable(),
+    decidedAt: UtcTimestampSchema.nullable(),
+    decisionMessage: z.string().nullable(),
+    /** An approval not started by this moment has ended. */
+    expiresAt: UtcTimestampSchema.nullable(),
+    batchId: IdSchema.nullable(),
+    version: z.number().int().positive(),
+    createdAt: UtcTimestampSchema,
+    updatedAt: UtcTimestampSchema,
+  })
+  .strict();
+export const PaidServiceRequestListSchema = z
+  .object({
+    requests: z.array(PaidServiceRequestSchema),
+    /** Producers only: requests waiting for a decision. */
+    pendingRequestCount: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
 export const ProjectPaidServicesSchema = z
   .object({
     services: z
@@ -5908,6 +6284,8 @@ export const ProjectPaidServicesSchema = z
     canEdit: z.boolean(),
     monthlyLimit: MonthlyPaidServiceLimitSchema.optional(),
     spending: PaidServiceSpendingSchema.optional(),
+    /** Producers only: the count for the settings gear. */
+    pendingRequestCount: z.number().int().nonnegative().optional(),
   })
   .strict();
 export const AccountPaidServiceProjectSchema = z
@@ -7016,6 +7394,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The estimate the person was shown. Paid work needs it to start. */
+    acceptedEstimateMicros: PaidMicrosSchema.optional(),
   });
 
 export const HostedTranscriptionApprovalSchema = z
@@ -9741,6 +10121,8 @@ export const TranscriptionJobPayloadSchema = z
     /** Internal durable authority references; never provider secrets. */
     transcriptionGrantId: IdSchema.optional(),
     translationGrantId: IdSchema.optional(),
+    /** The approved one-job request this work was started from. */
+    paidRequestId: IdSchema.optional(),
     translationConsent: CloudTranslationConsentSchema.optional(),
     creatorReportedLanguage: LanguageTagSchema.optional(),
     /** Someone asked for this foreign video to be put into English. */
@@ -10690,6 +11072,28 @@ export type PaidServiceSpending = z.infer<typeof PaidServiceSpendingSchema>;
 export type PaidServiceEstimate = z.infer<typeof PaidServiceEstimateSchema>;
 export type PaidServiceBudgetDenialDetails = z.infer<
   typeof PaidServiceBudgetDenialDetailsSchema
+>;
+export type PaidServiceRequest = z.infer<typeof PaidServiceRequestSchema>;
+export type PaidServiceRequestState = z.infer<
+  typeof PaidServiceRequestStateSchema
+>;
+export type PaidServiceRequestEstimate = z.infer<
+  typeof PaidServiceRequestEstimateSchema
+>;
+export type PaidServiceRequestList = z.infer<
+  typeof PaidServiceRequestListSchema
+>;
+export type EstimatePaidServiceRequest = z.infer<
+  typeof EstimatePaidServiceRequestSchema
+>;
+export type CreatePaidServiceRequest = z.infer<
+  typeof CreatePaidServiceRequestSchema
+>;
+export type DecidePaidServiceRequest = z.infer<
+  typeof DecidePaidServiceRequestSchema
+>;
+export type StartPaidServiceRequest = z.infer<
+  typeof StartPaidServiceRequestSchema
 >;
 export type AccountPaidServiceProject = z.infer<
   typeof AccountPaidServiceProjectSchema

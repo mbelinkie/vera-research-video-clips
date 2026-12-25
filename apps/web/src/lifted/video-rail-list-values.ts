@@ -62,6 +62,8 @@ export type RailData = {
   playingId?: string | undefined;
   /** The moment that started the current unsaved draft, not a persisted link. */
   activeMomentId?: string | undefined;
+  /** Open the clip just logged from this source, once there is one. */
+  viewLogged?: (() => void) | undefined;
   /** Long clips opened with Show all. */
   expanded: Readonly<Record<string, boolean>>;
 };
@@ -110,16 +112,16 @@ export function videoRailListValues(
   return {
     // No count until the clips have loaded: "(0)" would say there are none.
     listHead: data.clips ? `Logged clips (${clips.length})` : "Logged clips",
-    // Logging (and its "Clip logged" status and View in Library) is RS#257's;
-    // until then the status says only why the clips are missing.
+    // New clip itself says that a clip was logged, so this does not repeat it:
+    // it says only why the clips are missing.
     status: data.clipsError
       ? "Couldn\u2019t load the logged clips. Reopen the source to try again."
       : "",
-    hasLast: false,
+    hasLast: !!data.viewLogged,
     viewLibLabel: "View in Library",
-    viewInLib: () => undefined,
-    // As the design: the note gives way to a status.
-    orderNote: data.clipsError ? "" : "Newest first",
+    viewInLib: () => data.viewLogged?.(),
+    // As the design: the note gives way to a status or View in Library.
+    orderNote: data.clipsError || data.viewLogged ? "" : "Newest first",
     logged: clips.map((clip) => {
       const mine = clip.createdBy === data.userId;
       const by = mine ? "You" : data.memberName(clip.createdBy);

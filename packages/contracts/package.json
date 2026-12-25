@@ -5,12 +5,16 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./pdf-picture-sizing": "./src/pdf-picture-sizing.mjs",
     "./text-matching": "./src/text-matching.ts",
     "./page-revision": {
       "node": "./src/page-revision.ts"
     },
     "./page-library": {
       "node": "./src/page-library.ts"
+    },
+    "./research-pdf-page-manifest": {
+      "node": "./src/research-pdf-page-manifest.ts"
     }
   }
 }

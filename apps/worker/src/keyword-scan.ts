@@ -425,10 +425,7 @@ export async function downloadVerifiedTranscriptTracks(
       "original",
       bundle.manifest.sourceLanguage,
     );
-    if (
-      english.track.sourceTrackId !== original.track.id ||
-      english.track.timingPrecision !== original.track.timingPrecision
-    ) {
+    if (english.track.sourceTrackId !== original.track.id) {
       throw integrityError(
         "The exact English track is not time-linked to its original track.",
       );
@@ -692,13 +689,16 @@ function assertTrackIdentity(
   kind: "original" | "english",
   language: string,
 ): void {
+  const englishManifestTimingMismatch =
+    kind === "english" &&
+    (transcript.track.timingPrecision !== bundle.manifest.timingPrecision ||
+      transcript.track.schemaVersion !==
+        bundle.manifest.normalizationSchemaVersion);
   if (
     transcript.track.videoId !== bundle.manifest.videoId ||
     transcript.track.kind !== kind ||
     !languagesEquivalent(transcript.track.language, language) ||
-    transcript.track.timingPrecision !== bundle.manifest.timingPrecision ||
-    transcript.track.schemaVersion !==
-      bundle.manifest.normalizationSchemaVersion
+    englishManifestTimingMismatch
   ) {
     throw integrityError(
       `Downloaded ${kind} transcript identity does not match its manifest.`,

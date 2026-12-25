@@ -209,7 +209,7 @@
         "on": "2026-12-21",
         "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/631#issuecomment-7917635859"
       },
-      "authority": ["Research sign-in failed and unavailable page copy only"],
+      "authority": ["Research sign-in failed page copy only"],
       "background": [
         "All other TL1104 shell regions retain the original r2 authority"
       ],
@@ -264,6 +264,77 @@
       },
       "entries": {
         "default": "TL1104 VERA shell r2 - Research 632 invite row.dc.html"
+      }
+    },
+    {
+      "id": "tl1104-shell-r2-research-802",
+      "title": "TL1104 shell r2 — Research #802 12-hour time on VERA is unavailable",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-22",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/802#issuecomment-7978234816",
+        "note": "Instruction relayed by the assigned task and recorded by Claude in the linked comment, not written there by the Producer"
+      },
+      "authority": ["Research VERA is unavailable page only"],
+      "background": [
+        "The #631 copy revision, with am added to the two status times"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 802 time.dc.html": {
+            "size": 154415,
+            "sha256": "b51edc7a6a239ca5e2d0cb7d1c83f0f2686b9429ef27368b284581e85d336548"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 802 time.dc.html"
+      }
+    },
+    {
+      "id": "tl1106-settings-r7",
+      "title": "TL1106 approved Project settings r7 — Research gear",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1106#issuecomment-7525151271"
+      },
+      "authority": [
+        "Shared r7 Project settings dialog mounted from Research gear"
+      ],
+      "background": [
+        "Other header, account and new project regions retain TL1104 r2 authority; only the pending project-settings region moves to r7."
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1106-r7",
+        "files": {
+          "TL1106 Project settings r7.dc.html": {
+            "size": 530068,
+            "sha256": "9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "assets/tl1106-presenter.png": {
+            "size": 6629,
+            "sha256": "06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1106 Project settings r7.dc.html"
       }
     }
   ]

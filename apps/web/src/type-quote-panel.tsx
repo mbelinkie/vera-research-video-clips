@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { LibrarySource } from "@research-video/contracts";
 import { emptyOfflineDraft, saveAddTyped } from "./add-source-dialog.tsx";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -114,14 +115,43 @@ export function TypeQuotePanel({
   onSaved(item: QuoteItem, more: boolean): void;
   onClose(): void;
 }) {
-  const [draft, setDraft] = useState(() => emptyTypeQuote(receipt));
+  const registry = useContext(ProjectDraftContext);
+  const key = `type-quote:${source.id}:${source.version}`;
+  const draftOrigin = useRef(key);
+  const saved = canWrite
+    ? registry?.peek<{ draft: TypeQuoteDraft; intent: string }>(key)?.value
+    : undefined;
+  const [draft, setDraft] = useState(() =>
+    saved ? { ...saved.draft, receipt } : emptyTypeQuote(receipt),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [picture, setPicture] = useState<File>();
   const [pending, setPending] = useState<TypeQuoteContinuation>();
   const pendingRef = useRef<TypeQuoteContinuation | undefined>(undefined);
   const picker = useRef<HTMLInputElement>(null);
-  const quoteKey = useRef(crypto.randomUUID());
+  const quoteKey = useRef(saved?.intent ?? crypto.randomUUID());
+  useLayoutEffect(() => {
+    if (!registry || !canWrite || draftOrigin.current !== key) return;
+    registry.consume(key);
+    if (pendingRef.current) return;
+    const { receipt: _receipt, ...fields } = draft;
+    const empty = emptyTypeQuote();
+    const dirty =
+      fields.text ||
+      fields.who ||
+      fields.role ||
+      fields.loc ||
+      fields.topics ||
+      fields.note ||
+      fields.locKind !== empty.locKind;
+    if (dirty)
+      return registry.bind(
+        key,
+        { draft: { ...fields, receipt: "" }, intent: quoteKey.current },
+        "Typed quote",
+      );
+  });
   const operation = useRef<AbortController | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const focusText = () =>
@@ -260,8 +290,32 @@ export function TypeQuotePanel({
     },
   });
 
+  // Escape closes the panel only while there is nothing to lose. The location
+  // menu uses Escape itself.
+  const untouched =
+    !busy &&
+    !pending &&
+    !picture &&
+    ![draft.text, draft.who, draft.role, draft.loc, draft.note].some((field) =>
+      field.trim(),
+    );
+
   return (
-    <div ref={root} className="type-quote-panel">
+    <div
+      ref={root}
+      className="type-quote-panel"
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          !untouched ||
+          event.nativeEvent.isComposing ||
+          event.target instanceof HTMLSelectElement
+        )
+          return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
       <LiftedTypeQuotePanel {...values} />
       <input
         ref={picker}

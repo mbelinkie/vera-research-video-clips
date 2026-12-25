@@ -1,11 +1,10 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
 import {
   AudioAssetManifestSchema,
-  AudioFileImportSchema,
   AudioRoleSchema,
   AudioSpeechTranscriptSchema,
-  AudioUrlImportSchema,
   CreateItemRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -58,25 +57,15 @@ import {
   useLocalOriginal,
 } from "./local-file-player.tsx";
 
-const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
+export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
 
-async function originalChecksum(file: File) {
+export async function originalChecksum(file: File) {
   if (file.size === 0 || file.size > MaxAudioBytes)
     throw new Error("Select a nonempty audio file of 50 MiB or less.");
   const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   return Array.from(new Uint8Array(hash), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-}
-
-function previewBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]!);
-    reader.onerror = () =>
-      reject(new Error("The audio preview could not be read."));
-    reader.readAsDataURL(blob);
-  });
 }
 
 function RoleField({
@@ -110,162 +99,6 @@ function RoleField({
         ))}
       </select>
     </label>
-  );
-}
-
-export function AudioIntake({
-  request,
-  projectId,
-  mode,
-  initialUrl = "",
-  onCreated,
-  onCancel,
-}: {
-  request: ResearchRequest;
-  projectId: string;
-  mode: "file" | "url";
-  initialUrl?: string;
-  onCreated(sourceId: string, file?: File): void;
-  onCancel(): void;
-}) {
-  const [file, setFile] = useState<File>();
-  const [url, setUrl] = useState(initialUrl);
-  const [title, setTitle] = useState("");
-  const [role, setRole] = useState<AudioRole | "">("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const write = useResearchMutation();
-  const key = useRef(crypto.randomUUID());
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (write.current) return;
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError("");
-    try {
-      const fields = {
-        title: title.trim(),
-        role: role || undefined,
-        idempotencyKey: key.current,
-      };
-      let input;
-      if (mode === "file" && file) {
-        const originalSha256 = await originalChecksum(file);
-        const { preview, ...analysis } = await prepareLocalAudio(file);
-        input = AudioFileImportSchema.parse({
-          ...fields,
-          ...analysis,
-          originalSha256,
-          previewBase64: await previewBase64(preview),
-        });
-      } else {
-        input = AudioUrlImportSchema.parse({ ...fields, url: url.trim() });
-      }
-      controller.signal.throwIfAborted();
-      const source = verifySource(
-        await readResearch(
-          request,
-          `${projectPath(projectId)}/audio/from-${mode}`,
-          LibrarySourceSchema,
-          { ...jsonWrite("POST", input), signal: controller.signal },
-        ),
-        projectId,
-      );
-      if (!controller.signal.aborted) onCreated(source.id, file);
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(
-          researchError(
-            caught,
-            "Check the audio address and source name, then try again.",
-          ),
-        );
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  const changed = () => {
-    key.current = crypto.randomUUID();
-  };
-  return (
-    <form
-      className="research-detail research-intake audio-form"
-      onSubmit={(event) => void save(event)}
-    >
-      {mode === "file" ? (
-        <>
-          <label>
-            Audio file
-            <input
-              required
-              type="file"
-              accept={acceptAudio}
-              disabled={busy}
-              onChange={(event) => {
-                const selected = event.currentTarget.files?.[0];
-                setFile(selected);
-                setTitle(
-                  selected?.name.replace(/\.[^.]+$/u, "").slice(0, 500) ?? "",
-                );
-                changed();
-              }}
-            />
-          </label>
-          <p>
-            Research shares a short preview and waveform. The original stays on
-            this device.
-          </p>
-        </>
-      ) : (
-        <label>
-          Audio URL
-          <input
-            type="url"
-            required
-            value={url}
-            disabled={busy}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              changed();
-            }}
-          />
-        </label>
-      )}
-      <label>
-        Source name{" "}
-        <input
-          required
-          maxLength={500}
-          value={title}
-          disabled={busy}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            changed();
-          }}
-        />
-      </label>
-      <RoleField
-        label="Source role"
-        value={role}
-        onChange={(value) => {
-          setRole(value);
-          changed();
-        }}
-        disabled={busy}
-      />
-      <div className="research-toolbar">
-        <button type="submit" disabled={busy}>
-          {busy ? "Adding audio…" : "Add audio"}
-        </button>
-        <button type="button" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-      {error && <p role="alert">{error}</p>}
-    </form>
   );
 }
 
@@ -340,19 +173,53 @@ export function AudioWorkspace({
   const path = `${project}/audio/${id}`;
   const transcriptPath = `${path}/transcript`;
   const player = useRef<HTMLAudioElement>(null);
-  const key = useRef(crypto.randomUUID());
+  const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
+  const [selectionIntent, setSelectionIntent] = useExpiryField(
+    audioDraftKey + ":intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const key = useRef(selectionIntent);
+  function changeIntent() {
+    key.current = crypto.randomUUID();
+    setSelectionIntent(key.current);
+  }
   const topicsList = useId();
   const wordAnchor = useRef<TranscriptSelectionBoundary | undefined>(undefined);
-  const [range, setRange] = useState<Selection>();
-  const [name, setName] = useState("");
-  const [role, setRole] = useState<AudioRole | "">();
+  const [rangeDraft, setRangeDraft] = useExpiryField<
+    | {
+        range: Selection;
+        trackId?: string;
+        contentSha256?: string;
+      }
+    | undefined
+  >(audioDraftKey + ":range", undefined, canWrite, "Audio selection bounds");
+  const [name, setName] = useExpiryField(
+    audioDraftKey + ":name",
+    "",
+    canWrite,
+    "Audio selection name",
+  );
+  const [role, setRole] = useExpiryField<AudioRole | "" | undefined>(
+    audioDraftKey + ":role",
+    undefined,
+    canWrite,
+    "Audio selection role",
+  );
   const [sourceRoleDraft, setSourceRoleDraft] = useState<{
     value: AudioRole | "";
     baseline: LibrarySource;
   }>();
   const [sourceRoleReview, setSourceRoleReview] = useState<LibrarySource>();
   const [sourceRoleConflict, setSourceRoleConflict] = useState(false);
-  const [topics, setTopics] = useState("");
+  const [topics, setTopics] = useExpiryField(
+    audioDraftKey + ":topics",
+    "",
+    canWrite,
+    "Audio selection Topics",
+  );
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [transcriptRefresh, setTranscriptRefresh] = useState(0);
@@ -430,10 +297,27 @@ export function AudioWorkspace({
   );
 
   function editRange(next: Selection) {
-    key.current = crypto.randomUUID();
-    setRange(next);
+    changeIntent();
+    const track = transcript.data?.track;
+    setRangeDraft({
+      range: next,
+      ...(next.excerpt && track
+        ? { trackId: track.id, contentSha256: track.contentSha256 }
+        : {}),
+    });
   }
-  const selection = range ?? { startMs: 0, endMs: manifest?.durationMs ?? 0 };
+  const range = rangeDraft?.range;
+  const selectionUnverified = Boolean(
+    range?.excerpt &&
+    (!transcript.data ||
+      rangeDraft?.trackId !== transcript.data.track.id ||
+      rangeDraft?.contentSha256 !== transcript.data.track.contentSha256),
+  );
+  const selection = range
+    ? selectionUnverified
+      ? { startMs: range.startMs, endMs: range.endMs }
+      : range
+    : { startMs: 0, endMs: manifest?.durationMs ?? 0 };
   // Keep the original transcript bounds separate from editable export bounds.
   // Temporary invalid inputs must not destroy provenance when padding is restored.
   const excerpt = selection.excerpt;
@@ -645,6 +529,7 @@ export function AudioWorkspace({
 
   function save(event: FormEvent) {
     event.preventDefault();
+    if (selectionUnverified) return;
     void mutate("save", async (signal) => {
       const result = CreateItemRequestSchema.safeParse({
         kind: "audio",
@@ -675,7 +560,7 @@ export function AudioWorkspace({
         id,
       );
       if (signal.aborted) return;
-      key.current = crypto.randomUUID();
+      changeIntent();
       setName("");
       setPage(0);
       setRefresh((value) => value + 1);
@@ -903,7 +788,7 @@ export function AudioWorkspace({
                   value={name}
                   onChange={(event) => {
                     setName(event.target.value);
-                    key.current = crypto.randomUUID();
+                    changeIntent();
                   }}
                 />
               </label>
@@ -958,7 +843,7 @@ export function AudioWorkspace({
                 value={role ?? sourceRole ?? ""}
                 onChange={(value) => {
                   setRole(value);
-                  key.current = crypto.randomUUID();
+                  changeIntent();
                 }}
               />
               <label>
@@ -968,7 +853,7 @@ export function AudioWorkspace({
                   list={topicsList}
                   onChange={(event) => {
                     setTopics(event.target.value);
-                    key.current = crypto.randomUUID();
+                    changeIntent();
                   }}
                 />
                 <datalist id={topicsList}>
@@ -998,7 +883,28 @@ export function AudioWorkspace({
                   )}
                 />
               </div>
-              <button type="submit" disabled={Boolean(busy) || !validRange}>
+              {selectionUnverified && (
+                <p role="status">
+                  The previous transcript selection has not been verified.
+                  Select it again, or{" "}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      editRange({
+                        startMs: selection.startMs,
+                        endMs: selection.endMs,
+                      })
+                    }
+                  >
+                    use time bounds only
+                  </button>
+                  .
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={Boolean(busy) || !validRange || selectionUnverified}
+              >
                 {busy === "save" ? "Saving…" : "Save selection"}
               </button>
             </form>

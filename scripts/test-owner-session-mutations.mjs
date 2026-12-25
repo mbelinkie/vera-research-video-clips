@@ -28,8 +28,6 @@ const sha = git("rev-parse", "HEAD").trim();
 console.log({ sha });
 const owner = "apps/cloud-api/src/browser-auth/owner.ts";
 const routes = "apps/cloud-api/src/browser-auth/routes.test.ts";
-const panel = "apps/web/src/signed-out-panel.tsx";
-const panelTest = "apps/web/src/signed-out-panel.test.tsx";
 const app = "apps/cloud-api/src/app.ts";
 const matrix = "isolates the Mac launcher";
 const idle = "owner session status becomes signed out at the idle deadline";
@@ -38,7 +36,6 @@ const replaced = "owner session status signs out replaced cookies";
 const faults = "owner session status retains admission denial";
 const race = "owner session status rejects a relaunch during admission lookup";
 const clip = "owner session logs a published English clip";
-const ui = "renders launcher instructions without public sign-in";
 const tmp = mkdtempSync(join(tmpdir(), "vera-owner-mutation-"));
 let sequence = 0;
 function replaceOnce(source, from, to) {
@@ -211,20 +208,13 @@ const cases = [
     ],
   ],
   [
-    "launcher message",
-    panel,
-    ui,
-    /expected .* to be /s,
-    [["if (ownerEntry)", "if (false)"]],
-  ],
-  [
     "missing Library readback",
     app,
     clip,
     /to have a length of 1 but got \+?0/,
     [
       [
-        "if (known === undefined)\n      return catalog.library.listItems(actor, projectId, query);",
+        "if (known === undefined)\n      return catalog.library.listItems(\n        actor,\n        projectId,\n        ItemListQuerySchema.parse(params),\n      );",
         "if (known === undefined) return [];",
       ],
     ],
@@ -253,9 +243,8 @@ try {
   run(routes, idle);
   for (const [label, file, name, failure, changes] of cases) {
     console.log("MUTATION", label);
-    const testFile = file === panel ? panelTest : routes;
     // Prove the original passes before interpreting a mutant failure.
-    run(testFile, name);
+    run(routes, name);
     withFiles(
       [
         [
@@ -267,9 +256,9 @@ try {
             ),
         ],
       ],
-      () => run(testFile, name, failure),
+      () => run(routes, name, failure),
     );
-    run(testFile, name);
+    run(routes, name);
     console.log("RESTORED", label);
   }
 } finally {

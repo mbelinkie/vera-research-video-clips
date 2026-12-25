@@ -36,6 +36,7 @@ import {
   renderPlist,
   type LaunchdSettings,
   type PilotJob,
+  type StandaloneJob,
 } from "./launchd.ts";
 import {
   clearStaleBackupGate,
@@ -53,7 +54,7 @@ export type PilotRelease = { root: string; commit: string };
 type PreviousJob = { plist: string | null; loaded: boolean };
 type UpdateJournal = {
   release: PilotRelease;
-  previous: Record<PilotJob, PreviousJob>;
+  previous: Record<StandaloneJob, PreviousJob>;
   candidateApiPlist: string;
   catalog: string;
   backup?: string;
@@ -73,7 +74,8 @@ export {
   assertNoPendingUpdate,
   pilotUpdateJournalPath,
 } from "./access-intent.ts";
-const activeReleasePath = (home: string) => join(home, "state", "release.json");
+export const activeReleasePath = (home: string) =>
+  join(home, "state", "release.json");
 const releasesPath = (home: string) => join(home, "releases");
 const plistPath = (dir: string, job: PilotJob) =>
   join(dir, `${labelFor(job)}.plist`);
@@ -114,6 +116,12 @@ export async function stagePilotRelease(
   repo: string,
   home: string,
   nodePath: string,
+  /** #287: Authoring is served from source; Research needs its built website. */
+  product: "research" | "authoring" = "research",
+  /** #1256: a lost catalog is restored with the exact releases that made it. */
+  revision?: string,
+  /** VITE_RESEARCH_HELP from the pilot's settings; without it Help is off (#840). */
+  researchHelp?: string,
 ): Promise<PilotRelease> {
   const releases = releasesPath(home);
   const git = ["-C", repo];
@@ -138,11 +146,23 @@ export async function stagePilotRelease(
     );
   await ensurePrivateDir(releases);
   await run("git", [...git, "fetch", "--no-tags", "origin", "refs/heads/main"]);
-  const commit = (
+  const fetched = (
     await run("git", [...git, "rev-parse", "--verify", "FETCH_HEAD^{commit}"])
   ).stdout.trim();
+  const commit = revision ?? fetched;
   if (!commitPattern.test(commit))
     throw new Error("Could not resolve the fetched main revision");
+  // Only code that was once on main, never another branch.
+  if (revision)
+    await run("git", [
+      ...git,
+      "merge-base",
+      "--is-ancestor",
+      revision,
+      fetched,
+    ]).catch(() => {
+      throw new Error(`Release ${revision} was never on main in ${repo}`);
+    });
   const root = await mkdtemp(join(releases, `${commit.slice(0, 12)}-`));
   const archive = `${root}.tar`;
   try {
@@ -151,13 +171,16 @@ export async function stagePilotRelease(
     const env = {
       PATH: `${dirname(nodePath)}:${process.env.PATH ?? ""}`,
       HOME: homedir(),
+      ...(researchHelp ? { VITE_RESEARCH_HELP: researchHelp } : {}),
     };
     for (const [step, args] of [
       [
         "dependency installation",
         ["ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
       ],
-      ["website build", ["run", "build:web"]],
+      ...(product === "research"
+        ? ([["website build", ["run", "build:web"]]] as const)
+        : []),
     ] as const) {
       await run("npm", [...args], {
         cwd: root,
@@ -168,9 +191,17 @@ export async function stagePilotRelease(
         throw new Error(`Pilot release ${step} failed for ${commit}`);
       });
     }
-    await access(join(root, "dist/web/index.html"));
+    await access(
+      join(
+        root,
+        product === "research"
+          ? "dist/web/index.html"
+          : "packages/project-service-host/src/serve-shared.ts",
+      ),
+    );
     await writeState(join(root, releaseManifest), { commit });
-    await writeAtomicFile(pendingReleasePath(root), "", 0o600);
+    if (product === "research")
+      await writeAtomicFile(pendingReleasePath(root), "", 0o600);
     return { root, commit };
   } catch (error) {
     await rm(root, { recursive: true, force: true });
@@ -190,7 +221,7 @@ async function previousJobs(options: UpdateOptions) {
       return [job, { loaded, plist }] as const;
     }),
   );
-  return Object.fromEntries(jobs) as Record<PilotJob, PreviousJob>;
+  return Object.fromEntries(jobs) as Record<StandaloneJob, PreviousJob>;
 }
 
 function readPlist(dir: string, job: PilotJob) {

@@ -391,7 +391,7 @@ export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
       text: "A street tree is the cheapest air conditioner a city will ever buy, and the slowest to install.",
       location: "p. 88",
     },
-    topics: ["Canopy"],
+    topics: [],
     notes: "",
   },
 ];
@@ -466,6 +466,7 @@ export async function seedSampleProject(
   pinClock: (time: string | null) => void,
   /** The catalog's database, for records the catalog cannot write yet. */
   database: SeedQuery,
+  includeAdditionalLibraryDetails = false,
 ) {
   const project = await catalog.createProject(actor, {
     ...SAMPLE_PROJECT,
@@ -592,6 +593,43 @@ export async function seedSampleProject(
       ...item,
       sourceId,
     } as CreateItemRequest);
+  }
+  // These two pending comparisons have their own isolated fixture mode.
+  // Do not change the list order/count in existing locked captures.
+  if (includeAdditionalLibraryDetails) {
+    pinClock("2026-11-12T18:10:00.000Z");
+    await catalog.library.createItem(actor, project.id, {
+      sourceId: ids.get("ortiz-interview")!,
+      kind: "audio",
+      content: {
+        title: "Heat doesn’t land evenly",
+        text: "Heat doesn’t land evenly. It lands on the blocks that already had the least.",
+        startMs: 760_000,
+        endMs: 787_000,
+      },
+      topics: [],
+      notes: "",
+    });
+    // Like SAMPLE_VIDEO_CLIPS, this is a historical saved excerpt, not a
+    // request to download media or create a new YouTube selection.
+    await database.query(
+      `INSERT INTO library_items
+         (id, project_id, source_id, kind, content, notes, created_by,
+          created_at, updated_at)
+       VALUES ($1, $2, $3, 'clip', $4, '', $5, $6, $6)`,
+      [
+        "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0138",
+        project.id,
+        ids.get("heat-wave-interview"),
+        JSON.stringify({
+          startMs: 561_000,
+          endMs: 584_000,
+          text: "el asfalto guarda el calor todo el día y lo devuelve a la calle después de las siete de la tarde",
+        }),
+        actor.userId,
+        "2026-08-26T16:10:00.000Z",
+      ],
+    );
   }
   for (const still of SAMPLE_STILLS) {
     const bytes = readFileSync(still.file);

@@ -1,9 +1,11 @@
 import {
   exactTargetSelection,
   rebuiltTargetTime,
+  savedRangeOutside,
   type RebuiltSourceTarget,
 } from "./source-route.ts";
 import { transcriptEvidenceSelection } from "./clip-request.ts";
+import type { LibraryClip } from "./library-clip-metadata.ts";
 import type { UnavailableHandler } from "./browser-api.ts";
 import {
   useCallback,
@@ -45,6 +47,7 @@ import {
   draftWithWordTiming,
   isWordTimingUpgrade,
 } from "./transcript-timing-upgrade.ts";
+import { hostedSelectionTrack } from "./clip-request.ts";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import {
   captureLoggingTracks,
@@ -95,6 +98,7 @@ type YouTubeSourceViewProps = Readonly<{
   csrfToken?: string;
   projectName?: string;
   onAuthUnavailable?: UnavailableHandler;
+  isCurrent?: (() => boolean) | undefined;
   onClose(): void;
   nested?: boolean;
   /**
@@ -126,6 +130,8 @@ type YouTubeSourceViewProps = Readonly<{
   captureTiming?: TranscriptWordTimingStatus["state"] | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
+  /** Research: open a clip logged here in Library. */
+  onViewInLibrary?: ((clip: LibraryClip) => void) | undefined;
   captureRecovery?: CaptureRecoveryBinding | undefined;
   transcript?(playback: {
     ph: number;
@@ -336,6 +342,7 @@ function ScopedYouTubeSourceView({
   csrfToken,
   projectName,
   onAuthUnavailable,
+  isCurrent,
   onClose,
   nested = false,
   onDetails,
@@ -350,6 +357,7 @@ function ScopedYouTubeSourceView({
   capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
+  onViewInLibrary,
   captureRecovery,
 }: YouTubeSourceViewProps) {
   const [currentMs, setCurrentMs] = useState(0);
@@ -366,6 +374,7 @@ function ScopedYouTubeSourceView({
         authorization,
         csrfToken,
         onUnavailable: onAuthUnavailable,
+        isCurrent,
       });
       try {
         const result = verifyVideoDetails(
@@ -397,7 +406,14 @@ function ScopedYouTubeSourceView({
         throw error;
       }
     },
-    [authorization, csrfToken, onAuthUnavailable, projectId, sourceId],
+    [
+      authorization,
+      csrfToken,
+      onAuthUnavailable,
+      isCurrent,
+      projectId,
+      sourceId,
+    ],
   );
   const enabled = Boolean(authorization && projectId && sourceId);
   const read = useResearchRead(loadDetails, enabled, refresh, true);
@@ -457,6 +473,8 @@ function ScopedYouTubeSourceView({
   const [reportedDuration, setReportedDuration] = useState<number>();
   const actualDuration = transportDurationMs(reportedDuration, durationMs);
   const [previewing, setPreviewing] = useState(false);
+  // The clip last logged here. This view is one source's: another has its own.
+  const [lastLogged, setLastLogged] = useState<LibraryClip>();
   const [captureNotice, setCaptureNotice] = useState("");
   const [targetNotice, setTargetNotice] = useState("");
   const [playerReady, setPlayerReady] = useState(false);
@@ -577,7 +595,12 @@ function ScopedYouTubeSourceView({
       !publication
     )
       return;
-    if (sourceTarget || !captureLog?.canWrite) {
+    if (
+      // Until the saved range has opened, it owns the draft. After that, what
+      // the researcher changes is kept through an expired session as usual.
+      (sourceTarget && handledTarget.current !== sourceTarget.intentId) ||
+      !captureLog?.canWrite
+    ) {
       captureRecovery.discard();
       return;
     }
@@ -723,12 +746,24 @@ function ScopedYouTubeSourceView({
     // Hydrated read-only viewers may inspect a transcript range; the
     // independent write guard still refuses authoring and saving captures.
     cancelTarget();
+    const selected =
+      capturePublication && videoId
+        ? hostedSelectionTrack(
+            captureLoggingTracks(
+              capturePublication,
+              desktopPreferredEvidence,
+              videoId,
+            ).tracks,
+            selection,
+          )
+        : undefined;
     if (
       !details ||
       !captureLog ||
       !captureTranscript ||
-      selection.trackId !== captureTranscript.track.id ||
-      selection.transcriptVersion !== captureTranscript.track.version
+      (!selected &&
+        (selection.trackId !== captureTranscript.track.id ||
+          selection.transcriptVersion !== captureTranscript.track.version))
     )
       return;
     previewRef.current?.();
@@ -818,6 +853,10 @@ function ScopedYouTubeSourceView({
           projectName={projectName}
           context={{
             ...captureLog,
+            onSaved: (item) => {
+              setLastLogged(item);
+              captureLog.onSaved(item);
+            },
             onPublicationStale: () => {
               staleSave.current = true;
               captureLog.onPublicationStale();
@@ -966,9 +1005,7 @@ function ScopedYouTubeSourceView({
     const time = rebuiltTargetTime(sourceTarget, actualDuration);
     if (time === undefined) {
       handledTarget.current = sourceTarget.intentId;
-      setTargetNotice(
-        "The saved source range is outside the known video duration or has changed.",
-      );
+      setTargetNotice(savedRangeOutside);
       return;
     }
     if (sourceTarget.kind === "keyword") {
@@ -1186,6 +1223,11 @@ function ScopedYouTubeSourceView({
               seekRef={seekRef}
               resetRangeRef={resetTransportRange}
               onUserNavigation={cancelTarget}
+              onViewLogged={
+                lastLogged && onViewInLibrary
+                  ? () => onViewInLibrary(lastLogged)
+                  : undefined
+              }
               tools={captureTools}
               capture={
                 transcript

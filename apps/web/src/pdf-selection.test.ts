@@ -182,18 +182,52 @@ it.each([
   },
 );
 
-it.each([
-  { text: " \n " },
-  { text: "a".repeat(100_001) },
-  { text: "hello\0" },
-  { rects: [] },
-  { rects: Array(201).fill(page) },
-])(
+it.each([{ text: " \n " }, { text: "hello\0" }, { rects: [] }])(
   "does not misclassify unsupported same-layer text or geometry as outside",
   (options) => {
     expect(fakeReader(options).read()).toEqual({ kind: "empty" });
   },
 );
+
+it("reports the text limit before reading geometry and permits exactly 100,000 characters", () => {
+  const tooLong = fakeReader({ text: "a".repeat(100_001) });
+  expect(tooLong.read()).toEqual({ kind: "too-long" });
+  expect(tooLong.selection.getRangeAt).not.toHaveBeenCalled();
+  expect(tooLong.document.createTreeWalker).not.toHaveBeenCalled();
+  const text = " " + "a".repeat(99_998) + " ";
+  const atLimit = fakeReader({ text }).read();
+  expect(atLimit).toMatchObject({ kind: "valid", content: { text } });
+});
+
+it("reports the raw fragment limit and permits exactly 200 valid rectangles", () => {
+  const outsidePage = { left: 1, top: 1, right: 5, bottom: 5 };
+  const tooMany = fakeReader({
+    rects: [...Array(200).fill(page), outsidePage],
+  });
+  expect(tooMany.read()).toEqual({ kind: "too-many-rectangles" });
+  expect(tooMany.wrapper.getBoundingClientRect).not.toHaveBeenCalled();
+  const atLimit = fakeReader({ rects: Array(200).fill(page) }).read();
+  expect(atLimit.kind).toBe("valid");
+  if (atLimit.kind === "valid")
+    expect(atLimit.content.highlight.rectangles).toHaveLength(200);
+});
+
+it("counts fragments across selected text nodes", () => {
+  const reader = fakeReader({ rects: Array(100).fill(page) });
+  const nextNode = { textContent: "second" };
+  reader.document.createTreeWalker.mockReturnValue({
+    nextNode: vi
+      .fn()
+      .mockReturnValueOnce(reader.node)
+      .mockReturnValueOnce(nextNode)
+      .mockReturnValue(null),
+  });
+  reader.fragment.getClientRects
+    .mockReturnValueOnce(Array(100).fill(page))
+    .mockReturnValueOnce(Array(101).fill(page));
+  expect(reader.read()).toEqual({ kind: "too-many-rectangles" });
+  expect(reader.fragment.getClientRects).toHaveBeenCalledTimes(2);
+});
 
 it("reads exact untrimmed same-layer text and clipped fragment geometry", () => {
   const text = "  exact\npassage.  ";
@@ -244,3 +278,32 @@ it("clears old content on ordinary empty selections and resets both fields expli
     );
   }
 });
+
+it.each(["too-long", "too-many-rectangles"] as const)(
+  "invalidates previous loggable content and retains %s until recovery",
+  (kind) => {
+    const valid = fakeReader().read();
+    const selected = updatePdfSelection(initialPdfSelection, valid);
+    expect(selected.content).toBeDefined();
+    const rejected = updatePdfSelection(selected, { kind });
+    expect(rejected).toEqual({
+      content: undefined,
+      outside: false,
+      problem: kind,
+    });
+    expect(updatePdfSelection(rejected, { kind: "empty" })).toEqual(rejected);
+    expect(updatePdfSelection(rejected, { kind: "reset" })).toEqual(
+      initialPdfSelection,
+    );
+    expect(updatePdfSelection(rejected, valid)).toEqual(selected);
+    const outside = updatePdfSelection(rejected, { kind: "outside" });
+    expect(outside).toEqual({ content: undefined, outside: true });
+    expect(updatePdfSelection(outside, { kind })).toEqual(rejected);
+    const other = kind === "too-long" ? "too-many-rectangles" : "too-long";
+    expect(updatePdfSelection(rejected, { kind: other })).toEqual({
+      content: undefined,
+      outside: false,
+      problem: other,
+    });
+  },
+);

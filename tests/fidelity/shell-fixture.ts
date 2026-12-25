@@ -167,7 +167,7 @@ export async function seedShellFixture(
   const firstProject = await catalog.createProject(
     await account("shell-owner"),
     {
-      name: "Saltmarsh Restoration Pitch",
+      name: "Harbor Lights Explainer",
       kind: "shared",
     },
   );

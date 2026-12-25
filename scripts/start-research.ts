@@ -108,7 +108,11 @@ export async function managedResearchEnvironment(
   }
   if (
     Object.keys(source).some(
-      (key) => key.startsWith("VITE_") && key !== "VITE_MANAGED_RESEARCH",
+      (key) =>
+        key.startsWith("VITE_") &&
+        key !== "VITE_MANAGED_RESEARCH" &&
+        // Whether the approved help shows (#840). It is not a secret.
+        key !== "VITE_RESEARCH_HELP",
     )
   )
     throw new Error(

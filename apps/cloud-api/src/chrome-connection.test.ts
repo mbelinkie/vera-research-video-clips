@@ -15,6 +15,10 @@ import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import {
+  ACCESS_JWT_HEADER,
+  createCloudflareAccessGuard,
+} from "./cloudflare-access.ts";
 
 const origin = "chrome-extension://" + "a".repeat(32);
 const otherOrigin = "chrome-extension://" + "b".repeat(32);
@@ -88,9 +92,9 @@ function gatewayError(
   expect(response.headers["cache-control"]).toBe("no-store");
 }
 
-async function user(name: string) {
+async function user(name: string, subject = "fixture:") {
   const id = randomUUID();
-  const headers = { authorization: `Bearer ${id}|fixture:${id}` };
+  const headers = { authorization: `Bearer ${id}|${subject}${id}` };
   const response = await post("/api/session/register", headers, {
     displayName: name,
   });
@@ -457,4 +461,199 @@ it("revokes only the current key on extension disconnect, then all of one accoun
     401,
     expiredConnection,
   );
+});
+
+it("keeps a removed member's old pairing refused after re-admission", async () => {
+  const catalog = new SharedProjectCatalog(
+    db,
+    new MemoryTranscriptObjectStore(),
+  );
+  const prefix = "cognito:https://issuer.example/pool#";
+  const producer = await user("Readmit Producer", prefix);
+  const alice = await user("Readmit Alice", prefix);
+  const bob = await user("Readmit Bob", prefix);
+  const shared = await project(producer.headers, "Readmit project");
+  const change = async (
+    member: { id: string },
+    action: "grant" | "remove",
+  ): Promise<void> => {
+    const producerSubject = prefix + producer.id;
+    const subject = prefix + member.id;
+    const { revision } = await catalog.pilotPeopleState(
+      producerSubject,
+      shared.id,
+      subject,
+    );
+    await catalog.changePilotPerson({
+      producerSubject,
+      projectId: shared.id,
+      subject,
+      action,
+      role: "researcher",
+      expectedRevision: revision,
+    });
+  };
+  await change(alice, "grant");
+  await change(bob, "grant");
+  const old = await connect(alice.headers);
+  const other = await connect(bob.headers);
+  await projects(old.client, [shared]);
+
+  const refused = async () => {
+    for (const url of ["/projects", `/projects/${shared.id}/captures`])
+      gatewayError(
+        await post(gateway + url, old.client),
+        401,
+        expiredConnection,
+      );
+  };
+  await change(alice, "remove");
+  await refused();
+  await projects(other.client, [shared]);
+  await change(alice, "grant");
+  await refused();
+
+  // The other member never noticed, and a new pairing works normally.
+  await projects(other.client, [shared]);
+  await projects((await connect(alice.headers)).client, [shared]);
+  await refused();
+});
+
+it("binds a pairing that races a removal to the ended admission", async () => {
+  const alice = await user("Race Alice");
+  const actor = { userId: alice.id, externalSubject: `fixture:${alice.id}` };
+  const catalog = new SharedProjectCatalog(
+    db,
+    new MemoryTranscriptObjectStore(),
+  );
+  // Removal commits between the registration check and the insert.
+  vi.spyOn(
+    catalog as unknown as { requireRegistered(): Promise<void> },
+    "requireRegistered",
+  ).mockImplementation(async () => {
+    await db.query(
+      "UPDATE users SET admission_disabled=true, admission_generation=admission_generation+1 WHERE id=$1",
+      [alice.id],
+    );
+  });
+  const id = randomUUID();
+  await expect(
+    catalog.connectChrome(actor, {
+      id,
+      digest: "a".repeat(64),
+      origin,
+      expiresAt: new Date(Date.now() + 60_000),
+    }),
+  ).rejects.toMatchObject({ statusCode: 403 });
+  expect(await rowsFor(id)).toEqual([]);
+});
+
+/** Everyone behind the tunnel arrives from the same loopback address. */
+function tunnelled() {
+  const listener = createCloudApi({
+    catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+    authenticate: authenticateDevBearer,
+    browserAuth: { routes() {}, register: (() => undefined) as never },
+    // The signature check itself is covered in pilot-operations.test.ts.
+    ingressGuard: createCloudflareAccessGuard(async (token) => {
+      if (!token.startsWith("signed:")) throw new Error("Bad signature");
+      return JSON.parse(token.slice("signed:".length));
+    }),
+  });
+  const pair = (claims: object | undefined, headers: Headers = {}) =>
+    listener.inject({
+      method: "POST",
+      url: gateway + "/pair",
+      remoteAddress: "127.0.0.1",
+      headers: {
+        origin,
+        ...(claims && {
+          [ACCESS_JWT_HEADER]: "signed:" + JSON.stringify(claims),
+        }),
+        ...headers,
+      },
+      payload: { digest: randomBytes(32).toString("hex") },
+    });
+  return { listener, pair };
+}
+const tooMany = "Too many connections are pending. Try again in five minutes.";
+
+it("limits pending pairings per verified person, not per tunnel address", async () => {
+  const { listener, pair } = tunnelled();
+  try {
+    const alice = { email: "alice@example.test" };
+    const bob = { email: "bob@example.test" };
+    for (let i = 0; i < 12; i++)
+      expect((await pair(alice)).statusCode).toBe(200);
+    gatewayError(await pair(alice), 429, tooMany);
+    // Bob is not blocked, and has the same limit of his own.
+    for (let i = 0; i < 12; i++) expect((await pair(bob)).statusCode).toBe(200);
+    gatewayError(await pair(bob), 429, tooMany);
+    gatewayError(await pair(alice), 429, tooMany);
+  } finally {
+    await listener.close();
+  }
+});
+
+it("gives nobody a second allowance for choosing headers, or for a new token", async () => {
+  const { listener, pair } = tunnelled();
+  try {
+    const alice = { email: "alice@example.test", sub: "one" };
+    for (let i = 0; i < 12; i++)
+      expect((await pair(alice)).statusCode).toBe(200);
+    for (const [claims, headers] of [
+      [{ email: " Alice@Example.TEST ", sub: "two" }, {}],
+      [alice, { origin: otherOrigin }],
+      [alice, { "x-forwarded-for": "203.0.113.9" }],
+      [alice, { "cf-connecting-ip": "203.0.113.9" }],
+      [alice, { "cf-access-authenticated-user-email": "new@example.test" }],
+    ] as const)
+      gatewayError(await pair(claims, headers), 429, tooMany);
+    // An unsigned or missing identity is refused outright.
+    const denied = "Request not permitted.";
+    error(await pair(undefined), 403, denied, "access_denied");
+    error(
+      await pair(undefined, {
+        [ACCESS_JWT_HEADER]: JSON.stringify({ email: "new@example.test" }),
+        "cf-access-authenticated-user-email": "new@example.test",
+      }),
+      403,
+      denied,
+      "access_denied",
+    );
+  } finally {
+    await listener.close();
+  }
+});
+
+it("shares one allowance between verified callers with no name, and frees it when pairings end", async () => {
+  const { listener, pair } = tunnelled();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    for (let i = 0; i < 12; i++)
+      expect((await pair({ iat: i })).statusCode).toBe(200);
+    gatewayError(await pair({ iat: 99, email: " " }), 429, tooMany);
+    expect((await pair({ email: "bob@example.test" })).statusCode).toBe(200);
+    clock.mockReturnValue(now + 5 * 60_000);
+    expect((await pair({ iat: 100 })).statusCode).toBe(200);
+  } finally {
+    clock.mockRestore();
+    await listener.close();
+  }
+});
+
+it("still limits pairings where no Access guard runs", async () => {
+  // The local listener: nobody has a verified identity there.
+  for (let i = 0; i < 12; i++) await begin();
+  for (const headers of [
+    { origin },
+    { origin: otherOrigin },
+    { origin, "x-forwarded-for": "203.0.113.9" },
+  ])
+    gatewayError(
+      await post(gateway + "/pair", headers, { digest: "a".repeat(64) }),
+      429,
+      tooMany,
+    );
 });

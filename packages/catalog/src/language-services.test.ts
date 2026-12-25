@@ -10,7 +10,11 @@ import type {
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { SharedProjectCatalog } from "./index.ts";
-import { readSpending, updateMonthlyLimit } from "./paid-service-limit.ts";
+import {
+  type MonthlyLimitReachedError,
+  readSpending,
+  updateMonthlyLimit,
+} from "./paid-service-limit.ts";
 
 import {
   deterministicProviderOperationId,
@@ -434,7 +438,7 @@ describe("language-service control plane", () => {
     // Check-only must still work at the cap and must not reserve.
     await catalog.checkProviderOperation(operation);
     await expect(
-      catalog.beginProviderOperation(operation),
+      catalog.beginProviderOperation({ ...operation, callerId: user.userId }),
     ).rejects.toMatchObject({
       code: "monthly_limit_reached",
       details: {
@@ -444,6 +448,34 @@ describe("language-service control plane", () => {
         freeRoute: "local",
       },
     });
+    // A Producer launched this work, but the person running it now is a
+    // Researcher, not a member, or unknown: none may see what is left.
+    const researcherId = randomUUID();
+    await database.query(
+      "INSERT INTO users (id, external_subject, handle, normalized_handle, display_name) VALUES ($1, 'fixture-worker', 'worker', 'worker', 'Worker')",
+      [researcherId],
+    );
+    await database.query(
+      "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'researcher')",
+      [projectId, researcherId],
+    );
+    for (const callerId of [researcherId, randomUUID(), undefined]) {
+      const refusal = await catalog
+        .beginProviderOperation({
+          ...operation,
+          ...(callerId ? { callerId } : {}),
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect(refusal).toMatchObject({ code: "monthly_limit_reached" });
+      expect((refusal as MonthlyLimitReachedError).details).toEqual({
+        freeRoute: "local",
+        estimateMicros: 150_000,
+        fits: false,
+      });
+    }
     expect(
       (await database.query("SELECT id FROM cloud_provider_operations")).rows,
     ).toEqual([]);
@@ -590,6 +622,104 @@ describe("language-service control plane", () => {
     expect(stored.rows[0]).toEqual({
       state: "succeeded",
       cleanup_state: "completed",
+    });
+
+    // A final failure frees the hold and still records unfinished cleanup.
+    await database.query(
+      "UPDATE project_paid_service_policies SET policy='producers' WHERE project_id=$1",
+      [projectId],
+    );
+    await updateMonthlyLimit(
+      db,
+      projectId,
+      user.userId,
+      { limitMicros: null, expectedVersion: 3 },
+      now.toISOString(),
+    );
+    const failedId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: failedId,
+    });
+    expect((await readSpending(db, projectId, now)).heldMicros).toBe(150_000);
+    await catalog.finishProviderOperation({
+      operationId: failedId,
+      attempt: 1,
+      state: "failed",
+      cleanup: "failed",
+      sanitizedFailureCode: "provider_execution_failed",
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 3_750,
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT state, cleanup_state FROM cloud_provider_operations WHERE id = $1",
+          [failedId],
+        )
+      ).rows[0],
+    ).toEqual({ state: "failed", cleanup_state: "failed" });
+
+    // Canceled work frees its hold too, and what Amazon charges is spent.
+    const canceledId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: canceledId,
+    });
+    expect((await readSpending(db, projectId, now)).heldMicros).toBe(150_000);
+    await catalog.finishProviderOperation({
+      operationId: canceledId,
+      attempt: 1,
+      state: "canceled",
+      cleanup: "failed",
+      quantity: operation.estimatedQuantity,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 153_750,
+    });
+
+    // Charged, but the audio could not be measured: the held estimate counts.
+    const unmeasured = {
+      attempt: 1,
+      state: "canceled",
+      cleanup: "failed",
+      billed: true,
+    } as const;
+    const unmeasuredId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: unmeasuredId,
+    });
+    await catalog.finishProviderOperation({
+      ...unmeasured,
+      operationId: unmeasuredId,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 303_750,
+      uncertainOutstanding: false,
+    });
+
+    // Not even an estimate: it stays open as uncertain, never as free.
+    const unknownId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: unknownId,
+    });
+    await database.query(
+      "UPDATE cloud_provider_operations SET hold_micros = NULL WHERE id = $1",
+      [unknownId],
+    );
+    await catalog.finishProviderOperation({
+      ...unmeasured,
+      operationId: unknownId,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      spentMicros: 303_750,
+      uncertainOutstanding: true,
     });
   });
 

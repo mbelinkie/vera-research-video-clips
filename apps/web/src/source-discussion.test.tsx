@@ -1,4 +1,8 @@
 import { act } from "react";
+import {
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDiscussionCounts, SourceDiscussion } from "./source-discussion.tsx";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -87,16 +91,18 @@ function fixture({
     request.mock.calls.filter(
       ([path, init]) => path === base && init?.method === "POST",
     );
-  async function mount(canWrite = true) {
+  async function mount(canWrite = true, registry?: ProjectDraftRegistry) {
     panel = await renderPanel(
-      <SourceDiscussion
-        request={request}
-        projectId={projectId}
-        sourceId={sourceId}
-        refresh={0}
-        canWrite={canWrite}
-        onChanged={onChanged}
-      />,
+      <ProjectDraftContext.Provider value={registry}>
+        <SourceDiscussion
+          request={request}
+          projectId={projectId}
+          sourceId={sourceId}
+          refresh={0}
+          canWrite={canWrite}
+          onChanged={onChanged}
+        />
+      </ProjectDraftContext.Provider>,
     );
     return panel;
   }
@@ -117,6 +123,37 @@ async function submit(ui: Awaited<ReturnType<typeof renderPanel>>) {
 }
 
 describe("SourceDiscussion", () => {
+  it("rehydrates a comment and its original intent only in an admitted writable owner", async () => {
+    const { mount, posts } = fixture();
+    const registry = new ProjectDraftRegistry();
+    const before = await mount(true, registry);
+    await openThread(before);
+    await act(async () =>
+      before.type(before.find<HTMLTextAreaElement>("textarea"), "Unsent reply"),
+    );
+    const snapshot = registry.snapshot();
+    const intent = snapshot.get(`discussion:${sourceId}:intent`)?.value;
+    expect(intent).toEqual(expect.any(String));
+    await before.unmount();
+    panel = undefined;
+    const after = await mount(true, new ProjectDraftRegistry(snapshot));
+    expect(after.find<HTMLTextAreaElement>("textarea").value).toBe(
+      "Unsent reply",
+    );
+    expect(posts()).toHaveLength(0);
+    await submit(after);
+    expect(JSON.parse(String(posts()[0]?.[1]?.body))).toEqual({
+      id: intent,
+      body: "Unsent reply",
+    });
+    await after.unmount();
+    panel = undefined;
+    const viewer = await mount(false, new ProjectDraftRegistry(snapshot));
+    expect(viewer.host.querySelector("textarea")).toBeNull();
+    expect(viewer.host.textContent).not.toContain("Unsent reply");
+    expect(posts()).toHaveLength(1);
+  });
+
   it("loads counts initially and loads the exact source thread only when opened", async () => {
     const { request, mount } = fixture();
     const ui = await mount();

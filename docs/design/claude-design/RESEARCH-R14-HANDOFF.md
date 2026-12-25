@@ -63,6 +63,23 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 | -------------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2 - Research 632 invite row.dc.html` | `73d390f48687779b1b52609730829b21f892afbfbfe096dca32664f4d6952125` |
 
+### Research #802 — 12-hour time on "VERA is unavailable" (2026-12-22)
+
+[Recorded instruction](https://github.com/mbelinkie/vera-research-video-clips/issues/802#issuecomment-7978234816): show 12-hour time with am/pm. The revision changes exactly the two status times in the #631 file ("10:24" and "10:25" become "10:24 am" and "10:25 am"); both earlier files remain byte-for-byte locked. Only the unavailable page uses it.
+
+| File                                               | SHA-256                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 802 time.dc.html` | `b51edc7a6a239ca5e2d0cb7d1c83f0f2686b9429ef27368b284581e85d336548` |
+
+## Shared Project settings r7 (TL1106)
+
+The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera-script-to-timeline/issues/1106#issuecomment-7525151271). The files below are copied byte for byte from Timeline PR #1993 revision `0670d5e4`, approved ZIP SHA-256 `0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b`. Only the pending Research Project settings region changes authority; the existing r2 header, account and other locks remain unchanged. The repo package contains the approved gray presenter placeholder and the same `support.js` already hash-listed above.
+
+| File                                 | SHA-256                                                            |
+| ------------------------------------ | ------------------------------------------------------------------ |
+| `TL1106 Project settings r7.dc.html` | `9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c` |
+| `assets/tl1106-presenter.png`        | `06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4` |
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)

@@ -218,11 +218,15 @@ function length(source: LibrarySource) {
     : `${parts[1]}:${tail}`;
 }
 
+/** British short months, written out: the first one the browser is asked for
+ * holds up the whole Sources list (#777). */
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sept Oct Nov Dec".split(" ");
+
 /** The design's day(t): the local day and short month, "13 Nov". */
 export function addedDay(addedAt: string | null | undefined) {
   if (!addedAt) return "";
   const date = new Date(addedAt);
-  return `${date.getDate()} ${date.toLocaleString("en-GB", { month: "short" })}`;
+  return `${date.getDate()} ${months[date.getMonth()]}`;
 }
 
 /** The server supplies counts in the design's first-occurrence order. */

@@ -116,7 +116,7 @@ describe("saved Page display data", () => {
     );
     const enriched = enrichDisplayedPageConfirmation(adopted, current);
     expect(pagePictureSubtitle(enriched, "ready")).toBe(
-      "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC",
+      "Page picture · Picture confirmed, 20 Dec 2026, 6:12 am UTC",
     );
     expect(enriched.revision).toBe(adopted.revision);
     expect(adopted.captureMetadata).toBeUndefined();
@@ -1000,4 +1000,104 @@ it("admits a failed raster retry only for the pinned Page and its exact selected
   expect(canRetryPageRaster(page, next, true, false)).toBe(true);
   expect(canRetryPageRaster(next, page, true, false)).toBe(false);
   expect(canRetryPageRaster(null, page, true, false)).toBe(false);
+});
+
+describe("drawn box edit receipts", () => {
+  const active = DisplayPageSchema.parse(saved);
+  const nextHead = { revision: 3, revisionHash: "sha256:" + "b".repeat(64) };
+  const box = { x: 23, y: 44, width: 99, height: 101 };
+  const region = {
+    id: "70000000-0000-4000-8000-000000000000",
+    kind: "box",
+    shape: "box",
+    box,
+  } as const;
+  const original = active.revision.groups[0]!;
+  const newGroupId = "80000000-0000-4000-8000-000000000000";
+  it("checks the exact resulting groups, ordering, geometry, and unchanged raster", async () => {
+    const cases = [
+      [
+        { kind: "add_region", groupId, region },
+        [{ ...original, regions: [...original.regions, region] }],
+      ],
+      [
+        { kind: "add_group", groupId: newGroupId, name: "New", region },
+        [original, { id: newGroupId, name: "New", regions: [region] }],
+      ],
+      [
+        { kind: "set_region_geometry", groupId, regionId, box },
+        [{ ...original, regions: [{ ...original.regions[0]!, box }] }],
+      ],
+    ] as const;
+    for (const [edit, groups] of cases) {
+      const result = {
+        ...active,
+        head: nextHead,
+        revision: { ...active.revision, ...nextHead, groups },
+      };
+      const request = vi.fn(async () => Response.json(result));
+      const signal = new AbortController().signal;
+      expect(
+        await editDisplayedPage(request, active, edit, "box", signal),
+      ).toEqual(result);
+      expect(request).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          body: JSON.stringify({
+            expected: active.head,
+            edit,
+            idempotencyKey: "box",
+          }),
+          signal,
+        }),
+        undefined,
+      );
+      await expect(
+        editDisplayedPage(
+          async () =>
+            Response.json({
+              ...result,
+              revision: { ...result.revision, groups: active.revision.groups },
+            }),
+          active,
+          edit,
+          "box",
+          signal,
+        ),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+  });
+  it("refuses invalid geometry and duplicate or unknown identities before any write", async () => {
+    const request = vi.fn(async () => Response.json(active));
+    const cases = [
+      { kind: "add_region", groupId, region: { ...region, id: regionId } },
+      { kind: "add_group", groupId, name: "New", region },
+      { kind: "add_group", groupId: newGroupId, name: " ", region },
+      { kind: "add_group", groupId: region.id, name: "New", region },
+      { kind: "add_region", groupId: newGroupId, region },
+      {
+        kind: "add_region",
+        groupId,
+        region: { ...region, box: { ...box, x: 800 } },
+      },
+      {
+        kind: "set_region_geometry",
+        groupId,
+        regionId,
+        box: { ...box, width: 0 },
+      },
+      { kind: "set_region_geometry", groupId, regionId: region.id, box },
+    ] as const;
+    for (const edit of cases)
+      await expect(
+        editDisplayedPage(
+          request,
+          active,
+          edit,
+          "box",
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
 });

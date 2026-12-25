@@ -74,8 +74,8 @@ open against a removal, and the primary key orders two opens, so nothing here ne
 - One name rule for create and rename: trimmed, 1 to 160 characters. Authoring's field uses
   the same limit in shared mode. Two projects may share a name on the server, as today; only
   the create screen advises against it.
-- Migration 0103 widens the audit event check. No row is rewritten. (It was 0100 until main
-  took that number and 0102; an open pull request holds 0101. No kept database ran it.)
+- Migration 0107 widens the audit event check. No row is rewritten. (It was 0100, then 0103,
+  until main reached 0106. No kept database ran it.)
 - **How it reaches Authoring:** Authoring reads `name` and `version` from the catalog row
   in the same transaction as the membership check. There is no copy to refresh, so no
   message can be lost. Its login alone gains `SELECT` on those two columns, and no write.

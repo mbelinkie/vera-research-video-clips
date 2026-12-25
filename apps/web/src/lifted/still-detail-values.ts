@@ -57,7 +57,8 @@ export function stillDetailValues(
 ): Omit<
   LiftedStillDetailProps,
   "itemMenu" | "pvFrame" | "qpEditor" | "platformActions" | "media" | "comments"
-> {
+> &
+  Pick<ReturnType<typeof liftedLibraryDetailValues>, "d"> {
   const values = liftedLibraryDetailValues({
     ...state,
     playback: { state: "none" },

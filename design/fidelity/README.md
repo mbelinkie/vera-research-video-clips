@@ -106,12 +106,38 @@ the cheapest air conditioner…"; in the app, the same quote in Library) is
 lifted too (RS-DF-19, #262) and stays `pending`: the catalog has no short item
 codes ("Q-0011") yet, and the row's sub-pixel page offset differs until the
 frame above it matches the design. Both are listed for the Producer in #262.
+Library's list scrolls inside itself (#746) and would cut this row, its newest-first
+last, so the app side sorts oldest first to measure the row whole.
 
-The six Add a source regions with an app side (RS-DF-12, #255:
-`research.add.link`, `research.add.typed`, and the whole-overlay
-`research.add.{link,typed}.{1280,1024}`) stay `pending`. In the historical
-2026-12-09 measurement, the dialog matched structurally (0 structure
-differences), and the pixel differences were attributed to:
+All ten Add a source regions now have an app side (#917; RS-DF-12, #255;
+RS-DF-16, #259): `research.add.link`, `research.add.file`,
+`research.add.typed`, `research.add.typed.filled`, and the six whole-overlay
+regions `research.add.{link,file,typed}.{1280,1024}`. All remain `pending`.
+The [#917 image review](https://github.com/mbelinkie/vera-research-video-clips/issues/917#issuecomment-8060163694)
+at `a0f01094` passed the secondary-button repair at both viewports, not exact
+visual equivalence. The corrected difference inventory in PR #922 includes:
+
+- **Link (all three regions):** live Search YouTube and enabled PDF tabs
+  instead of r14's PDF · later, extra Bulk add (431 px dialog vs 387 px),
+  and the gold focused Link field border in the app against the unfocused
+  reference. The focus is intentional; the whole-overlay regions also differ
+  in underlying header, search row and sample data.
+- **File (all three regions):** the same live tab differences, native picker
+  instead of the sample file list (276 px dialog vs 499 px), no unsupported
+  shared Why this source? field, Add by reference rather than Add file, and
+  different sharing note. Whole overlays also differ in backdrop and sample
+  data. The historical #264 inner native-panel geometry is not an approval
+  of these overlays; the current inner panel was not measured.
+- **Typed (all four regions):** the live tab differences, the app's Typed tab
+  focus ring, reference sticky-header occlusion, extra Choose an existing
+  source or another offline type button, and missing Why this source? field
+  (shared Why notes are Link-only). The whole overlays also differ in header,
+  search row and sample data. Filled Typed additionally disables the chooser
+  and displays Clear the typed draft before choosing another source.
+  Neither draft-protection difference appears in r14.
+
+The historical 2026-12-09 comparison reported 0 structure differences; it
+is not a current match claim. At that time, pixel differences were attributed to:
 
 - **The frame behind the modal.** The whole-overlay regions included the r14
   app frame under the 70% backdrop, and the r14 top bar drew over the top
@@ -141,7 +167,7 @@ differences remain pending; the focused-border difference is measured, not
 approved. All three Link regions remain `pending`, with no new exception.
 This measurement does not revise the Typed or File evidence.
 
-**Current Add Link measurement (2026-12-18, #601, main 2f3bc1a4).** Linux CI
+**Historical Add Link measurement (2026-12-18, #601, main 2f3bc1a4).** Linux CI
 `fidelity:verify`, `build:web` and `fidelity:gate` (Design fidelity run
 50224553583, Chromium 151, bundled Inter). The design self-captures are
 identical in all three renders at both sizes, and the focus-Link route's design
@@ -228,17 +254,20 @@ differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632).** `research.account.members-first-invite`, both
+**Members views (#632, #735).** `research.account.members-first-invite`, both
 `members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
-at both sizes against `tl1104-shell-r2-research-632`, the corrected picture the
-Producer signed off on 2026-12-23. The seven `members-632-*` exceptions are the
-app's kept wording; each masks only its own lines of text. These regions set
+at both sizes against `tl1106-settings-r7`, the approved 920-wide Project
+settings window. r7 has one Members state, so its own controls reach each view.
+The app keeps its own words in seven places, each a named exception that masks
+only its lines of text: `members-735-editor-description` and the six
+`members-632-*` ones the Producer signed off on 2026-12-23. These regions set
 `plainBackdrop: true`: before capture, both sides replace the page behind the
-floating panel with one flat colour, because the design draws a hatched
-placeholder there and the app its real Sources page, and 11 to 55 of those
-pixels show past the panel's rounded bottom corners. The panel, its corners,
-border and shadow are still compared exactly. `validateRegionMap` limits the
-setting to these panels. The other Members views stay `pending`.
+floating panel with one flat colour and square off the design's simulated
+window, because both show in the pixels around the panel's rounded corners. The
+panel, its corners, border and shadow are still compared exactly.
+`validateRegionMap` limits the setting to these panels.
+`research.account.members-conflict` is also compared with r7 and stays
+`pending`, as do the other Members views.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -285,9 +314,13 @@ design and 35 app elements (Producer, 2026-12-10, #413).
 Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
 all `pending`, each reached on both sides with the design's own steps (Add,
 Typed, `A` in the title, `Q` in the quote) and the review frame snapped to
-whole pixels. `research.add.typed.filled` is the filled Typed Add; it
-matches structurally and differs only where `research.add.typed` does: the
-r14 top bar over the dialog's top 65 px and the four corners.
+whole pixels. `research.add.typed.filled` is the filled Typed Add; it does
+not match structurally. Along with the live tabs, Typed tab focus ring,
+reference header occlusion, extra chooser and missing shared Why field
+listed above, the filled app draft disables the chooser and displays
+“Clear the typed draft before choosing another source.” r14 has neither
+of these draft-protection differences. The four rounded corners and the
+historical 65 px header occlusion are not the complete difference list.
 `research.source.offline.status` and `research.source.offline.quotes` are
 the offline source after Save, with the new quote focused. The status
 differs by 15 px on the pill's top corners: inside the snapped frame the r14
@@ -428,11 +461,15 @@ content or raw pixel/structure comparisons. Main CI run 50298814168
 confirmed the previous four reduced captures had equal geometry but
 remaining differences; welcome and returning differed by 57 pixels at the
 simulated frame's bottom corners alone. The expiry design depicts a notice
-over a project, so its full app canvas is compared against the real signed-out
-Research screen, without concealing the differing workspace or changing the
-real session-expiry behavior. Welcome and returning were locked by #616;
-failed and unavailable by #631, against its approved copy revision. Expiry
-remains pending.
+over a project, so #772 compares the notice itself on both sides at the nominal
+browser sizes; its fixture types real Research drafts before the session ends.
+The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
+because the approved words name an Authoring script, its two sample edits, an
+email address the Research session does not carry, and "this browser" where the
+drafts live in one tab. Expiry remains pending until the Producer approves that
+wording, as every exception needs. Welcome and returning were locked by #616;
+failed and unavailable by #631, against its approved copy revision; #802 locked
+unavailable again with 12-hour time.
 
 An exception (`exceptions.json`):
 

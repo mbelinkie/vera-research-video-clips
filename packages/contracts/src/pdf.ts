@@ -10,6 +10,8 @@ import {
 
 // Retain the bounded limits from the existing #85 implementation.
 export const MaxPdfBytes = 20 * 1024 * 1024;
+// The largest upload: one PDF at the limit, plus its metadata and form framing.
+export const MaxPdfUploadBytes = MaxPdfBytes + 16 * 1024;
 export const MaxPdfPages = 1000;
 export const PdfPageNumberSchema = z.number().int().min(1).max(MaxPdfPages);
 export const PdfSha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);

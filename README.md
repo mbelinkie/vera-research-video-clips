@@ -310,14 +310,15 @@ acquired audio after transcript publication or any terminal failure.
 ## Reopen logged material in Library
 
 In the rebuilt Research browser workspace, open your project and choose
-**Library**. Its list contains logged clips, quotes, stills and audio; the
-source material is separate.
+**Library**. Its list contains logged clips, quotes, stills, audio and saved Pages;
+the source material is separate.
 
 1. Choose **All** to clear filters, set **Kind** to **Quotes**, and use
    **Search Library** if needed. Select a quote's row to see its saved text and
    available citation. Choose **Open source** to return to its source.
-2. To reopen a saved Page, open its article in **Sources** (or use
-   **Open source** from an article quote), then choose **Page picture**. If the
+2. To reopen a saved Page, set **Kind** to **Pages**, select it and choose
+   **Open source**; it opens on its picture. You can also open its article in
+   **Sources** and choose **Page picture**. If the
    article has a saved Page, choose a group under **Highlight groups** to see
    its outlines. Use **Spotlight preview** to preview a group with regions.
    The Page saves the captured picture and named groups of highlight regions,
@@ -483,6 +484,7 @@ the deployment platform's secret mechanism.
 ```bash
 npm run check
 npm run test:e2e
+npm run test:help      # Help on, on made-up test text, and Help off (#840)
 ```
 
 `npm run check` formats-checks, type-checks, runs unit/integration tests, builds the web app, and verifies both database migration paths without cloud credentials.

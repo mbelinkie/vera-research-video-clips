@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -63,6 +64,7 @@ import {
 import { renderTunnelConfig } from "../../scripts/pilot-host/tunnel.ts";
 import { recordReachability } from "../../scripts/pilot-host/monitor.ts";
 import {
+  activeReleasePath,
   pendingReleasePath,
   pilotUpdateJournalPath,
   recoverPilotUpdate,
@@ -82,7 +84,77 @@ const newRoot = async () => {
   return root;
 };
 
-it("builds fetched main into a pending release outside the checkout", async () => {
+it("builds an Authoring release from its own main, without a website or Git", async () => {
+  const root = await realpath(await newRoot());
+  const repo = join(root, "timeline");
+  const home = join(root, "pilot");
+  const source = "packages/project-service-host/src";
+  await mkdir(join(repo, source), { recursive: true });
+  await mkdir(home);
+  const git = (...args: string[]) =>
+    promisify(execFile)(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      { cwd: repo },
+    );
+  const pkg = { name: "authoring-fixture", version: "1.0.0" };
+  await git("init", "--initial-branch=main");
+  await git("remote", "add", "origin", repo);
+  await writeFile(join(repo, "package.json"), JSON.stringify(pkg));
+  await writeFile(
+    join(repo, "package-lock.json"),
+    JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { "": pkg } }),
+  );
+  await git("add", ".");
+  await git("commit", "-m", "Before the start command existed");
+  await expect(
+    stagePilotRelease(repo, home, process.execPath, "authoring"),
+  ).rejects.toThrow();
+  expect(await readdir(join(home, "releases"))).toEqual([]);
+  await writeFile(join(repo, source, "serve-shared.ts"), "");
+  await git("add", ".");
+  await git("commit", "-m", "Fixture main");
+  const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  const release = await stagePilotRelease(
+    repo,
+    home,
+    process.execPath,
+    "authoring",
+  );
+  expect(release.commit).toBe(head);
+  expect(await readReleaseCommit(release.root)).toBe(head);
+  // An earlier commit on main can be built by name; anything else is refused.
+  await writeFile(join(repo, "later.txt"), "later");
+  await git("add", ".");
+  await git("commit", "-m", "Later on main");
+  const exact = (revision: string) =>
+    stagePilotRelease(repo, home, process.execPath, "authoring", revision);
+  const earlier = await exact(head);
+  expect(earlier.commit).toBe(head);
+  expect(await readdir(earlier.root)).not.toContain("later.txt");
+  await git("checkout", "-b", "elsewhere");
+  await git("commit", "--allow-empty", "-m", "Never on main");
+  const stray = (await git("rev-parse", "HEAD")).stdout.trim();
+  await expect(exact(stray)).rejects.toThrow("never on main");
+  await git("checkout", "main");
+  const files = await readdir(release.root);
+  expect(files).not.toContain(".git");
+  // The marker that keeps saving closed belongs to the Research release alone.
+  expect(files).not.toContain(".pilot-pending");
+}, 60_000);
+
+/** A checkout whose website build copies a page and notes its VITE_ settings. */
+async function websiteRepo() {
   const root = await realpath(await newRoot());
   const repo = join(root, "checkout");
   const home = join(root, "pilot");
@@ -103,9 +175,11 @@ it("builds fetched main into a pending release outside the checkout", async () =
   );
   await writeFile(
     join(repo, "build.mjs"),
-    `import { copyFileSync, mkdirSync } from "node:fs";
+    `import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 mkdirSync("dist/web", { recursive: true });
 copyFileSync("site.html", "dist/web/index.html");
+const set = Object.entries(process.env).filter(([key]) => key.startsWith("VITE_"));
+writeFileSync("dist/web/settings.json", JSON.stringify(Object.fromEntries(set)));
 `,
   );
   await writeFile(join(repo, "site.html"), "Recorded main");
@@ -130,6 +204,11 @@ copyFileSync("site.html", "dist/web/index.html");
     "Fixture main",
   );
   const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  return { repo, home, git, head };
+}
+
+it("builds fetched main into a pending release outside the checkout", async () => {
+  const { repo, home, git, head } = await websiteRepo();
   await git("switch", "--detach", "HEAD");
   await writeFile(join(repo, "site.html"), "Detached revision");
   await git("add", "site.html");
@@ -161,7 +240,33 @@ copyFileSync("site.html", "dist/web/index.html");
   expect(await stat(pendingReleasePath(release.root))).toBeDefined();
 }, 15_000);
 
-it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
+it("builds with Help off unless the pilot's own settings name it (#840)", async () => {
+  const { repo, home } = await websiteRepo();
+  // The build gets no VITE_ setting from whoever runs the update.
+  const settings = async (root: string) =>
+    JSON.parse(await readFile(join(root, "dist/web/settings.json"), "utf8"));
+  vi.stubEnv("VITE_RESEARCH_HELP", "on");
+  vi.stubEnv("VITE_PUBLIC_TOKEN", "not-allowed");
+  try {
+    const off = await stagePilotRelease(repo, home, process.execPath);
+    expect(await settings(off.root)).toEqual({});
+    const on = await stagePilotRelease(
+      repo,
+      home,
+      process.execPath,
+      "research",
+      undefined,
+      "https://help.example",
+    );
+    expect(await settings(on.root)).toEqual({
+      VITE_RESEARCH_HELP: "https://help.example",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 15_000);
+
+async function pilotCliFixture(isolatePath = false) {
   const root = await realpath(await newRoot());
   const home = join(root, "pilot");
   const bin = join(root, "bin");
@@ -170,6 +275,11 @@ it("dry-run install does not write files or touch launchd, and direct tunnel sta
   await mkdir(bin);
   const fakeLaunchctl = join(bin, "launchctl");
   const marker = join(root, "launchctl-called");
+  const stableNode = join(root, "node");
+  // npm may run Vitest with the checkout-local Node used for packaging.
+  // Model the durable host Node separately, outside the checkout, without
+  // relaxing the installer's realpath check or relying on a system path.
+  if (isolatePath) await copyFile(process.execPath, stableNode);
   await writeFile(
     fakeLaunchctl,
     `#!/bin/sh
@@ -217,13 +327,19 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
       {
         env: {
           HOME: root,
-          PATH: `${bin}:/usr/bin:/bin`,
+          PATH: isolatePath ? bin : `${bin}:/usr/bin:/bin`,
           PILOT_ENV_FILE: envFile,
           VERA_TEST_LAUNCHCTL_MARKER: marker,
+          ...(isolatePath ? { npm_node_execpath: stableNode } : {}),
         },
         timeout: 10_000,
       },
     );
+  return { root, home, fakeLaunchctl, marker, stableNode, run };
+}
+
+it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
+  const { root, home, marker, run } = await pilotCliFixture();
   const dry = await run("install", "--dry-run", "--load");
   expect(dry.stdout.match(/<key>Label<\/key>/gu)).toHaveLength(5);
   await expect(run("run-worker")).rejects.toMatchObject({ code: 1 });
@@ -245,6 +361,61 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
   await expect(stat(join(home, "logs"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+}, 30_000);
+
+it("pilot install keeps every standalone LaunchAgent on the active release (#316)", async () => {
+  const { root, home, fakeLaunchctl, marker, stableNode, run } =
+    await pilotCliFixture(true);
+  // The real install path writes plists and checks launchd. Only this fake
+  // launchctl is invoked; it models an unloaded, closed pilot on either OS.
+  await writeFile(
+    fakeLaunchctl,
+    `#!/bin/sh
+: > "$VERA_TEST_LAUNCHCTL_MARKER"
+case "$1" in
+  print) exit 1 ;;
+  disable|bootout) exit 0 ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const release = {
+    root: join(home, "releases", "active"),
+    commit: "a".repeat(40),
+  };
+  await mkdir(release.root, { recursive: true, mode: 0o700 });
+  await writeState(join(release.root, ".pilot-release.json"), {
+    commit: release.commit,
+  });
+  await writeState(activeReleasePath(home), release);
+  await writeAccessIntent(home, { version: 1, api: false, tunnel: false });
+  const agents = join(root, "Library", "LaunchAgents");
+  await mkdir(agents, { recursive: true });
+  // Include the worker added since the original four-service issue.
+  const jobs = ["api", "worker", "tunnel", "backup", "drill"] as const;
+  for (const job of jobs)
+    await writeFile(join(agents, `${labelFor(job)}.plist`), "old checkout");
+
+  await run("install");
+
+  await expect(stat(marker)).resolves.toBeDefined();
+  expect((await readdir(agents)).sort()).toEqual(
+    jobs.map((job) => `${labelFor(job)}.plist`).sort(),
+  );
+  for (const job of jobs) {
+    const plist = await readFile(
+      join(agents, `${labelFor(job)}.plist`),
+      "utf8",
+    );
+    expect(plist, job).toContain(
+      `<key>WorkingDirectory</key><string>${release.root}</string>`,
+    );
+    expect(plist, job).toContain(
+      `<string>${release.root}/scripts/pilot-host/cli.ts</string>`,
+    );
+    expect(plist, job).toContain(`<string>${stableNode}</string>`);
+  }
 }, 30_000);
 
 describe("interrupted update login recovery", () => {
