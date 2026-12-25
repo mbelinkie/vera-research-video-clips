@@ -313,6 +313,8 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       project_governance_audit_events: "the record of the change itself",
       project_governance_commands: "the receipt of the change itself",
       library_member_seen: "what a person has seen",
+      project_member_shell_state:
+        "what a person has seen and their own last mode",
       source_discussion_reads: "what a person has seen",
       clip_comment_notices: "what a person has seen",
       project_video_activity_receipts: "what a person has seen",
@@ -560,9 +562,21 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       await expect(admin.query(sql, [id]), sql).rejects.toMatchObject(guarded);
     // What a person has seen is theirs, not a change to the project.
     await catalog.library.markLibrarySeen(owner, id);
+    await catalog.recordOwnObservedShellMode(owner, id, {
+      mode: "research",
+      revision: "4",
+      admissionEpoch: (await catalog.getOwnMembership(owner, id))
+        .admissionEpoch,
+    });
+    expect(await catalog.getOwnProjectShellState(owner, id)).toMatchObject({
+      lastMode: "research",
+      researchSeenRevision: "4",
+    });
     const after = await rowsOf(id);
     delete before.library_member_seen;
     delete after.library_member_seen;
+    delete before.project_member_shell_state;
+    delete after.project_member_shell_state;
     expect(after).toEqual(before);
     await change(producer, id, "restore");
     await clip(id, "After");
