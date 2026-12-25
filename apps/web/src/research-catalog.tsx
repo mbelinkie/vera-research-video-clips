@@ -158,6 +158,7 @@ import {
   researchPageSize,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 export const sourceKinds: Record<SourceKind, string> = {
   youtube: "YouTube",
@@ -1898,7 +1899,7 @@ export function ResearchCatalog({
                     </div>
                   ) : !sourceRows ? (
                     <div role="listitem" className="research-sources-message">
-                      <p role="status">Loading sources…</p>
+                      <VeraLoading>Loading sources…</VeraLoading>
                     </div>
                   ) : sourceRows.length === 0 ? (
                     <div role="listitem" className="research-sources-message">

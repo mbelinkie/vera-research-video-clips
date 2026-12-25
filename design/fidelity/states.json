@@ -1361,11 +1361,11 @@
     },
     {
       "id": "tl1104.research-producer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Producer",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1422,11 +1422,11 @@
     },
     {
       "id": "tl1104.research-invited",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Invited Researcher · Authoring not available yet (focused)",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1483,11 +1483,11 @@
     },
     {
       "id": "tl1104.research-viewer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Viewer",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1544,11 +1544,11 @@
     },
     {
       "id": "tl1104.research-long-name",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Very long project name",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1605,11 +1605,11 @@
     },
     {
       "id": "tl1104.research-long-sync-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Long name · sync failed",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1666,11 +1666,11 @@
     },
     {
       "id": "tl1104.research-sync-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Sync failed",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1727,11 +1727,11 @@
     },
     {
       "id": "tl1104.research-not-member",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Not a member",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1788,11 +1788,11 @@
     },
     {
       "id": "tl1104.research-library",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Header in Research",
       "name": "Research row 2: Library selected",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2056,11 +2056,11 @@
     },
     {
       "id": "tl1104.signin-welcome",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "Signed out · welcome",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2117,11 +2117,11 @@
     },
     {
       "id": "tl1104.signin-returning",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "Coming back from sign-in",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2178,11 +2178,11 @@
     },
     {
       "id": "tl1104.signin-not-invited",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "Email not invited",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2239,11 +2239,11 @@
     },
     {
       "id": "tl1104.signin-failed",
-      "design": "tl1104-shell-r2-research-631",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "Sign-in failed",
-      "governing": "tl1104-shell-r2-research-631",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2544,11 +2544,11 @@
     },
     {
       "id": "tl1104.signin-admin-signed-out",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "Signed out by an admin",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2605,11 +2605,11 @@
     },
     {
       "id": "tl1104.signin-unavailable",
-      "design": "tl1104-shell-r2-research-802",
+      "design": "tl1104-shell-r2-research-848",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "VERA is unavailable · page",
-      "governing": "tl1104-shell-r2-research-802",
+      "governing": "tl1104-shell-r2-research-848",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
