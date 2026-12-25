@@ -309,7 +309,7 @@ describe("PDF capture", () => {
     async ({ url, documentType, rejectDocumentType }) => {
       const fixture = createFixture({
         activeTab: { ...source, url, title: "report.pdf" },
-        documentType,
+        ...(documentType !== undefined && { documentType }),
         rejectDocumentType,
       });
       await loadWorker(fixture.chrome);
