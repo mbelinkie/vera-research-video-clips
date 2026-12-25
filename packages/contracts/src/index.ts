@@ -10,6 +10,7 @@ import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
+export * from "./library-import.js";
 export * from "./pdf.js";
 export * from "./page-capture.js";
 export * from "./saved-page.js";

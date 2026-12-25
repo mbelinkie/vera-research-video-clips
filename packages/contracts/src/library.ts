@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LibraryImportProvenanceSchema } from "./library-import.ts";
 import { LocalFileDetailsSchema } from "./local-file-identity.ts";
 
 const IdSchema = z.uuid();
@@ -650,6 +651,7 @@ export const DeleteQuoteRequestSchema = z.strictObject({
 });
 
 const ItemReadFields = {
+  importProvenance: LibraryImportProvenanceSchema.optional(),
   ...ItemFields,
   notes: NotesSchema,
   topics: TopicsSchema,

@@ -65,6 +65,9 @@ function itemFields(row: DbRow) {
     version: row.version,
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
+    ...(row.import_provenance == null
+      ? {}
+      : { importProvenance: row.import_provenance }),
     hidden: row.hidden === true,
     hiddenAt:
       row.hidden_at === null || row.hidden_at === undefined
@@ -311,7 +314,21 @@ const itemIsHidden = `EXISTS (
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
+const itemImportProvenance = `(
+  SELECT jsonb_build_object(
+    'originProjectId', p.origin_project_id,
+    'originProjectName', p.origin_project_name,
+    'originItemId', p.origin_item_id,
+    'originVersion', p.origin_version,
+    'importedBy', p.imported_by,
+    'importedAt', p.imported_at,
+    'operationId', p.operation_id
+  ) FROM library_import_provenance p
+  WHERE p.project_id = i.project_id AND p.target_item_id = i.id
+)`;
+
 const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
+  ${itemImportProvenance} AS import_provenance,
   ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at`;
 const itemWithTopics = `${itemProjection} FROM project_library_items i`;
 
@@ -583,6 +600,7 @@ export async function readLibraryItemChanges(
     `WITH page AS (
        SELECT i.id, i.project_id, i.version, i.created_at, i.updated_at,
          ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at,
+         ${itemImportProvenance} AS import_provenance,
          row_number() OVER (ORDER BY ${itemListOrder(query)}) AS ordinal
        FROM project_library_items i
        ${predicates} AND ($${params.length + 4}::uuid IS NULL OR i.id = $${params.length + 4})
