@@ -16580,7 +16580,7 @@ export class SharedProjectCatalog {
     videoId: string,
     batchItemId: string,
   ): Promise<ManualTimedTranscriptImportStatus> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorizeWriterToRead(actor, projectId);
     const result = await this.database.query<DbRow>(
       `SELECT mi.id
        FROM manual_timed_transcript_imports mi
@@ -16609,7 +16609,7 @@ export class SharedProjectCatalog {
     // Corrected candidate text is remediation evidence, not a general project
     // transcript read. Compatibility viewers cannot approve the candidate and
     // therefore do not receive this pre-activation review surface.
-    await this.authorize(actor, projectId, "write");
+    await this.authorizeWriterToRead(actor, projectId);
     const query = ManualTimedTranscriptCandidateReviewQuerySchema.parse(input);
     const verified = await this.loadVerifiedManualTimedTranscriptCandidate(
       projectId,
@@ -21041,6 +21041,7 @@ export class SharedProjectCatalog {
              FROM pilot_transcription_admissions a JOIN jobs j ON j.id = a.job_id
              WHERE j.state IN ('queued', 'claimed', 'processing')
                AND a.project_id IN (SELECT project_id FROM owned_projects)
+               AND ${inActiveProject("j")}
            ), daily AS (
              SELECT e.project_id, e.submitter_id
              FROM pilot_transcription_admission_events e
@@ -23180,6 +23181,20 @@ export class SharedProjectCatalog {
     );
     requirePermission(result.rows[0]?.role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
+  }
+
+  /** For what only people who can write may read. It stays readable while the
+   * project is archived, when `authorize` refuses them a write (#286). */
+  private async authorizeWriterToRead(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ) {
+    await this.authorize(actor, projectId, "read");
+    const result = await this.database.query<{ role: ProjectRole }>(
+      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, "write");
   }
 
   /** #286. In a statement of its own, so after a wait it reads the present

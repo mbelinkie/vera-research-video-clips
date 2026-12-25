@@ -3373,6 +3373,7 @@ function App() {
       <FirstProjectPage
         key={generation}
         name={session.user.displayName}
+        userId={sessionUserId}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
         onCreate={(command) =>

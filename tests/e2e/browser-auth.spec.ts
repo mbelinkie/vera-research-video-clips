@@ -268,7 +268,7 @@ for (const { width, height, code } of [
       await cycleDialogKeys(page, [projectName, description, cancel, create]);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(header).toBeFocused();
+      await expect(cardAction).toBeFocused();
       await header.press("Enter");
       await expect(projectName).toBeFocused();
       await create.click();
@@ -7601,6 +7601,24 @@ for (const { width, height } of [
         panel.locator("[data-otj-box]"),
       ];
       await cycleDialogKeys(owner, membersControls);
+      const memberMenuOpener = panel.getByRole("button", {
+        name: "More actions for bob",
+      });
+      await memberMenuOpener.focus();
+      await owner.keyboard.press("Enter");
+      const memberMenu = panel.getByRole("menu", {
+        name: "More actions for bob",
+      });
+      const menuItems = memberMenu.getByRole("menuitem");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("End");
+      await expect(menuItems.last()).toBeFocused();
+      await owner.keyboard.press("Home");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(memberMenu).toHaveCount(0);
+      await expect(memberMenuOpener).toBeFocused();
+      await expect(panel).toBeVisible();
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
       // Every card's text is for users: no ticket numbers. A card's button
@@ -7616,6 +7634,12 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
+        const deferredControls = cards.locator(
+          "button:disabled, input:disabled, textarea:disabled, select:disabled",
+        );
+        for (const control of await deferredControls.all()) {
+          await expect(control).toHaveAttribute("aria-description", /\S/);
+        }
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );
@@ -9087,6 +9111,23 @@ for (const [width, height] of [
       await query.fill(prefix);
       const rows = table.locator("[data-prow]");
       await expect(rows).toHaveCount(25);
+      // #916: the list scrolls inside Home, under a header that stays put.
+      await rows.last().scrollIntoViewIfNeeded();
+      await expect(rows.last()).toBeInViewport();
+      await expect(owner.locator("[data-newp-btn]")).toBeInViewport();
+      expect(await home.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await owner.evaluate(() => window.scrollY)).toBe(0);
+      if (width === 1024) {
+        // The design's 1024 window holds 1022 of content, on one-line rows.
+        await owner.setViewportSize({ width: 1022, height: 736 });
+        const cells = rows.last().locator('[role="cell"]');
+        const tops = await Promise.all(
+          [0, 1, 4].map(async (i) => (await cells.nth(i).boundingBox())!),
+        );
+        for (const box of tops.slice(1))
+          expect(box.x).toBeGreaterThanOrEqual(tops[0]!.x + tops[0]!.width);
+        await owner.setViewportSize({ width, height });
+      }
       await home.locator("[data-home-sort]").selectOption("name");
       await expect(rows.first()).toHaveAttribute("data-prow", projects[24]!.id);
       await expect(rows.last()).toHaveAttribute("data-prow", target.id);
@@ -9142,7 +9183,8 @@ for (const [width, height] of [
       await members.focus();
       const tooltip = viewerRow.getByRole("tooltip");
       await expect(tooltip).toContainText(ownerCode);
-      await expect(tooltip).toContainText(viewerCode);
+      await expect(tooltip).toContainText(viewerCode + " (you)");
+      await expect(tooltip).toContainText("Producers · 1");
       await expect(tooltip).not.toContainText("@example.test");
       await viewer.keyboard.press("Escape");
       await expect(tooltip).toHaveCount(0);
