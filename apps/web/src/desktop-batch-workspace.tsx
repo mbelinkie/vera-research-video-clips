@@ -1,3 +1,4 @@
+import { offReason, waitReason } from "./off-reason.ts";
 import { memberRequestError } from "./project-settings-command.ts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
@@ -2749,6 +2750,18 @@ export function BatchWorkspace({
                       staleExternal ||
                       inputs.length === 0
                     }
+                    aria-description={offReason(
+                      [
+                        !canWriteBatch,
+                        "Connect to a project you can edit first.",
+                      ],
+                      [busy, waitReason],
+                      [
+                        pendingExternal || staleExternal,
+                        "Wait for the chosen videos to load for this project.",
+                      ],
+                      [inputs.length === 0, "Enter at least one link first."],
+                    )}
                     onClick={runPreflight}
                   >
                     Preflight {inputs.length || ""}
@@ -2762,6 +2775,19 @@ export function BatchWorkspace({
                       !paidStart?.canStart ||
                       !batchName.trim()
                     }
+                    aria-description={offReason(
+                      [
+                        !canWriteBatch,
+                        "Connect to a project you can edit first.",
+                      ],
+                      [busy, waitReason],
+                      [!paidStart, "Run Preflight first."],
+                      [
+                        !paidStart?.canStart,
+                        "The paid estimate is unavailable or over budget.",
+                      ],
+                      [!batchName.trim(), "Name the batch first."],
+                    )}
                     onClick={createBatch}
                   >
                     Create batch

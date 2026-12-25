@@ -2446,7 +2446,7 @@ h1 {
 
 .vera-brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 5px;
 }
@@ -2456,7 +2456,6 @@ h1 {
   letter-spacing: 0.12em;
 }
 
-.vera-brand span,
 .vera-project-control label > span,
 .vera-product-heading > span {
   overflow: hidden;
@@ -2712,10 +2711,6 @@ h1 {
     max-width: min(320px, 55vw);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .vera-brand span {
-    display: none;
   }
 
   .vera-brand {
@@ -4415,10 +4410,24 @@ h1 {
   flex: 1 1 auto;
 }
 
+/* Home fills the window and its list scrolls under the header, as in r2 (#916). */
+.research-home-page {
+  height: 100vh;
+}
+
+.research-home-page > :not(main) {
+  flex-shrink: 0;
+}
+
+.research-home-page [data-popen] {
+  color: #c49b50;
+}
+
 /* Home below the design's 1024 (#801): the project takes the first line of
    its row, and role, updates and members share the second. The columns come
-   from vera-home-values.ts as inline styles. */
-@media (max-width: 1023px) {
+   from vera-home-values.ts as inline styles. r2's 1024 window has a 1 px
+   border on each side, so its one-line rows still fit 1022 (#916). */
+@media (max-width: 1021px) {
   .research-frame-page
     [role="table"][aria-label="Your projects"]
     > [role="row"] {

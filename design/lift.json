@@ -805,11 +805,12 @@
     },
     {
       "id": "vera-header",
-      "design": "tl1104-shell-r2",
-      "file": "TL1104 VERA shell r2.dc.html",
+      "design": "tl1104-shell-r2-research-848",
+      "file": "TL1104 VERA shell r2 - Research 848 logo.dc.html",
       "start": "<header data-product-nav=\"1\"",
       "component": "LiftedVeraHeader",
       "code": [
+        { "name": "side", "start": "const side = " },
         {
           "name": "seg",
           "start": "const seg = "
@@ -931,8 +932,8 @@
     },
     {
       "id": "vera-signin",
-      "design": "tl1104-shell-r2",
-      "file": "TL1104 VERA shell r2.dc.html",
+      "design": "tl1104-shell-r2-research-848",
+      "file": "TL1104 VERA shell r2 - Research 848 logo.dc.html",
       "start": "<main data-signin=\"1\"",
       "component": "LiftedVeraSignin"
     },
@@ -995,8 +996,7 @@
         "seenLegend": "<div style=\"display:flex;align-items:center;gap:16px;font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e\">"
       },
       "fills": {
-        "</main></sc-if>\n\n<sc-if value=\"{{ newOpen }}\"": "<div data-home-access=\"1\"></div></main></sc-if>\n\n<sc-if value=\"{{ newOpen }}\"",
-        "style=\"flex:1 1 auto;min-height:0;overflow:auto;display:grid;align-content:start;gap:14px;padding:22px 28px 28px\"": "style=\"{{ homeStyle }}\""
+        "</main></sc-if>\n\n<sc-if value=\"{{ newOpen }}\"": "<div data-home-access=\"1\"></div></main></sc-if>\n\n<sc-if value=\"{{ newOpen }}\""
       }
     },
     {

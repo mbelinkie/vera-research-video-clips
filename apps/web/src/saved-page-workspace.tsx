@@ -49,6 +49,7 @@ import {
 } from "./saved-page-selection.ts";
 import { SavedPageView } from "./saved-page-view.tsx";
 import { SelectedQuoteForm } from "./selected-quote-form.tsx";
+import { VeraLoading } from "./vera-logo.tsx";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -333,7 +334,9 @@ export function SavedPageWorkspace({
           </button>
         </p>
       )}
-      {!read.data && !read.error && <p role="status">Loading saved page…</p>}
+      {!read.data && !read.error && (
+        <VeraLoading>Loading saved page…</VeraLoading>
+      )}
       {page && index && (
         <SavedPageView
           key={page.id}

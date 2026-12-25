@@ -1,3 +1,4 @@
+import { offReason, viewerReason, waitReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -270,6 +271,7 @@ export function useYouTubeSearch({
     if (canWrite) setPicks((previous) => togglePick(previous, candidate));
   }
   return {
+    canWrite,
     query,
     setQuery,
     draft,
@@ -363,6 +365,12 @@ export function SourceIngestPanel({
         : s.applied
           ? "Try different words, or remove a filter."
           : "Tick the ones you want, then search again for more.";
+  const blockedReason = offReason(
+    [!s.blocked, ""],
+    [!s.canWrite, viewerReason],
+    [noSearch, title + "."],
+    [true, "Checking whether YouTube search is available."],
+  );
   return (
     <section
       id="add-youtube-panel"
@@ -394,6 +402,7 @@ export function SourceIngestPanel({
             maxLength={500}
             placeholder="Search YouTube"
             disabled={s.blocked}
+            aria-description={blockedReason}
             onChange={(event) => s.setQuery(event.target.value)}
           />
           <button
@@ -401,6 +410,14 @@ export function SourceIngestPanel({
             data-f="yt-go"
             disabled={
               s.blocked || s.busy || !s.query.trim() || !s.parameters.ok
+            }
+            aria-description={
+              blockedReason ||
+              offReason(
+                [s.busy, waitReason],
+                [!s.query.trim(), "Type what to search for first."],
+                [!s.parameters.ok, "Fix the filters first."],
+              )
             }
           >
             Search
@@ -412,6 +429,7 @@ export function SourceIngestPanel({
             data-f="yt-date"
             value={d.date}
             disabled={s.blocked}
+            aria-description={blockedReason}
             onChange={(event) =>
               s.edit("date", event.target.value as YouTubeFilterDraft["date"])
             }
@@ -430,6 +448,7 @@ export function SourceIngestPanel({
                 data-f="yt-from"
                 value={d.from}
                 disabled={s.blocked}
+                aria-description={blockedReason}
                 onChange={(event) => s.edit("from", event.target.value)}
               />{" "}
               to{" "}
@@ -439,6 +458,7 @@ export function SourceIngestPanel({
                 data-f="yt-to"
                 value={d.to}
                 disabled={s.blocked}
+                aria-description={blockedReason}
                 onChange={(event) => s.edit("to", event.target.value)}
               />
             </span>
@@ -448,6 +468,7 @@ export function SourceIngestPanel({
             data-f="yt-len"
             value={d.length}
             disabled={s.blocked}
+            aria-description={blockedReason}
             onChange={(event) =>
               s.edit(
                 "length",
@@ -465,6 +486,7 @@ export function SourceIngestPanel({
             data-f="yt-sort"
             value={d.order}
             disabled={s.blocked}
+            aria-description={blockedReason}
             onChange={(event) =>
               s.edit("order", event.target.value as YouTubeFilterDraft["order"])
             }
@@ -479,6 +501,7 @@ export function SourceIngestPanel({
               data-f="yt-cap"
               checked={d.captions}
               disabled={s.blocked}
+              aria-description={blockedReason}
               onChange={(event) => s.edit("captions", event.target.checked)}
             />
             Has captions
@@ -489,6 +512,7 @@ export function SourceIngestPanel({
               data-f="yt-hd"
               checked={d.hd}
               disabled={s.blocked}
+              aria-description={blockedReason}
               onChange={(event) => s.edit("hd", event.target.checked)}
             />
             HD only
@@ -500,6 +524,7 @@ export function SourceIngestPanel({
               data-f="yt-morefilters"
               aria-expanded={moreFilters && !s.blocked}
               disabled={s.blocked}
+              aria-description={blockedReason}
               onClick={() => setMoreFilters(!moreFilters)}
             >
               More filters{additional ? ": " + additional : ""}
@@ -691,6 +716,10 @@ export function SourceIngestPanel({
                         type="button"
                         data-f="yt-preview"
                         disabled={!s.canPreview}
+                        aria-description={offReason([
+                          !s.canPreview,
+                          "Previews are not available here.",
+                        ])}
                         aria-expanded={s.preview === key}
                         onClick={() =>
                           s.setPreview(s.preview === key ? undefined : key)
@@ -720,6 +749,13 @@ export function SourceIngestPanel({
                     type="button"
                     data-f="yt-more"
                     disabled={s.blocked || s.busy || s.dirty}
+                    aria-description={
+                      blockedReason ||
+                      offReason(
+                        [s.busy, waitReason],
+                        [s.dirty, "Search again with your changes first."],
+                      )
+                    }
                     onClick={s.more}
                   >
                     More results
@@ -849,6 +885,10 @@ export function SourceIngestPanel({
               className="yt-gold"
               data-f="yt-continue"
               disabled={!n || leaving}
+              aria-description={offReason(
+                [leaving, "Choose whether to keep your picks first."],
+                [!n, "Tick at least one video first."],
+              )}
               onClick={() =>
                 onContinue(
                   [...s.picks.values()].map(

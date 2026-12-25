@@ -248,6 +248,11 @@ Six header and account regions are `locked`: `research.frame.row1`,
 `research.frame.account-menu`. They retain the five explicit exceptions in
 `exceptions.json` approved in
 [the Producer's #253 comment](https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570).
+Since #848, `tl1104-shell-r2-research-848` owns `research.frame.row1` and
+`.row1.home` (the VERA logo and the two-color mode switch), and the four
+full-page sign-in regions (the logo and full name). It starts from the #802
+file, so it also holds the #631 and #802 words. Those three earlier files stay
+locked. `design/logo/` holds the logo itself.
 The refusal page, Project settings and New project are separate `pending`
 regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both
@@ -275,6 +280,13 @@ rosters that the r7 file still draws but its State menu does not list. They
 set `design.membersRosterPreset`, which calls the design's own `apply(name)`
 before the usual setup steps. `validateRegionMap` allows only those four names,
 each for its own region, and the capture fails if the roster does not appear.
+
+**Home and New project (#916).** The app side reaches a focused row, the
+Members popup and the two name errors with the focus ring on. The design's
+State menu draws them without it, so those five regions end their design setup
+with one focus or key step on the same control. `research.frame.not-member`
+signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app has no
+activity, last-used mode or "new" markers to show yet (#306).
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -570,9 +582,9 @@ tickets lock regions one by one.
 
 ## Running it
 
-CI runs the **Design fidelity** job in the Test workflow on every pull request
-and push to `main`. It is not a required check. Four **Fidelity** jobs each
-measure half of the regions at one viewport (`fidelity:gate -- --viewport
+CI runs the **Design fidelity** job in the Test workflow on every pull request,
+and on `main` about every three hours (`.github/workflows/main-test.yml`). It is
+not a required check. Four **Fidelity** jobs each measure half of the regions at one viewport (`fidelity:gate -- --viewport
 1280x800 --shard 1/2`), then `scripts/merge-fidelity-shards.mjs` joins them and
 fails unless every region was measured exactly once and every shard passed. Its
 summary is in the run, and the `design-fidelity` artifact holds the contact

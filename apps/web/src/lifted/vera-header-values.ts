@@ -8,7 +8,7 @@
  *
  * Research is the only mode this app runs, so Authoring is shown as the
  * design's rollout gate draws it: disabled, with its own "Coming later"
- * tooltip. Presence keeps its width but is hidden in Research, as designed.
+ * tooltip, in its own blue (#848). Presence keeps its width but is hidden in Research, as designed.
  */
 import type { ComponentProps, MouseEvent } from "react";
 
@@ -17,7 +17,11 @@ import type { ProjectRole } from "@research-video/contracts";
 import { liftedCode } from "./vera-header-code.generated.ts";
 import type { LiftedVeraHeaderProps } from "./vera-header.generated.tsx";
 
-type DesignCode = { seg(on: boolean, disabled: boolean): string };
+type DesignCode = {
+  seg(on: boolean, disabled: boolean): string;
+  /** A side of the mode switch: Research is gold, Authoring blue (#848). */
+  side(blue: boolean, on: boolean, disabled: boolean): string;
+};
 const design = liftedCode() as unknown as DesignCode;
 
 export type ResearchTabKey = "sources" | "library";
@@ -131,7 +135,7 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
     swR: {
       href: "#research",
       cur: "page",
-      style: design.seg(true, false) + ";border-radius:5px 0 0 5px",
+      style: design.side(false, true, false) + ";border-radius:5px 0 0 5px",
       go: prevent as AnchorClick,
     },
     swA: {
@@ -139,7 +143,7 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
       cur: "false",
       dis: "true",
       desc: "na-tip",
-      style: design.seg(false, true) + ";border-radius:0 5px 5px 0",
+      style: design.side(true, false, true) + ";border-radius:0 5px 5px 0",
       go: prevent as AnchorClick,
       tipIn: () => setUi({ naTip: true }),
       tipOut: () => setUi({ naTip: false }),
