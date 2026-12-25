@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -274,6 +275,11 @@ async function pilotCliFixture(isolatePath = false) {
   await mkdir(bin);
   const fakeLaunchctl = join(bin, "launchctl");
   const marker = join(root, "launchctl-called");
+  const stableNode = join(root, "node");
+  // npm may run Vitest with the checkout-local Node used for packaging.
+  // Model the durable host Node separately, outside the checkout, without
+  // relaxing the installer's realpath check or relying on a system path.
+  if (isolatePath) await copyFile(process.execPath, stableNode);
   await writeFile(
     fakeLaunchctl,
     `#!/bin/sh
@@ -324,11 +330,12 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
           PATH: isolatePath ? bin : `${bin}:/usr/bin:/bin`,
           PILOT_ENV_FILE: envFile,
           VERA_TEST_LAUNCHCTL_MARKER: marker,
+          ...(isolatePath ? { npm_node_execpath: stableNode } : {}),
         },
         timeout: 10_000,
       },
     );
-  return { root, home, fakeLaunchctl, marker, run };
+  return { root, home, fakeLaunchctl, marker, stableNode, run };
 }
 
 it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
@@ -357,7 +364,7 @@ it("dry-run install does not write files or touch launchd, and direct tunnel sta
 }, 30_000);
 
 it("pilot install keeps every standalone LaunchAgent on the active release (#316)", async () => {
-  const { root, home, fakeLaunchctl, marker, run } =
+  const { root, home, fakeLaunchctl, marker, stableNode, run } =
     await pilotCliFixture(true);
   // The real install path writes plists and checks launchd. Only this fake
   // launchctl is invoked; it models an unloaded, closed pilot on either OS.
@@ -407,6 +414,7 @@ esac
     expect(plist, job).toContain(
       `<string>${release.root}/scripts/pilot-host/cli.ts</string>`,
     );
+    expect(plist, job).toContain(`<string>${stableNode}</string>`);
   }
 }, 30_000);
 
