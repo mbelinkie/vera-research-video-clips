@@ -41,7 +41,7 @@ const NEVER_CHECK: Fault[] = [
     'return "match"',
   ],
   ["src/long-page.mjs", "join.near < 0.02) return", "join.near < 2) return"],
-  ["src/long-page.mjs", "if (stale) continue;", ""],
+  ["src/long-page.mjs", "if (old) continue;", ""],
 ];
 
 test("an old picture is taken again", async ({ lab }) => {
@@ -126,7 +126,7 @@ test("control: without waiting, the fade is in the picture", async () => {
         "const end = performance.now() + limit;\n    let before",
         "return { ready: true };\n    const end = 0;\n    let before",
       ],
-      ["page-agent.js", "      finishMotion();\n", ""],
+      ["page-agent.js", "    finishMotion();\n", ""],
       ["page-agent.js", "        await sleep(80);\n".slice(2), ""],
       ...NEVER_CHECK,
     ],
@@ -254,7 +254,7 @@ test("a box that opens further down stops the save there", async ({ lab }) => {
 test("control: an unnoticed box is scrolled past", async () => {
   await withFaults(
     [
-      ["page-agent.js", "if (scrollLocked()) return true;", "return false;"],
+      ["page-agent.js", "blocked: blocked || scrollLocked()", "blocked: false"],
       ["page-agent.js", "read.under > 20 &&", "false &&"],
     ],
     async (broken) => {

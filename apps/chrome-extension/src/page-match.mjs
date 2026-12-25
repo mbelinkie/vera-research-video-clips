@@ -77,30 +77,71 @@ export function hasInk(word, scale, image) {
   return false;
 }
 
-/** Whether the space between two neighbors on a line is empty. */
+/** Letters reach both ends of the box, so the word is as long as it should be. */
+function fillsBox(word, scale, image) {
+  const end = Math.min(word.width / 2, word.height * 0.45);
+  return (
+    hasInk({ ...word, width: end }, scale, image) &&
+    hasInk({ ...word, x: word.x + word.width - end, width: end }, scale, image)
+  );
+}
+
+/** How much of an area is drawn in nearly the color of `word`'s letters. */
+function inLetterColor(word, area, { data, width }) {
+  const [r, g, b] = word.color;
+  let marks = 0;
+  for (let y = area.top; y < area.bottom; y++)
+    for (let x = area.left; x < area.right; x++) {
+      const at = 4 * (y * width + x);
+      if (
+        Math.abs(data[at] - r) +
+          Math.abs(data[at + 1] - g) +
+          Math.abs(data[at + 2] - b) <
+        90
+      )
+        marks++;
+    }
+  return marks / ((area.right - area.left) * (area.bottom - area.top));
+}
+
+/** Whether the space beside a word, up to its neighbor, is empty. */
 function clearGap(left, right, scale, image) {
   const start = (left.x + left.width) * scale;
-  const end = right.x * scale;
-  const size = end - start;
-  const from = Math.max(0, Math.floor(start + size * 0.3));
-  const to = Math.min(
+  // Beside a distant column, look only as far as a wide space.
+  const size = Math.min(right.x * scale - start, left.height * 0.7 * scale);
+  const area = {
+    left: Math.max(0, Math.floor(start + size * 0.3)),
+    // Skip the lower part, where an underline runs on between the words.
+    top: Math.max(0, Math.floor((left.y + left.height * 0.15) * scale)),
+    bottom: Math.min(
+      image.height,
+      Math.ceil((left.y + left.height * 0.75) * scale),
+    ),
+  };
+  area.right = Math.min(
     image.width,
-    Math.max(from + 1, Math.ceil(end - size * 0.3)),
+    Math.max(area.left + 1, Math.ceil(start + size * 0.7)),
   );
-  // Skip the lower part, where an underline runs on between the words.
-  const top = Math.max(0, Math.floor((left.y + left.height * 0.15) * scale));
-  const bottom = Math.min(
-    image.height,
-    Math.ceil((left.y + left.height * 0.75) * scale),
-  );
-  if (to <= from || bottom <= top) return true;
-  const under = background(image, from, top, to, bottom);
+  if (area.right <= area.left || area.bottom <= area.top) return true;
+  const under = background(image, area.left, area.top, area.right, area.bottom);
   let marks = 0;
-  for (let y = top; y < bottom; y++)
-    for (let x = from; x < to; x++)
+  let lines = 0;
+  for (let y = area.top; y < area.bottom; y++) {
+    let row = 0;
+    for (let x = area.left; x < area.right; x++)
       if (distance(image.data, 4 * (y * image.width + x), under) > DIFFERENT)
-        marks++;
-  return marks <= (to - from) * (bottom - top) * 0.04;
+        row++;
+    // A line drawn right across is a strike or a border, not a letter.
+    if (row === area.right - area.left && lines < Math.max(2, 3 * scale))
+      lines++;
+    else marks += row;
+  }
+  const rows = area.bottom - area.top;
+  if (marks <= (area.right - area.left) * rows * 0.04) return true;
+  // Over a photograph no space is plain. It still holds no letters.
+  if (!left.color || left.color[3] < 0.9) return false;
+  const letters = inLetterColor(left, pixels(left, scale, image), image);
+  return letters > 0.05 && inLetterColor(left, area, image) < letters / 4;
 }
 
 const MIN_PAIRS = 8;
@@ -117,20 +158,26 @@ export function compareWords(words, scale, image) {
   for (let index = 1; index < words.length; index++) {
     const before = words[index - 1];
     const word = words[index];
+    // Cells and cards on one line count too: each is a block of its own.
     if (
-      word.block !== before.block ||
       Math.abs(word.y - before.y) > 1 ||
-      !word.before
+      Math.abs(word.height - before.height) > 1 ||
+      (word.block === before.block && !word.before)
     )
       continue;
     const [left, right] = before.x < word.x ? [before, word] : [word, before];
     const gap = (right.x - left.x - left.width) * scale;
-    if (gap < 1.4 || right.x - left.x - left.width > word.height * 3) continue;
+    if (gap < 1.4) continue;
     const middle = (word.y + word.height / 2) * scale;
     const band =
       bands[Math.min(3, Math.max(0, Math.floor((4 * middle) / image.height)))];
     band.all++;
-    if (ink[index] && ink[index - 1] && clearGap(left, right, scale, image))
+    if (
+      ink[index] &&
+      ink[index - 1] &&
+      fillsBox(left, scale, image) &&
+      clearGap(left, right, scale, image)
+    )
       band.good++;
   }
   const good = bands.reduce((sum, band) => sum + band.good, 0);
@@ -225,21 +272,26 @@ export function chooseJoin(rows, from, spans, scale) {
   return best;
 }
 
-/** The two pictures are the same photograph. */
-export function samePicture(first, second) {
-  if (first.width !== second.width || first.height !== second.height)
-    return false;
+/** A few thousand of a photograph's pixels: enough to know it again. */
+export function fingerprint({ data, width, height }) {
   const step = 4 * 97;
+  const colors = new Uint8Array(3 * Math.ceil(data.length / step));
   let texture = 0;
-  for (let at = step; at < first.data.length; at += step) {
-    if (distance(first.data, at, at - step) > DIFFERENT) texture++;
-    if (
-      Math.abs(first.data[at] - second.data[at]) +
-        Math.abs(first.data[at + 1] - second.data[at + 1]) +
-        Math.abs(first.data[at + 2] - second.data[at + 2]) >
-      DIFFERENT
-    )
-      return false;
+  for (let at = 0, to = 0; at < data.length; at += step, to += 3) {
+    colors.set(data.subarray(at, at + 3), to);
+    if (at && distance(data, at, at - step) > DIFFERENT) texture++;
   }
-  return texture > 0;
+  return { colors, width, height, plain: texture === 0 };
+}
+
+/** Two fingerprints of the very same photograph, and not of a blank page. */
+export function samePicture(first, second) {
+  return (
+    !first.plain &&
+    first.width === second.width &&
+    first.height === second.height &&
+    first.colors.every(
+      (value, index) => Math.abs(value - second.colors[index]) < 16,
+    )
+  );
 }

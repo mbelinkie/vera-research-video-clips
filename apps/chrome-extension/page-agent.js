@@ -16,6 +16,15 @@
   let nextId = 1;
   let state = null;
 
+  const lastText = new WeakMap();
+  /** Lists reuse text nodes for other rows. New text is a new node to us. */
+  const textId = (node) => {
+    if (lastText.get(node) !== node.data) {
+      lastText.set(node, node.data);
+      ids.set(node, nextId++);
+    }
+    return ids.get(node);
+  };
   const idOf = (node) => {
     if (!ids.has(node)) ids.set(node, nextId++);
     return ids.get(node);
@@ -33,9 +42,26 @@
   const viewHeight = () => Math.min(innerHeight, scroller().clientHeight);
   const pageHeight = () =>
     Math.max(scroller().scrollHeight, document.documentElement.scrollHeight);
-  // The same as content.js: the quick picture and this one are of one page.
-  const navigationKey = () =>
-    `${location.href}|${performance.timeOrigin}|${performance.getEntriesByType("navigation")[0]?.type ?? "unknown"}`;
+  const address = () => location.href.replace(/#.*$/u, "");
+
+  /** Many pages change their address as you scroll. This is still that page. */
+  const samePage = () =>
+    address() === state.address ||
+    (state.landmarks.length > 0 &&
+      state.landmarks.filter((node) => node.isConnected).length * 2 >=
+        state.landmarks.length);
+
+  /** The longest pieces of text. Going to another page replaces them. */
+  function findLandmarks() {
+    const longest = [];
+    for (const node of composed(document.body)) {
+      if (node.nodeType !== 3 || node.data.trim().length < 20) continue;
+      longest.push(node);
+      longest.sort((a, b) => b.data.length - a.data.length);
+      longest.length = Math.min(longest.length, 8);
+    }
+    return longest;
+  }
 
   function shadow(element) {
     try {
@@ -94,14 +120,21 @@
     return opacity;
   }
 
+  const colors = new Map();
+  const swatch = new OffscreenCanvas(1, 1).getContext("2d", {
+    willReadFrequently: true,
+  });
+  /** Any CSS color, in whatever notation the page uses, as [r, g, b, a]. */
   function rgba(color) {
-    const match = /^rgba?\(([^)]+)\)/u.exec(color);
-    if (!match) return null;
-    const [r, g, b, a = 1] = match[1]
-      .split(/[,/\s]+/u)
-      .filter(Boolean)
-      .map(parseFloat);
-    return [r, g, b, a];
+    if (!colors.has(color)) {
+      swatch.clearRect(0, 0, 1, 1);
+      swatch.fillStyle = "rgba(0,0,0,0)";
+      swatch.fillStyle = color;
+      swatch.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = swatch.getImageData(0, 0, 1, 1).data;
+      colors.set(color, [r, g, b, a / 255]);
+    }
+    return colors.get(color);
   }
 
   /** The element itself paints something you can't see through. */
@@ -111,11 +144,12 @@
       return false;
     if (/^(IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$/u.test(element.tagName))
       return true;
-    if ((rgba(style.backgroundColor)?.[3] ?? 1) > 0.5) return true;
+    if (rgba(style.backgroundColor)[3] > 0.45) return true;
+    if (/blur/u.test(style.backdropFilter ?? "")) return true;
     if (style.backgroundImage === "none") return false;
     if (/url\(/u.test(style.backgroundImage)) return true;
     // A gradient hides what is under it only when no stop is see-through.
-    const stops = style.backgroundImage.match(/rgba?\([^)]+\)/gu) ?? [];
+    const stops = style.backgroundImage.match(/[a-z]+\([^()]+\)/gu) ?? [];
     return stops.length > 0 && stops.every((stop) => rgba(stop)[3] > 0.9);
   }
 
@@ -182,28 +216,106 @@
     );
   }
 
-  /** Anything of `element` you can see, including children it leaves visible. */
-  function shows(element) {
+  const inBox = (rect, x, y) =>
+    x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+
+  /** What you can see of something held to the window, as boxes. */
+  function visibleParts(element, depth = 0) {
+    if (depth === 0 && opacityOf(element) < 0.1) return [];
     const style = getComputedStyle(element);
-    if (opacityOf(element) < 0.05) return false;
-    if (style.visibility === "visible") return true;
-    return [...element.querySelectorAll("*")].some(
-      (child) => getComputedStyle(child).visibility === "visible",
+    if (parseFloat(style.opacity) < 0.05) return [];
+    const box = element.getBoundingClientRect();
+    const part = {
+      left: Math.max(0, box.left),
+      top: Math.max(0, box.top),
+      right: Math.min(innerWidth, box.right),
+      bottom: Math.min(innerHeight, box.bottom),
+    };
+    const shown = part.right - part.left > 1 && part.bottom - part.top > 1;
+    if (shown && style.visibility === "visible") {
+      const tint = rgba(style.backgroundColor)[3];
+      const text = [...element.childNodes].some(
+        (child) => child.nodeType === 3 && /\S/u.test(child.data),
+      );
+      if (
+        text ||
+        tint > 0.05 ||
+        style.backgroundImage !== "none" ||
+        parseFloat(style.borderTopWidth) > 0 ||
+        SKIP.has(element.tagName) ||
+        /^(IMG|INPUT|BUTTON|svg)$/u.test(element.tagName)
+      )
+        return [part];
+    }
+    if (depth > 12) return [];
+    return [...(shadow(element) ?? element).children].flatMap((child) =>
+      visibleParts(child, depth + 1),
     );
   }
 
-  /** Everything held to the window, whatever it looks like. */
+  /**
+   * Behind the page, or a texture over all of it: it hides nothing, and the
+   * words may need it as their background.
+   */
+  function isBackdrop(element, parts) {
+    if (parseInt(getComputedStyle(element).zIndex, 10) < 0) return true;
+    const full = parts.some(
+      (part) =>
+        (part.right - part.left) * (part.bottom - part.top) >
+        0.85 * innerWidth * innerHeight,
+    );
+    if (!full) return false;
+    for (const x of [0.1, 0.3, 0.5, 0.7, 0.9])
+      for (const y of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+        const hit = document.elementFromPoint(innerWidth * x, innerHeight * y);
+        if (hit && contains(element, hit)) return false;
+      }
+    return true;
+  }
+
+  /**
+   * Whether a box is in the way of reading, as a sign-in box is. Bars along an
+   * edge, side menus, and small boxes in a corner are not.
+   */
+  function inTheWay(element, parts) {
+    if (element.matches("dialog:modal")) return true;
+    return parts.some((part) => {
+      const width = (part.right - part.left) / innerWidth;
+      const height = (part.bottom - part.top) / innerHeight;
+      const edge = (space) => space < 32;
+      if ((edge(part.top) || edge(innerHeight - part.bottom)) && height <= 0.35)
+        return false;
+      if ((edge(part.left) || edge(innerWidth - part.right)) && width <= 0.35)
+        return false;
+      if (!inBox(part, innerWidth / 2, innerHeight / 2))
+        return width * height > 0.2;
+      return (
+        width * height > 0.12 ||
+        element.matches("[role=dialog],[aria-modal=true]") ||
+        element.querySelector(
+          "[role=dialog],[aria-modal=true],input:not([type=checkbox],[type=radio],[type=hidden])",
+        ) !== null
+      );
+    });
+  }
+
+  /** Everything held to the window, and whether any of it is in the way. */
   function heldBoxes() {
     const fixed = [];
     const sticky = [];
+    let blocked = false;
     for (const element of composed(document.body)) {
       if (element.nodeType !== 1) continue;
       const { position } = getComputedStyle(element);
       if (position === "sticky") sticky.push(element);
-      else if (position === "fixed" && onScreen(element) && shows(element))
-        if (pinnedToWindow(element)) fixed.push(element);
+      if (position !== "fixed" && !element.matches("dialog:modal")) continue;
+      if (!pinnedToWindow(element)) continue;
+      const parts = visibleParts(element);
+      if (!parts.length || isBackdrop(element, parts)) continue;
+      if (inTheWay(element, parts)) blocked = true;
+      fixed.push(element);
     }
-    return { fixed, sticky };
+    return { fixed, sticky, blocked: blocked || scrollLocked() };
   }
 
   /** The reader can't scroll the page: a sign-in or payment box, usually. */
@@ -214,28 +326,6 @@
     return /^(hidden|clip)$/u.test(used) && pageHeight() > viewHeight() + 4;
   }
 
-  const covers = (box, x, y) => {
-    const rect = box.getBoundingClientRect();
-    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)
-      return false;
-    if (paints(box)) return true;
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || !contains(box, hit)) return false;
-    for (let at = hit; at && at !== box; at = parentOf(at))
-      if (paints(at)) return true;
-    return false;
-  };
-
-  function coveredBy(fixed) {
-    if (scrollLocked()) return true;
-    let points = 0;
-    for (const x of [0.3, 0.5, 0.7])
-      for (const y of [0.3, 0.5, 0.7])
-        if (fixed.some((box) => covers(box, innerWidth * x, innerHeight * y)))
-          points++;
-    return points >= 5;
-  }
-
   /** The part of the page that scrolls, when it isn't the page itself. */
   function innerPanel() {
     const range = pageHeight() - viewHeight();
@@ -243,14 +333,18 @@
     for (const element of composed(document.body)) {
       if (element.nodeType !== 1 || element === scroller()) continue;
       const hidden = element.scrollHeight - element.clientHeight;
-      if (hidden < 100 || hidden <= range) continue;
+      const frame = element.tagName === "IFRAME" && range < innerHeight / 2;
+      if (!frame && (hidden < 100 || hidden <= range)) continue;
       // The window already scrolls for the body in this case.
       if (
         element === document.body &&
         getComputedStyle(document.documentElement).overflowY === "visible"
       )
         continue;
-      if (!/^(auto|scroll)$/u.test(getComputedStyle(element).overflowY))
+      if (
+        !frame &&
+        !/^(auto|scroll)$/u.test(getComputedStyle(element).overflowY)
+      )
         continue;
       const box = element.getBoundingClientRect();
       const width = Math.min(box.right, innerWidth) - Math.max(box.left, 0);
@@ -269,7 +363,8 @@
         if (!(animation.timeline instanceof DocumentTimeline)) continue;
         if (animation.playState !== "running") continue;
         const end = animation.effect?.getComputedTiming().endTime;
-        if (Number.isFinite(end) && end <= 10_000) animation.finish();
+        const left = end - (animation.currentTime ?? 0);
+        if (Number.isFinite(left) && left <= 2_500) animation.finish();
         else {
           animation.pause();
           state.paused.push(animation);
@@ -310,7 +405,7 @@
   }
 
   /** Waits until the pictures here have arrived and stopped changing. */
-  async function picturesReady(limit) {
+  async function picturesReady(limit, mine) {
     state.pictures = [];
     for (const element of composed(document.body))
       if (
@@ -324,6 +419,7 @@
     let before = pictureState();
     for (;;) {
       await sleep(90);
+      stillMine(mine);
       const now = pictureState();
       if (!now.waiting && now.look === before.look) return { ready: true };
       if (performance.now() > end) return { ready: false, y: now.y ?? scrollY };
@@ -421,13 +517,13 @@
     return paragraphIsRtl;
   };
 
-  function shownAs(text, transform) {
+  function shownAs(text, transform, startsWord) {
     const shown = text
       .replace(/\u00ad/gu, "")
       .replace(/\p{Surrogate}/gu, "\ufffd");
     if (transform === "uppercase") return shown.toLocaleUpperCase();
     if (transform === "lowercase") return shown.toLocaleLowerCase();
-    if (transform.startsWith("capitalize"))
+    if (transform.startsWith("capitalize") && startsWord)
       return shown.replace(/^\P{L}*\p{L}/u, (head) => head.toLocaleUpperCase());
     return shown;
   }
@@ -458,16 +554,28 @@
     state.live = [];
     let hidden = 0;
     let under = 0;
+    // The highest word under something held to the window.
+    let underTop = Infinity;
 
     function describe(element) {
       if (!element)
-        return { opacity: 1, clip: NOWHERE, outer: NOWHERE, block: 0 };
+        return {
+          opacity: 1,
+          clip: NOWHERE,
+          outer: NOWHERE,
+          block: 0,
+          sharp: true,
+        };
       if (known.has(element)) return known.get(element);
       const style = getComputedStyle(element);
       const parent = describe(parentOf(element));
+      const boxed = !/^(inline|contents|ruby.*)$/u.test(style.display);
+      // Reads on in the same line: chips, animated letters, a large initial.
       const inline =
-        /^(inline|contents|ruby)/u.test(style.display) &&
-        !/^inline-(block|flex|grid|table)/u.test(style.display);
+        /^(inline|contents|ruby)/u.test(style.display) ||
+        parent.chip === true ||
+        (style.float !== "none" && element.textContent.trim().length <= 2);
+      const blur = /blur\(([\d.]+)px\)/u.exec(style.filter);
       // An absolutely placed box is only cut off by the box it is placed in.
       let clip =
         style.position === "fixed"
@@ -478,7 +586,7 @@
       if (
         element !== document.body &&
         element !== document.documentElement &&
-        !inline &&
+        boxed &&
         (style.overflowX !== "visible" || style.overflowY !== "visible")
       ) {
         const box = element.getBoundingClientRect();
@@ -498,6 +606,10 @@
       const painted = style.webkitBackgroundClip === "text";
       const description = {
         opacity: parent.opacity * parseFloat(style.opacity),
+        sharp:
+          parent.sharp &&
+          !(blur && parseFloat(blur[1]) > parseFloat(style.fontSize) * 0.1),
+        chip: inline && /^inline-(flex|grid)/u.test(style.display),
         clip,
         outer:
           style.position !== "static" || style.transform !== "none"
@@ -559,7 +671,7 @@
             box.left >= width
           )
             continue;
-          if (!look.seen || look.opacity <= 0.1) {
+          if (!look.seen || !look.sharp || look.opacity <= 0.1) {
             hidden++;
             continue;
           }
@@ -582,20 +694,38 @@
           let covered = false;
           for (const element of document.elementsFromPoint(x, y)) {
             if (contains(element, parent) || contains(parent, element)) break;
-            if (paints(element)) {
-              covered = true;
+            // A link stretched over its card is hit here but paints elsewhere.
+            const own = [...element.getClientRects()].some((rect) =>
+              inBox(rect, x, y),
+            );
+            if (own && paints(element)) {
+              covered = element;
               break;
             }
           }
           if (covered) {
-            under++;
+            if (isHeld(covered)) underTop = Math.min(underTop, seen.top);
+            if (!isStacked(covered, parent)) under++;
             continue;
           }
-          const shown = shownAs(text.slice(from, to), look.transform);
+          const shown = shownAs(
+            text.slice(from, to),
+            look.transform,
+            between !== "" || look.block !== words.at(-1)?.block,
+          );
           if (!shown) continue;
-          state.live.push([node, from, to, box.left, box.top]);
+          state.live.push([
+            node,
+            from,
+            to,
+            box.left,
+            box.top,
+            text.slice(from, to),
+            parent,
+            look.opacity,
+          ]);
           words.push({
-            node: idOf(node),
+            node: textId(node),
             offset: from,
             order,
             text: shown,
@@ -621,7 +751,29 @@
       space = tail;
       broken = false;
     }
-    return { words, hidden, under };
+    return { words, hidden, under, underTop };
+  }
+
+  function isHeld(element) {
+    for (let at = element; at; at = parentOf(at))
+      if (getComputedStyle(at).position === "fixed") return pinnedToWindow(at);
+    return false;
+  }
+
+  /** Slides lie on top of each other, in the same place. */
+  function isStacked(cover, covered) {
+    const box = cover.getBoundingClientRect();
+    for (let at = covered; at && at !== document.body; at = parentOf(at)) {
+      const other = at.getBoundingClientRect();
+      if (
+        !contains(at, cover) &&
+        Math.abs(box.top - other.top) < 3 &&
+        Math.abs(box.width - other.width) < 3 &&
+        Math.abs(box.height - other.height) < 3
+      )
+        return true;
+    }
+    return false;
   }
 
   /** Pictures that never hold still, so two photographs of them differ. */
@@ -635,7 +787,9 @@
   }
 
   const identity = () => ({
-    key: navigationKey(),
+    key: `${performance.timeOrigin}`,
+    address: state.address,
+    same: samePage(),
     width: innerWidth,
     height: innerHeight,
     view: viewHeight(),
@@ -676,17 +830,31 @@
       let held = false;
       for (let at = parentOf(node); at && !held; at = parentOf(at))
         held = /^(fixed|sticky)$/u.test(getComputedStyle(at).position);
-      if (!held) return { range, top: box.top };
+      if (!held)
+        return {
+          node,
+          data: node.data,
+          range,
+          top: box.top,
+          page: pageHeight(),
+        };
     }
     return null;
   }
 
-  async function start({ quote }) {
+  /** Another save has taken over, or the window closed. Move nothing. */
+  function stillMine(mine) {
+    if (!mine || state !== mine) throw new Error("The page was put back");
+  }
+
+  async function start({ quote }, port) {
     if (state) restore();
     state = {
       x: scrollX,
       y: scrollY,
-      key: navigationKey(),
+      port,
+      address: address(),
+      landmarks: findLandmarks(),
       marker: scrollY > 0 ? placeMarker() : null,
       changed: new Map(),
       paused: [],
@@ -722,6 +890,7 @@
 
   /** Walks down once so pictures that load on arrival have been asked for. */
   async function wake({ until, limit }) {
+    const mine = state;
     const end = performance.now() + limit;
     const step = viewHeight() * 0.85;
     for (let y = 0; y < Math.min(until, pageHeight()); y += step) {
@@ -729,8 +898,9 @@
       go(y);
       await frame();
       await sleep(80);
+      stillMine(mine);
       if (document.visibilityState !== "visible") break;
-      if (coveredBy(heldBoxes().fixed)) break;
+      if (heldBoxes().blocked) break;
     }
     go(0);
     await frame();
@@ -739,70 +909,74 @@
   }
 
   async function at({ y, first, wait }) {
+    const mine = state;
     go(y);
     await frame();
     await frame();
-    let { fixed, sticky } = heldBoxes();
-    const covered = !state.panel && coveredBy(fixed);
-    let limit = viewHeight();
-    if (!covered || first) {
-      for (const element of sticky)
-        change(element, {
-          position: "relative",
-          top: "auto",
-          bottom: "auto",
-          left: "auto",
-          right: "auto",
-        });
-      if (first) {
-        // A bar along the bottom hides words that the next screen shows.
-        if (!covered && !state.panel)
-          for (const box of fixed) {
-            const { top } = box.getBoundingClientRect();
-            if (top > innerHeight * 0.4)
-              limit = Math.min(limit, Math.floor(top) - 2);
-          }
-      } else hide(fixed);
-      const pictures = await picturesReady(wait);
-      finishMotion();
-      if (!first) {
-        const late = heldBoxes().fixed;
-        if (coveredBy(late))
-          return { ...identity(), covered: true, words: [], moving: [] };
-        hide(late);
-      }
-      await frame();
-      await frame();
-      const read = readWords();
-      return {
-        ...identity(),
-        covered,
-        limit,
-        pictures,
-        moving: movingBoxes(),
-        ...read,
-        // An overlay that scrolls with the page still hides what is under it.
-        buried: read.under > 20 && read.under > read.words.length,
-      };
+    stillMine(mine);
+    const { fixed, sticky, blocked } = heldBoxes();
+    const covered = !state.panel && blocked;
+    if (covered && !first)
+      return { ...identity(), covered: true, words: [], moving: [] };
+    for (const element of sticky)
+      change(element, {
+        position: "relative",
+        top: "auto",
+        bottom: "auto",
+        left: "auto",
+        right: "auto",
+      });
+    if (!first) hide(fixed);
+    const pictures = await picturesReady(wait, mine);
+    finishMotion();
+    if (!first) {
+      const late = heldBoxes();
+      if (late.blocked)
+        return { ...identity(), covered: true, words: [], moving: [] };
+      hide(late.fixed);
     }
-    return { ...identity(), covered: true, words: [], moving: [] };
+    await frame();
+    await frame();
+    stillMine(mine);
+    const { underTop, ...read } = readWords();
+    let limit = viewHeight();
+    // A box low in the window, or over some words, hides what the next screen
+    // can show. End this one above it.
+    if (first && !covered && !state.panel) {
+      for (const box of fixed)
+        for (const { top } of visibleParts(box))
+          if (top > innerHeight * 0.4) limit = Math.min(limit, top - 2);
+      if (underTop > innerHeight * 0.12) limit = Math.min(limit, underTop - 2);
+    }
+    return {
+      ...identity(),
+      covered,
+      limit: Math.floor(limit),
+      pictures,
+      moving: movingBoxes(),
+      ...read,
+      // An overlay that scrolls with the page still hides what is under it.
+      buried: read.under > 20 && read.under > read.words.length,
+    };
   }
 
+  /** Only see-through: hiding it any other way takes away a reader's cursor. */
   function hide(boxes) {
     for (const element of boxes)
-      change(element, {
-        visibility: "hidden",
-        opacity: "0",
-        transition: "none",
-      });
+      change(element, { opacity: "0", transition: "none" });
   }
 
-  /** After the photograph: which words are no longer where they were read. */
+  /** After the photograph: which words have moved, changed or faded since. */
   function check({ first }) {
     const range = document.createRange();
     const moved = [];
-    state.live.forEach(([node, from, to, left, top], index) => {
-      if (!node.isConnected || to > node.data.length) {
+    const seen = new Map();
+    let fading = false;
+    state.live.forEach((entry, index) => {
+      const [node, from, to, left, top, text, parent, opacity] = entry;
+      if (!seen.has(parent)) seen.set(parent, opacityOf(parent));
+      if (Math.abs(seen.get(parent) - opacity) > 0.03) fading = true;
+      if (!node.isConnected || node.data.slice(from, to) !== text) {
         moved.push(index);
         return;
       }
@@ -819,7 +993,7 @@
       )
         moved.push(index);
     });
-    const late = first ? false : heldBoxes().fixed.length > 0;
+    const late = fading || (!first && heldBoxes().fixed.length > 0);
     return { ...identity(), moved, late };
   }
 
@@ -829,7 +1003,8 @@
     let index = 0;
     for (const node of composed(document.body)) {
       index++;
-      if (node.nodeType === 3 && ids.has(node)) orders[ids.get(node)] = index;
+      if (node.nodeType === 3 && lastText.get(node) === node.data)
+        orders[ids.get(node)] = index;
     }
     const quote = quoteBottom();
     return { orders, quoteBottom: quote };
@@ -838,6 +1013,7 @@
   function restore() {
     if (!state) return { restored: true };
     const saved = state;
+    const same = samePage();
     state = null;
     for (const [element, entry] of [...saved.changed].reverse())
       putBack(element, entry);
@@ -849,7 +1025,7 @@
       }
     }
     // Another page now, in the same document: its place is its own.
-    if (navigationKey() !== saved.key) return { restored: false };
+    if (!same) return { restored: false };
     if (saved.selection) {
       const { anchor, focus } = saved.selection;
       const selection = getSelection();
@@ -873,7 +1049,13 @@
       });
     go(saved.y, saved.x);
     // Pictures that arrived above can push the reader's place down the page.
-    if (saved.marker?.range.startContainer.isConnected) {
+    // Lists that reuse their rows keep the page's height, and need no help.
+    if (
+      saved.marker?.node.isConnected &&
+      saved.marker.node.data === saved.marker.data &&
+      Math.abs(pageHeight() - saved.marker.page) > 1
+    ) {
+      saved.marker.range.selectNodeContents(saved.marker.node);
       const shift =
         saved.marker.range.getBoundingClientRect().top - saved.marker.top;
       if (Math.abs(shift) > 1) go(scrollY + shift, saved.x);
@@ -888,21 +1070,25 @@
     let open = true;
     port.onDisconnect.addListener(() => {
       open = false;
-      restore();
+      if (state?.port === port) restore();
     });
     port.onMessage.addListener(async ({ id, name, input }) => {
       let reply;
       try {
         // Nothing starts again on a page that has already been put back.
-        if (!open || (name !== "start" && name !== "restore" && !state))
+        if (!open || (name !== "start" && state?.port !== port))
           throw new Error("The page was put back");
-        reply = { id, ok: true, value: await operations[name](input ?? {}) };
+        reply = {
+          id,
+          ok: true,
+          value: await operations[name](input ?? {}, port),
+        };
       } catch {
         // Never the page's own words or address.
         reply = { id, ok: false };
       }
       if (open) port.postMessage(reply);
-      else restore();
+      else if (state?.port === port) restore();
     });
   });
 })();

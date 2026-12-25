@@ -33,12 +33,23 @@ async function connect(lab: Lab, longPage?: boolean) {
   );
 }
 
-/** Presses the toolbar button on `page`, then one button in its menu. */
-async function press(lab: Lab, page: Page, kind: "page" | "quote") {
-  const { context, id } = lab;
+/** An extension page that can reach the toolbar menu. It never stays in front. */
+async function openHelper({ context, id }: Lab, page: Page) {
   const helper = await context.newPage();
   await helper.goto(`chrome-extension://${id}/popup.html`);
   await page.bringToFront();
+  return helper;
+}
+
+/** Presses the toolbar button on `page`, then one button in its menu. */
+async function press(
+  lab: Lab,
+  page: Page,
+  kind: "page" | "quote",
+  ready?: Page,
+) {
+  const { context, id } = lab;
+  const helper = ready ?? (await openHelper(lab, page));
   const cdp = await context.browser()!.newBrowserCDPSession();
   const { targetInfos } = await cdp.send("Target.getTargets", {
     filter: [{ type: "tab" }],
@@ -65,7 +76,7 @@ async function press(lab: Lab, page: Page, kind: "page" | "quote") {
     return true;
   }, kind);
   const window = await opened;
-  await helper.close();
+  if (!ready) await helper.close();
   await cdp.detach();
   return window;
 }
@@ -209,4 +220,48 @@ test("VERA refuses the whole page: the quick picture stays saved", async ({
   expect(codes(real.server.sent.at(-1)!.body as never)).toContain(
     "page_covered",
   );
+});
+
+for (const wait of [0, 500, 1000])
+  test(`closed ${wait} ms after opening: the reader keeps their place`, async ({
+    real,
+  }) => {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("long"));
+    await page.evaluate(() => scrollTo(0, 640));
+    const window = await press(real, page, "page");
+    await window.waitForTimeout(wait);
+    await window.close();
+    // Longer than the walk down the page would have taken.
+    await page.waitForTimeout(2500);
+    expect(await page.evaluate(() => scrollY)).toBe(640);
+  });
+
+test("saved again from the same page: the newer save wins, and both say so", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("a-news"));
+  await page.evaluate(() => scrollTo(0, 900));
+  const helper = await openHelper(real, page);
+  const first = await press(real, page, "page", helper);
+  await page.waitForTimeout(2000);
+  const second = await press(real, page, "page", helper);
+  await expect(first.locator("#whole-page-detail")).toContainText(
+    "You saved from this page again.",
+  );
+  await expect(second.locator("#whole-page-title")).toHaveText(
+    "Whole page ready",
+    { timeout: 30_000 },
+  );
+  await second.locator("#submit").click();
+  await expect(second.locator("#whole-page-title")).toHaveText(
+    "✓ Whole page saved",
+  );
+  const { wrong, missing } = await judge(
+    accepted({ page: real.server.sent.at(-1)!.body as never, ms: 0 }),
+    await wordsOn(page),
+  );
+  expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  expect(await page.evaluate(() => scrollY)).toBe(900);
 });

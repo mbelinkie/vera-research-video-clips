@@ -80,11 +80,11 @@ test("a sticky header and a floating menu appear once", async ({ lab }) => {
       ["page-agent.js", 'position: "relative"', 'position: "sticky"'],
       [
         "page-agent.js",
-        'top: "auto",\n          bottom',
-        'top: "0px",\n          bottom',
+        'top: "auto",\n        bottom',
+        'top: "0px",\n        bottom',
       ],
-      ["page-agent.js", "} else hide(fixed);", "}"],
-      ["page-agent.js", "        hide(late);\n", ""],
+      ["page-agent.js", "if (!first) hide(fixed);", ""],
+      ["page-agent.js", "      hide(late.fixed);\n", ""],
       ["page-agent.js", "heldBoxes().fixed.length > 0", "false"],
       [
         "src/page-match.mjs",
@@ -222,7 +222,7 @@ test("mixed directions get a box per word, and faded text is left out", async ({
 
   // Control: without the check of the picture, painted-over words are saved.
   await withFaults(
-    [["src/long-page.mjs", "compared.ink[index] && !moved", "!moved"]],
+    [["src/long-page.mjs", "=> compared.ink[index]", "=> index >= 0"]],
     async (broken) => {
       const outcome = await broken.capture(await broken.open("mixed"));
       expect(outcome.page!.words.map((word) => word.text)).toContain("washed");

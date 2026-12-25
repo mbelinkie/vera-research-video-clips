@@ -18,8 +18,16 @@ import {
   SavedPageMaxWordsBytes,
 } from "@research-video/contracts";
 
-beforeEach(() => void vi.useFakeTimers());
-afterEach(() => void vi.useRealTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("chrome", {
+    runtime: { onMessage: { addListener: () => {} } },
+  });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it("keeps to the limits the server checks", () => {
   expect(LIMITS).toEqual({

@@ -3,6 +3,7 @@ import {
   chooseJoin,
   compareRows,
   compareWords,
+  fingerprint,
   hasInk,
   judgeOverlap,
   samePicture,
@@ -98,8 +99,8 @@ describe("two pictures of a scrolled page", () => {
 
   it("disagree when Chrome returns the earlier picture again", () => {
     expect(judgeOverlap(compareRows(first, first, place))).toBe("mismatch");
-    expect(samePicture(first, first)).toBe(true);
-    expect(samePicture(first, second)).toBe(false);
+    expect(samePicture(fingerprint(first), fingerprint(first))).toBe(true);
+    expect(samePicture(fingerprint(first), fingerprint(second))).toBe(false);
   });
 
   it("move the join away from a picture that changed", () => {

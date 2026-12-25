@@ -2,6 +2,7 @@ import {
   chooseJoin,
   compareRows,
   compareWords,
+  fingerprint,
   judgeOverlap,
   samePicture,
 } from "./page-match.mjs";
@@ -69,7 +70,7 @@ export async function within(promise, ms, reason = "slow") {
 const median = (values) =>
   values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
-const wordKey = (word) => `${word.node}:${word.offset}`;
+const wordKey = (word) => `${word.node}:${word.offset}:${word.text}`;
 
 /** How far the page itself has shifted since `kept`, in points. */
 function shiftSince(kept, words, scrollY) {
@@ -80,6 +81,20 @@ function shiftSince(kept, words, scrollY) {
     if (place !== undefined) shifts.push(word.y + scrollY - place);
   }
   return shifts.length > 2 ? median(shifts) : null;
+}
+
+/** Two photographs of one place, apart from anything that never holds still. */
+function samePlace(first, second, moving, scale) {
+  if (first.width !== second.width || first.height !== second.height)
+    return false;
+  const rows = compareRows(first, second, {
+    firstTop: 0,
+    secondTop: 0,
+    from: 0,
+    to: first.height,
+    skip: boxesOnPage(moving, 0, scale),
+  });
+  return rows.filter((row) => row.differ > 0.02).length < rows.length * 0.1;
 }
 
 /** Joined pictures, in strips that are encoded once nothing can change them. */
@@ -212,6 +227,7 @@ export async function captureLongPage({
     if (now.pinch !== 1) throw new LongPageStopped("zoomed");
     if (
       now.key !== key ||
+      now.same === false ||
       now.width !== viewportWidth ||
       now.height !== start.height ||
       now.scale !== scale
@@ -241,6 +257,7 @@ export async function captureLongPage({
   let rowsAllowed;
   const kept = [];
   const steppedBack = new Set();
+  const photographs = [];
   let pageHeight = start.pageHeight;
 
   /**
@@ -273,22 +290,30 @@ export async function captureLongPage({
       if (
         after.late ||
         Math.abs(after.scrollY - read.scrollY) > 0.5 ||
-        moved.size > Math.max(3, read.words.length * 0.05)
+        moved.size > Math.max(12, read.words.length * 0.25)
       )
         continue;
+      // Someone else scrolled the page. Not where this screen should be.
+      const lowest = read.pageHeight - read.view;
+      if (Math.abs(read.scrollY - Math.min(requested, lowest)) > 2) continue;
 
       const image = readPixels(bitmap);
-      const compared = compareWords(read.words, scale, image);
+      // An earlier photograph again, though the page has scrolled since.
+      const print = fingerprint(image);
+      const old = photographs.some(
+        (taken) =>
+          Math.abs(taken.scrollY - read.scrollY) > 1 &&
+          samePicture(taken.print, print),
+      );
+      if (old) continue;
+      photographs.push({ scrollY: read.scrollY, print });
+      const still = read.words.filter((_word, index) => !moved.has(index));
+      const compared = compareWords(still, scale, image);
       if (compared.verdict === "mismatch") continue;
       // Words that moved, or have faded from the picture, aren't on it.
-      const words = read.words.filter(
-        (_word, index) => compared.ink[index] && !moved.has(index),
-      );
+      const words = still.filter((_word, index) => compared.ink[index]);
 
-      const shift = previous
-        ? (shiftSince(previous, words, read.scrollY) ?? previous.shift)
-        : 0;
-      const shiftRows = Math.round(shift * scale);
+      const shiftRows = previous ? Math.round(previous.shift * scale) : 0;
       let top = Math.round(read.scrollY * scale) - shiftRows;
       const screen = {
         words: words.map((word) => ({
@@ -303,15 +328,20 @@ export async function captureLongPage({
           top + Math.min(bitmap.height, Math.floor(read.limit * scale + 0.01)),
         bitmap,
         image,
+        sure: compared.verdict === "match",
         from: 0,
         read,
       };
       if (!previous) {
-        return { screen };
+        // Too little text to check this picture by, so ask Chrome for another.
+        if (screen.sure) return { screen };
+        const again = await photo();
+        const same = samePlace(image, readPixels(again), read.moving, scale);
+        again.close();
+        if (same) return { screen };
+        continue;
       }
 
-      // Chrome handed back the last photograph, though the page has scrolled.
-      const stale = top !== previous.top && samePicture(previous.image, image);
       const from = Math.max(top, previous.from + 1, previous.top);
       const to = Math.min(previous.end, screen.end);
       if (top <= previous.top || to < from) {
@@ -319,7 +349,6 @@ export async function captureLongPage({
         if (top <= previous.top) return { stopped: "end" };
         continue;
       }
-      if (stale) continue;
       const skip = [
         ...boxesOnPage(read.moving, top, scale),
         ...boxesOnPage(previous.read.moving, previous.top, scale),
@@ -334,19 +363,36 @@ export async function captureLongPage({
         });
       let rows = compare(0);
       let overlap = judgeOverlap(rows);
-      if (overlap === "mismatch")
-        // Between whole pixels Chrome can round the scroll either way.
-        for (const offset of [-1, 1]) {
-          const nudged = compare(offset);
+      if (overlap !== "match") {
+        // Something may have arrived above and pushed the page down: the words
+        // on both screens say how far. Between whole pixels Chrome can also
+        // round the scroll either way. The pictures decide.
+        const shift = shiftSince(previous, words, read.scrollY);
+        const pushed =
+          shift === null ? 0 : shiftRows - Math.round(shift * scale);
+        for (const offset of [pushed, -1, 1, pushed - 1, pushed + 1]) {
+          if (!offset) continue;
+          const nudgedFrom = Math.max(from, top + offset);
+          const nudgedTo = Math.min(previous.end, screen.end + offset);
+          if (nudgedTo <= nudgedFrom) continue;
+          const nudged = compareRows(previous.image, image, {
+            firstTop: previous.top,
+            secondTop: top + offset,
+            from: nudgedFrom,
+            to: nudgedTo,
+            skip,
+          });
           if (judgeOverlap(nudged) !== "match") continue;
           top += offset;
           screen.top = top;
           screen.end += offset;
+          screen.shift = Math.round(read.scrollY * scale) / scale - top / scale;
           for (const word of screen.words) word.pageY += offset / scale;
           rows = nudged;
           overlap = "match";
           break;
         }
+      }
       const spans = previous.words.map((word) => [
         word.pageY * scale,
         (word.pageY + word.height) * scale,
@@ -383,13 +429,22 @@ export async function captureLongPage({
     }
     if (taken.stopped) {
       if (first) throw new LongPageStopped("mismatch");
+      // The first picture was never proven, and the next doesn't agree with it.
+      if (taken.stopped === "mismatch" && kept.length === 1 && !kept[0].sure) {
+        if (steppedBack.has(0)) throw new LongPageStopped("mismatch");
+        steppedBack.add(0);
+        kept.pop();
+        requested = 0;
+        continue;
+      }
       stopped = taken.stopped;
       break;
     }
     const { screen } = taken;
     if (taken.differs) {
       // Often a picture that was still fading in above. Take that one again.
-      if (kept.at(-2)?.image && !steppedBack.has(kept.length)) {
+      const above = kept.length === 1 || kept.at(-2)?.image;
+      if (above && !steppedBack.has(kept.length)) {
         steppedBack.add(kept.length);
         const redo = kept.pop();
         requested = redo.requested;
@@ -451,7 +506,7 @@ export async function captureLongPage({
     const next =
       Math.round(screen.scrollY * scale) +
       (screen.end - screen.top) -
-      Math.round(view * OVERLAP);
+      Math.round(Math.min(view * OVERLAP, (screen.end - screen.top) / 2));
     const last = Math.ceil(pageHeight * scale) - view;
     const nextRow = Math.min(next, last);
     if (nextRow <= Math.round(screen.scrollY * scale)) break;
@@ -518,33 +573,37 @@ const hundredths = (value) => Math.round(value * 100) / 100;
 /** Words from every screen, once each, in the page's own order. */
 function readingOrder(screens, orders, { scale, width, rows }) {
   const found = [];
-  for (const screen of screens) {
-    // A word whose text the page has replaced keeps its place after the
-    // word it followed.
-    let order = 0;
+  for (const screen of screens)
     for (const word of screen.words) {
-      order = orders[word.node] ?? order;
       const middle = (word.pageY + word.height / 2) * scale;
-      if (middle < screen.from || middle >= screen.to) continue;
-      found.push({ ...word, order });
+      if (middle >= screen.from && middle < screen.to) found.push(word);
     }
-  }
-  const once = new Set();
-  const sorted = found
-    .map((word, index) => ({ word, index }))
+  // A list that reuses its rows shows the same text node in several places.
+  const places = new Map();
+  const reused = new Set();
+  const once = found.filter((word) => {
+    const id = wordKey(word);
+    const seen = places.get(id);
+    if (seen === undefined) places.set(id, word.pageY);
+    else if (Math.abs(seen - word.pageY) < 3) return false;
+    else reused.add(word.node);
+    return true;
+  });
+  // A word whose row has gone since keeps its place after the one before it.
+  let order = 0;
+  const sorted = once
+    .map((word, index) => {
+      if (!reused.has(word.node)) order = orders[word.node] ?? order;
+      return { word, index, order };
+    })
     .sort(
       (a, b) =>
-        a.word.order - b.word.order ||
-        (a.word.node === b.word.node
+        a.order - b.order ||
+        (a.word.node === b.word.node && !reused.has(a.word.node)
           ? a.word.offset - b.word.offset
           : a.index - b.index),
     )
-    .map(({ word }) => word)
-    .filter((word) => {
-      if (once.has(wordKey(word))) return false;
-      once.add(wordKey(word));
-      return true;
-    });
+    .map(({ word }) => word);
 
   const right = width / scale;
   let bottom = rows / scale;

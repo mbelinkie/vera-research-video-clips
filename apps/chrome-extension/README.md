@@ -41,5 +41,5 @@ To try it, open the extension's **Options**, open Chrome's developer tools there
 - The save window opens as before, and Save works at once. The whole page is captured meanwhile and added to that save. Keep the page in front, and the window open.
 - Each photograph is compared with the words read from the page and with the one above it. One that doesn't match is taken again. If it still doesn't match, the save ends above it and says so.
 - A sign-in or payment box is left alone. Only what is above or around it is saved.
-- A page that scrolls inside a panel gives its first screen only. Words inside embedded frames, form fields and pictures aren't recorded.
+- A page that scrolls inside a panel gives its first screen only. Words inside embedded frames, form fields and pictures aren't recorded. List numbers and text that a style sheet adds aren't either.
 - `page-agent.js` runs in the page and puts it back when the save window lets go, for any reason.

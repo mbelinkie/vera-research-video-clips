@@ -18,6 +18,10 @@ export const WORDS = {
     "The whole page wasn’t saved",
     "The page or window changed. Your quick picture is kept.",
   ],
+  again: [
+    "The whole page wasn’t saved",
+    "You saved from this page again. Your quick picture is kept.",
+  ],
   zoomed: [
     "The whole page wasn’t saved",
     "Pinch back to normal size, then try again. Your quick picture is kept.",
@@ -121,7 +125,13 @@ export async function openPage(target) {
         );
         port.postMessage({ id, name, input });
         const value = await answer;
-        if (name === "start" && value.key !== navigationKey)
+        // The page the quick picture is of. Its #part may have moved on.
+        if (
+          name === "start" &&
+          !navigationKey
+            .replace(/#[^|]*/u, "")
+            .startsWith(`${value.address}|${value.key}|`)
+        )
           throw new LongPageStopped("changed");
         return value;
       },
@@ -145,6 +155,18 @@ export async function openPage(target) {
         await inFront();
         return createImageBitmap(await (await fetch(url)).blob());
       }
+    },
+    /** Puts the page back now, and lets go of it. */
+    async release() {
+      const id = ++nextId;
+      const answer = new Promise((resolve, reject) =>
+        waiting.set(id, { resolve, reject }),
+      );
+      if (!closed) port.postMessage({ id, name: "restore" });
+      await within(answer, 1_000).catch(() => {});
+      for (const { reject } of waiting.values())
+        reject(new LongPageStopped("changed"));
+      this.close();
     },
     /** The page puts itself back when this closes. */
     close() {
@@ -171,6 +193,18 @@ export class WholePage {
     this.again = byId("whole-page-again");
     this.section.hidden = false;
     this.closers = [];
+    // A new save of the same page needs it back as the reader left it.
+    chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+      if (
+        message?.type !== "vera.long-page.release" ||
+        message.tabId !== target.tabId ||
+        !this.opened
+      )
+        return undefined;
+      this.released = true;
+      this.opened.release().then(() => reply(true));
+      return true;
+    });
   }
 
   say([title, detail], { progress, again, careful = false } = {}) {
@@ -190,8 +224,10 @@ export class WholePage {
     this.result = undefined;
     this.say(WORDS.saving, { progress: 0 });
     let opened;
+    this.released = false;
     try {
       opened = await this.open(this.target);
+      this.opened = opened;
       this.result = await captureLongPage({
         page: opened.page,
         photograph: () => opened.photograph(),
@@ -199,13 +235,18 @@ export class WholePage {
         onProgress: (progress) => this.say(WORDS.saving, { progress }),
       });
     } catch (error) {
-      const reason = error instanceof LongPageStopped ? error.reason : "failed";
+      const reason = this.released
+        ? "again"
+        : error instanceof LongPageStopped
+          ? error.reason
+          : "failed";
       this.say(WORDS[reason] ?? WORDS.failed, {
         careful: true,
         again: () => void this.capture(),
       });
       return;
     } finally {
+      this.opened = undefined;
       opened?.close();
     }
     if (this.save) await this.upload();

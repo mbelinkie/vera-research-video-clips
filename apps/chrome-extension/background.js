@@ -626,18 +626,34 @@ async function captureStill(context, sourceUrl) {
   };
 }
 
-/** Whether the save window should go on to save the whole page. */
-async function longPageTarget(context, kind) {
-  let on = LONG_PAGE_DEFAULT;
+/** A whole page still being saved gives the page back before a new save. */
+async function releaseLongPage(tabId) {
+  if (!(await longPageOn())) return;
+  await Promise.race([
+    Promise.resolve(
+      chromeApi().runtime.sendMessage?.({
+        type: "vera.long-page.release",
+        tabId,
+      }),
+    ).catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 1_500)),
+  ]);
+}
+
+async function longPageOn() {
   try {
     const stored = await chromeApi().storage?.local?.get?.("longPageCapture");
-    if (typeof stored?.longPageCapture === "boolean")
-      on = stored.longPageCapture;
+    return typeof stored?.longPageCapture === "boolean"
+      ? stored.longPageCapture
+      : LONG_PAGE_DEFAULT;
   } catch {
-    // The quick picture is already made; keep to that.
-    return {};
+    return false;
   }
-  return on
+}
+
+/** Tells the save window to go on and save the whole page. */
+async function longPageTarget(context, kind) {
+  return (await longPageOn())
     ? {
         longPage: {
           tabId: context.tabId,
@@ -698,6 +714,7 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   );
   context.requestId = requestId();
   let payload;
+  if (kind === "quote" || kind === "page") await releaseLongPage(context.tabId);
   if (kind === "quote") payload = await captureQuote(context);
   else if (kind === "page") payload = await capturePage(context);
   else if (kind === "still") payload = await captureStill(context, sourceUrl);

@@ -44,4 +44,11 @@ export function chooseJoin(
   spans: [number, number][],
   scale: number,
 ): { row: number; near: number; crossing: number };
-export function samePicture(first: Pixels, second: Pixels): boolean;
+export type Print = {
+  colors: Uint8Array;
+  width: number;
+  height: number;
+  plain: boolean;
+};
+export function fingerprint(image: Pixels): Print;
+export function samePicture(first: Print, second: Print): boolean;
