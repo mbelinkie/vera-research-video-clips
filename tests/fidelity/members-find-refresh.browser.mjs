@@ -125,8 +125,9 @@ for (const [width, height] of sizes) {
       await row.locator("[data-mem-menu-btn]").click();
       await row.locator('[data-mem-act="remove"]').click();
       const confirm = row.locator("[data-mem-confirm]");
-      await expect(confirm).toContainText(target.displayName);
-      await expect(confirm).toContainText("Harbor Lights Explainer");
+      await expect(confirm).toContainText(
+        `Remove ${target.displayName} from this project? They lose access at once. Their work in the project stays.`,
+      );
       const deleted = page.waitForResponse(
         (response) =>
           response.url() === deleteUrl &&

@@ -296,3 +296,29 @@ test("mergeShards writes one evidence folder, and fails with no shards", async (
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("main is tested by the schedule, not after every merge (#943)", async () => {
+  assert.match(
+    workflow,
+    /^on:\n {2}pull_request:\n {2}workflow_dispatch:\n\n/m,
+  );
+  assert.match(
+    workflow,
+    /^concurrency:\n {2}group: test-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m,
+  );
+  const starter = await readFile(
+    path.join(REPOSITORY_ROOT, ".github/workflows/main-test.yml"),
+    "utf8",
+  );
+  assert.match(starter, /^ {2}schedule:\n {4}- cron: "53 \*\/3 \* \* \*"$/m);
+  assert.match(starter, /^ {2}push:\n {4}branches:\n {6}- main$/m);
+  assert.match(
+    starter,
+    /^permissions:\n {2}actions: write\n {2}contents: read\n\n/m,
+  );
+  assert.match(
+    starter,
+    /^ {10}decision=\$\(node scripts\/main-run-due\.mjs "\$GITHUB_EVENT_NAME" "\$head" <<<"\$runs"\)$/m,
+  );
+  assert.match(starter, /^ {10}gh workflow run test\.yml --ref main$/m);
+});

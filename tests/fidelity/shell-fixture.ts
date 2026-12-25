@@ -93,6 +93,7 @@ const extra = [
 export async function seedShellFixture(
   catalog: SharedProjectCatalog,
   catalogNow: () => Date,
+  pinClock: (time: string | null) => void,
 ) {
   const accounts = new Map<PersonCode, AuthenticatedActor>();
   async function account(code: PersonCode): Promise<AuthenticatedActor> {
@@ -140,8 +141,11 @@ export async function seedShellFixture(
     }
     if (pending) {
       await account("shell-theo");
+      const producer = await account("shell-producer");
+      // The design's invitation is a day old: "Invited by Mira Chen · 3 Dec".
+      pinClock("2026-12-03T15:00:00.000Z");
       await catalog.createProjectInvitationByEmail(
-        await account("shell-producer"),
+        producer,
         project.id,
         {
           email: fixtureIdentity("shell-theo").email,
@@ -151,6 +155,7 @@ export async function seedShellFixture(
         },
         () => {},
       );
+      pinClock(null);
     }
     return project.id;
   }

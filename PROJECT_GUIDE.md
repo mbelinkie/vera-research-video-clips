@@ -1117,6 +1117,7 @@ POST   /api/transcription-jobs/:id/uploads
 POST   /api/transcription-jobs/:id/finalize
 POST   /api/projects/:projectId/videos/:videoId/transcripts/:versionId/activate
 GET    /api/search
+GET    /api/research/search
 POST   /api/projects/:projectId/clips
 GET    /api/projects/:projectId/clips
 PATCH  /api/projects/:projectId/clips/:id
@@ -1196,6 +1197,8 @@ Hide an item from the default Library view for the whole project with `PUT /api/
 For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `clip`. The `clip` field takes the established clip logging request with its transcript evidence, notes, tags and idempotency key. Both clip routes return the same persisted clip UUID. Original evidence and export bounds remain available through the existing clip endpoint. Library edits to the log share its optimistic version and Topic assignments.
 
 Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.
+
+`GET /api/research/search` searches items across every project the signed-in person currently belongs to, except archived ones. It accepts `q`, `projectId`, `kind`, `limit` and `offset`, with the same text matching and page sizes as the item list, newest first. Each result holds the project's ID and name, the item and its source, so a card needs no second request. Membership is checked in the same query that reads the items. A project the person does not belong to is never named or counted, and asking for its ID returns the same empty page as an unknown ID. The response gives `hasMore` instead of a total. Hidden items are included and carry `hidden`; saved Pages are not.
 
 ### Long saved web pages
 

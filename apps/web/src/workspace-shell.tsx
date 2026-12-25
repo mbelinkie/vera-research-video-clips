@@ -6,6 +6,8 @@ import {
   type User,
 } from "@research-video/contracts";
 
+import { VeraLogo } from "./vera-logo.tsx";
+
 export type ProjectDestination = "videos" | "clips" | "project_settings";
 
 type WorkspaceShellProps = Readonly<{
@@ -64,8 +66,8 @@ export function WorkspaceShell({
         <header className="vera-header">
           <div className="vera-project-control">
             <div className="vera-brand">
+              <VeraLogo size={26} />
               <strong>VERA</strong>
-              <span>Video Essay Research and Authoring</span>
             </div>
             <label>
               <span>Active project</span>

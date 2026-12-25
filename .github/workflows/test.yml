@@ -1,18 +1,20 @@
 name: Test
 
 # Runs the full check on every PR and on main. Free on public repositories.
+# main-test.yml starts main's run every three hours when main has moved, and at a
+# merge while main is red or when the newest run started more than three hours ago.
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Main keeps one waiting run and never interrupts a running one. A new push to
+# a PR still cancels that PR's previous run.
 concurrency:
-  group: test-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The required "Check" is the last job of this group. Its parts run side by

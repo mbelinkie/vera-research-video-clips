@@ -122,6 +122,9 @@ statement ran before the archive committed counts as made before it; one with a 
 after it fails whole. The first draft used an advisory lock per project. It deadlocked with
 ordinary edits and workers, because they reach it last and an archive reaches it first.
 
+**Search across projects** (`GET /api/research/search`, #289) leaves archived projects out, as the
+main list does. A deleted project has no members, so nobody finds anything in it.
+
 **One project must not disturb another.** Work that spans projects skips the ones that are
 not `active`: the expired-cancel sweep, every claim, the word-timing sweep, the dispatch
 list and marks, and the trigger that a shared `videos` row fires into every project using it.

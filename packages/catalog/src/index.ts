@@ -45,6 +45,7 @@ import {
   PilotQueueCancelResultSchema,
   type PilotQueueCancel,
   type PilotQueueList,
+  type ResearchSearchQuery,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -555,6 +556,7 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 
@@ -3525,6 +3527,11 @@ export class SharedProjectCatalog {
       "DELETE FROM chrome_capture_connections WHERE user_id=$1 AND ($2::text IS NULL OR key_digest=$2)",
       [actor.userId, digest ?? null],
     );
+  }
+
+  async searchResearch(actor: AuthenticatedActor, query: ResearchSearchQuery) {
+    await this.requireRegistered(actor);
+    return searchMemberResearch(this.sql, actor.userId, query);
   }
 
   async listProjects(

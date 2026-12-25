@@ -64,6 +64,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
+    "tl1104-shell-r2-research-848",
     "tl1106-settings-r7",
   ]);
 });
@@ -629,7 +630,11 @@ test("the VERA header is locked with only the original five and #644 differences
       region.authority,
       region.id === "research.frame.project-settings"
         ? "tl1106-settings-r7"
-        : "tl1104-shell-r2",
+        : ["research.frame.row1", "research.frame.row1.home"].includes(
+              region.id,
+            )
+          ? "tl1104-shell-r2-research-848"
+          : "tl1104-shell-r2",
       region.id,
     );
   }
@@ -2073,7 +2078,9 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
     const authority =
       id === "tl1104.project-settings"
         ? "tl1106-settings-r7"
-        : "tl1104-shell-r2";
+        : /^tl1104\.research-/.test(id)
+          ? "tl1104-shell-r2-research-848"
+          : "tl1104-shell-r2";
     assert.equal(state.design, authority);
     assert.equal(state.governing, authority);
     assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
@@ -2515,9 +2522,10 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
     // Pending until CI's fidelity job shows these states match (#605 → #516).
     assert.equal(region.status, "pending", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    assert.equal(region.authority, "tl1104-shell-r2");
+    // Compared with the approved r7 Project settings window (#918).
+    assert.equal(region.authority, "tl1106-settings-r7");
     assert.deepEqual(region.reference, {
-      design: "tl1104-shell-r2",
+      design: "tl1106-settings-r7",
       entry: "default",
     });
     assert.equal(region.app.state, state);
@@ -2527,13 +2535,22 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
       const resolved = regionAt(region, viewport);
       assert.equal(resolved.design.selector, '[data-pop="settings"]');
       assert.equal(resolved.design.frame, "[data-frame]");
-      assert.deepEqual(resolved.design.setup.at(-1), {
-        action: "select",
-        value: state,
-        target: { selector: "[data-hstate]" },
-      });
+      assert.deepEqual(
+        resolved.design.setup.filter((step) => step.action === "select"),
+        [
+          {
+            action: "select",
+            value: "members",
+            target: { selector: "[data-hstate]" },
+          },
+        ],
+      );
+      assert.equal(resolved.design.membersRosterPreset, state);
       const [width, height] = viewport.split("x").map(Number);
-      assert.deepEqual(appContentViewport(region, viewport), { width, height });
+      assert.deepEqual(appContentViewport(region, viewport), {
+        width: width - 2,
+        height: height - 32,
+      });
       const result = {
         region: id,
         viewport,
@@ -2610,7 +2627,7 @@ test("538 reaches real pending, invitation and removal states using approved sam
     pendingProject: "ordinary-pending",
   };
   for (const [state, project, wait] of [
-    ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
+    ["members-long", "long-pending", /Researchers · 11 \+ 1 invited/],
     [
       "members-pending",
       "ordinary-pending",
@@ -2624,7 +2641,8 @@ test("538 reaches real pending, invitation and removal states using approved sam
       `[data-popen="${project}"]`,
       "[data-gear]",
     ]);
-    assert.match(page.waited.at(-1), wait);
+    assert.ok(page.waited.some((entry) => wait.test(entry)));
+    assert.match(page.waited.at(-1), /Invitation pending/);
   }
   for (const [state, address, role, wait] of [
     [
@@ -2763,12 +2781,12 @@ test("735 the five Members views are locked against r7 at both sizes", () => {
 test("632 plain backdrop is limited to the locked Members panels", () => {
   const map = clone(inputs.regions);
   const find = (id) => map.regions.find((r) => r.id === id);
-  find("research.account.members-owner").plainBackdrop = true;
+  find("research.account.onb-new-account").plainBackdrop = true;
   assert.throws(
     () => validateRegionMap(map, inputs.references),
     /plainBackdrop requires/,
   );
-  delete find("research.account.members-owner").plainBackdrop;
+  delete find("research.account.onb-new-account").plainBackdrop;
   find("research.account.members-leave").plainBackdrop = "yes";
   assert.throws(
     () => validateRegionMap(map, inputs.references),
@@ -2843,7 +2861,7 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.equal(differences(editor, [was, 10], [now, 11]), 1);
 });
 
-test("631 and 802 copy revisions are exact and scoped to one approved state each", async () => {
+test("631, 802 and 848 revisions are exact, and the sign-in pages use the newest", async () => {
   const original = inputs.references.designs.find(
     (d) => d.id === "tl1104-shell-r2",
   );
@@ -2875,24 +2893,45 @@ test("631 and 802 copy revisions are exact and scoped to one approved state each
       .replace("last tried 10:25 ·", "last tried 10:25 am ·")
       .replace("Last tried 10:24 ·", "Last tried 10:24 am ·"),
   );
-  for (const [design, state] of [
-    [revision, "signin-failed"],
-    [time, "signin-unavailable"],
+  // #848 starts from the #802 file and changes only the logo and the switch.
+  const logo = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2-research-848",
+  );
+  const before = (await readDesign(time)).split("\n");
+  const after = (await readDesign(logo)).split("\n");
+  const added = after.findIndex((line) => line.startsWith("const side = "));
+  assert.match(before[added], /^const seg = /);
+  after.splice(added, 1);
+  assert.equal(after.length, before.length);
+  assert.deepEqual(
+    after.flatMap((line, i) =>
+      line === before[i] ? [] : [line.trim().slice(0, 28)],
+    ),
+    [
+      '<a href="#/" data-vera-home=',
+      '<sc-if value="{{ showSignin ',
+      'swR: { href: href("research"',
+      'swA: { href: href("authoring',
+    ],
+  );
+  // The four sign-in pages all show the logo, so #848 owns them now.
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => [revision.id, time.id].includes(r.authority))
+      .map((r) => r.id),
+    [],
+  );
+  for (const state of [
+    "signin-welcome",
+    "signin-returning",
+    "signin-failed",
+    "signin-unavailable",
   ]) {
-    const id = `research.account.${state}`;
-    assert.deepEqual(
-      inputs.regions.regions
-        .filter((r) => r.authority === design.id)
-        .map((r) => r.id),
-      [
-        id,
-        ...["1280x800", "1024x768"].map(
-          (size) => `state.tl1104.${state}.${size}`,
-        ),
-      ],
+    const region = inputs.regions.regions.find(
+      (r) => r.id === `research.account.${state}`,
     );
-    const region = inputs.regions.regions.find((r) => r.id === id);
-    assert.equal(region.reference.design, design.id);
+    assert.equal(region.authority, logo.id);
+    assert.equal(region.reference.design, logo.id);
     assert.equal(region.status, "locked");
   }
   const map = clone(inputs.regions);
@@ -3058,8 +3097,23 @@ test("537 only the two profile onboarding roots retain the reduced content canva
     "new-name-taken",
     "new-create-failed",
   ];
-  // Compared with the r7 Project settings window (#735).
+  // Compared with the r7 Project settings window (#735, #918).
   const settingsStates = [
+    "members-owner",
+    "members-producer-view",
+    "members-editor-view",
+    "members-researcher-view",
+    "members-viewer",
+    "members-20",
+    "members-long",
+    "members-owner-long",
+    "members-pending",
+    "members-invite-sent",
+    "members-make-producer",
+    "members-remove",
+    "members-owner-protected",
+    "members-hand-ownership",
+    "members-open-to-join",
     "members-conflict",
     "members-first-invite",
     "members-leave",
@@ -3128,6 +3182,138 @@ test("537 only the two profile onboarding roots retain the reduced content canva
       );
     }
   }
+});
+
+test("918 pending Members comparisons use the approved r7 harness without new exceptions", () => {
+  const byState = (state) =>
+    inputs.regions.regions.find((r) => r.id === "research.account." + state);
+  const click = (selector) => ({ action: "click", target: { selector } });
+  const button = (name) => ({
+    action: "click",
+    target: { role: "button", name, nth: 0 },
+  });
+  const select = (selector, value) => ({
+    action: "select",
+    value,
+    target: { selector },
+  });
+  const states = {
+    "members-owner": [],
+    "members-producer-view": [button("Producer (Mira)")],
+    "members-editor-view": [button("Editor (Jonah)")],
+    "members-researcher-view": [button("Researcher (Wren)")],
+    "members-viewer": [button("Viewer (Dana)")],
+    "members-20": [],
+    "members-long": [],
+    "members-owner-long": [],
+    "members-pending": [],
+    "members-invite-sent": [
+      ...Array.from("noor.haddad@harborlights.org", (key) => ({
+        action: "press",
+        key,
+        target: { selector: "[data-invite-email]" },
+      })),
+      select("[data-invite-role]", "E"),
+      click("[data-invite-go]"),
+    ],
+    "members-make-producer": [select('[data-mem-role="JL"]', "P")],
+    "members-remove": [
+      click('[data-mem-menu-btn="WO"]'),
+      click('[data-mem-act="remove"]'),
+    ],
+    "members-owner-protected": [button("Producer (Mira)")],
+    "members-hand-ownership": [click("[data-own-go]")],
+    "members-open-to-join": [click("[data-otj-box]")],
+  };
+  // The r7 State menu does not list these; the design's own preset draws them.
+  const rosters = [
+    "members-20",
+    "members-long",
+    "members-owner-long",
+    "members-pending",
+  ];
+  for (const [state, actions] of Object.entries(states)) {
+    const r = byState(state);
+    assert.equal(r.status, "pending");
+    assert.equal(r.reference.design, "tl1106-settings-r7");
+    assert.equal(r.authority, "tl1106-settings-r7");
+    assert.equal(r.plainBackdrop, undefined);
+    assert.equal(
+      r.design.membersRosterPreset,
+      rosters.includes(state) ? state : undefined,
+    );
+    const wide = [
+      select("[data-hstate]", "members"),
+      button("Research"),
+      ...actions,
+      click("[data-h-showing]"),
+    ];
+    assert.deepEqual(r.design.setup["1280x800"], wide);
+    assert.deepEqual(r.design.setup["1024x768"], [
+      button("1024 × 768"),
+      ...wide,
+    ]);
+  }
+});
+
+test("918 roster presets are limited to the four r7 Members rosters", () => {
+  const change = (id, edit) => {
+    const map = clone(inputs.regions);
+    edit(map.regions.find((r) => r.id === id));
+    return () => validateRegionMap(map, inputs.references);
+  };
+  const invalid = /invalid Members roster preset/;
+  for (const preset of ["members-owner", "arbitrary", null, { mem20: true }])
+    assert.throws(
+      change("research.account.members-20", (r) => {
+        r.design.membersRosterPreset = preset;
+      }),
+      invalid,
+    );
+  // A region can name only its own roster.
+  assert.throws(
+    change("research.account.members-20", (r) => {
+      r.design.membersRosterPreset = "members-long";
+    }),
+    invalid,
+  );
+  for (const id of [
+    "research.account.members-owner",
+    "research.account.onb-new-account",
+  ])
+    assert.throws(
+      change(id, (r) => {
+        r.design.membersRosterPreset = "members-20";
+      }),
+      invalid,
+    );
+});
+
+test("918 a roster preset calls only the design's own apply, and fails without it", async () => {
+  const { applyMembersRosterPreset } =
+    await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.members-20",
+  );
+  const calls = [];
+  const pageWith = (fiber) => ({
+    locator: () => ({ waitFor: async () => {} }),
+    evaluate: async (fn, name) =>
+      runInNewContext(`(${fn.toString()})(name)`, {
+        name,
+        document: { querySelector: () => ({ __reactFiber$test: fiber }) },
+      }),
+  });
+  const design = { logic: { apply: (name) => calls.push(name) } };
+  await applyMembersRosterPreset(
+    pageWith({ stateNode: null, return: { stateNode: design } }),
+    region,
+  );
+  assert.deepEqual(calls, ["members-20"]);
+  await assert.rejects(
+    () => applyMembersRosterPreset(pageWith({ stateNode: null }), region),
+    /has no roster preset control/,
+  );
 });
 
 test("537 rejects incomplete, extraneous and invalid app content viewport geometry", () => {
@@ -4397,10 +4583,15 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    // #735 locks the views only managers see against the r7 window.
-    const reader = /-(editor-view|researcher-view|viewer)$/.test(state);
+    // #735 locks manager-only views; #918 moves reader views to r7 but keeps them pending.
+    const readerPersona = {
+      "members-editor-view": "Editor (Jonah)",
+      "members-researcher-view": "Researcher (Wren)",
+      "members-viewer": "Viewer (Dana)",
+    }[state];
+    const reader = Boolean(readerPersona);
     assert.equal(region.status, reader ? "pending" : "locked", id);
-    const design = reader ? "tl1104-shell-r2" : "tl1106-settings-r7";
+    const design = "tl1106-settings-r7";
     assert.equal(region.authority, design);
     assert.deepEqual(region.reference, { design, entry: "default" });
     assert.equal(region.app.state, state);
@@ -4415,15 +4606,25 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
         resolved.design.setup.some(
           (step) =>
             step.action === "select" &&
-            step.value === (reader ? state : "members") &&
+            step.value === "members" &&
             step.target.selector === "[data-hstate]",
         ),
       );
+      if (reader) {
+        assert.ok(
+          resolved.design.setup.some(
+            (step) =>
+              step.action === "click" &&
+              step.target.role === "button" &&
+              step.target.name === readerPersona,
+          ),
+        );
+      }
       const [width, height] = viewport.split("x").map(Number);
-      assert.deepEqual(
-        appContentViewport(region, viewport),
-        reader ? { width, height } : { width: width - 2, height: height - 32 },
-      );
+      assert.deepEqual(appContentViewport(region, viewport), {
+        width: width - 2,
+        height: height - 32,
+      });
       const result = {
         region: id,
         viewport,

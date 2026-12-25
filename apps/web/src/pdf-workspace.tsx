@@ -48,6 +48,7 @@ import {
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 const assetPaths = import.meta.glob<string>(
   [
@@ -543,7 +544,7 @@ function SavedPdfPage({
     };
   }, [path, request]);
   if (error) return <p role="alert">{error}</p>;
-  if (!url) return <p role="status">Loading the saved page…</p>;
+  if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
 
   return (
     <div className="pdf-page pdf-saved-page">

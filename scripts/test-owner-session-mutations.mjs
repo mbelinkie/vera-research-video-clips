@@ -134,12 +134,7 @@ const cases = [
     owner,
     idle,
     deep,
-    [
-      [
-        'if (request.routeOptions.url !== "/api/session") current.lastSeen = now;',
-        "current.lastSeen = now;",
-      ],
-    ],
+    [['touch = request.routeOptions.url !== "/api/session",', "touch = true,"]],
   ],
   [
     "admission generation",

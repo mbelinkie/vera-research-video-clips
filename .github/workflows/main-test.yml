@@ -1,0 +1,50 @@
+name: Main test schedule
+
+# Starts Test on main, so it is not run after every merge:
+# - every three hours, when main's head has no run;
+# - at a merge, when main is red or its newest run started more than three hours
+#   ago (GitHub can start the timer hours late).
+# scripts/main-run-due.mjs decides.
+
+on:
+  schedule:
+    - cron: "53 */3 * * *"
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: main-test
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start Test if main needs it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start a run for main's head
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          runs=$(gh run list --workflow test.yml --branch main --limit 100 \
+            --json headSha,status,conclusion,event,createdAt)
+          decision=$(node scripts/main-run-due.mjs "$GITHUB_EVENT_NAME" "$head" <<<"$runs")
+          echo "main ${head:0:10}: $decision"
+          case "$decision" in
+            start:*) ;;
+            skip:*) exit 0 ;;
+            *) exit 1 ;;
+          esac
+          gh workflow run test.yml --ref main
