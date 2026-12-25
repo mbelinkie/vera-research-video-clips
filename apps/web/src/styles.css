@@ -2569,12 +2569,6 @@ h1 {
   font-weight: 700;
 }
 
-.language-preview {
-  margin: 8px 0 0;
-  color: #d8bd86;
-  font-size: 12px;
-}
-
 .local-setup-menu {
   margin: 12px 0;
 }
@@ -2646,32 +2640,6 @@ h1 {
   margin: 0 auto;
 }
 
-.compact-ingest {
-  display: grid;
-  grid-template-columns: minmax(160px, 0.3fr) minmax(0, 1.7fr) minmax(
-      180px,
-      0.5fr
-    );
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  padding: 7px 10px;
-  border-radius: 10px;
-}
-
-.compact-ingest > label,
-.compact-ingest .form-message {
-  margin: 0;
-}
-
-.compact-ingest .loader-row input {
-  padding: 7px 10px;
-}
-
-.compact-ingest .loader-row button {
-  padding: 0 12px;
-}
-
 .source-project-session .batch-workspace {
   max-width: 1600px;
   margin: 0 auto;
@@ -2719,10 +2687,6 @@ h1 {
 
   .vera-product-heading > span {
     white-space: normal;
-  }
-
-  .compact-ingest {
-    grid-template-columns: 1fr;
   }
 }
 
