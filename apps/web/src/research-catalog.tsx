@@ -158,6 +158,7 @@ import {
   researchPageSize,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 export const sourceKinds: Record<SourceKind, string> = {
   youtube: "YouTube",
@@ -1904,7 +1905,7 @@ export function ResearchCatalog({
                     </div>
                   ) : !sourceRows ? (
                     <div role="listitem" className="research-sources-message">
-                      <p role="status">Loading sources…</p>
+                      <VeraLoading>Loading sources…</VeraLoading>
                     </div>
                   ) : sourceRows.length === 0 ? (
                     <div role="listitem" className="research-sources-message">
@@ -2875,10 +2876,22 @@ function LibraryDetail({
             : null
         }
         pagePreview={
-          item.kind === "page" && (
-            <LiftedLibraryPagePreview
-              d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+          // The lifted preview slot precedes the excerpt for both media kinds.
+          item.kind === "audio" ? (
+            <AudioItemPlayer
+              item={item}
+              request={request}
+              file={audioFile}
+              originalUrl={original.url}
+              onOriginalError={original.refresh}
+              originalChecks={original.checks}
             />
+          ) : (
+            item.kind === "page" && (
+              <LiftedLibraryPagePreview
+                d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+              />
+            )
           )
         }
         platformActions={
@@ -2977,16 +2990,6 @@ function LibraryDetail({
                   pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
-            {item.kind === "audio" && (
-              <AudioItemPlayer
-                item={item}
-                request={request}
-                file={audioFile}
-                originalUrl={original.url}
-                onOriginalError={original.refresh}
-                originalChecks={original.checks}
-              />
-            )}
           </>
         }
       />

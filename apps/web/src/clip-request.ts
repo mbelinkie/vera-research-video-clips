@@ -80,20 +80,31 @@ export function hostedLoggingTracks(tracks: PublishedClipEvidenceTracks) {
   return { original, english, display: preferred, preferred };
 }
 
+/** Match a selection to one of the verified publication's usable tracks.
+ * The preferred display remains the default; all required roles must exist. */
+export function hostedSelectionTrack(
+  resolved: ReturnType<typeof hostedLoggingTracks>,
+  selection: Pick<TranscriptSelection, "trackId" | "transcriptVersion">,
+): NormalizedTranscript | undefined {
+  return resolved
+    ? [resolved.original, resolved.english, resolved.display].find(
+        (track) =>
+          track.track.id === selection.trackId &&
+          track.track.version === selection.transcriptVersion,
+      )
+    : undefined;
+}
+
 export function buildHostedPublishedEvidence(
   tracks: PublishedClipEvidenceTracks,
   selection: TranscriptSelection,
 ) {
   const resolved = hostedLoggingTracks(tracks);
-  if (
-    !resolved ||
-    selection.trackId !== resolved.display.track.id ||
-    selection.transcriptVersion !== resolved.display.track.version
-  )
-    return undefined;
+  const selected = hostedSelectionTrack(resolved, selection);
+  if (!resolved || !selected) return undefined;
   try {
     const canonical = deriveTranscriptSelection({
-      transcript: resolved.display,
+      transcript: selected,
       anchor: {
         segmentId: selection.firstSegmentId,
         ...(selection.firstTokenId ? { tokenId: selection.firstTokenId } : {}),

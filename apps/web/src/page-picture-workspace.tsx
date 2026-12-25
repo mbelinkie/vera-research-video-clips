@@ -39,7 +39,8 @@ import {
 
 const alreadySavedReason = "This Page is already in the Library";
 const addPageControl = '[data-f="addpage"]';
-const unavailable = '[data-f="m-words"], [data-addto], [data-f="addpage"]';
+const unavailable = '[data-addto], [data-f="addpage"]';
+const wordsControl = '[data-f="m-words"]';
 
 const groupControls =
   "[data-move], [data-remove], [data-rename], [data-rmgroup]";
@@ -185,6 +186,8 @@ export function PagePictureWorkspace({
   onRefresh,
   onEdited,
   headReadFailed,
+  onSelectWords,
+  wordsOff,
 }: {
   page: DisplayPage | null;
   title: string;
@@ -198,6 +201,10 @@ export function PagePictureWorkspace({
   onRefresh(): void;
   onEdited(): void;
   headReadFailed: boolean;
+  /** Opens the page's words, when it was saved with them. */
+  onSelectWords?: (() => void) | undefined;
+  /** Why words can't be selected here. */
+  wordsOff?: string | undefined;
 }) {
   // A read of a newer head is not permission to replace the displayed
   // receipt. Adopt a candidate only after its exact scoped raster decodes.
@@ -460,8 +467,16 @@ export function PagePictureWorkspace({
     canEditGroups && boxEdits.length
       ? `, [data-edit]:not(${boxEdits.join(",")})`
       : ", [data-edit]";
+  // Leaving would lose a box that isn't saved yet.
+  const noWords = !onSelectWords
+    ? (wordsOff ??
+      "This page was saved without selectable words. Use Draw box.")
+    : boxDraft || editBusy
+      ? "Confirm or cancel the box first."
+      : undefined;
   const unavailableControls =
     unavailable +
+    (noWords ? ", " + wordsControl : "") +
     unavailableEdits +
     (canEditGroups ? "" : ', [data-f="m-box"]') +
     (url ? "" : ", [data-rpick]") +
@@ -603,8 +618,8 @@ export function PagePictureWorkspace({
   const unavailableReason = (control: Element) =>
     control.matches(addPageControl)
       ? alreadySavedReason
-      : control.matches('[data-f="m-words"]')
-        ? "Word selection on the page picture is not available yet. Use Draw box."
+      : noWords && control.matches(wordsControl)
+        ? noWords
         : control.matches("[data-edit]") && canEditGroups
           ? "Editing text regions is not available yet."
           : control.matches(groupControls + ', [data-edit], [data-f="m-box"]')
@@ -616,7 +631,10 @@ export function PagePictureWorkspace({
                 : "This Page editing workflow is not mounted.";
   useLayoutEffect(() => {
     for (const el of root.current?.querySelectorAll(
-      '[data-rpick], [data-edit], [data-f="m-box"], ' + groupControls,
+      '[data-rpick], [data-edit], [data-f="m-box"], ' +
+        wordsControl +
+        ", " +
+        groupControls,
     ) ?? [])
       if (!el.matches(unavailableControls)) {
         el.removeAttribute("aria-disabled");
@@ -687,6 +705,7 @@ export function PagePictureWorkspace({
     editBusy: !canEditGroups,
     rename,
     boxDraft,
+    onWords: noWords ? undefined : onSelectWords,
     onBoxStart: startBox,
     onBoxEdit: editBox,
     onBoxDestination: (id) => {

@@ -38,7 +38,9 @@ const tablesInFkOrder = [
   "export_requests",
   "library_pdf_documents",
   "library_pdf_pages",
+  "library_pdf_page_representations",
   "library_items",
+  "library_pdf_quote_revisions",
   "library_item_topics",
   "library_still_assets",
   "chrome_video_submissions",
@@ -46,6 +48,7 @@ const tablesInFkOrder = [
   "extension_capture_assets",
   "library_saved_pages",
   "library_saved_page_strips",
+  "library_saved_page_quotes",
 ] as const;
 const keyColumns: Record<string, string[]> = {
   users: ["id"],
@@ -70,6 +73,8 @@ const keyColumns: Record<string, string[]> = {
   export_requests: ["id"],
   library_pdf_documents: ["project_id", "source_id"],
   library_pdf_pages: ["project_id", "source_id", "page_number"],
+  library_pdf_page_representations: ["project_id", "source_id", "page_number"],
+  library_pdf_quote_revisions: ["project_id", "quote_id"],
   library_items: ["id"],
   library_item_topics: ["item_id", "tag_id"],
   chrome_video_submissions: ["id"],
@@ -78,6 +83,7 @@ const keyColumns: Record<string, string[]> = {
   library_still_assets: ["project_id", "item_id", "role"],
   library_saved_pages: ["project_id", "saved_page_id"],
   library_saved_page_strips: ["project_id", "saved_page_id", "strip_index"],
+  library_saved_page_quotes: ["project_id", "item_id"],
 };
 
 const normalize = (value: unknown): unknown => {

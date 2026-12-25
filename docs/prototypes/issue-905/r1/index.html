@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Saving a whole page from Chrome</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px 16px 40px;
+        background: #f4f4f2;
+        color: #17120a;
+        font:
+          13.5px/1.45 Inter,
+          system-ui,
+          sans-serif;
+      }
+      .sheet {
+        max-width: 860px;
+        margin: 0 auto;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 21px;
+        line-height: 1.25;
+      }
+      .lead {
+        margin: 0 0 17px;
+        color: #4a4537;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: 260px minmax(0, 460px);
+        gap: 24px;
+        align-items: start;
+      }
+      button {
+        font: inherit;
+        cursor: pointer;
+      }
+      :focus-visible {
+        outline: 2px solid #c49b50;
+        outline-offset: 2px;
+      }
+      .states {
+        display: grid;
+        gap: 6px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .states button {
+        width: 100%;
+        min-height: 34px;
+        padding: 7px 12px;
+        text-align: left;
+        color: #17120a;
+        background: #fff;
+        border: 1px solid #c9c6bc;
+        border-radius: 6px;
+      }
+      .states button[aria-pressed="true"] {
+        color: #fff;
+        background: #17120a;
+        border-color: #17120a;
+      }
+      .window {
+        overflow: hidden;
+        color: #e7e4dd;
+        background: #131519;
+        border: 1px solid #3f4753;
+        border-radius: 10px;
+      }
+      .window header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 52px;
+        padding: 0 17px;
+        background: #1b1e24;
+        border-bottom: 1px solid #262b33;
+      }
+      .window h2 {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+        margin: 0;
+        color: #f2efe8;
+        font-size: 15px;
+      }
+      .project {
+        color: #c3c8d0;
+        font-size: 12px;
+      }
+      .body {
+        display: grid;
+        gap: 14px;
+        padding: 17px;
+      }
+      .page b {
+        display: block;
+        font-size: 13px;
+      }
+      .page span,
+      figcaption {
+        color: #a3a9b4;
+        font-size: 11.5px;
+      }
+      .pictures {
+        display: flex;
+        gap: 12px;
+      }
+      figure {
+        flex: 1;
+        margin: 0;
+      }
+      .picture {
+        display: grid;
+        gap: 5px;
+        height: 74px;
+        padding: 8px 10px;
+        background: #f4f1ea;
+        border-radius: 3px;
+      }
+      .picture i {
+        height: 4px;
+        background: #b9bdc4;
+      }
+      .picture i:first-child {
+        width: 80%;
+        height: 10px;
+        background: #3d434c;
+      }
+      .picture i:last-child {
+        width: 60%;
+      }
+      .whole {
+        padding: 10px 12px;
+        background: #171a20;
+        border: 1px solid #3f4753;
+        border-radius: 6px;
+      }
+      .whole.careful {
+        color: #f0d39b;
+        background: #1a1710;
+        border-color: #4b4330;
+      }
+      .whole.done strong {
+        color: #9ed6b4;
+      }
+      .whole strong {
+        display: block;
+        font-size: 13px;
+      }
+      .whole p {
+        margin: 3px 0 0;
+        color: #c3c8d0;
+        font-size: 12px;
+      }
+      .whole.careful p {
+        color: #f0d39b;
+      }
+      .whole p:empty {
+        display: none;
+      }
+      .track {
+        height: 6px;
+        margin: 9px 0 6px;
+        overflow: hidden;
+        background: #3a4048;
+        border-radius: 999px;
+      }
+      .track div {
+        height: 100%;
+        background: #c49b50;
+      }
+      .whole button {
+        height: 28px;
+        margin-top: 9px;
+        padding: 0 12px;
+        color: #f0d39b;
+        background: #332c1c;
+        border: 1px solid #4b4330;
+        border-radius: 6px;
+        font-size: 12px;
+      }
+      .saved {
+        margin: 0;
+        color: #9ed6b4;
+        font-size: 12.5px;
+      }
+      .window footer {
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+        padding: 12px 17px;
+        border-top: 1px solid #262b33;
+      }
+      .plain,
+      .main {
+        height: 34px;
+        padding: 0 14px;
+        border-radius: 6px;
+      }
+      .plain {
+        color: #e7e4dd;
+        background: #1c2028;
+        border: 1px solid #3f4753;
+      }
+      .main {
+        padding: 0 18px;
+        color: #17120a;
+        background: #c49b50;
+        border: 0;
+        font-weight: 700;
+      }
+      .about {
+        margin: 12px 0 0;
+        color: #4a4537;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 720px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .right {
+          order: -1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sheet">
+      <h1>Saving a whole page from Chrome</h1>
+      <p class="lead">
+        Pick a state, or press the buttons in the window. The words in the box
+        above Save are the new ones to approve.
+      </p>
+      <div class="layout">
+        <ul class="states" id="states"></ul>
+        <div class="right">
+          <section class="window" aria-label="Save window">
+            <header>
+              <h2>
+                <svg
+                  aria-hidden="true"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 48 48"
+                >
+                  <path fill="#c49b50" d="M4 8H15L27 40H16Z" />
+                  <path fill="#f2efe8" d="M33 8H44L32 40H29.5L25.25 28.67Z" />
+                </svg>
+                Save page
+              </h2>
+              <span class="project">Save to Harbor Lights</span>
+            </header>
+            <div class="body">
+              <div class="page">
+                <b>The night the harbor went dark</b>
+                <span>coastalrecord.example</span>
+              </div>
+              <div class="pictures">
+                <figure>
+                  <div class="picture"><i></i><i></i><i></i><i></i></div>
+                  <figcaption>Top of article</figcaption>
+                </figure>
+                <figure>
+                  <div class="picture"><i></i><i></i><i></i><i></i></div>
+                  <figcaption>What you were reading</figcaption>
+                </figure>
+              </div>
+              <div class="whole" id="whole">
+                <strong id="title" role="status"></strong>
+                <div class="track" id="track"><div id="bar"></div></div>
+                <p id="detail"></p>
+                <button type="button" id="again">Try again</button>
+              </div>
+              <p class="saved" id="saved" hidden>Saved to Harbor Lights.</p>
+            </div>
+            <footer>
+              <button type="button" class="plain" id="cancel">Cancel</button>
+              <button type="button" class="main" id="save">Save page</button>
+            </footer>
+          </section>
+          <p class="about" id="about"></p>
+        </div>
+      </div>
+    </div>
+    <script>
+      const KEPT = "Your quick picture is kept.";
+      const states = [
+        {
+          name: "Saving, with progress",
+          title: "Saving the whole page…",
+          detail: "Keep the page in front. You can fill in the rest and save.",
+          play: true,
+          about:
+            "Takes about 10 to 30 seconds. The quick picture is already made, so Save works at once.",
+        },
+        {
+          name: "Ready, not saved yet",
+          title: "Whole page ready",
+          detail: "It’s added when you save.",
+          about: "The page finished before you pressed Save.",
+        },
+        {
+          name: "Sending",
+          title: "Sending the whole page…",
+          detail: "Keep this window open.",
+          progress: 60,
+          saved: true,
+          about: "You pressed Save, and the quick picture is safe in VERA.",
+        },
+        {
+          name: "Finished",
+          title: "✓ Whole page saved",
+          detail: "",
+          done: true,
+          saved: true,
+          about: "After a quote, the window then closes by itself.",
+        },
+        {
+          name: "Switched tab or covered window",
+          title: "The whole page wasn’t saved",
+          detail: `You switched tabs or covered the window. ${KEPT}`,
+          again: true,
+          about:
+            "Chrome can only photograph the page in front. Try again starts over.",
+        },
+        {
+          name: "A box covers the page",
+          title: "Part of the page ready",
+          detail:
+            "A box covers the page, so VERA stopped there. It’s added when you save.",
+          careful: true,
+          about:
+            "A sign-in or payment box is left alone. Close it yourself, then save again.",
+        },
+        {
+          name: "Only part saved",
+          title: "✓ Part of the page saved",
+          detail: "Further down, Chrome’s picture didn’t match the words.",
+          careful: true,
+          saved: true,
+          about:
+            "Everything above that place was checked and saved. Other reasons:",
+          others: true,
+        },
+        {
+          name: "Picture didn’t match",
+          title: "The whole page wasn’t saved",
+          detail: `Chrome’s picture didn’t match the words. ${KEPT}`,
+          again: true,
+          about:
+            "VERA tried a few times, and never saves words in the wrong place.",
+        },
+        {
+          name: "Failed, quick picture kept",
+          title: "Couldn’t send the whole page",
+          detail: "Your quick picture is saved.",
+          again: true,
+          saved: true,
+          about: "For example, the connection dropped while sending.",
+        },
+      ];
+      const others = [
+        ["First screen", "This page scrolls inside a panel."],
+        ["Top of the page", "The rest is too long."],
+        [
+          "Top of the page",
+          "Your quote is further down. It’s in the quick picture.",
+        ],
+      ];
+      const failures = [
+        `The page or window changed. ${KEPT}`,
+        `You saved from this page again. ${KEPT}`,
+        `Pinch back to normal size, then try again. ${KEPT}`,
+        `The page didn’t answer in time. ${KEPT}`,
+        "VERA couldn’t keep the whole page",
+      ];
+
+      const byId = (id) => document.getElementById(id);
+      let timer;
+      let saved = false;
+
+      function show(index, keepSaved = false) {
+        clearInterval(timer);
+        const state = states[index];
+        saved = state.saved === true || keepSaved;
+        const careful = state.again || state.careful;
+        byId("whole").className =
+          `whole${careful ? " careful" : ""}${state.done ? " done" : ""}`;
+        byId("title").textContent = state.title;
+        byId("detail").textContent = state.detail;
+        byId("again").hidden = !state.again;
+        byId("saved").hidden = !saved;
+        byId("save").hidden = saved;
+        byId("cancel").textContent = saved ? "Close" : "Cancel";
+        let about = state.about;
+        if (state.others)
+          about += ` ${others.map(([part, why]) => `“✓ ${part} saved. ${why}”`).join(" ")}`;
+        if (index === 7)
+          about += ` Also: ${failures.map((words) => `“${words}”`).join(" ")}`;
+        byId("about").textContent = about;
+        let progress = state.play ? 8 : state.progress;
+        byId("track").hidden = progress === undefined;
+        byId("bar").style.width = `${progress ?? 0}%`;
+        if (state.play)
+          timer = setInterval(() => {
+            progress += 4;
+            byId("bar").style.width = `${Math.min(100, progress)}%`;
+            if (progress >= 100) show(saved ? 3 : 1);
+          }, 250);
+        [...byId("states").querySelectorAll("button")].forEach((button, at) =>
+          button.setAttribute("aria-pressed", String(at === index)),
+        );
+      }
+
+      states.forEach((state, index) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = state.name;
+        button.onclick = () => show(index);
+        item.append(button);
+        byId("states").append(item);
+      });
+      byId("again").onclick = () => (saved ? show(2) : show(0));
+      byId("save").onclick = () => {
+        const at = states.findIndex(
+          ({ title, detail }) =>
+            title === byId("title").textContent &&
+            detail === byId("detail").textContent,
+        );
+        if (states[at].play) {
+          // The quick picture is saved now. The page carries on.
+          saved = true;
+          byId("saved").hidden = false;
+          byId("save").hidden = true;
+          byId("cancel").textContent = "Close";
+        } else if (at === 1) show(3);
+        else if (at === 5) show(6);
+        else show(at, true);
+      };
+      byId("cancel").onclick = () => show(0);
+      show(0);
+    </script>
+  </body>
+</html>

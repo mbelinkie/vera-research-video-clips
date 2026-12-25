@@ -30,6 +30,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
   | "alice"
@@ -1330,6 +1331,10 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
   });
 }
 
+// Uploaded by CI, so the outage states can be compared with the design (#308).
+const picture = (page: Page, name: string) =>
+  page.screenshot({ path: `out/unavailable/${name}.png`, fullPage: true });
+
 for (const outage of ["renewal", "connection"] as const) {
   // "renewal": the real API answers 503 because the identity provider is gone.
   // "connection": nothing reaches the API, as when the Mac restarts it.
@@ -1385,6 +1390,10 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(note).toHaveValue("Unsaved private note");
         await expect(retry).toBeVisible();
       } else {
+        const header = page.locator(".research-frame-header");
+        await expect(header).toBeVisible();
+        const headerBounds = await header.boundingBox();
+        expect(headerBounds).not.toBeNull();
         await page.route(everything, (route) =>
           route.fulfill({
             status: 502,
@@ -1396,9 +1405,32 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(
           page.getByRole("heading", { name: "VERA is unavailable" }),
         ).toBeVisible();
-        await expect(page.locator("main[data-signin]")).toContainText(
+        const strip = page.locator("[data-unavail]");
+        await expect(strip).toContainText(
           "Your unsaved clip edits are kept in this tab.",
         );
+        const stripBounds = await strip.boundingBox();
+        expect(stripBounds).not.toBeNull();
+        expect(
+          Math.abs(stripBounds!.y - headerBounds!.y - headerBounds!.height),
+        ).toBeLessThanOrEqual(1);
+        const frame = page.locator("[data-unavailable-project-presentation]");
+        await expect(frame).toBeVisible();
+        await expect(frame).toHaveAttribute("inert", "");
+        await expect(frame).toHaveAttribute("aria-hidden", "true");
+        await expect(frame).not.toContainText("Unsaved private note");
+        await expect(
+          frame.locator("button,input,textarea,video,iframe"),
+        ).toHaveCount(0);
+        await expect(frame).toHaveText("");
+        // The header's sync dot is held red, never the green of "Synced".
+        const colors = await frame
+          .locator("div")
+          .evaluateAll((boxes) =>
+            boxes.map((box) => getComputedStyle(box).backgroundColor),
+          );
+        expect(colors).toContain("rgb(224, 122, 122)");
+        expect(colors).not.toContain("rgb(111, 191, 138)");
         await expect(note).toHaveCount(0);
       }
     };
@@ -1447,8 +1479,57 @@ for (const outage of ["renewal", "connection"] as const) {
           .inputValue(),
       };
       let typed = "Unsaved private note";
+      if (outage === "connection") {
+        // The held frame is drawn for the window the connection was lost in, so
+        // each size gets its own outage. The last one is the outage under test.
+        await f.page.setViewportSize({ width: 1280, height: 800 });
+        await f.down();
+        await picture(f.page, "strip-1280x800");
+        await f.up();
+        await f.focus();
+        await expect(f.note).toHaveValue(typed);
+        await f.page.setViewportSize({ width: 1024, height: 768 });
+      }
       await f.note.focus();
       await f.down();
+      if (outage === "connection") {
+        await picture(f.page, "strip-1024x768");
+        // Switching tabs keeps the wordless frame, and the strip stays put.
+        const strip = f.page.locator("[data-unavail]");
+        const place = await strip.boundingBox();
+        for (const state of ["hidden", "visible"]) {
+          const read =
+            state === "visible"
+              ? f.page.waitForResponse("**/cloud-api/api/session")
+              : undefined;
+          await f.page.evaluate((value) => {
+            Object.defineProperty(document, "visibilityState", {
+              configurable: true,
+              get: () => value,
+            });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }, state);
+          await read;
+        }
+        await expect(strip).toContainText("Still unavailable");
+        await expect(
+          f.page.locator("[data-unavailable-project-presentation]"),
+        ).toBeVisible();
+        expect((await strip.boundingBox())!.y).toBe(place!.y);
+        const edge = await f.context.newPage();
+        for (const [width, height] of [
+          [1280, 800],
+          [1024, 768],
+        ] as const) {
+          await edge.setViewportSize({ width, height });
+          await edge.setContent(unavailablePage);
+          await expect(
+            edge.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await picture(edge, `page-${width}x${height}`);
+        }
+        await edge.close();
+      }
       if (outage === "renewal") {
         // The page never went away, so the person can carry on typing.
         await expect(f.note).toBeFocused();
@@ -1471,6 +1552,11 @@ for (const outage of ["renewal", "connection"] as const) {
       // it asks again whether this person still belongs to the project.
       await access;
       await expect(f.retry).toHaveCount(0);
+      await expect(
+        f.page.locator(
+          "[data-unavail], [data-unavailable-project-presentation]",
+        ),
+      ).toHaveCount(0);
       await expect(f.note).toHaveValue(typed);
       await expect(f.topics).toHaveValue("kept");
       await expect(tools.getByLabel("Selected text")).toHaveText(range.text!);
@@ -3183,7 +3269,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .getByRole("menuitem", { name: /Remove from project/ })
       .click();
     await expect(carolRow.locator("[data-mem-confirm]")).toContainText(
-      "Members acceptance",
+      "Remove carol from this project? They lose access at once. Their work in the project stays.",
     );
     await carolRow.locator("[data-mem-confirm-ok]").click();
     await expect(carolRow).toHaveCount(0);

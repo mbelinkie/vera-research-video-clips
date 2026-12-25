@@ -536,6 +536,8 @@ it("keeps current regions and exact history while attaching, replacing and disca
       ),
     );
   const before = await unchanged();
+  const deleteKey = vi.spyOn(store, "delete");
+  const deleteVersion = vi.spyOn(store, "deleteVersion");
   const attach = {
     expected: current.head,
     expectedSourceVersion: source.version,
@@ -634,6 +636,8 @@ it("keeps current regions and exact history while attaching, replacing and disca
       (await readPageRaster(db, store, project.id, source.id, b)).bytes,
     ),
   ).toEqual(newBytes);
+  expect(deleteKey).not.toHaveBeenCalled();
+  expect(deleteVersion).not.toHaveBeenCalled();
 });
 
 it("refuses wrong head number/hash, source version, capture identity and role without mutating pending state", async () => {

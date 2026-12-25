@@ -59,8 +59,9 @@ export function moveMenuFocus(
   >,
 ): void {
   if (event.defaultPrevented) return;
-  const items = dialogTabStops(root).filter((item) =>
-    item.matches('[role="menuitem"]'),
+  // Menu items may leave the Tab order (roving tabindex), so not dialogTabStops.
+  const items = Array.from(
+    root.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
   );
   const current = items.indexOf(event.target as HTMLElement);
   if (current < 0) return;

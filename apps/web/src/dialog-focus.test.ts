@@ -27,8 +27,7 @@ function fixture(options: Options[]) {
     const el = {
       tabIndex: o.tabIndex ?? 0,
       ownerDocument: doc,
-      matches: (selector: string) =>
-        selector === ":disabled" ? !!o.disabled : !!o.menu,
+      matches: (selector: string) => selector === ":disabled" && !!o.disabled,
       closest: () => (o.hidden ? {} : null),
       getClientRects: () => (o.rendered === false ? [] : [{}]),
       focus: vi.fn(() => {
@@ -39,7 +38,10 @@ function fixture(options: Options[]) {
   });
   const root = {
     ownerDocument: doc,
-    querySelectorAll: () => elements,
+    querySelectorAll: (selector: string) =>
+      selector.includes("menuitem")
+        ? elements.filter((_, i) => options[i]?.menu && !options[i]?.disabled)
+        : elements,
   } as unknown as HTMLElement;
   function key(key: string, shiftKey = false, defaultPrevented = false) {
     return {
@@ -121,7 +123,7 @@ describe("shared dialog and menu focus", () => {
       { menu: true },
       { menu: true, disabled: true },
       {},
-      { menu: true },
+      { menu: true, tabIndex: -1 },
       { menu: true },
     ]);
     elements[0]!.focus();

@@ -15,8 +15,9 @@ const base = {
   version: 1,
   notes: "",
   topics: [],
-  createdAt: "2026-11-13T19:00:00.000Z",
-  updatedAt: "2026-11-13T19:00:00.000Z",
+  // Rows show the viewer's local day. 09:00 UTC is 13 Nov in every zone tested.
+  createdAt: "2026-11-13T09:00:00.000Z",
+  updatedAt: "2026-11-13T09:00:00.000Z",
 };
 const quote: Extract<LibraryItem, { kind: "quote" }> = {
   ...base,

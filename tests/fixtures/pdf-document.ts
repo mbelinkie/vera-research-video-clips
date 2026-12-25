@@ -10,6 +10,7 @@ export function pdfFixture(
   compressed = false,
   tallPageHeight?: 8000 | 14400,
   overflow?: "characters" | "rectangles",
+  firstPageBox?: "qualified" | "letter" | "a4" | "cropped" | "nondefault-unit",
 ) {
   const encoding = compressed ? "latin1" : "utf8";
   const size = (text: string) => Buffer.byteLength(text, encoding);
@@ -22,7 +23,7 @@ export function pdfFixture(
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R 4 0 R 8 0 R] /Count 3 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${overflow ? "1440 6000" : tallPageHeight ? `1440 ${tallPageHeight}` : "400 480"}] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${overflow ? "1440 6000" : tallPageHeight ? `1440 ${tallPageHeight}` : firstPageBox === "letter" ? "612 792" : firstPageBox === "a4" ? "595.276 841.89" : firstPageBox ? "400 500" : "400 480"}] ${firstPageBox === "cropped" ? "/CropBox [0 0 320 400] " : firstPageBox === "nondefault-unit" ? "/UserUnit 2 " : ""}/Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>`,
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 360] /Rotate 90 /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     stream(

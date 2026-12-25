@@ -112,12 +112,11 @@ export function FirstProjectPage({
   const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
     if (status === "ready") {
+      // Home has several New project buttons; close() goes back to this one.
       const active = root.current?.ownerDocument.activeElement;
       newProjectOpener.current =
-        active instanceof HTMLElement &&
-        root.current?.contains(active) &&
-        active.matches("button")
-          ? active
+        active?.tagName === "BUTTON" && root.current?.contains(active)
+          ? (active as HTMLElement)
           : null;
       onBeginCreate?.();
       setOpen(true);

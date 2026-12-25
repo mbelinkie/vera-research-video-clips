@@ -7,6 +7,7 @@ import {
   type AccountScreen,
   type AccountFailure,
   type UnavailableCheck,
+  unavailableStatus,
 } from "./account-state.ts";
 import {
   membershipAdmission,
@@ -31,6 +32,11 @@ import {
   retainProjectPresentation,
   type RetainedPresentation,
 } from "./project-expiry-notice.tsx";
+import {
+  ProjectUnavailableStrip,
+  retainOutagePresentation,
+  type RetainedOutagePresentation,
+} from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
@@ -102,6 +108,7 @@ import {
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
+  allowsOverlappingCueTiming,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
   searchTranscript,
@@ -306,6 +313,7 @@ function App() {
         displayName: string;
         drafts: ProjectDraftSnapshot | undefined;
         presentation: RetainedPresentation | undefined;
+        outagePresentation: RetainedOutagePresentation | undefined;
         /** Covered while the tab is out of view, until a fresh session read. */
         covered: boolean;
         signInStarted: boolean;
@@ -540,13 +548,21 @@ function App() {
         ) {
           const registry = draftRegistryRef.current;
           let presentation: RetainedPresentation | undefined;
+          let outagePresentation: RetainedOutagePresentation | undefined;
           try {
-            presentation = retainProjectPresentation(projectView.current);
+            if (reason === "expired") {
+              presentation = retainProjectPresentation(projectView.current);
+            } else {
+              outagePresentation = retainOutagePresentation(
+                projectView.current,
+              );
+            }
           } catch {
             // A presentation failure must never prevent credential retirement.
           }
           pendingProjectExpiry.current = {
-            presentation: reason === "expired" ? presentation : undefined,
+            presentation,
+            outagePresentation,
             covered: document.visibilityState === "hidden",
             signInStarted: false,
             drafts:
@@ -573,8 +589,11 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
-        if (reason !== "expired" && pendingProjectExpiry.current)
-          pendingProjectExpiry.current.presentation = undefined;
+        if (pendingProjectExpiry.current) {
+          if (reason !== "expired")
+            pendingProjectExpiry.current.presentation = undefined;
+          else pendingProjectExpiry.current.outagePresentation = undefined;
+        }
       } else {
         discardDrafts();
       }
@@ -708,8 +727,10 @@ function App() {
         const retained = pendingProjectExpiry.current;
         // Once a session is resolved, never display the previous project
         // while the fresh account and admission are being checked.
-        if (retained && loaded.authenticated) retained.presentation = undefined;
-        else uncoverExpired();
+        if (retained && loaded.authenticated) {
+          retained.presentation = undefined;
+          retained.outagePresentation = undefined;
+        } else uncoverExpired();
         if (
           retained &&
           recoveryDisposition(retained.scope, loaded, undefined, undefined) ===
@@ -2051,7 +2072,11 @@ function App() {
     [query, transcript],
   );
   const activeSegment = transcript
-    ? segmentAtTime(transcript.segments, currentMs)
+    ? segmentAtTime(
+        transcript.segments,
+        currentMs,
+        allowsOverlappingCueTiming(transcript.track),
+      )
     : undefined;
   const timedTokens = useMemo(
     () => timedTranscriptTokens(transcript?.tokens ?? []),
@@ -3071,6 +3096,20 @@ function App() {
 
   if (browserMode && !session?.authenticated) {
     const retained = pendingProjectExpiry.current;
+    if (retained && accountScreen === "unavailable" && !ownerEntry) {
+      return (
+        <ProjectUnavailableStrip
+          // Its boxes hold no words, so unlike the expiry backdrop it can stay
+          // when the person switches tabs, and the strip keeps its place.
+          presentation={retained.outagePresentation}
+          hasClipDraft={Boolean(
+            expiredDraft.current || captureExpiry.hasPending,
+          )}
+          status={unavailableStatus(unavailableCheck)}
+          onRetry={() => void loadSession()}
+        />
+      );
+    }
     if (retained && accountScreen === "expired" && !ownerEntry) {
       const drafts = projectDraftLabels(retained.drafts);
       if (captureExpiry.hasPending || expiredDraft.current)

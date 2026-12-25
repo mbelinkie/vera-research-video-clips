@@ -1,4 +1,8 @@
 import {
+  quotedEnglish,
+  selectPublishedSelectionTrack,
+} from "./clip-language-selection.ts";
+import {
   writeSourceReason,
   youtubeReasonColumns,
   youtubeReason,
@@ -41,6 +45,7 @@ import {
   PilotQueueCancelResultSchema,
   type PilotQueueCancel,
   type PilotQueueList,
+  type ResearchSearchQuery,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -547,6 +552,7 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 
@@ -899,36 +905,6 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
     cleaning_source: 9,
     local_complete: 10,
   };
-
-/**
- * The track a user reads: native when it is their language, English when they
- * prefer English, otherwise the published translation. Shared by hosted
- * logging and range revisions so both honor the same preference rule.
- */
-function selectDisplayTrack(
-  tracks: PublishedClipEvidenceTracks,
-): NormalizedTranscript | undefined {
-  const original = tracks.original;
-  if (!original) return undefined;
-  return languagesEquivalent(tracks.preferredLanguage, original.track.language)
-    ? original
-    : languagesEquivalent(tracks.preferredLanguage, "en")
-      ? tracks.english
-      : tracks.preferred;
-}
-
-/** The quote a clip shows: the words picked, where the evidence keeps the whole
- * captions around them. */
-function quotedEnglish(
-  selection: ClipSelection,
-  evidence: ClipLanguageEvidenceV2 | undefined,
-): string | null {
-  if (!evidence) return null;
-  return selection.selectionType !== "player_time_range" &&
-    selection.trackId === evidence.english.trackId
-    ? selection.text
-    : evidence.english.text;
-}
 
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
 const loggedExportRequestSelect = `SELECT er.*, j.state,
@@ -3536,6 +3512,11 @@ export class SharedProjectCatalog {
     );
   }
 
+  async searchResearch(actor: AuthenticatedActor, query: ResearchSearchQuery) {
+    await this.requireRegistered(actor);
+    return searchMemberResearch(this.sql, actor.userId, query);
+  }
+
   async listProjects(
     actor: AuthenticatedActor,
     writableOnly = false,
@@ -5781,7 +5762,7 @@ export class SharedProjectCatalog {
       }
       throw error;
     }
-    const display = selectDisplayTrack(tracks);
+    const display = selectPublishedSelectionTrack(tracks, requested);
     if (!tracks.original || !display) throw invalid("tracks unavailable.");
     try {
       // A player attachment is derived from the player marks alone, by the
@@ -18600,7 +18581,7 @@ export class SharedProjectCatalog {
         ))
     )
       throw stale();
-    const display = selectDisplayTrack(tracks);
+    const display = selectPublishedSelectionTrack(tracks, selection);
     if (!display) throw stale();
 
     try {

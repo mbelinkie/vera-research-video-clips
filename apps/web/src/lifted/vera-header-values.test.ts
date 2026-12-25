@@ -49,16 +49,19 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(veraHeaderValues(input()).openNew).toBeUndefined();
   });
 
-  it("selects Research in gold and keeps Authoring disabled (Coming later)", () => {
+  it("selects Research in gold and keeps Authoring blue but disabled (Coming later)", () => {
     const v = veraHeaderValues(input());
     expect(v.swR.cur).toBe("page");
-    expect(v.swR.style).toContain("background:#2e2717");
+    expect(v.swR.style).toContain("background:#3a3016");
+    expect(v.swR.style).toContain("inset 0 -2px 0 #c49b50");
+    expect(v.swR.style).toContain("color:#d1ad67;font:700");
     expect(v.swR.style).toContain("border-radius:5px 0 0 5px");
     expect(v.swA.cur).toBe("false");
     expect(v.swA.dis).toBe("true");
     expect(v.swA.desc).toBe("na-tip");
     expect(v.swA.style).toContain("background:#171a20");
-    expect(v.swA.style).toContain("color:#7b828c");
+    expect(v.swA.style).toContain("color:#8db6e6;font:500");
+    expect(v.swA.style).toContain("cursor:not-allowed");
   });
 
   it("maps every project role to the four VERA roles", () => {
