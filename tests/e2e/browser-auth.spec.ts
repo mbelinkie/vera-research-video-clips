@@ -7685,14 +7685,18 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
+        // Only the project's name is connected so far (#286).
+        const connected =
+          section === "general" ? [body.getByLabel("Project name")] : [];
+        for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(0);
+        ).toHaveCount(connected.length);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav]);
+        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
@@ -7984,6 +7988,52 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   } finally {
     await owner.close();
     await member.close();
+  }
+});
+
+test("286 a Producer renames the project in Research, and the page and list follow", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const before = `Before ${crypto.randomUUID()}`;
+    const after = `After ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name: before }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    const panel = page.locator("#tl-settings");
+    await panel.locator('[data-set-nav="general"]').click();
+    const name = panel.getByLabel("Project name");
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await name.press("Enter");
+    await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${after}”`);
+    // The panel and the page behind it, then the project list after a reload.
+    await expect(panel).toHaveAccessibleName(`Project settings · ${after}`);
+    await panel.locator("[data-set-close]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(after);
+    await page.goto("/");
+    await expect(
+      page.locator(`[data-popen="${project.id}"]`),
+    ).toHaveAccessibleName(new RegExp(after));
+    // Renaming twice needs no reload: the page keeps the newest version.
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    await panel.locator('[data-set-nav="general"]').click();
+    for (const again of [before, after]) {
+      await name.fill(again);
+      await panel.getByRole("button", { name: "Save name" }).click();
+      await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${again}”`);
+    }
+  } finally {
+    await context.close();
   }
 });
 
@@ -9000,6 +9050,23 @@ for (const [width, height] of [
       await query.fill(prefix);
       const rows = table.locator("[data-prow]");
       await expect(rows).toHaveCount(25);
+      // #916: the list scrolls inside Home, under a header that stays put.
+      await rows.last().scrollIntoViewIfNeeded();
+      await expect(rows.last()).toBeInViewport();
+      await expect(owner.locator("[data-newp-btn]")).toBeInViewport();
+      expect(await home.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await owner.evaluate(() => window.scrollY)).toBe(0);
+      if (width === 1024) {
+        // The design's 1024 window holds 1022 of content, on one-line rows.
+        await owner.setViewportSize({ width: 1022, height: 736 });
+        const cells = rows.last().locator('[role="cell"]');
+        const tops = await Promise.all(
+          [0, 1, 4].map(async (i) => (await cells.nth(i).boundingBox())!),
+        );
+        for (const box of tops.slice(1))
+          expect(box.x).toBeGreaterThanOrEqual(tops[0]!.x + tops[0]!.width);
+        await owner.setViewportSize({ width, height });
+      }
       await home.locator("[data-home-sort]").selectOption("name");
       await expect(rows.first()).toHaveAttribute("data-prow", projects[24]!.id);
       await expect(rows.last()).toHaveAttribute("data-prow", target.id);
@@ -9055,7 +9122,8 @@ for (const [width, height] of [
       await members.focus();
       const tooltip = viewerRow.getByRole("tooltip");
       await expect(tooltip).toContainText(ownerCode);
-      await expect(tooltip).toContainText(viewerCode);
+      await expect(tooltip).toContainText(viewerCode + " (you)");
+      await expect(tooltip).toContainText("Producers · 1");
       await expect(tooltip).not.toContainText("@example.test");
       await viewer.keyboard.press("Escape");
       await expect(tooltip).toHaveCount(0);

@@ -389,6 +389,7 @@ import {
   type DecideProjectInvitationRequest,
   type RevokeProjectInvitationRequest,
   type JoinOpenProjectRequest,
+  type RenameProjectRequest,
   type UpdateProjectGovernanceRequest,
   type ProjectLocalProcessingStatus,
   type ProjectSourceCaptions,
@@ -8579,6 +8580,60 @@ export class SharedProjectCatalog {
         return summary;
       },
       "userId" in input.action ? [input.action.userId] : [],
+    );
+  }
+
+  /** #286: `projects.name` is the project's one name, in Research and in
+   * Authoring. This is the only command that changes it. */
+  async renameProject(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: RenameProjectRequest,
+  ): Promise<ProjectSummary> {
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, project) => {
+        const command = "project.rename";
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          command,
+          input,
+        );
+        if (replay) return ProjectSummarySchema.parse(replay);
+        if (Number(project.version) !== input.expectedVersion)
+          throw new CatalogConflictError("The project version is stale.");
+        const now = this.now().toISOString();
+        if (project.name !== input.name) {
+          await insertGovernanceEvent(
+            tx,
+            projectId,
+            "project_renamed",
+            actor.userId,
+            undefined,
+            now,
+          );
+          await tx.query(
+            "UPDATE projects SET name = $2, version = version + 1, updated_at = $3 WHERE id = $1",
+            [projectId, input.name, now],
+          );
+        }
+        const summary = await this.getProjectSummary(actor, projectId);
+        // Kept for an unchanged name too: a lost reply must replay exactly.
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          command,
+          input,
+          summary,
+          now,
+        );
+        return summary;
+      },
     );
   }
 

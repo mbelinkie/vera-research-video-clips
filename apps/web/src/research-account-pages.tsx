@@ -76,6 +76,7 @@ export function ProfileSetup({
 
 export function FirstProjectPage({
   name,
+  userId,
   busy,
   onSignOut,
   onCreate,
@@ -90,6 +91,7 @@ export function FirstProjectPage({
   accountControls,
 }: {
   name: string;
+  userId?: string | undefined;
   busy: boolean;
   onSignOut(): void;
   onCreate(command: { name: string; description: string }): Promise<void>;
@@ -134,7 +136,7 @@ export function FirstProjectPage({
     });
   };
   return (
-    <div ref={root} className="research-frame-page">
+    <div ref={root} className="research-frame-page research-home-page">
       <ResearchFrameHeader
         projectName=""
         role="viewer"
@@ -158,6 +160,7 @@ export function FirstProjectPage({
           query,
           sort,
           ...(rosters ? { rosters } : {}),
+          userId,
           tooltip,
           onOpen,
           onQuery: setQuery,

@@ -106,16 +106,15 @@ export async function seedShellFixture(
       { email: identity.email, observedAt: catalogNow() },
     );
     const actor = { userId: user.id, externalSubject: user.externalSubject };
-    // The real pending UI displays the account handle, not its email. Pin
-    // these two handles using the normal catalog registration path so repeated
-    // captures don't show a new random handle each time.
-    if (code === "shell-theo" || code === "shell-invitee") {
-      await catalog.registerUser(
-        actor,
-        people[code][0],
-        code === "shell-theo" ? "theo_osei" : "noor_haddad",
-      );
-    }
+    // The real pending UI and the no-access page display the account handle,
+    // not its email. Pin these handles using the normal catalog registration
+    // path so repeated captures don't show a new random handle each time.
+    const handle = {
+      "shell-theo": "theo_osei",
+      "shell-invitee": "noor_haddad",
+      "shell-sam": "sam_ortiz",
+    }[code as string];
+    if (handle) await catalog.registerUser(actor, people[code][0], handle);
     accounts.set(code, actor);
     return actor;
   }
