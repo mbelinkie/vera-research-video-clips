@@ -83,6 +83,7 @@ import {
   pendingReasonFor,
   resolvePendingReason,
 } from "./pending-source-reasons.ts";
+import { useHelpScreen } from "./help/help-state.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import {
@@ -134,6 +135,7 @@ export function ResearchProject({
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
+  onOpenSources,
   bulkPolicy,
   bulkDraft,
   onBulkDraftChange,
@@ -164,6 +166,8 @@ export function ResearchProject({
   onOpenSource(id: string, target?: SourceOpenTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
+  /** Back to the Sources list, as its tab does. */
+  onOpenSources?(): void;
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
@@ -567,6 +571,16 @@ export function ResearchProject({
     typeQuote,
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
+  useHelpScreen(
+    tab !== "sources" || !source
+      ? undefined
+      : video
+        ? "video"
+        : source.kind === "web_page"
+          ? "page"
+          : "source",
+    1,
+  );
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
   const videoProviderId =
     video?.sourceIdentity?.provider === "youtube"
@@ -951,6 +965,7 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            onOpenSources={onOpenSources}
             textSizeControl={textSizeControl}
             webClipExports={browserSession}
             desktopExportAuthorization={

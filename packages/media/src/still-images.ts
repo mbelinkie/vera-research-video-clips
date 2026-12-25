@@ -198,3 +198,36 @@ export async function inspectCapturePng(bytes: Uint8Array) {
   await image.stats();
   return size;
 }
+
+export class WrongStripSize extends InvalidStillImage {}
+
+/**
+ * Verify one strip of a saved page without rewriting its bytes. The size is
+ * compared before decoding, and decoding proves the picture is whole.
+ */
+export async function inspectPageStrip(
+  bytes: Uint8Array,
+  expected: { width: number; height: number },
+): Promise<"image/png" | "image/jpeg"> {
+  const original = Buffer.from(bytes);
+  if (original.byteLength > MAX_STILL_BYTES)
+    throw new InvalidStillImage("This image exceeds the 20 MiB limit.");
+  const mimeType = sniff(original);
+  if (mimeType === "image/webp")
+    throw new InvalidStillImage("Expected a PNG or JPEG page picture.");
+  try {
+    const image = sharp(original, decodeOptions);
+    const metadata = await image.metadata();
+    const size = validateMetadata(metadata, mimeType, original);
+    if (size.width !== expected.width || size.height !== expected.height)
+      throw new WrongStripSize("The page picture is not the stated size.");
+    // A rotated picture would not line up with its words.
+    if ((metadata.orientation ?? 1) !== 1)
+      throw new InvalidStillImage("Expected an unrotated page picture.");
+    await image.stats();
+  } catch (error) {
+    if (error instanceof InvalidStillImage) throw error;
+    throw new InvalidStillImage("The page picture could not be decoded.");
+  }
+  return mimeType;
+}

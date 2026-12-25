@@ -198,6 +198,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0100_youtube_search_daily_budget",
       "0101_chrome_connection_admission",
       "0102_worker_lease_progress",
+      "0104_library_saved_pages",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);

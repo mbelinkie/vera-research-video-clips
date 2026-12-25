@@ -45,14 +45,18 @@ export function pdfQuoteFromSelection(
   return result.success ? result.data : undefined;
 }
 
+type PdfSelectionProblem = "too-long" | "too-many-rectangles";
+
 export type PdfSelectionOutcome =
   | { kind: "empty" }
   | { kind: "outside" }
+  | { kind: PdfSelectionProblem }
   | { kind: "valid"; content: PdfQuoteRequest["content"] };
 
 type PdfSelectionState = {
   content: PdfQuoteRequest["content"] | undefined;
   outside: boolean;
+  problem?: PdfSelectionProblem;
 };
 
 export const initialPdfSelection: PdfSelectionState = {
@@ -69,12 +73,13 @@ export function updatePdfSelection(
       return { content: outcome.content, outside: false };
     case "outside":
       return { content: undefined, outside: true };
+    case "too-long":
+    case "too-many-rectangles":
+      return { content: undefined, outside: false, problem: outcome.kind };
     case "empty":
-      // A collapsed selection or ordinary click is not a new boundary error.
+      // A collapsed selection or ordinary click is not a new rejection.
       // Keep an existing explanation until a valid selection or explicit reset.
-      return state.content
-        ? { content: undefined, outside: state.outside }
-        : state;
+      return state.content ? { ...state, content: undefined } : state;
     case "reset":
       return initialPdfSelection;
   }
@@ -99,8 +104,8 @@ export function readPdfSelection(
   if (anchorInside !== focusInside) return { kind: "outside" };
   if (!anchorInside || !focusInside) return { kind: "empty" };
   const selectedText = selection.toString();
-  if (selectedText.length > 100_000 || !selectedText.trim())
-    return { kind: "empty" };
+  if (selectedText.length > 100_000) return { kind: "too-long" };
+  if (!selectedText.trim()) return { kind: "empty" };
   const selectionRange = selection.getRangeAt(0);
   const textNodes = layer.ownerDocument.createTreeWalker(
     layer,
@@ -122,8 +127,10 @@ export function readPdfSelection(
         ? selectionRange.endOffset
         : (node.textContent?.length ?? 0),
     );
-    rects.push(...textRange.getClientRects());
-    if (rects.length > 200) return { kind: "empty" };
+    const fragmentRects = textRange.getClientRects();
+    if (rects.length + fragmentRects.length > 200)
+      return { kind: "too-many-rectangles" };
+    rects.push(...fragmentRects);
   }
   const content = pdfQuoteFromSelection(
     page,

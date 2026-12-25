@@ -20,6 +20,7 @@ import {
 } from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  ApiErrorSchema,
   LibraryItemSchema,
   PdfQuoteRequestSchema,
   PdfSha256Schema,
@@ -90,11 +91,14 @@ async function readAsset(
     response.headers.get("content-type")?.split(";")[0] !== mime
   ) {
     const body = await response.json().catch(() => undefined);
+    signal.throwIfAborted();
+    const parsed = ApiErrorSchema.safeParse(body);
     throw new ResearchRequestError(
       response.status,
       typeof body?.error?.message === "string"
         ? body.error.message
         : "This PDF asset is unavailable.",
+      !response.ok && parsed.success ? parsed.data.error.code : undefined,
     );
   }
   return response;
@@ -124,16 +128,15 @@ export function PdfWorkspace({
     sha256?: string;
     error?: string;
     refused?: boolean;
+    notRetained?: boolean;
   }>();
   const [retry, setRetry] = useState(0);
   const registry = useContext(ProjectDraftContext);
   const pdfKey = `pdf:${sourceId}:${source.version}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
   const [zoom, setZoom] = useExpiryField(pdfKey + ":zoom", 1);
-  const [{ content: selected, outside }, dispatchSelection] = useReducer(
-    updatePdfSelection,
-    initialPdfSelection,
-  );
+  const [{ content: selected, outside, problem }, dispatchSelection] =
+    useReducer(updatePdfSelection, initialPdfSelection);
   const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
@@ -210,16 +213,28 @@ export function PdfWorkspace({
       loaded = true;
       if (!controller.signal.aborted) setView({ pdf, sha256 });
     }
-    void load().catch((error: unknown) => {
-      releaseWorker();
-      if (!controller.signal.aborted)
-        setView({
-          error: researchError(error, "This PDF could not be opened."),
-          refused:
+    // In development StrictMode immediately disposes the first effect. Avoid
+    // starting a document request for that discarded mount.
+    void Promise.resolve()
+      .then(load)
+      .catch((error: unknown) => {
+        releaseWorker();
+        if (!controller.signal.aborted) {
+          const notRetained =
             error instanceof ResearchRequestError &&
-            [401, 403].includes(error.status),
-        });
-    });
+            error.status === 404 &&
+            error.code === "pdf_not_retained";
+          setView({
+            error: notRetained
+              ? "This source has no stored PDF. Add the PDF again from Sources to select and log new passages."
+              : researchError(error, "This PDF could not be opened."),
+            notRetained,
+            refused:
+              error instanceof ResearchRequestError &&
+              [401, 403].includes(error.status),
+          });
+        }
+      });
     return () => {
       controller.abort();
       if (loaded && loading)
@@ -281,17 +296,19 @@ export function PdfWorkspace({
       {view?.error && (
         <p role="alert">
           {view.error}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              dispatchSelection({ kind: "reset" });
-              setPending(undefined);
-              setSaved(undefined);
-              setRetry((value) => value + 1);
-            }}
-          >
-            Retry
-          </button>
+          {!view.notRetained && (
+            <button
+              type="button"
+              onClick={() => {
+                dispatchSelection({ kind: "reset" });
+                setPending(undefined);
+                setSaved(undefined);
+                setRetry((value) => value + 1);
+              }}
+            >
+              Retry
+            </button>
+          )}
         </p>
       )}
       {!view && <p role="status">Opening PDF…</p>}
@@ -368,6 +385,10 @@ export function PdfWorkspace({
               <div role="status">
                 {outside &&
                   "Select text within a single PDF page to log a quote."}
+                {problem === "too-long" &&
+                  "This selection is too long (maximum 100,000 characters). Select a shorter passage to log a quote."}
+                {problem === "too-many-rectangles" &&
+                  "This selection has too many text fragments (maximum 200). Select a smaller passage to log a quote."}
               </div>
             )}
             <PdfPage
@@ -409,7 +430,7 @@ export function PdfWorkspace({
         <section className="research-quotes" aria-label="Saved PDF quotes">
           <div className="research-toolbar">
             <h3>Saved quotes</h3>
-            {saved && (
+            {saved && !view?.notRetained && (
               <button
                 type="button"
                 onClick={() => openPage(previewPage ?? page)}

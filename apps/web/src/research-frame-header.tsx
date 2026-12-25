@@ -38,8 +38,10 @@ import {
   REFRESH_PROJECTS_OPTION,
   type ProjectActions,
 } from "./research-project-actions.tsx";
+import { HelpButton } from "./help/help-button.tsx";
+import { useHelpScreen } from "./help/help-state.ts";
+import { useMedia } from "./help/work-width.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
-import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
 const HEADER_CONTROLS =
@@ -110,7 +112,8 @@ export type ResearchFrameHeaderProps = Readonly<{
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
-  const compact = useCompact();
+  // The header keeps the whole window while Help is open beside the work.
+  const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
   const projectControl = useRef<HTMLDivElement>(null);
@@ -182,6 +185,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     reason: string;
     authoring: boolean;
   }>();
+  useHelpScreen(
+    props.home
+      ? "projects"
+      : props.tab === "library"
+        ? "library"
+        : props.tab && "sources",
+    0,
+  );
+  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
@@ -192,6 +204,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open === null) return;
     const outside = (event: PointerEvent) => {
       const wrap = root.current?.querySelector(`[data-popwrap="${open}"]`);
+      // Help is read beside an open Project settings, so using it is not a
+      // press outside.
+      if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
+        return;
       if (wrap && !wrap.contains(event.target as Node))
         setUiState((current) => ({ ...current, open: null }));
     };
@@ -423,6 +439,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
+      <HelpButton header={root} />
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}

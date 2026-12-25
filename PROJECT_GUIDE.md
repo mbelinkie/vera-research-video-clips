@@ -1181,6 +1181,17 @@ For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `
 
 Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.
 
+### Long saved web pages
+
+A long page saved from Chrome is a picture in strips with every visible word in place (#904). It attaches to a capture its author already saved, so the quick picture never depends on it. The rules and limits live in `packages/contracts/src/saved-page.ts`.
+
+- A point is one CSS pixel, measured from the top of the page. `scale` is the page's unrounded `devicePixelRatio`; points × `scale` = pixels in the joined picture. Strips join at whole pixels, and each keeps the 25 megapixel limit.
+- A word's place in the list is its index in reading order. Joining every word's `before` and `text` gives the page's exact text. Senders clip each word's box to the captured picture.
+- POST `/api/projects/:projectId/extension-captures/:captureId/saved-page` saves one. The paired extension uses `/extension/v1/projects/:projectId/captures/:captureId/saved-page`. Every limit and every picture is checked before anything is stored. A refusal has a `saved_page_*` code and never repeats the page's text or address.
+- GET `/api/projects/:projectId/saved-pages/:savedPageId`, then `/words` or `/strips/:index`, reads one exact version. GET `/api/projects/:projectId/sources/:sourceId/saved-pages` lists a source's pages, newest first. A capture with a page also has a `savedPage` field.
+
+One transaction makes all of a page readable, and it never changes. A failed save removes the files it wrote, unless the server itself stops; those leftovers are private and nothing refers to them. A page belongs to its source: deleting the quote it was saved for keeps it, because other highlights can use its words. Backups and project exports include it.
+
 ### Kept stills
 
 Open **Stills** below the transcription queue for the selected project. Researchers can import a public image URL or upload a JPEG, PNG or WebP. For a page picture, choose an existing web-page source and supply a screenshot. Cropping a supplied picture or a saved still creates a separate Library item. The item records its title, Topics, credit and licence or usage note. A saved copy carries no assertion of usage rights.

@@ -84,8 +84,9 @@ export function installDesktopCatalogBridge(expiresAt: string) {
         });
         const contentType =
           response.headers.get("content-type") ?? "application/json";
-        // The main process hands a shared preview over as bytes, not text.
-        return response.ok && contentType.startsWith("video/")
+        // The main process hands a shared preview or Page raster over as bytes, not text.
+        return response.ok &&
+          (contentType.startsWith("video/") || contentType.startsWith("image/"))
           ? {
               status: response.status,
               contentType,
