@@ -3135,6 +3135,17 @@ h1 {
   flex-wrap: wrap;
   gap: 6px;
 }
+.research-add-dialog .research-add-actions button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
+}
 /* r14 runs Research content edge to edge: the page keeps the design's 8px
    margin and drops the old card at the sides (Producer, 2026-12-07, RS-DF-03
    #251). RS-DF-10 (#253) rebuilds the rest of the frame. */
