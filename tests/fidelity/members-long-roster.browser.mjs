@@ -254,7 +254,7 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               .waitFor({ state: "visible" });
             const pending = state === "members-long";
             const group = panel.getByRole("list", {
-              name: "Researchers · 11" + (pending ? " · 1 pending" : ""),
+              name: "Researchers · 11" + (pending ? " + 1 invited" : ""),
               exact: true,
             });
             await expect(group.locator("[data-mem-row]")).toHaveCount(6);

@@ -2487,7 +2487,7 @@ test("538 reaches real pending, invitation and removal states using approved sam
     pendingProject: "ordinary-pending",
   };
   for (const [state, project, wait] of [
-    ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
+    ["members-long", "long-pending", /Researchers · 11 \+ 1 invited/],
     [
       "members-pending",
       "ordinary-pending",

@@ -1620,7 +1620,7 @@ async function openShellMembers(page, app, state) {
       // Wait for both the group count and the visible pending row.
       await panel
         .getByRole("list", {
-          name: "Researchers · 11 · 1 pending",
+          name: "Researchers · 11 + 1 invited",
           exact: true,
         })
         .waitFor(APP_WAIT);

@@ -264,6 +264,9 @@ export function projectSettingsValues(
           },
           r,
         ),
+        ...(i.invitedEmail
+          ? { i: i.invitedEmail.slice(0, 2).toUpperCase() }
+          : {}),
         e: "",
         pending: true,
         plain: true,
@@ -301,7 +304,7 @@ export function projectSettingsValues(
           PL[r] +
           " · " +
           by[r].length +
-          (pending.length ? " · " + pending.length + " pending" : ""),
+          (pending.length ? " + " + pending.length + " invited" : ""),
         can: CAN[r],
         rows: lim ? list.slice(0, 6) : list,
         hasMore: lim,

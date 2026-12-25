@@ -93,8 +93,8 @@ describe("long Members roster contracts (#639)", () => {
     expect(v.memGroups.map((g) => g.title)).toEqual([
       "Producers · 2",
       "Editors · 1",
-      "Researchers · 7 · 2 pending",
-      "Viewers · 4 · 1 pending",
+      "Researchers · 7 + 2 invited",
+      "Viewers · 4 + 1 invited",
     ]);
     expect(v.memGroups[0]!.rows.map((r) => r.k)).toEqual(["owner", "admin"]);
     expect(researchers(v).rows.map((r) => r.n)).toEqual([

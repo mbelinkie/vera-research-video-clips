@@ -221,9 +221,16 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
         .find((r) => r.pending);
     expect(row({ invitedEmail: "theo@example.com" })).toMatchObject({
       n: "theo@example.com",
+      i: "TH",
       withdrawAria: "Withdraw invitation for theo@example.com",
     });
     expect(row({})).toMatchObject({ n: "Email unavailable" });
+    expect(row({ invitedEmail: "noor.haddad@harborlights.org" })).toMatchObject(
+      {
+        i: "NO",
+        n: "noor.haddad@harborlights.org",
+      },
+    );
   });
 
   it("describes ownership and Open to join for the owner", () => {
