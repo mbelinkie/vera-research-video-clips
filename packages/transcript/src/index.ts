@@ -981,6 +981,15 @@ async function normalizeCaptionCues(
   return transcript;
 }
 
+/** Manual subtitle cues and cue-timed translated derivatives can overlap.
+ * Direct acquired caption playback retains its existing lookup behavior. */
+export function allowsOverlappingCueTiming(track: TranscriptTrack): boolean {
+  return (
+    track.source === "manual-import" ||
+    (track.source === "translated" && track.timingPrecision === "cue")
+  );
+}
+
 export function segmentAtTime(
   segments: readonly TranscriptSegment[],
   currentMs: number,
