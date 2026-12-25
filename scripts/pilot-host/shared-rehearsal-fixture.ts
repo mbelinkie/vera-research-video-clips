@@ -92,6 +92,13 @@ export interface AuthoringSide {
   ): Promise<void>;
   /** Every saved title, oldest first. */
   history(project: string, user: string): Promise<string[]>;
+  /** The name Authoring shows, read through its own restricted login (#286). */
+  projectName(
+    project: string,
+    user: string,
+  ): Promise<{ name: string; version: number }>;
+  /** Only the real services have a first open; the stand-in has no scripts to make. */
+  firstOpen?(project: string, user: string): Promise<{ documentId: string }>;
   pairAgent(project: string, producer: string): Promise<unknown>;
   agentWorks(credential: unknown): Promise<boolean>;
   close(): Promise<void>;
@@ -243,6 +250,19 @@ function syntheticAuthoring(
             )
           ).rows.map((r) => r.title),
       ),
+    projectName: (project, user) =>
+      guarded(
+        project,
+        user,
+        [...editors, "researcher", "viewer"],
+        async (query) =>
+          (
+            await query<{ name: string; version: number }>(
+              "SELECT name,version FROM public.projects WHERE id=$1",
+              [project],
+            )
+          ).rows[0]!,
+      ),
     pairAgent: (project, producer) => issue(project, producer, producers),
     agentWorks: (credential) =>
       use(credential as string, producers, () => true).then(
@@ -388,6 +408,15 @@ export async function realAuthoring(
         );
       return titles;
     },
+    async projectName(project, user) {
+      const { title, projectVersion } = await documents.getProject(
+        project,
+        await person(user),
+      );
+      return { name: title, version: projectVersion };
+    },
+    firstOpen: async (project, user) =>
+      documents.openCatalogProject(project, await person(user)),
     async pairAgent(project, producer) {
       const offer = await pairing.createOffer(project, await person(producer), {
         agentLabel: "Synthetic Mac",

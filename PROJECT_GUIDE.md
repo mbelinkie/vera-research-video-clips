@@ -2336,6 +2336,8 @@ and keyword summaries remain later work.
 PUNCH-003 slice 2 and PUNCH-004 slice 6 completed on 2026-08-24. Cloud
 migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
+`projects.name` is the project's one name in Research and in Authoring; only the
+catalog's rename command changes it (`docs/design/286-one-project.md`).
 Invitation acceptance creates membership transactionally; rejection,
 revocation, expiration, or a conflicting existing membership grants nothing.
 Authenticated nonmembers see only bounded open-project discovery and become

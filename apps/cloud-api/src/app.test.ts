@@ -8715,6 +8715,59 @@ describe("logged export delivery API", () => {
     ).toBe(400);
   });
 
+  it("286 renames a project through its own address and refuses a bad name", async () => {
+    const app = createCloudApi({
+      catalog: new SharedProjectCatalog(
+        await createApiTestDatabase(),
+        new MemoryTranscriptObjectStore(),
+      ),
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const headers = {
+        authorization: "Bearer " + randomUUID() + "|fixture:" + label,
+      };
+      await app.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers,
+        payload: { displayName: label },
+      });
+      return headers;
+    };
+    const owner = await user("286 owner");
+    const outsider = await user("286 outsider");
+    const { id } = (
+      await app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers: owner,
+        payload: { name: "Before" },
+      })
+    ).json<{ id: string }>();
+    const rename = (headers: Record<string, string>, body: object) =>
+      app.inject({
+        method: "PATCH",
+        url: "/api/projects/" + id,
+        headers,
+        payload: { expectedVersion: 1, idempotencyKey: "rename", ...body },
+      });
+    for (const name of ["", "   ", "x".repeat(161), 7, undefined])
+      expect((await rename(owner, { name })).statusCode).toBe(400);
+    expect((await rename(owner, { name: "A", extra: 1 })).statusCode).toBe(400);
+    expect((await rename(outsider, { name: "Theirs" })).statusCode).toBe(403);
+    const done = await rename(owner, { name: "  After  " });
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toMatchObject({ id, name: "After", version: 2 });
+    const home = await app.inject({
+      method: "GET",
+      url: "/api/projects",
+      headers: owner,
+    });
+    expect(home.json()).toMatchObject([{ id, name: "After" }]);
+  });
+
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
