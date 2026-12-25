@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 const packageJson = JSON.parse(
   readFileSync(new URL("package.json", root), "utf8"),
 ) as {
+  productName: string;
   devDependencies: Record<string, string>;
   scripts: Record<string, string>;
 };
@@ -98,6 +99,48 @@ describe("local Intel desktop package boundary", () => {
     expect(forge).toContain("osxSign: false");
     expect(forge).toContain('schemes: ["research-video-clips"]');
     expect(forge).toContain("NSAllowsArbitraryLoads: false");
+  });
+
+  it("uses one VERA package name and the approved icon without renaming native identity", () => {
+    expect(packageJson.productName).toBe("VERA");
+    expect(forge).toContain('name: "VERA"');
+    expect(forge).toContain('CFBundleDisplayName: "VERA"');
+    expect(forge).toContain('executableName: "research-video-clips"');
+    expect(forgeBundleId).toBe("com.researchvideoclips.desktop");
+    expect(forge).toContain('icon: "dist/desktop/vera.icns"');
+    const build = readFileSync(
+      new URL("scripts/build-desktop.ts", root),
+      "utf8",
+    );
+    expect(build).toContain('resolve(repositoryRoot, "design/logo/vera.icns")');
+    expect(build).toContain('resolve(outputRoot, "vera.icns")');
+    expect(build).not.toContain("VERA_DESKTOP_OWNER_");
+    const icon = readFileSync(new URL("design/logo/vera.icns", root));
+    expect(icon.toString("ascii", 0, 4)).toBe("icns");
+    expect(icon.readUInt32BE(4)).toBe(icon.length);
+    const sizes = [];
+    for (let offset = 8; offset < icon.length;) {
+      const length = icon.readUInt32BE(offset + 4);
+      expect(length).toBeGreaterThan(32);
+      expect(offset + length).toBeLessThanOrEqual(icon.length);
+      expect(icon.subarray(offset + 8, offset + 16)).toEqual(
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      );
+      const width = icon.readUInt32BE(offset + 24);
+      expect(icon.readUInt32BE(offset + 28)).toBe(width);
+      sizes.push(width);
+      offset += length;
+    }
+    expect(sizes).toEqual([16, 32, 64, 128, 256, 512, 1024]);
+    const lock = main.indexOf("app.requestSingleInstanceLock()");
+    expect(main.indexOf('app.setPath("userData", profilePath)')).toBeLessThan(
+      lock,
+    );
+    expect(
+      main.indexOf('app.setPath("sessionData", profilePath)'),
+    ).toBeLessThan(lock);
+    expect(main).toContain('app.setPath("userData", profilePath)');
+    expect(main).toContain('app.setPath("sessionData", profilePath)');
   });
 
   it("packages only the strict renderer and resolves it without a hosted fallback", () => {

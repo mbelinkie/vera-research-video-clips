@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, relative, resolve, sep } from "node:path";
 
@@ -81,6 +82,7 @@ import {
 } from "./ipc.ts";
 import { serveDesktopLocalMedia } from "./desktop-local-media.ts";
 import { OwnerFrontDoorWindow } from "./front-door-window.ts";
+import { desktopProfilePath } from "./profile-path.ts";
 import {
   applyModelPinAvailability,
   mergeDesktopReadiness,
@@ -147,6 +149,21 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
+
+// Keep the legacy native data directory despite the visible package rename.
+// The owner session uses a separate profile, before Chromium or the lock starts.
+const profilePath = desktopProfilePath({
+  appData: app.getPath("appData"),
+  defaultPath: app.getPath("userData"),
+  packaged: app.isPackaged,
+  ownerConfigured:
+    process.env.VERA_DESKTOP_OWNER_ORIGIN !== undefined ||
+    process.env.VERA_DESKTOP_OWNER_HOME !== undefined,
+  override: app.commandLine.getSwitchValue("user-data-dir") || undefined,
+});
+mkdirSync(profilePath, { recursive: true, mode: 0o700 });
+app.setPath("userData", profilePath);
+app.setPath("sessionData", profilePath);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();

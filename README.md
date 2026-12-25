@@ -177,7 +177,8 @@ Build a fresh unsigned Intel macOS package from the current worktree:
 
 ```bash
 npm run desktop:package:x64
-open "out/Research Video Clips-darwin-x64/Research Video Clips.app"
+open "out/VERA-darwin-x64/VERA.app"
+# For isolated unified owner acceptance, see docs/operations/unified-desktop-fixture.md
 ```
 
 Managed sign-in requires the three approved public deployment values to be
