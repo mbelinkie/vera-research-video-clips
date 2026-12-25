@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
@@ -16,13 +15,11 @@ import {
   previewBatch,
   previewsAtOnce,
 } from "../../apps/web/src/export-batch-previews.ts";
-import { ExportBatchPanel } from "../../apps/web/src/export-batch-panel.tsx";
-import { renderPanel } from "../../apps/web/src/test-support/render-panel.ts";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 
 /**
- * The real panel against the real API with its default write limits (#857).
- * Only the network and the sign-in are stand-ins.
+ * Real API coverage of export batch creation and preview limits (#857).
+ * The former unmounted panel is no longer involved.
  */
 const actor: AuthenticatedActor = {
   userId: randomUUID(),
@@ -32,12 +29,9 @@ const authorization = `Bearer ${actor.userId}|${actor.externalSubject}`;
 const previewPath = "/export-settings/preview";
 const closers: (() => Promise<unknown>)[] = [];
 
-type Sent = { path: string; status: number; body: string };
 let catalog: SharedProjectCatalog;
 let app: ReturnType<typeof createCloudApi>;
 let projectId: string;
-let sent: Sent[];
-let batches: { items: { clipId: string; export: object }[] }[];
 let running: number;
 let mostRunning: number;
 
@@ -53,8 +47,6 @@ beforeEach(async () => {
     browserAuth: { routes() {}, register: (() => undefined) as never },
   });
   closers.push(() => app.close());
-  sent = [];
-  batches = [];
   running = mostRunning = 0;
 });
 afterEach(async () => {
@@ -63,6 +55,7 @@ afterEach(async () => {
 });
 
 async function addClips(count: number) {
+  const ids: string[] = [];
   for (let index = 0; index < count; index++) {
     const trackId = randomUUID();
     const text = `Synthetic passage ${index}`;
@@ -73,7 +66,7 @@ async function addClips(count: number) {
       trackVersion: 1,
       timingPrecision: "word",
     } as const;
-    await catalog.createClipCandidate(actor, projectId, {
+    const clip = await catalog.createClipCandidate(actor, projectId, {
       idempotencyKey: `clip-${index}`,
       video: {
         youtubeVideoId: "M7lc1UVf-VE",
@@ -102,7 +95,9 @@ async function addClips(count: number) {
       notes: "",
       tags: [],
     });
+    ids.push(clip.id);
   }
+  return ids;
 }
 
 /** Previews take a moment, as they do over a real connection. */
@@ -124,91 +119,67 @@ function slowPreviews(hold: (nth: number) => Promise<unknown>) {
 }
 const moment = () => new Promise((done) => setTimeout(done, 15));
 
-async function open() {
-  const panel = await renderPanel(
-    createElement(ExportBatchPanel, { authorization, projectId }),
-  );
-  closers.push(panel.unmount);
-  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-    const response = await app.inject({
-      method: init.method as "GET" | "POST",
-      url,
-      headers: init.headers as Record<string, string>,
-      ...(init.body ? { payload: init.body as string } : {}),
-    });
-    sent.push({ path: url, status: response.statusCode, body: response.body });
-    if (init.method === "POST" && url.endsWith("/export-batches"))
-      batches.push(JSON.parse(init.body as string));
-    return new Response(response.body, {
-      status: response.statusCode,
-      headers: response.headers as Record<string, string>,
-    });
-  });
-  await act(async () => panel.click(panel.button("Refresh eligible clips")));
-  const boxes = () =>
-    Array.from(panel.host.querySelectorAll<HTMLInputElement>("input"));
-  await expect.poll(() => boxes().length).toBeGreaterThan(0);
-  return {
-    async exportFirst(count: number) {
-      for (const box of boxes().slice(0, count))
-        await act(async () => {
-          // Linkedom does not toggle a clicked checkbox as a browser does.
-          box.checked = true;
-          panel.click(box);
-        });
-      await act(async () =>
-        panel.click(panel.button(`Export ${count} selected clips`)),
-      );
-    },
-    message: () => panel.find("[role=status]").textContent,
-  };
-}
-const previews = () => sent.filter(({ path }) => path.endsWith(previewPath));
-
-it("previews all 25 clips of a batch under the current limit, and says the export itself is refused", async () => {
-  await addClips(25);
+it("refuses a 25-clip batch without source confirmation and accepts it with confirmation", async () => {
+  const ids = await addClips(25);
+  const settingsSelection = { base: "context_default", overrides: {} };
+  const statuses: number[] = [];
   slowPreviews(moment);
-  const panel = await open();
-  await panel.exportFirst(25);
-  await expect.poll(() => previews().length).toBe(25);
-  expect(previews().map(({ status }) => status)).toEqual(Array(25).fill(200));
-  await expect.poll(() => batches.length).toBe(1);
-  expect(batches[0]!.items).toHaveLength(25);
+  const previews = await previewBatch(ids, async () => {
+    const preview = await app.inject({
+      method: "POST",
+      url: `/cloud-api/api/projects/${projectId}${previewPath}`,
+      headers: { authorization },
+      payload: {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    });
+    statuses.push(preview.statusCode);
+    return new Response(preview.body, { status: preview.statusCode });
+  });
+  expect(statuses).toEqual(Array(25).fill(200));
   expect(mostRunning).toBe(previewsAtOnce);
   expect(previewsAtOnce).toBeLessThan(usageLimits.writes.inFlight.perPerson);
-  // The panel cannot finish yet: it has no step where a person confirms the
-  // source rights, so the server refuses its request and exports nothing.
-  // That step is cut from here and recorded in #900.
-  await expect
-    .poll(() => panel.message())
-    .toBe("Nothing was exported. The batch was not accepted.");
-  const request = sent.find(({ path }) => path.endsWith("/export-batches"))!;
-  expect(request.status).toBe(400);
-  expect(request.body).toContain("sourceRights");
-});
-
-it("queues all 25 clips at the server once each has the source-rights confirmation", async () => {
-  await addClips(25);
-  slowPreviews(moment);
-  const panel = await open();
-  await panel.exportFirst(25);
-  await expect.poll(() => batches.length).toBe(1);
-  // The panel's own request was refused, so nothing is saved.
+  expect(previews.every(({ snapshot }) => snapshot.resolutionFingerprint)).toBe(
+    true,
+  );
+  const url = `/cloud-api/api/projects/${projectId}/export-batches`;
+  const batch = {
+    idempotencyKey: "batch-fixture",
+    items: ids.map((clipId, index) => ({
+      clipId,
+      export: {
+        idempotencyKey: `batch-fixture:${index}`,
+        requestOrigin: "selection_action",
+        sourceLanguageClass: "confirmed_english",
+        settingsSelection,
+        expectedResolutionFingerprint:
+          previews[index]!.snapshot.resolutionFingerprint,
+      },
+    })),
+  };
+  const refused = await app.inject({
+    method: "POST",
+    url,
+    headers: { authorization },
+    payload: batch,
+  });
+  expect(refused.statusCode).toBe(400);
+  expect(refused.body).toContain("sourceRights");
   const saved = await app.inject({
     method: "GET",
-    url: `/cloud-api/api/projects/${projectId}/export-batches`,
+    url,
     headers: { authorization },
   });
   expect(saved.json()).toEqual({ batches: [] });
 
-  // The same 25 items with that confirmation, under the same limits.
   const response = await app.inject({
     method: "POST",
-    url: `/cloud-api/api/projects/${projectId}/export-batches`,
+    url,
     headers: { authorization },
     payload: {
-      ...batches[0]!,
-      items: batches[0]!.items.map((item) => ({
+      ...batch,
+      items: batch.items.map((item) => ({
         ...item,
         export: {
           ...item.export,
@@ -224,55 +195,9 @@ it("queues all 25 clips at the server once each has the source-rights confirmati
     },
   });
   expect(response.statusCode, response.body).toBe(201);
-  const batch = LoggedExportBatchSchema.parse(response.json());
-  expect(batch.summary.total).toBe(25);
-  expect(batch.items).toHaveLength(25);
-});
-
-it("lets one slow preview hold up only itself, and still waits for it", async () => {
-  await addClips(25);
-  let release!: () => void;
-  const held = new Promise<void>((done) => (release = done));
-  slowPreviews((nth) => (nth === 1 ? held : moment()));
-  const panel = await open();
-  await panel.exportFirst(25);
-  try {
-    // The other 24 all finish while the first is still running.
-    await expect.poll(() => previews().length).toBe(24);
-    expect(batches).toEqual([]);
-  } finally {
-    release();
-  }
-  await expect.poll(() => batches.length).toBe(1);
-  expect(previews().map(({ status }) => status)).toEqual(Array(25).fill(200));
-  expect(new Set(batches[0]!.items.map(({ clipId }) => clipId)).size).toBe(25);
-});
-
-it("tells the person when a preview is really refused, and exports nothing", async () => {
-  await addClips(25);
-  slowPreviews(moment);
-  const panel = await open();
-  // Use up the real five-minute allowance, all but ten changes.
-  for (let i = 0; i < usageLimits.writes.count.perPerson - 10; i++)
-    await app.inject({
-      method: "DELETE",
-      url: "/api/extension-connections",
-      headers: { authorization },
-    });
-  await panel.exportFirst(25);
-  await expect
-    .poll(() => panel.message())
-    .toMatch(
-      /^Nothing was exported\. Clip 11 of 25 could not be checked: You have made too many changes in a short time\. .*Try again in about 5 minutes\.$/u,
-    );
-  // The refusal shows while previews already accepted are still finishing.
-  await expect
-    .poll(() => previews().filter(({ status }) => status === 200).length)
-    .toBe(10);
-  const statuses = previews().map(({ status }) => status);
-  // It stops instead of asking for the clips that are left.
-  expect(statuses.length).toBeLessThan(25);
-  expect(batches).toEqual([]);
+  const accepted = LoggedExportBatchSchema.parse(response.json());
+  expect(accepted.summary.total).toBe(25);
+  expect(accepted.items).toHaveLength(25);
 });
 
 describe("previewBatch against the real API", () => {
@@ -304,6 +229,26 @@ describe("previewBatch against the real API", () => {
     expect(result).toHaveLength(60);
     expect(result.every((preview) => preview.snapshot)).toBe(true);
     expect(mostRunning).toBe(previewsAtOnce);
+    expect(previewsAtOnce).toBeLessThan(usageLimits.writes.inFlight.perPerson);
+  });
+
+  it("lets one slow preview hold up only itself, and still waits for it", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    slowPreviews((nth) => (nth === 1 ? held : moment()));
+    let finished = false;
+    const batch = previewBatch(clips(25), send).then((result) => {
+      finished = true;
+      return result;
+    });
+    try {
+      await expect.poll(() => statuses.length).toBe(24);
+      expect(finished).toBe(false);
+    } finally {
+      release();
+    }
+    expect(await batch).toHaveLength(25);
+    expect(statuses).toEqual(Array(25).fill(200));
   });
 
   it("asks again when the person's other work fills the limit, and loses no clip", async () => {

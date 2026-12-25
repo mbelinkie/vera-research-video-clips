@@ -959,29 +959,6 @@ h1 {
   background: #15140f;
 }
 
-.bookmarks-panel {
-  display: grid;
-  gap: 0.55rem;
-  min-height: 0;
-  max-height: 22rem;
-  overflow: auto;
-  padding: 0.75rem;
-  border-top: 1px solid var(--border);
-}
-
-.bookmark-list {
-  display: grid;
-  gap: 0.45rem;
-  min-height: 0;
-}
-
-.bookmark-outbox {
-  display: grid;
-  gap: 0.45rem;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid var(--border);
-}
-
 .selection-heading {
   display: flex;
   align-items: flex-start;
@@ -2693,11 +2670,6 @@ h1 {
 
 .compact-ingest .loader-row button {
   padding: 0 12px;
-}
-
-.source-ingest-panel {
-  display: grid;
-  gap: 8px;
 }
 
 .source-project-session .batch-workspace {
