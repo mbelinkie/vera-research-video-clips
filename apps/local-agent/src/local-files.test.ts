@@ -2,6 +2,10 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
+import {
+  generateLongProRes,
+  probeVideoFixture,
+} from "../../../tests/fixtures/media/long-prores.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -1872,29 +1876,13 @@ describe("files registered by reference", () => {
 
     beforeAll(async () => {
       path = join(root, "Full-length ProRes.mov");
-      await execFileAsync(tools.ffmpeg, [
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=size=640x360:rate=10",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:sample_rate=48000",
-        "-t",
-        "40",
-        "-c:v",
-        "prores_ks",
-        "-pix_fmt",
-        "yuv422p10le",
-        "-threads:v",
-        "2",
-        "-c:a",
-        "pcm_s16le",
-        path,
+      await generateLongProRes(path, tools.ffmpeg);
+      const probe = await probeVideoFixture(path, tools.ffprobe);
+      expect(probe.streams).toEqual([
+        { codec_type: "video", codec_name: "prores", width: 640, height: 360 },
+        { codec_type: "audio", codec_name: "pcm_s16le" },
       ]);
+      expect(Number(probe.format.duration)).toBe(40);
       source = await register(path);
       expect(source).toMatchObject({
         kind: "local_video",
@@ -1958,6 +1946,103 @@ describe("files registered by reference", () => {
         expect(
           Math.abs(Number(probe.format.duration) - duration),
         ).toBeLessThanOrEqual(1);
+      },
+      120_000,
+    );
+
+    // This opt-in integration test decodes the actual verified late-range
+    // route response in Chrome on Mac. It does not exercise Electron's custom
+    // protocol or the application's saved-range controls; native acceptance
+    // must still cover those separately.
+    it.skipIf(
+      process.platform !== "darwin" ||
+        process.env.VERA_REAL_LOCAL_VIDEO_DECODER !== "1",
+    )(
+      "decodes real pictures from a verified 31-second converted stream",
+      async () => {
+        const result = await get("/playable?start=31");
+        expect(result.statusCode).toBe(200);
+        expect(result.headers["content-type"]).toBe("video/mp4");
+        const output = join(scratch, "decoder-late.mp4");
+        await writeFile(output, result.rawPayload);
+        const probe = await probeVideoFixture(output, tools.ffprobe);
+        expect(probe.streams).toEqual([
+          expect.objectContaining({ codec_type: "video", codec_name: "h264" }),
+          expect.objectContaining({ codec_type: "audio", codec_name: "aac" }),
+        ]);
+        expect(Math.abs(Number(probe.format.duration) - 9)).toBeLessThanOrEqual(
+          1,
+        );
+        const { chromium } = await import("@playwright/test");
+        const browser = await chromium.launch({ channel: "chrome" });
+        try {
+          const page = await browser.newPage();
+          // Only this synthetic test document and the actual agent response.
+          // Buffering here is intentional: native streaming is a separate gate.
+          const origin = "http://local-video-fixture.invalid";
+          await page.route(origin + "/", (route) =>
+            route.fulfill({
+              contentType: "text/html",
+              body: '<video src="/late.mp4" muted controls></video>',
+            }),
+          );
+          await page.route(origin + "/late.mp4", (route) =>
+            route.fulfill({
+              contentType: "video/mp4",
+              body: result.rawPayload,
+            }),
+          );
+          await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
+          const video = page.locator("video");
+          const evidence = await video.evaluate(async (element) => {
+            const media = element as HTMLVideoElement;
+            let timer: number | undefined;
+            try {
+              return await Promise.race([
+                (async () => {
+                  const frame = () =>
+                    new Promise<VideoFrameCallbackMetadata>((resolve) => {
+                      media.requestVideoFrameCallback((_now, metadata) =>
+                        resolve(metadata),
+                      );
+                    });
+                  await media.play();
+                  const first = await frame();
+                  const later = await frame();
+                  return {
+                    width: media.videoWidth,
+                    height: media.videoHeight,
+                    firstTime: first.mediaTime,
+                    laterTime: later.mediaTime,
+                    firstFrames: first.presentedFrames,
+                    laterFrames: later.presentedFrames,
+                    duration: media.duration,
+                  };
+                })(),
+                new Promise<never>((_resolve, reject) => {
+                  timer = window.setTimeout(
+                    () =>
+                      reject(new Error("No advancing decoded frames in 10s")),
+                    10_000,
+                  );
+                }),
+              ]);
+            } finally {
+              window.clearTimeout(timer);
+            }
+          });
+          expect(evidence.width).toBeGreaterThan(0);
+          expect(evidence.height).toBeGreaterThan(0);
+          expect(evidence.laterFrames).toBeGreaterThan(evidence.firstFrames);
+          expect(evidence.laterTime).toBeGreaterThan(evidence.firstTime);
+          expect(evidence.firstTime).toBeLessThan(3);
+          console.log(
+            "Verified 31-second offset, decoded frame evidence",
+            evidence,
+          );
+        } finally {
+          await browser.close();
+        }
       },
       120_000,
     );
