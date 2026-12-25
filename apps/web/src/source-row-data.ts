@@ -31,7 +31,7 @@ export type SourceRowData = {
   kindLabel: string;
   family: SourceFamily;
   sub: string;
-  /** Ordinary Sources rows may add saved media metadata to the shared subtitle. */
+  /** Ordinary Sources rows may add saved metadata to the shared subtitle. */
   listSub?: string;
   /** Duration text beside the title, empty when there is none. */
   length: string;
@@ -193,9 +193,21 @@ function sub(
       parts.push("access blocked");
   }
   const name = creatorName?.trim();
-  // Offline bibliography (including the locked book) has no attribution in
-  // r14; do not invent typed or upload provenance from creator identity.
-  if (source.kind !== "offline" && source.addedBy && name)
+  // Only affirmative entry evidence permits the r14 typed Article/Book
+  // ending. Historical bibliography (including the locked book) stays bare.
+  if (
+    includeListMetadata &&
+    source.kind === "offline" &&
+    "entry" in source.details &&
+    source.details.entry === "typed" &&
+    "subtype" in source.details &&
+    (source.details.subtype === "print_article" ||
+      source.details.subtype === "book") &&
+    source.addedBy &&
+    name
+  )
+    parts.push(`typed by ${name}`);
+  else if (source.kind !== "offline" && source.addedBy && name)
     // r14 words uploaded files "Uploaded by", and links "added by".
     parts.push(
       source.kind === "image" || source.kind === "audio"
