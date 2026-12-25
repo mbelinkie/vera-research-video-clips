@@ -68,9 +68,9 @@ export function originalExtension(mime: string): string {
 export interface ExportPicture {
   sourceId: string;
   itemId?: string;
-  ownerKind: "still" | "source" | "quote" | "extension_capture";
+  ownerKind: "still" | "source" | "quote" | "extension_capture" | "saved_page";
   ownerId: string;
-  role: "original" | "top" | "passage";
+  role: "original" | "top" | "passage" | `strip-${string}`;
   relativePath: string;
   sha256: string;
   mimeType: string;

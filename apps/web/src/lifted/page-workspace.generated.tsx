@@ -1372,7 +1372,7 @@ export function LiftedPageWorkspace({
                                   )}
                                 >
                                   {
-                                    "No regions. Select words or draw a box on the page, then choose this group."
+                                    "No regions. Draw a box on the page, then choose this group."
                                   }
                                 </span>
                               </>

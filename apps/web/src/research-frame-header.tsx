@@ -5,6 +5,7 @@
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,16 +27,21 @@ import {
 } from "./lifted/vera-header-values.ts";
 import {
   ResearchProjectSettings,
+  SETTINGS_DRAFT,
   type ProjectSettingsSource,
 } from "./research-project-settings.tsx";
 import {
   HeaderProjectAction,
+  NEW_PROJECT_DRAFT,
   NEW_PROJECT_OPTION,
   PROJECT_ACCESS_OPTION,
   REFRESH_PROJECTS_OPTION,
   type ProjectActions,
 } from "./research-project-actions.tsx";
-import { useCompact } from "./video-source-head.tsx";
+import { HelpButton } from "./help/help-button.tsx";
+import { useHelpScreen } from "./help/help-state.ts";
+import { useMedia } from "./help/work-width.ts";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
 const HEADER_CONTROLS =
@@ -106,7 +112,8 @@ export type ResearchFrameHeaderProps = Readonly<{
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
-  const compact = useCompact();
+  // The header keeps the whole window while Help is open beside the work.
+  const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
   const projectControl = useRef<HTMLDivElement>(null);
@@ -162,6 +169,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   useEffect(() => {
     setProjectAction(undefined);
   }, [actions?.scopeKey]);
+  // Something typed in one of these windows before the sign-in ended opens it
+  // again, once the same person's access to the project is confirmed.
+  const drafts = useContext(ProjectDraftContext);
+  useEffect(() => {
+    if (drafts?.peek(SETTINGS_DRAFT))
+      setUiState((current) => ({ ...current, open: "settings" }));
+    else if (actions && drafts?.peek(NEW_PROJECT_DRAFT))
+      setProjectAction({ scopeKey: actions.scopeKey, kind: "new" });
+  }, [drafts, actions?.scopeKey]);
   const [tip, setTip] = useState<{
     left: number;
     right: number;
@@ -169,6 +185,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     reason: string;
     authoring: boolean;
   }>();
+  useHelpScreen(
+    props.home
+      ? "projects"
+      : props.tab === "library"
+        ? "library"
+        : props.tab && "sources",
+    0,
+  );
+  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
@@ -179,6 +204,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open === null) return;
     const outside = (event: PointerEvent) => {
       const wrap = root.current?.querySelector(`[data-popwrap="${open}"]`);
+      // Help is read beside an open Project settings, so using it is not a
+      // press outside.
+      if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
+        return;
       if (wrap && !wrap.contains(event.target as Node))
         setUiState((current) => ({ ...current, open: null }));
     };
@@ -410,6 +439,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
+      <HelpButton header={root} />
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}

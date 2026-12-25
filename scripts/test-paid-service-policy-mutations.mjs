@@ -91,8 +91,8 @@ const cases = [
   ],
   [
     "apps/worker/src/pipeline.ts",
-    'if (code === "paid_service_not_allowed") throw error;',
-    'if (code === "different_error") throw error;',
+    'if (code === "paid_service_not_allowed" || code === "paid_estimate_rose")',
+    'if (code === "different_error" || code === "paid_estimate_rose")',
     workerTests,
     "cloud translation failure: 'policy', 'available'",
   ],

@@ -31,6 +31,8 @@ export const usageLimits = {
    * One person, or one project, always leaves room in the total for another.
    */
   media: { perPerson: 2, perProject: 3, total: 4 },
+  /** Long pages from Chrome (#904). Each can hold about 40 MB while saving. */
+  savedPages: { perPerson: 1, perProject: 2, total: 3 },
 };
 export type WriteLimits = typeof usageLimits.writes;
 
@@ -131,4 +133,23 @@ export class InFlightLimit {
       }
     };
   }
+}
+
+/**
+ * Places for one kind of public download. A stuck download keeps its place
+ * after its request has timed out, so each person is bounded here as well, or
+ * one person could take every place. Returns the release, or false when full.
+ */
+export function downloadSlots(
+  total = usageLimits.media.total,
+  perPerson = usageLimits.media.perPerson,
+) {
+  const running = new InFlightLimit();
+  return (person?: string): false | (() => void) => {
+    const release = running.enter([
+      ["total", total],
+      ...(person ? [[`person:${person}`, perPerson] as const] : []),
+    ]);
+    return typeof release === "string" ? false : release;
+  };
 }

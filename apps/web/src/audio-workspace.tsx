@@ -1,11 +1,10 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
 import {
   AudioAssetManifestSchema,
-  AudioFileImportSchema,
   AudioRoleSchema,
   AudioSpeechTranscriptSchema,
-  AudioUrlImportSchema,
   CreateItemRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -174,19 +173,53 @@ export function AudioWorkspace({
   const path = `${project}/audio/${id}`;
   const transcriptPath = `${path}/transcript`;
   const player = useRef<HTMLAudioElement>(null);
-  const key = useRef(crypto.randomUUID());
+  const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
+  const [selectionIntent, setSelectionIntent] = useExpiryField(
+    audioDraftKey + ":intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const key = useRef(selectionIntent);
+  function changeIntent() {
+    key.current = crypto.randomUUID();
+    setSelectionIntent(key.current);
+  }
   const topicsList = useId();
   const wordAnchor = useRef<TranscriptSelectionBoundary | undefined>(undefined);
-  const [range, setRange] = useState<Selection>();
-  const [name, setName] = useState("");
-  const [role, setRole] = useState<AudioRole | "">();
+  const [rangeDraft, setRangeDraft] = useExpiryField<
+    | {
+        range: Selection;
+        trackId?: string;
+        contentSha256?: string;
+      }
+    | undefined
+  >(audioDraftKey + ":range", undefined, canWrite, "Audio selection bounds");
+  const [name, setName] = useExpiryField(
+    audioDraftKey + ":name",
+    "",
+    canWrite,
+    "Audio selection name",
+  );
+  const [role, setRole] = useExpiryField<AudioRole | "" | undefined>(
+    audioDraftKey + ":role",
+    undefined,
+    canWrite,
+    "Audio selection role",
+  );
   const [sourceRoleDraft, setSourceRoleDraft] = useState<{
     value: AudioRole | "";
     baseline: LibrarySource;
   }>();
   const [sourceRoleReview, setSourceRoleReview] = useState<LibrarySource>();
   const [sourceRoleConflict, setSourceRoleConflict] = useState(false);
-  const [topics, setTopics] = useState("");
+  const [topics, setTopics] = useExpiryField(
+    audioDraftKey + ":topics",
+    "",
+    canWrite,
+    "Audio selection Topics",
+  );
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [transcriptRefresh, setTranscriptRefresh] = useState(0);
@@ -264,10 +297,27 @@ export function AudioWorkspace({
   );
 
   function editRange(next: Selection) {
-    key.current = crypto.randomUUID();
-    setRange(next);
+    changeIntent();
+    const track = transcript.data?.track;
+    setRangeDraft({
+      range: next,
+      ...(next.excerpt && track
+        ? { trackId: track.id, contentSha256: track.contentSha256 }
+        : {}),
+    });
   }
-  const selection = range ?? { startMs: 0, endMs: manifest?.durationMs ?? 0 };
+  const range = rangeDraft?.range;
+  const selectionUnverified = Boolean(
+    range?.excerpt &&
+    (!transcript.data ||
+      rangeDraft?.trackId !== transcript.data.track.id ||
+      rangeDraft?.contentSha256 !== transcript.data.track.contentSha256),
+  );
+  const selection = range
+    ? selectionUnverified
+      ? { startMs: range.startMs, endMs: range.endMs }
+      : range
+    : { startMs: 0, endMs: manifest?.durationMs ?? 0 };
   // Keep the original transcript bounds separate from editable export bounds.
   // Temporary invalid inputs must not destroy provenance when padding is restored.
   const excerpt = selection.excerpt;
@@ -479,6 +529,7 @@ export function AudioWorkspace({
 
   function save(event: FormEvent) {
     event.preventDefault();
+    if (selectionUnverified) return;
     void mutate("save", async (signal) => {
       const result = CreateItemRequestSchema.safeParse({
         kind: "audio",
@@ -509,7 +560,7 @@ export function AudioWorkspace({
         id,
       );
       if (signal.aborted) return;
-      key.current = crypto.randomUUID();
+      changeIntent();
       setName("");
       setPage(0);
       setRefresh((value) => value + 1);
@@ -737,7 +788,7 @@ export function AudioWorkspace({
                   value={name}
                   onChange={(event) => {
                     setName(event.target.value);
-                    key.current = crypto.randomUUID();
+                    changeIntent();
                   }}
                 />
               </label>
@@ -792,7 +843,7 @@ export function AudioWorkspace({
                 value={role ?? sourceRole ?? ""}
                 onChange={(value) => {
                   setRole(value);
-                  key.current = crypto.randomUUID();
+                  changeIntent();
                 }}
               />
               <label>
@@ -802,7 +853,7 @@ export function AudioWorkspace({
                   list={topicsList}
                   onChange={(event) => {
                     setTopics(event.target.value);
-                    key.current = crypto.randomUUID();
+                    changeIntent();
                   }}
                 />
                 <datalist id={topicsList}>
@@ -832,7 +883,28 @@ export function AudioWorkspace({
                   )}
                 />
               </div>
-              <button type="submit" disabled={Boolean(busy) || !validRange}>
+              {selectionUnverified && (
+                <p role="status">
+                  The previous transcript selection has not been verified.
+                  Select it again, or{" "}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      editRange({
+                        startMs: selection.startMs,
+                        endMs: selection.endMs,
+                      })
+                    }
+                  >
+                    use time bounds only
+                  </button>
+                  .
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={Boolean(busy) || !validRange || selectionUnverified}
+              >
                 {busy === "save" ? "Saving…" : "Save selection"}
               </button>
             </form>

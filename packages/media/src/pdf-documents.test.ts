@@ -43,7 +43,13 @@ it.each([8000, 14400] as const)(
 );
 
 it("qualifies only exact full zero-origin native pages with uniform registration", async () => {
-  const qualified = pdfFixture(undefined, false, undefined, "qualified");
+  const qualified = pdfFixture(
+    undefined,
+    false,
+    undefined,
+    undefined,
+    "qualified",
+  );
   expect(await inspectPdfPage(qualified, 1)).toEqual({
     width: 400,
     height: 500,
@@ -58,11 +64,14 @@ it("qualifies only exact full zero-origin native pages with uniform registration
   expect(await inspectPdfPage(qualified, 2)).toBeNull();
   expect(await inspectPdfPage(pdfFixture(), 1)).toBeNull(); // rounded registration
   expect(
-    await inspectPdfPage(pdfFixture(undefined, false, undefined, "cropped"), 1),
+    await inspectPdfPage(
+      pdfFixture(undefined, false, undefined, undefined, "cropped"),
+      1,
+    ),
   ).toBeNull();
   expect(
     await inspectPdfPage(
-      pdfFixture(undefined, false, undefined, "nondefault-unit"),
+      pdfFixture(undefined, false, undefined, undefined, "nondefault-unit"),
       1,
     ),
   ).toBeNull();

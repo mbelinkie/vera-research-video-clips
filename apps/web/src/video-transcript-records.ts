@@ -102,7 +102,7 @@ export function useVideoTranscript(
       const readPublication = async (): Promise<TranscriptLoad> => {
         const published = await readResearch(
           request,
-          `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}`,
+          `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}?form=compact`,
           ValidatedClipEvidenceTracksSchema,
           { signal },
         );

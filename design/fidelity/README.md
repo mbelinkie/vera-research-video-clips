@@ -230,17 +230,20 @@ differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632).** `research.account.members-first-invite`, both
+**Members views (#632, #735).** `research.account.members-first-invite`, both
 `members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
-at both sizes against `tl1104-shell-r2-research-632`, the corrected picture the
-Producer signed off on 2026-12-23. The seven `members-632-*` exceptions are the
-app's kept wording; each masks only its own lines of text. These regions set
+at both sizes against `tl1106-settings-r7`, the approved 920-wide Project
+settings window. r7 has one Members state, so its own controls reach each view.
+The app keeps its own words in seven places, each a named exception that masks
+only its lines of text: `members-735-editor-description` and the six
+`members-632-*` ones the Producer signed off on 2026-12-23. These regions set
 `plainBackdrop: true`: before capture, both sides replace the page behind the
-floating panel with one flat colour, because the design draws a hatched
-placeholder there and the app its real Sources page, and 11 to 55 of those
-pixels show past the panel's rounded bottom corners. The panel, its corners,
-border and shadow are still compared exactly. `validateRegionMap` limits the
-setting to these panels. The other Members views stay `pending`.
+floating panel with one flat colour and square off the design's simulated
+window, because both show in the pixels around the panel's rounded corners. The
+panel, its corners, border and shadow are still compared exactly.
+`validateRegionMap` limits the setting to these panels.
+`research.account.members-conflict` is also compared with r7 and stays
+`pending`, as do the other Members views.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -430,12 +433,15 @@ content or raw pixel/structure comparisons. Main CI run 50298814168
 confirmed the previous four reduced captures had equal geometry but
 remaining differences; welcome and returning differed by 57 pixels at the
 simulated frame's bottom corners alone. The expiry design depicts a notice
-over a project, so its full app canvas is compared against the real signed-out
-Research screen, without concealing the differing workspace or changing the
-real session-expiry behavior. Welcome and returning were locked by #616;
+over a project, so #772 compares the notice itself on both sides at the nominal
+browser sizes; its fixture types real Research drafts before the session ends.
+The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
+because the approved words name an Authoring script, its two sample edits, an
+email address the Research session does not carry, and "this browser" where the
+drafts live in one tab. Expiry remains pending until the Producer approves that
+wording, as every exception needs. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
-unavailable again with 12-hour time. Expiry
-remains pending.
+unavailable again with 12-hour time.
 
 An exception (`exceptions.json`):
 

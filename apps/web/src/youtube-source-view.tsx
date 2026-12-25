@@ -47,6 +47,7 @@ import {
   draftWithWordTiming,
   isWordTimingUpgrade,
 } from "./transcript-timing-upgrade.ts";
+import { hostedSelectionTrack } from "./clip-request.ts";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import {
   captureLoggingTracks,
@@ -97,6 +98,7 @@ type YouTubeSourceViewProps = Readonly<{
   csrfToken?: string;
   projectName?: string;
   onAuthUnavailable?: UnavailableHandler;
+  isCurrent?: (() => boolean) | undefined;
   onClose(): void;
   nested?: boolean;
   /**
@@ -340,6 +342,7 @@ function ScopedYouTubeSourceView({
   csrfToken,
   projectName,
   onAuthUnavailable,
+  isCurrent,
   onClose,
   nested = false,
   onDetails,
@@ -371,6 +374,7 @@ function ScopedYouTubeSourceView({
         authorization,
         csrfToken,
         onUnavailable: onAuthUnavailable,
+        isCurrent,
       });
       try {
         const result = verifyVideoDetails(
@@ -402,7 +406,14 @@ function ScopedYouTubeSourceView({
         throw error;
       }
     },
-    [authorization, csrfToken, onAuthUnavailable, projectId, sourceId],
+    [
+      authorization,
+      csrfToken,
+      onAuthUnavailable,
+      isCurrent,
+      projectId,
+      sourceId,
+    ],
   );
   const enabled = Boolean(authorization && projectId && sourceId);
   const read = useResearchRead(loadDetails, enabled, refresh, true);
@@ -735,12 +746,24 @@ function ScopedYouTubeSourceView({
     // Hydrated read-only viewers may inspect a transcript range; the
     // independent write guard still refuses authoring and saving captures.
     cancelTarget();
+    const selected =
+      capturePublication && videoId
+        ? hostedSelectionTrack(
+            captureLoggingTracks(
+              capturePublication,
+              desktopPreferredEvidence,
+              videoId,
+            ).tracks,
+            selection,
+          )
+        : undefined;
     if (
       !details ||
       !captureLog ||
       !captureTranscript ||
-      selection.trackId !== captureTranscript.track.id ||
-      selection.transcriptVersion !== captureTranscript.track.version
+      (!selected &&
+        (selection.trackId !== captureTranscript.track.id ||
+          selection.transcriptVersion !== captureTranscript.track.version))
     )
       return;
     previewRef.current?.();

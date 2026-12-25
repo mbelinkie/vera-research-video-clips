@@ -20227,7 +20227,7 @@ describe("clip range revision transcript evidence", () => {
     ).rejects.toMatchObject({ code: "invalid_language_evidence" });
   });
 
-  it("selects the display track from the revising editor's preference", async () => {
+  it("logs and revises either published track independently of the user's preference", async () => {
     const f = await evidenceFixture("evidence-editor-pref", "es");
     const editor = authorityActor("evidence-editor-pref-editor");
     await f.catalog.registerUser(editor, "Spanish Editor", "spanish_editor");
@@ -20239,28 +20239,102 @@ describe("clip range revision transcript evidence", () => {
       "researcher",
     );
     await f.catalog.updateSessionProfile(editor, { preferredLanguage: "es" });
-    await f.publish();
+    // Pick corresponding timed words on each track.
     const spanishView = f.request(0, 1, 0, { display: f.spanish! });
     const englishView = f.request(0, 1);
-    // The English-preferring owner cannot save a Spanish display selection,
-    // and the Spanish-preferring editor cannot save an English one.
-    await expect(f.revise(spanishView)).rejects.toMatchObject({
-      code: "invalid_language_evidence",
-    });
-    await expect(f.revise(englishView, editor)).rejects.toMatchObject({
-      code: "invalid_language_evidence",
-    });
-    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
-    await expect(f.revise(spanishView, editor)).resolves.toMatchObject({
-      rangeRevision: 2,
-      selection: { trackId: f.spanish!.track.id },
-    });
-    // The same English view is the owner's own display track.
+    expect(englishView.selection.transcriptStartMs).toBe(
+      spanishView.selection.transcriptStartMs,
+    );
+    expect(englishView.selection.transcriptEndMs).toBe(
+      spanishView.selection.transcriptEndMs,
+    );
+    const log = (key: string, view: typeof englishView, actor = editor) =>
+      f.catalog.createHostedClipCandidate(actor, f.project.id, {
+        transcriptVersionId: f.transcriptVersionId,
+        clip: {
+          idempotencyKey: key,
+          video: f.clip.video,
+          ...view,
+          notes: "",
+          tags: [],
+        },
+      });
+    await expect(log("unpublished-english", englishView)).rejects.toThrow(
+      "Published clip evidence changed",
+    );
+    await f.publish();
+    const loggedEnglish = await log("published-english", englishView);
+    const loggedOriginal = await log("published-original", spanishView);
+    const loggedByEnglishOwner = await log(
+      "published-original-owner",
+      spanishView,
+      f.owner,
+    );
+    expect(loggedEnglish.selection).toEqual(englishView.selection);
+    expect(loggedOriginal.selection).toEqual(spanishView.selection);
+    expect(loggedEnglish.languageEvidence).toEqual(
+      englishView.languageEvidence,
+    );
+    expect(loggedOriginal.languageEvidence).toEqual(
+      loggedEnglish.languageEvidence,
+    );
+    expect(loggedByEnglishOwner.languageEvidence).toEqual(
+      loggedEnglish.languageEvidence,
+    );
+    expect(loggedEnglish.englishText).toBe(
+      englishView.languageEvidence.english.text,
+    );
+    expect(loggedOriginal.englishText).toBe(loggedEnglish.englishText);
+    expect(loggedOriginal.originalText).toBe(loggedEnglish.originalText);
+    expect(loggedEnglish.selection).toMatchObject({ text: "do not" });
+    const stale = (selection: typeof englishView.selection) =>
+      log("stale-selection", { ...englishView, selection });
     await expect(
-      f.revise({ ...englishView, expectedVersion: (await f.row()).version }),
+      stale({
+        ...englishView.selection,
+        transcriptVersion: englishView.selection.transcriptVersion + 1,
+      }),
+    ).rejects.toThrow("Published clip evidence changed");
+    await expect(
+      stale({
+        ...englishView.selection,
+        trackId: randomUUID(),
+      }),
+    ).rejects.toThrow("Published clip evidence changed");
+    const revisedRange = f.request(0, 1, 1, { display: f.spanish! });
+    const revised = await f.catalog.reviseClipRange(
+      editor,
+      f.project.id,
+      loggedEnglish.id,
+      {
+        expectedVersion: loggedEnglish.version,
+        ...revisedRange,
+      },
+    );
+    expect(revised).toMatchObject({
+      rangeRevision: 2,
+      selection: revisedRange.selection,
+      languageEvidence: revisedRange.languageEvidence,
+      englishText: revisedRange.languageEvidence.english.text,
+      originalText: revisedRange.languageEvidence.native.text,
+    });
+    const englishRevision = f.request(0, 1, 1);
+    await expect(
+      f.catalog.reviseClipRange(editor, f.project.id, loggedEnglish.id, {
+        expectedVersion: revised.version,
+        ...englishRevision,
+      }),
     ).resolves.toMatchObject({
       rangeRevision: 3,
-      selection: { trackId: f.english.track.id },
+      selection: englishRevision.selection,
+      languageEvidence: revisedRange.languageEvidence,
+      englishText: revised.englishText,
+      originalText: revised.originalText,
+    });
+    // The English-preferring owner can revise from the published original too.
+    await expect(f.revise(spanishView)).resolves.toMatchObject({
+      rangeRevision: 2,
+      selection: { trackId: f.spanish!.track.id },
     });
   });
 

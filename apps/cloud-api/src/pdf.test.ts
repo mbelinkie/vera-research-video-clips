@@ -251,6 +251,74 @@ it("retains exact file bytes, verified page count, and scoped reads; rejects uns
   );
 }, 30_000);
 
+it("distinguishes historical PDFs without retained documents from other missing assets", async () => {
+  const owner = await user("Historical PDF owner");
+  const viewer = await user("Historical PDF viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const createSource = (kind: "pdf" | "web_page") =>
+    cloud.inject({
+      method: "POST",
+      url: `${base}/sources`,
+      headers: auth(owner),
+      payload: { kind, idempotencyKey: `historical-${kind}` },
+    });
+  const legacy = await createSource("pdf");
+  expect(legacy.statusCode, legacy.body).toBe(201);
+  const { id } = legacy.json<{ id: string }>();
+  const quote = await cloud.inject({
+    method: "POST",
+    url: `${base}/items`,
+    headers: auth(owner),
+    payload: {
+      sourceId: id,
+      kind: "quote",
+      idempotencyKey: "historical-quote",
+      content: { text: "Previously saved passage" },
+    },
+  });
+  expect(quote.statusCode, quote.body).toBe(201);
+  const other = await createSource("web_page");
+  expect(other.statusCode, other.body).toBe(201);
+  for (const sourceId of [id, other.json<{ id: string }>().id, randomUUID()]) {
+    for (const suffix of ["document", "pages/1/picture"]) {
+      const response = await cloud.inject({
+        url: `${base}/pdfs/${sourceId}/${suffix}`,
+        headers: auth(viewer),
+      });
+      expect(response.statusCode, response.body).toBe(404);
+      expect(response.json()).toMatchObject({
+        error: {
+          code: sourceId === id ? "pdf_not_retained" : "not_found",
+          retryable: false,
+        },
+      });
+    }
+  }
+  const source = await cloud.inject({
+    url: `${base}/sources/${id}`,
+    headers: auth(viewer),
+  });
+  expect(source.statusCode, source.body).toBe(200);
+  expect(source.json()).toMatchObject({ id, kind: "pdf" });
+  const quotes = await cloud.inject({
+    url: `${base}/items?kind=quote&sourceId=${id}`,
+    headers: auth(viewer),
+  });
+  expect(quotes.statusCode, quotes.body).toBe(200);
+  expect(quotes.json()).toMatchObject([
+    {
+      id: quote.json().id,
+      content: { text: "Previously saved passage" },
+    },
+  ]);
+}, 30_000);
+
 it("rolls back publication when the pinned PDF bytes do not verify", async () => {
   const owner = await user("PDF integrity tester");
   const base = await project(owner);
@@ -277,10 +345,14 @@ it("rolls back publication when the pinned PDF bytes do not verify", async () =>
     expect(uploaded.statusCode, uploaded.body).toBe(201);
     const path = `${base}/pdfs/${uploaded.json<{ id: string }>().id}`;
     breakMime("application/pdf");
-    expect(
-      (await cloud.inject({ url: `${path}/document`, headers: auth(owner) }))
-        .statusCode,
-    ).toBe(503);
+    const unavailable = await cloud.inject({
+      url: `${path}/document`,
+      headers: auth(owner),
+    });
+    expect(unavailable.statusCode).toBe(503);
+    expect(unavailable.json()).toMatchObject({
+      error: { code: "pdf_asset_unavailable", retryable: true },
+    });
     expect((await upload(base, owner, "failed-original")).statusCode).toBe(503);
   } finally {
     corrupt.mockRestore();
@@ -338,6 +410,7 @@ it("authorizes URL import before downloading and reads the retained PDF without 
   });
   expect(publicPdfReader).toHaveBeenCalledExactlyOnceWith(
     "https://example.org/case.pdf",
+    owner,
   );
   expect(
     (
@@ -506,7 +579,11 @@ it("captures exact text and geometry, reuses the immutable page for another quot
   const path = `${base}/pdfs/${sourceId}`;
   const payload = quoteRequest("quote-first");
   processor.renderPage.mockClear();
-  expect((await picture(path, viewer)).statusCode).toBe(404);
+  const missingPicture = await picture(path, viewer);
+  expect(missingPicture.statusCode).toBe(404);
+  expect(missingPicture.json()).toMatchObject({
+    error: { code: "not_found", retryable: false },
+  });
   expect((await capture(path, viewer, payload)).statusCode).toBe(403);
   expect((await capture(path, outsider, payload)).statusCode).toBe(403);
   expect(
@@ -750,7 +827,7 @@ it("publishes an atomic qualified PDF quote pin through the real exact revision 
     base,
     "viewer",
   );
-  const bytes = pdfFixture(undefined, false, undefined, "qualified");
+  const bytes = pdfFixture(undefined, false, undefined, undefined, "qualified");
   const uploaded = await upload(base, owner, "qualified-handoff", bytes);
   expect(uploaded.statusCode, uploaded.body).toBe(201);
   const sourceId = uploaded.json<{ id: string }>().id;
@@ -960,7 +1037,7 @@ it("publishes an atomic qualified PDF quote pin through the real exact revision 
 it("does not attach a PDF representation retroactively to a legacy page picture", async () => {
   const owner = await user("Legacy PDF quote owner");
   const base = await project(owner);
-  const bytes = pdfFixture(undefined, false, undefined, "qualified");
+  const bytes = pdfFixture(undefined, false, undefined, undefined, "qualified");
   const source = await upload(base, owner, "legacy-picture", bytes);
   expect(source.statusCode, source.body).toBe(201);
   const sourceId = source.json().id;

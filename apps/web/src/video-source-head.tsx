@@ -12,6 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import type { SourceReasonHead } from "./source-reason.ts";
 
+import { useWorkMedia } from "./help/work-width.ts";
 import { LiftedVideoSourceHead } from "./lifted/video-source-head.generated.tsx";
 import {
   videoSourceHeadValues,
@@ -20,20 +21,7 @@ import {
 
 /** The design's compact frame: the window is at most 1024 CSS pixels wide. */
 export function useCompact() {
-  const query = "(max-width: 1024px)";
-  const [compact, setCompact] = useState(
-    () =>
-      typeof window.matchMedia === "function" &&
-      window.matchMedia(query).matches,
-  );
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia(query);
-    const changed = () => setCompact(media.matches);
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
-  }, []);
-  return compact;
+  return useWorkMedia("(max-width: 1024px)", false);
 }
 
 /** Keep the lifted controls unchanged, but guard their native disabled state. */

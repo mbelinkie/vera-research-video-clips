@@ -1,5 +1,10 @@
 import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
+import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -169,23 +174,105 @@ export function WebPageWorkspace({
 }) {
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
-  const [view, setView] = useState<"text" | "picture" | "details">(
+  const [view, setView] = useExpiryField<"text" | "picture" | "details">(
+    `page:${sourceId}:${source.version}:view`,
     startOnPicture ? "picture" : "text",
   );
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
-  const [pending, setPending] = useState<{
-    selection: ReturnType<typeof selectionQuote>;
+  const extraction =
+    "extraction" in source.details ? source.details.extraction : undefined;
+  const text = extraction?.status === "ready" ? extraction.text : "";
+  const registry = useContext(ProjectDraftContext);
+  const anchorKey = `page:${sourceId}:${source.version}:anchor`;
+  type SavedAnchor = {
     span: { start: number; end: number };
-    /** Made with Shift and the arrow keys, so the runs draw it. */
+    text: string;
     fromKeys: boolean;
     key: string;
-  }>();
-  const [speaker, setSpeaker] = useState("");
-  const [speakerTitle, setSpeakerTitle] = useState("");
-  const [topics, setTopics] = useState("");
-  const [notes, setNotes] = useState("");
+  };
+  const [pending, setPending] = useState<
+    | {
+        selection: ReturnType<typeof selectionQuote>;
+        span: { start: number; end: number };
+        /** Made with Shift and the arrow keys, so the runs draw it. */
+        fromKeys: boolean;
+        key: string;
+      }
+    | undefined
+  >(() => {
+    const saved = canWrite
+      ? registry?.peek<SavedAnchor>(anchorKey)?.value
+      : undefined;
+    if (
+      !saved ||
+      !Number.isInteger(saved.span.start) ||
+      !Number.isInteger(saved.span.end) ||
+      saved.span.start < 0 ||
+      saved.span.end > text.length ||
+      saved.span.start >= saved.span.end ||
+      !text.slice(saved.span.start, saved.span.end).trim()
+    )
+      return undefined;
+    const selection = selectionQuote(text, saved.span.start, saved.span.end);
+    return selection.text === saved.text
+      ? {
+          span: saved.span,
+          selection,
+          fromKeys: saved.fromKeys,
+          key: saved.key,
+        }
+      : undefined;
+  });
+  useLayoutEffect(() => {
+    if (!registry || !canWrite) return;
+    registry.consume(anchorKey);
+    if (
+      pending &&
+      pending.span.start >= 0 &&
+      pending.span.end <= text.length &&
+      pending.span.start < pending.span.end &&
+      text.slice(pending.span.start, pending.span.end).trim()
+    ) {
+      const selection = selectionQuote(
+        text,
+        pending.span.start,
+        pending.span.end,
+      );
+      if (selection.text === pending.selection.text)
+        return registry.bind(anchorKey, {
+          span: pending.span,
+          text: selection.text,
+          fromKeys: pending.fromKeys,
+          key: pending.key,
+        });
+    }
+  }, [registry, canWrite, anchorKey, pending, text]);
+  const [speaker, setSpeaker] = useExpiryField(
+    `page:${sourceId}:${source.version}:speaker`,
+    "",
+    canWrite && Boolean(pending),
+    "Page quote speaker",
+  );
+  const [speakerTitle, setSpeakerTitle] = useExpiryField(
+    `page:${sourceId}:${source.version}:speaker-title`,
+    "",
+    canWrite && Boolean(pending),
+    "Page quote speaker",
+  );
+  const [topics, setTopics] = useExpiryField(
+    `page:${sourceId}:${source.version}:topics`,
+    "",
+    canWrite && Boolean(pending),
+    "Page quote Topics",
+  );
+  const [notes, setNotes] = useExpiryField(
+    `page:${sourceId}:${source.version}:notes`,
+    "",
+    canWrite && Boolean(pending),
+    "Page quote note",
+  );
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -194,9 +281,6 @@ export function WebPageWorkspace({
   const workspace = useRef<HTMLDivElement>(null);
   const failedRoot = useRef<HTMLDivElement>(null);
   const write = useResearchMutation();
-  const extraction =
-    "extraction" in source.details ? source.details.extraction : undefined;
-  const text = extraction?.status === "ready" ? extraction.text : "";
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
   const compact = useCompact();
@@ -838,9 +922,14 @@ function CitationForm({
   canWrite,
   onSourceChange,
 }: CitationProps) {
-  const [draft, setDraft] = useState<
+  const [draft, setDraft] = useExpiryField<
     Partial<Record<keyof typeof fields, string>>
-  >({});
+  >(
+    `citation:${source.id}:${source.version}:draft`,
+    {},
+    canWrite,
+    "Source citation",
+  );
   const [version, setVersion] = useState(source.version);
   const [conflict, setConflict] = useState(false);
   const [review, setReview] = useState<LibrarySource>();

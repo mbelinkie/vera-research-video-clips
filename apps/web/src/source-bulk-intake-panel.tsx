@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useLayoutEffect,
   useEffect,
@@ -16,6 +17,7 @@ import {
   type CreateTranscriptionBatchResponse,
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
+import { PaidEstimateLine } from "./paid-estimate.tsx";
 import {
   extractCsvInputs,
   MAX_CSV_BYTES,
@@ -96,9 +98,17 @@ export function SourceBulkIntakePanel({
     onBack(): void;
   };
 }) {
-  const [text, setText] = useState(initialInputs);
-  const [draft, setDraft] = useState(
+  const [text, setText] = useExpiryField(
+    "bulk-intake:text",
+    initialInputs,
+    canWrite && !searchOrigin,
+    "Bulk source inputs",
+  );
+  const [draft, setDraft] = useExpiryField(
+    "bulk-intake:options",
     searchOrigin?.draft ?? defaultSearchReviewDraft,
+    canWrite,
+    "Batch options",
   );
   const { sourcePolicy, worker, priority, showOptions } = draft;
   const name =
@@ -620,12 +630,7 @@ export function SourceBulkIntakePanel({
               blocked
             </p>
             {reviewed.paidEstimate && (
-              <p>
-                {reviewed.paidEstimate.estimateMicros === null
-                  ? "Paid estimate unavailable"
-                  : `Estimated paid processing: $${(reviewed.paidEstimate.estimateMicros / 1_000_000).toFixed(2)}`}
-                {!reviewed.paidEstimate.fits && " — exceeds available budget."}
-              </p>
+              <PaidEstimateLine estimate={reviewed.paidEstimate} />
             )}
             <table>
               <thead>

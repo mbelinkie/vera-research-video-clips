@@ -155,7 +155,7 @@ it("seeds all approved shell rosters with real invitations, roles and verified e
       }
     }
     expect(await catalog.getProject(owner, seeded.firstProject)).toMatchObject({
-      name: "Saltmarsh Restoration Pitch",
+      name: "Harbor Lights Explainer",
     });
     expect(
       (await catalog.listProjectMembers(owner, seeded.firstProject)).map(

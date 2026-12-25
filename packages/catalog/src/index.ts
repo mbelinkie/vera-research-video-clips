@@ -1,4 +1,8 @@
 import {
+  quotedEnglish,
+  selectPublishedSelectionTrack,
+} from "./clip-language-selection.ts";
+import {
   writeSourceReason,
   youtubeReasonColumns,
   youtubeReason,
@@ -48,6 +52,12 @@ import {
   type PaidServiceEntry,
   type ProjectPaidServices,
   type UpdatePaidServicePolicy,
+  type CreatePaidServiceRequest,
+  type DecidePaidServiceRequest,
+  type EstimatePaidServiceRequest,
+  type PaidServiceRequest,
+  type PaidServiceRequestEstimate,
+  type PaidServiceRequestList,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
   OwnProjectMembershipSchema,
@@ -529,7 +539,16 @@ import {
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
+export {
+  PaidServiceRequestError,
+  requireShownEstimate,
+} from "./paid-service-requests.ts";
 import { PaidServiceStore } from "./paid-service-store.ts";
+import {
+  PaidServiceRequestStore,
+  requireRevivedHoldFits,
+  type PaidStartClaim,
+} from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
@@ -546,6 +565,7 @@ export {
 } from "./catalog-errors.ts";
 
 export * from "./extension-assets.ts";
+export * from "./saved-pages.ts";
 
 export class CatalogInvalidRequestError extends Error {
   readonly statusCode = 400;
@@ -626,6 +646,8 @@ export interface CreateTranscriptionBatchInput {
    * Preserve a ready item instead of trusting a stale project-video pointer.
    */
   trustVerifiedPreflight?: boolean;
+  /** Start an approved one-job request in the same transaction. */
+  paidStart?: PaidStartClaim;
 }
 
 export type ProjectVideoTranscriptState = {
@@ -881,36 +903,6 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
     cleaning_source: 9,
     local_complete: 10,
   };
-
-/**
- * The track a user reads: native when it is their language, English when they
- * prefer English, otherwise the published translation. Shared by hosted
- * logging and range revisions so both honor the same preference rule.
- */
-function selectDisplayTrack(
-  tracks: PublishedClipEvidenceTracks,
-): NormalizedTranscript | undefined {
-  const original = tracks.original;
-  if (!original) return undefined;
-  return languagesEquivalent(tracks.preferredLanguage, original.track.language)
-    ? original
-    : languagesEquivalent(tracks.preferredLanguage, "en")
-      ? tracks.english
-      : tracks.preferred;
-}
-
-/** The quote a clip shows: the words picked, where the evidence keeps the whole
- * captions around them. */
-function quotedEnglish(
-  selection: ClipSelection,
-  evidence: ClipLanguageEvidenceV2 | undefined,
-): string | null {
-  if (!evidence) return null;
-  return selection.selectionType !== "player_time_range" &&
-    selection.trackId === evidence.english.trackId
-    ? selection.text
-    : evidence.english.text;
-}
 
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
 const loggedExportRequestSelect = `SELECT er.*, j.state,
@@ -3595,6 +3587,134 @@ export class SharedProjectCatalog {
     );
   }
 
+  private get paidRequests() {
+    return new PaidServiceRequestStore(this.database, this.now);
+  }
+
+  async estimatePaidServiceRequest(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: EstimatePaidServiceRequest,
+    durationMs: number | undefined,
+  ): Promise<PaidServiceRequestEstimate> {
+    await this.authorize(actor, projectId, "write");
+    return this.paidRequests.estimate(
+      projectId,
+      actor.userId,
+      input,
+      durationMs,
+    );
+  }
+
+  async createPaidServiceRequest(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: CreatePaidServiceRequest,
+    durationMs: number | undefined,
+  ): Promise<PaidServiceRequest> {
+    await this.authorize(actor, projectId, "write");
+    return this.paidRequests.create(projectId, actor.userId, input, durationMs);
+  }
+
+  async listPaidServiceRequests(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<PaidServiceRequestList> {
+    const project = await this.getProjectSummary(actor, projectId);
+    return this.paidRequests.list(
+      projectId,
+      actor.userId,
+      project.currentUserRole,
+    );
+  }
+
+  async decidePaidServiceRequest(
+    actor: AuthenticatedActor,
+    projectId: string,
+    requestId: string,
+    input: DecidePaidServiceRequest,
+  ): Promise<PaidServiceRequest> {
+    await this.authorize(actor, projectId, "manage_project");
+    return this.paidRequests.decide(projectId, actor.userId, requestId, input);
+  }
+
+  async closePaidServiceRequest(
+    actor: AuthenticatedActor,
+    projectId: string,
+    requestId: string,
+    action: "withdraw" | "release",
+    expectedVersion: number,
+  ): Promise<PaidServiceRequest> {
+    await this.authorize(actor, projectId, "read");
+    return this.paidRequests.close(
+      projectId,
+      actor.userId,
+      requestId,
+      action,
+      expectedVersion,
+    );
+  }
+
+  async paidServiceRequestStartContext(
+    actor: AuthenticatedActor,
+    projectId: string,
+    requestId: string,
+  ) {
+    await this.authorize(actor, projectId, "write");
+    return this.paidRequests.startContext(projectId, actor.userId, requestId);
+  }
+
+  /** The YouTube ID of a source in this project, for a fresh length lookup. */
+  async paidSourceVideoId(
+    actor: AuthenticatedActor,
+    projectId: string,
+    sourceId: string,
+  ): Promise<string | undefined> {
+    await this.authorize(actor, projectId, "write");
+    const result = await this.database.query<DbRow>(
+      `SELECT v.youtube_video_id FROM project_videos pv
+       JOIN videos v ON v.id = pv.video_id
+       WHERE pv.project_id = $1 AND pv.video_id = $2`,
+      [projectId, sourceId],
+    );
+    return result.rows[0]?.youtube_video_id
+      ? String(result.rows[0].youtube_video_id)
+      : undefined;
+  }
+
+  /** Nothing is spent here: this queues the one job the approval covers. */
+  async startPaidServiceRequest(
+    actor: AuthenticatedActor,
+    projectId: string,
+    claim: PaidStartClaim,
+    authority: { accessRequestId: string; grantId: string },
+  ): Promise<CreateTranscriptionBatchResponse> {
+    await this.authorize(actor, projectId, "write");
+    const requests = this.paidRequests;
+    await requests.endIfEstimateRose(projectId, actor.userId, claim);
+    const work = await requests.startWork(projectId, actor.userId, claim);
+    return this.createTranscriptionBatch(actor, {
+      projectId,
+      name: work.name,
+      options: work.options,
+      items: [
+        {
+          ...work.item,
+          youtubeVideoId: work.item.sourceIdentity!.providerMediaId,
+        },
+      ],
+      ...(work.options.translationConsent
+        ? { translationGrantId: authority.grantId }
+        : {
+            transcriptionAccessRequestId: authority.accessRequestId,
+            transcriptionGrantId: authority.grantId,
+          }),
+      // The approval is for new work, even where a transcript exists.
+      trustVerifiedPreflight: true,
+      paidStart: claim,
+    });
+  }
+
   async getAccountPaidServices(
     actor: AuthenticatedActor,
   ): Promise<AccountPaidServices> {
@@ -5635,7 +5755,7 @@ export class SharedProjectCatalog {
       }
       throw error;
     }
-    const display = selectDisplayTrack(tracks);
+    const display = selectPublishedSelectionTrack(tracks, requested);
     if (!tracks.original || !display) throw invalid("tracks unavailable.");
     try {
       // A player attachment is derived from the player marks alone, by the
@@ -12925,6 +13045,10 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
+      if (command.batchItemId)
+        await requireRevivedHoldFits(this.database, projectId, this.now, {
+          itemId: command.batchItemId,
+        });
       await this.lockPilotAdmission(actor, projectId);
       const replay = await this.database.query<DbRow>(
         `SELECT * FROM project_video_language_decisions
@@ -13451,7 +13575,24 @@ export class SharedProjectCatalog {
             statusCode: 422,
           });
       } else {
+        if (input.paidStart)
+          // Same order as every paid decision: project, then member.
+          await tx.query(
+            "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+            [input.projectId],
+          );
         await this.authorizeLocked(actor, input.projectId, "write");
+        if (input.paidStart) {
+          const claim = await this.paidRequests.claimStart(
+            input.projectId,
+            actor.userId,
+            input.paidStart,
+          );
+          if ("batchId" in claim) {
+            batchId = claim.batchId;
+            return;
+          }
+        }
       }
       await this.insertTranscriptionBatch(
         batchId,
@@ -13483,6 +13624,7 @@ export class SharedProjectCatalog {
             sourceDisposition = value;
           },
           Boolean(input.chromeRequestId),
+          input.paidStart?.requestId,
         );
         if (input.chromeRequestId && catalogVideoId)
           await recordSubmission(
@@ -13491,6 +13633,8 @@ export class SharedProjectCatalog {
             sourceDisposition ?? "reused",
           );
       }
+      if (input.paidStart)
+        await this.paidRequests.markStarted(input.paidStart.requestId, batchId);
       await this.emitTranscriptionNotificationsForBatch(batchId, createdAt);
     });
     const result = await this.getTranscriptionBatch(
@@ -14072,6 +14216,9 @@ export class SharedProjectCatalog {
 
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
+      await requireRevivedHoldFits(this.database, projectId, this.now, {
+        itemId,
+      });
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM transcription_batch_item_retry_commands
@@ -14308,6 +14455,10 @@ export class SharedProjectCatalog {
     const updatedAt = this.now().toISOString();
     await this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
+      if (command.action === "retry_failed")
+        await requireRevivedHoldFits(this.database, projectId, this.now, {
+          batchId,
+        });
       const result = await this.database.query<DbRow>(
         `SELECT id, dispatch_status, processing_origin, version
          FROM transcription_batches
@@ -18423,7 +18574,7 @@ export class SharedProjectCatalog {
         ))
     )
       throw stale();
-    const display = selectDisplayTrack(tracks);
+    const display = selectPublishedSelectionTrack(tracks, selection);
     if (!display) throw stale();
 
     try {
@@ -19648,7 +19799,9 @@ export class SharedProjectCatalog {
               b.execution_location, b.priority, b.translation_provider,
               b.translation_disclosure_version,
               b.transcription_execution_policy, b.transcription_grant_id,
-              b.translation_grant_id
+              b.translation_grant_id,
+              (SELECT r.id FROM project_paid_service_requests r
+               WHERE r.batch_id = b.id) AS paid_request_id
        FROM transcription_batch_items bi
        JOIN transcription_batches b ON b.id = bi.batch_id
        WHERE bi.id = $1 AND b.project_id = $2 FOR UPDATE OF bi`,
@@ -19702,6 +19855,7 @@ export class SharedProjectCatalog {
       ...(item.translation_grant_id
         ? { translationGrantId: item.translation_grant_id }
         : {}),
+      ...(item.paid_request_id ? { paidRequestId: item.paid_request_id } : {}),
       ...(item.translation_provider
         ? {
             translationConsent: {
@@ -20786,6 +20940,7 @@ export class SharedProjectCatalog {
     submitterId: string | null = actor.userId,
     onSourceDisposition?: (value: "created" | "reused") => void,
     isChromeIntake = false,
+    paidRequestId?: string,
   ): Promise<string | undefined> {
     let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
@@ -20918,6 +21073,7 @@ export class SharedProjectCatalog {
             options.transcriptionExecutionPolicy ?? localTranscriptionPolicy,
           ...(transcriptionGrantId ? { transcriptionGrantId } : {}),
           ...(translationGrantId ? { translationGrantId } : {}),
+          ...(paidRequestId ? { paidRequestId } : {}),
           ...(options.translationConsent
             ? { translationConsent: options.translationConsent }
             : {}),
@@ -20986,6 +21142,11 @@ export class SharedProjectCatalog {
             allowMixedIntakePolicy,
           ],
         );
+        if (equivalent.rows[0] && paidRequestId)
+          // Joining someone else's job would use up the approval for nothing.
+          throw new CatalogConflictError(
+            "This source is already being processed this way. Your approval is unchanged.",
+          );
         if (equivalent.rows[0]) {
           jobId = String(equivalent.rows[0].id);
           idempotencyKey = String(equivalent.rows[0].idempotency_key);
@@ -24121,6 +24282,8 @@ function transcriptionJobIdempotencyKey(
       ? `decision-${payload.languageDecision.decisionId}-v${payload.languageDecision.decisionVersion}-${payload.languageDecision.status}-${payload.languageDecision.resolvedLanguage ?? "unresolved"}`
       : "decision-none",
     "schema-3",
+    // A new approval is new work, not a replay of an earlier failed job.
+    ...(payload.paidRequestId ? [`paid-${payload.paidRequestId}`] : []),
   ].join(":");
 }
 

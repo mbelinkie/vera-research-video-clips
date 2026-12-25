@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(103);
+    expect(applied).toHaveLength(105);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -256,12 +256,14 @@ describe("cloud migrations", () => {
           "0092_people_profile_pending",
           "0093_authoring_membership_batch",
           "0094_authority_journal_permits",
+          "0096_paid_service_requests",
           "0098_current_keyword_scan_projection",
           "0099_kept_original_transcripts",
           "0100_youtube_search_daily_budget",
           "0101_chrome_connection_admission",
           "0102_worker_lease_progress",
-          "0103_pdf_page_representations",
+          "0104_library_saved_pages",
+          "0106_pdf_page_representations",
         ]);
         expect(
           (
@@ -299,7 +301,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(103);
+        expect(results.flat()).toHaveLength(105);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -418,12 +420,14 @@ describe("cloud migrations", () => {
       "0092_people_profile_pending",
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
+      "0096_paid_service_requests",
       "0098_current_keyword_scan_projection",
       "0099_kept_original_transcripts",
       "0100_youtube_search_daily_budget",
       "0101_chrome_connection_admission",
       "0102_worker_lease_progress",
-      "0103_pdf_page_representations",
+      "0104_library_saved_pages",
+      "0106_pdf_page_representations",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

@@ -16,6 +16,7 @@ import {
   TranscriptionBatchListResponseSchema,
   ReviewInboxResponseSchema,
   ProjectVideoWorklistPageSchema,
+  encodeCompactClipEvidence,
 } from "@research-video/contracts";
 import {
   type LargeProject,
@@ -137,6 +138,15 @@ export function createRouteModel(
     reason: null,
     moments: [],
   });
+
+  // The API holds one track for a native English video (#777).
+  const evidence = {
+    transcriptVersionId: fixture.published.transcriptVersionId,
+    preferredLanguage: "en",
+    english: fixture.published.transcript,
+    original: fixture.published.transcript,
+  };
+  let compactEvidence: ReturnType<typeof encodeCompactClipEvidence> | undefined;
 
   const local = new URL(origin);
   if (
@@ -271,6 +281,11 @@ export function createRouteModel(
           ProjectVideoWorklistPageSchema.parse({ items: [], total: 0 }),
         );
       }
+      if (
+        resource === `/transcripts/clip-evidence/${mediaId}` &&
+        url.search === "?form=compact"
+      )
+        return reply((compactEvidence ??= encodeCompactClipEvidence(evidence)));
       // The Library counts saved Pages with its items (#808).
       if (
         url.search &&
@@ -309,12 +324,7 @@ export function createRouteModel(
         case `/transcripts/english/${mediaId}`:
           return reply(fixture.published);
         case `/transcripts/clip-evidence/${mediaId}`:
-          return reply({
-            transcriptVersionId: fixture.published.transcriptVersionId,
-            preferredLanguage: "en",
-            english: fixture.published.transcript,
-            original: fixture.published.transcript,
-          });
+          return reply(evidence);
         case `/transcripts/clip-evidence-version/${mediaId}`:
           return reply(
             ClipEvidenceVersionSchema.parse({

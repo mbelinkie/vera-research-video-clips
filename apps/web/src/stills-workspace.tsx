@@ -1,7 +1,12 @@
+import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
 import type { UnavailableHandler } from "./browser-api.ts";
 import { kindLabel } from "./source-row-data.ts";
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -73,6 +78,7 @@ type StillsWorkspaceProps = {
   browserSession?: boolean;
   csrfToken?: string | undefined;
   onAuthUnavailable: UnavailableHandler | undefined;
+  isCurrent?: (() => boolean) | undefined;
   projectId: string;
   projects: readonly Project[];
   initialCaptureTarget?: CaptureCropTarget;
@@ -219,6 +225,7 @@ function StillThumbnail({
   csrfToken,
   item,
   onAuthUnavailable,
+  isCurrent,
   projectId,
 }: {
   authorization: string;
@@ -226,6 +233,7 @@ function StillThumbnail({
   csrfToken: string | undefined;
   item: LibraryItem;
   onAuthUnavailable: UnavailableHandler | undefined;
+  isCurrent?: (() => boolean) | undefined;
   projectId: string;
 }) {
   const [thumbnailUrl, setThumbnailUrl] = useState<string>();
@@ -241,6 +249,7 @@ function StillThumbnail({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         };
         let response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${item.id}/assets/thumbnail`,
@@ -294,6 +303,7 @@ function StillThumbnail({
     csrfToken,
     item.id,
     onAuthUnavailable,
+    isCurrent,
     projectId,
   ]);
 
@@ -337,6 +347,7 @@ function StillWorkspaceSession({
   browserSession = false,
   csrfToken,
   onAuthUnavailable,
+  isCurrent,
   projectId,
   projects,
   initialCaptureTarget,
@@ -346,7 +357,10 @@ function StillWorkspaceSession({
   memberId,
   onSaved,
 }: StillsWorkspaceProps) {
-  const [open, setOpen] = useState(
+  const stillKey = `stills:${scopedSource?.id ?? "intake"}:${scopedSource?.version ?? ""}`;
+  const registry = useContext(ProjectDraftContext);
+  const [open, setOpen] = useExpiryField(
+    stillKey + ":open",
     Boolean(initialCaptureTarget || scopedSource?.kind === "image"),
   );
   const titleId = useId();
@@ -354,22 +368,33 @@ function StillWorkspaceSession({
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [pageSources, setPageSources] = useState<LibrarySource[]>([]);
   const [loadedSources, setLoadedSources] = useState<LibrarySource[]>([]);
-  const [selectedItemId, setSelectedItemId] = useState("");
+  const [selectedItemId, setSelectedItemId] = useExpiryField(
+    stillKey + ":selected",
+    "",
+  );
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string>();
-  const [importMode, setImportMode] = useState<ImportMode>(
+  const [importMode, setImportMode] = useExpiryField<ImportMode>(
+    stillKey + ":mode",
     scopedSource?.kind === "web_page" ? "page_picture" : "url",
   );
-  const [draft, setDraft] = useState<Draft>(() => ({
-    ...emptyDraft(),
-    title: initialCaptureTarget
-      ? initialCaptureTarget.role === "top"
-        ? "Top picture crop"
-        : "Passage picture crop"
-      : "",
-    pageUrl:
-      scopedSource?.kind === "web_page" ? (sourceUrl(scopedSource) ?? "") : "",
-  }));
+  const [draft, setDraft] = useExpiryField<Draft>(
+    stillKey + ":draft",
+    () => ({
+      ...emptyDraft(),
+      title: initialCaptureTarget
+        ? initialCaptureTarget.role === "top"
+          ? "Top picture crop"
+          : "Passage picture crop"
+        : "",
+      pageUrl:
+        scopedSource?.kind === "web_page"
+          ? (sourceUrl(scopedSource) ?? "")
+          : "",
+    }),
+    writeAllowed && !initialCaptureTarget,
+    "Still details",
+  );
   const [file, setFile] = useState<File>();
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>();
   const [pageSourceId, setPageSourceId] = useState(
@@ -433,8 +458,9 @@ function StillWorkspaceSession({
         authorization,
         csrfToken,
         onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        isCurrent,
       }),
-    [authorization, csrfToken, browserSession, onAuthUnavailable],
+    [authorization, csrfToken, browserSession, onAuthUnavailable, isCurrent],
   );
   const activeList = Boolean(open && !hidden && projectId && authorization);
   const { memberName } = useMemberNames(request, projectId, activeList, 0);
@@ -515,6 +541,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
         if (!response.ok) throw new Error("Saved picture unavailable.");
@@ -561,15 +588,18 @@ function StillWorkspaceSession({
     csrfToken,
     browserSession,
     onAuthUnavailable,
+    isCurrent,
   ]);
 
+  const previousOpen = useRef(open);
   // Opening/closing the workspace is an explicit lifecycle boundary. Polls
   // never run this reset or touch the user's crop, form or edit baseline.
   useEffect(() => {
     setItems([]);
     setPageSources([]);
     setLoadedSources([]);
-    setSelectedItemId("");
+    if (previousOpen.current !== open) setSelectedItemId("");
+    previousOpen.current = open;
     setSelectedSource(undefined);
     setAssetState({ loading: false, unavailable: false });
     setCropTargetId("");
@@ -663,6 +693,47 @@ function StillWorkspaceSession({
     setEditVersion(undefined);
   }, [selectedItemId, projectId, authorization]);
 
+  const editKey =
+    selectedItem &&
+    `still-edit:${selectedItem.id}:${selectedItem.sourceId}:${selectedItem.version}`;
+  useEffect(() => {
+    if (!registry || !canWrite || !selectedItem || !editKey) return;
+    const saved = registry.peek<{ draft: Draft; conflict: boolean }>(
+      editKey,
+    )?.value;
+    if (!saved) return;
+    setEditDraft(saved.draft);
+    setEditVersion(selectedItem.version);
+    setEditConflict(saved.conflict);
+    setEditing(true);
+  }, [registry, canWrite, editKey]);
+  useLayoutEffect(() => {
+    if (
+      !registry ||
+      !canWrite ||
+      !editKey ||
+      !editing ||
+      selectedItem?.version !== editVersion
+    )
+      return;
+    // Only once the editor holds it, as in the clip editor.
+    registry.consume(editKey);
+    return registry.bind(
+      editKey,
+      { draft: editDraft, conflict: editConflict },
+      "Still metadata",
+    );
+  }, [
+    registry,
+    canWrite,
+    editKey,
+    editing,
+    editVersion,
+    editDraft,
+    editConflict,
+    selectedItem?.version,
+  ]);
+
   const rasterItemId =
     selectedItem?.kind === "still" ? selectedItem.id : undefined;
   const rasterSourceId =
@@ -694,6 +765,7 @@ function StillWorkspaceSession({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         };
         let response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${rasterItemId}/assets/display`,
@@ -759,6 +831,7 @@ function StillWorkspaceSession({
               authorization,
               csrfToken,
               onUnavailable: browserSession ? onAuthUnavailable : undefined,
+              isCurrent,
             },
           );
           if (response.ok && active) {
@@ -789,6 +862,7 @@ function StillWorkspaceSession({
     browserSession,
     csrfToken,
     onAuthUnavailable,
+    isCurrent,
     projectId,
     rasterItemId,
     rasterSourceId,
@@ -809,6 +883,7 @@ function StillWorkspaceSession({
         authorization,
         csrfToken,
         onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        isCurrent,
       });
       try {
         return await readResearch(
@@ -828,6 +903,7 @@ function StillWorkspaceSession({
       browserSession,
       csrfToken,
       onAuthUnavailable,
+      isCurrent,
       projectId,
       selectedItemId,
     ],
@@ -1255,6 +1331,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       } else if (cropTarget) {
@@ -1274,6 +1351,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       } else if (importMode === "url") {
@@ -1292,6 +1370,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       } else {
@@ -1322,6 +1401,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       }
@@ -1415,6 +1495,7 @@ function StillWorkspaceSession({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         },
       );
       if (!response.ok) {
@@ -1479,6 +1560,7 @@ function StillWorkspaceSession({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         },
       );
       if (!response.ok)
@@ -1608,6 +1690,7 @@ function StillWorkspaceSession({
                         csrfToken={csrfToken}
                         item={item}
                         onAuthUnavailable={onAuthUnavailable}
+                        isCurrent={isCurrent}
                         projectId={projectId}
                       />
                       <span>

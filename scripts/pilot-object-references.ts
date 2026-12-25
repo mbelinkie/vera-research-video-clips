@@ -227,6 +227,8 @@ const objectSources = [
       return [];
     },
   },
+  directObjects("library_saved_pages"),
+  directObjects("library_saved_page_strips"),
 ];
 
 const excludedColumns = [

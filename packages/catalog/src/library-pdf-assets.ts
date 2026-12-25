@@ -19,6 +19,7 @@ import {
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
 import { CatalogNotFoundError } from "./catalog-errors.ts";
+import { readLibrarySource } from "./library-queries.ts";
 
 type Session = Pick<SqlDatabase, "query">;
 type PdfAsset = {
@@ -33,6 +34,14 @@ class PdfUnavailable extends Error {
   readonly code = "pdf_asset_unavailable";
   constructor() {
     super("The retained PDF asset could not be verified. Try again later.");
+  }
+}
+
+class PdfNotRetained extends Error {
+  readonly statusCode = 404;
+  readonly code = "pdf_not_retained";
+  constructor() {
+    super("This source has no retained PDF.");
   }
 }
 
@@ -70,8 +79,12 @@ export async function readPdfDocumentRow(
      FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2${forUpdate ? " FOR UPDATE" : ""}`,
     [projectId, sourceId],
   );
-  if (!rows[0])
-    throw new CatalogNotFoundError("This source has no retained PDF.");
+  if (!rows[0]) {
+    const source = await readLibrarySource(tx, projectId, sourceId);
+    if (source.kind !== "pdf")
+      throw new CatalogNotFoundError("Library PDF source not found.");
+    throw new PdfNotRetained();
+  }
   return rows[0];
 }
 

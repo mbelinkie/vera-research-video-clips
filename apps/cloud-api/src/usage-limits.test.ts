@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  GuardedResponse,
+  PublicEgressGuard,
+} from "@research-video/providers/public-egress";
+import { createPublicAudioReader } from "./audio-import.ts";
+import { createPublicPdfReader } from "./pdf-import.ts";
+import { createPublicStillReader } from "./still-import.ts";
 import { describeWait, RollingLimit } from "./usage-limits.ts";
 
 describe("rolling limits", () => {
@@ -43,4 +50,47 @@ describe("rolling limits", () => {
     expect(describeWait(150_000)).toBe("about 3 minutes");
     expect(describeWait(20 * 3_600_000)).toBe("about 20 hours");
   });
+});
+
+describe("public downloads", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["images", createPublicStillReader],
+    ["audio", createPublicAudioReader],
+    ["PDFs", createPublicPdfReader],
+  ])(
+    "keeps places free when one person's timed-out %s never finish",
+    async (_kind, create) => {
+      vi.useFakeTimers();
+      const stuck: ((reason: Error) => void)[] = [];
+      const fetch = vi.fn<PublicEgressGuard["fetch"]>(
+        () => new Promise((_, reject) => stuck.push(reject)),
+      );
+      const read = create({ fetch });
+      const url = "https://files.example.org/synthetic";
+      const status = (person: string) =>
+        read(url, person).then(
+          () => 200,
+          (error: { statusCode: number }) => error.statusCode,
+        );
+      const outcomes: number[] = [];
+      // Each round starts after the last timed out, as separate requests do.
+      for (let round = 0; round < 3; round++) {
+        const tries = Promise.all([status("alice"), status("alice")]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        outcomes.push(...(await tries));
+      }
+      fetch.mockResolvedValue({
+        status: 200,
+        body: Buffer.from("synthetic"),
+      } as GuardedResponse);
+      expect(await status("bob")).toBe(200);
+      expect(outcomes).toEqual([504, 504, 429, 429, 429, 429]);
+      // Alice gets her places back when her downloads really end.
+      for (const reject of stuck) reject(new Error("Lookup failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await status("alice")).toBe(200);
+    },
+  );
 });
