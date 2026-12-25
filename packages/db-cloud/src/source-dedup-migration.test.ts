@@ -192,6 +192,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0092_people_profile_pending",
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
+      "0096_paid_service_requests",
       "0098_current_keyword_scan_projection",
       "0099_kept_original_transcripts",
       "0100_youtube_search_daily_budget",

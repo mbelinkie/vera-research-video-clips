@@ -17,6 +17,13 @@ const sizes = [
   [1024, 768],
 ];
 
+// r7's panel is 920px wide, where every line fits. The same roster is also
+// checked in a 600px panel, the older design's width, where long text wraps.
+const runs = sizes.flatMap((size) => [
+  [...size, false],
+  [...size, true],
+]);
+
 async function checkHorizontal(pane, label) {
   const geometry = await pane.evaluate((el) => {
     const bounds = el.getBoundingClientRect();
@@ -221,8 +228,9 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
   try {
     browser = await chromium.launch();
     for (const state of states) {
-      for (const [width, height] of sizes) {
-        await t.test(state + " " + width + "x" + height, async () => {
+      for (const [width, height, narrow] of runs) {
+        const name = `${state} ${width}x${height}${narrow ? " narrow" : ""}`;
+        await t.test(name, async () => {
           const context = await newAppContext(browser, app, shellCode(state));
           try {
             const page = await context.newPage();
@@ -235,6 +243,10 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               .getByLabel("Target project")
               .waitFor({ state: "visible" });
             await page.locator("[data-gear]").click();
+            if (narrow)
+              await page.addStyleTag({
+                content: '[data-pop="settings"] { width: 600px !important; }',
+              });
             const panel = page.locator('[data-pop="settings"]');
             await panel
               .locator("[data-mem-row]")
@@ -309,12 +321,12 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
               { exact: true },
             );
-            const descriptionLines = await checkWrapped(
-              description,
-              "Producer description",
-            );
+            await expect(description).toHaveCount(1);
+            const descriptionLines = narrow
+              ? await checkWrapped(description, "Producer description")
+              : null;
             let ownerLines = null;
-            if (state !== "members-20") {
+            if (narrow && state !== "members-20") {
               ownerLines = await checkWrapped(
                 panel.getByText(
                   "Alexandra Rivera-Montgomery Castellanos (you)",
@@ -328,7 +340,7 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
             // In a disposable synthetic browser document, invert the wrap
             // and pane width constraints independently. Require the same
             // positive assertions to reject each inverse, then restore.
-            if (pending && width === 1024) {
+            if (narrow && pending && width === 1024) {
               const noWrap = await page.addStyleTag({
                 content:
                   '[data-pop="settings"] [data-scroll="1"] div:has(+ ul > [data-mem-row]) > span { white-space: nowrap !important; }',
@@ -416,7 +428,7 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
                 last.getByText("Invitation pending", { exact: true }),
               ).toHaveCount(1);
               await expect(last.locator("[data-mem-name]")).toHaveText(
-                "@theo_osei",
+                "theo.osei@harbormuseum.org",
               );
               await expect(
                 last.locator("[data-mem-role],[data-mem-menu-btn]"),
@@ -458,9 +470,9 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               );
             }
             if (pending) {
-              await find.fill("@theo_osei");
+              await find.fill("theo.osei@harbormuseum.org");
               await expect(panel.locator("[data-mem-name]")).toHaveText([
-                "@theo_osei",
+                "theo.osei@harbormuseum.org",
               ]);
               await checkReachable(
                 panel.locator("[data-mem-withdraw]"),

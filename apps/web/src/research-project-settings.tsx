@@ -1,13 +1,6 @@
-import {
-  dialogTabStops,
-  moveMenuFocus,
-  wrapDialogTab,
-} from "./dialog-focus.ts";
 /**
- * Project settings, open on Members (RS-DF-10, #253): TL1104 VERA shell r2's
- * dark panel (vera-project-settings.generated.tsx), mounted in the header's
- * gear slot. Members are the project's real members, read from the server
- * when the panel opens; see vera-project-settings-values.ts for what is wired.
+ * Real Research membership operations mounted in the approved r7 shell.
+ * The existing Members region and command adapter preserve their role rules.
  */
 import {
   useContext,
@@ -15,7 +8,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
 } from "react";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
@@ -42,7 +34,8 @@ import {
   type ProjectSettingsUi,
   type SettingsMember,
 } from "./lifted/vera-project-settings-values.ts";
-import { LiftedVeraProjectSettings } from "./lifted/vera-project-settings.generated.tsx";
+import { LiftedVeraProjectMembers } from "./lifted/vera-project-members.generated.tsx";
+import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
@@ -64,7 +57,6 @@ export const SETTINGS_DRAFT = "header:settings";
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
 ) {
-  const panel = useRef<HTMLDivElement>(null);
   const drafts = useContext(ProjectDraftContext);
   const [ui, setUiState] = useState<ProjectSettingsUi>(() => ({
     ...SETTINGS_UI,
@@ -242,63 +234,25 @@ export function ResearchProjectSettings(
       }
     }
   }
-  // Opening focuses the panel's first control (the design's toggle), once
-  // the members have loaded and the panel is drawn.
-  const loaded = members !== undefined;
-  useEffect(() => {
-    if (!loaded) return;
-    const root = panel.current?.querySelector<HTMLElement>(
-      '[data-pop="settings"]',
-    );
-    if (root) dialogTabStops(root)[0]?.focus();
-  }, [loaded]);
-
-  useLayoutEffect(() => {
-    if (!ui.menu) return;
-    const menu = panel.current?.querySelector<HTMLElement>("[data-mem-menu]");
-    if (menu) dialogTabStops(menu)[0]?.focus();
-  }, [ui.menu]);
-
-  if (!members)
-    return (
-      <span className="visually-hidden" role="status">
-        Loading Project settings…
-      </span>
-    );
-
-  // The design's trap (line 374) for "settings": Escape closes and returns
-  // to the gear; Tab stays in the panel. A person's open ⋯ menu closes first,
-  // back to its button, as the Library's ⋯ menu does (#836).
-  const setKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (ui.menu) {
-        setUiState((current) => ({ ...current, menu: undefined }));
-        panel.current
-          ?.querySelector<HTMLElement>(
-            `[data-mem-menu-btn="${CSS.escape(ui.menu)}"]`,
-          )
-          ?.focus();
-        return;
-      }
-      props.onClose();
-      return;
-    }
-    const root = panel.current?.querySelector<HTMLElement>(
-      '[data-pop="settings"]',
-    );
-    const menu = (event.target as HTMLElement).closest<HTMLElement>(
-      "[data-mem-menu]",
-    );
-    if (menu) moveMenuFocus(menu, event);
-    if (root) wrapDialogTab(root, event);
+  // Escape closes a person's open ⋯ menu first, back to its button, as the
+  // Library's ⋯ menu does (#836). A menu left open in a hidden section is not
+  // on screen, so Escape then closes the panel.
+  const closeMemberMenu = () => {
+    const button =
+      ui.menu &&
+      document.querySelector<HTMLElement>(
+        `#tl-settings [data-mem-menu-btn="${CSS.escape(ui.menu)}"]`,
+      );
+    if (!button) return false;
+    setUiState((current) => ({ ...current, menu: undefined }));
+    button.focus();
+    return true;
   };
 
   const values = projectSettingsValues({
     projectName: props.projectName,
     selfUserId: props.selfUserId,
-    members,
+    members: members ?? [],
     openToJoin:
       visibility && visibility.version >= (props.projectVersion ?? 0)
         ? visibility.open
@@ -316,11 +270,29 @@ export function ResearchProjectSettings(
     ui,
     onUi: (next) => setUiState((current) => ({ ...current, ...next })),
     onClose: props.onClose,
-    onKeyDown: setKey,
+    onKeyDown: undefined,
   });
   return (
-    <div ref={panel} style={{ display: "contents" }}>
-      <LiftedVeraProjectSettings {...values} />
-    </div>
+    <ResearchSettingsR7
+      source={props}
+      role={members?.find((member) => member.userId === props.selfUserId)?.role}
+      onClose={props.onClose}
+      onEscape={closeMemberMenu}
+      members={
+        members ? (
+          <LiftedVeraProjectMembers
+            {...values}
+            secMembers={true}
+            secOther={false}
+          />
+        ) : (
+          <div className="ps-body">
+            <p role="status" className="ps-about">
+              Reading project members…
+            </p>
+          </div>
+        )
+      }
+    />
   );
 }

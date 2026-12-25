@@ -48,7 +48,7 @@ const PL: Record<Key, string> = {
 };
 const CAN: Record<Key, string> = {
   P: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
-  E: "Write the script and Research items. Can’t change shared settings or manage members.",
+  E: "Research and write the script. Can’t change shared settings or manage members.",
   R: "Read and write Research items. Can’t change shared settings or manage members.",
   V: "Read both modes. Comment in Authoring.",
 };

@@ -292,15 +292,9 @@
 :root[data-help] .research-frame-page > .research-frame-header {
   margin-inline-end: calc(-1 * var(--help-width));
 }
-/* Project settings opens at the panel's edge, not over it. */
-:root[data-help] [data-popwrap="settings"]:has(#tl-settings) {
-  position: static !important;
-}
-:root[data-help] #tl-settings {
-  top: calc(100% + 6px) !important;
-  right: var(--help-width) !important;
-  max-width: calc(100vw - var(--help-width) - 16px) !important;
-  max-height: calc(100vh - 100% - 24px) !important;
+/* Project settings and its backdrop use the room beside the panel. */
+:root[data-help] .ps-scrim {
+  right: var(--help-width);
 }
 /* At 1024 the transcript keeps the reading width the mockup gives it. */
 :root[data-help="narrow"] .video-source-body:not(.web-page-body) {

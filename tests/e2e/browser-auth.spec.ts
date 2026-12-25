@@ -3210,6 +3210,12 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .selectOption("P");
     await bobTransferRow.locator("[data-mem-confirm-ok]").click();
     await expect(bobTransferRow.getByLabel("Role for bob")).toHaveValue("P");
+    // With another Producer, handing ownership on is bright and works.
+    await expect(membersPanel.locator("[data-own-go]")).toBeEnabled();
+    await expect(membersPanel.locator("[data-own-go]")).toHaveCSS(
+      "color",
+      "rgb(231, 228, 221)",
+    );
     await membersPanel.locator("[data-own-go]").click();
     await expect(membersPanel.locator("[data-own-ok]")).toBeVisible();
     await membersPanel.locator("[data-own-ok]").click();
@@ -3783,7 +3789,8 @@ for (const fixture of [
 
       // A failed own-admission refresh must quarantine live transcript work,
       // not clear it. A subsequent verified read of the same epoch releases it.
-      await ownerPage.locator("[data-gear]").click();
+      // The modal panel covers the gear, so its own Close button closes it.
+      await ownerPanel.locator("[data-set-close]").click();
       const { sourceId: reviewSourceId } = await json<{ sourceId: string }>(
         await api(
           owner,
@@ -6798,6 +6805,42 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
   }
 });
 
+// Every r7 Project settings navigation entry, in Tab order.
+const SETTINGS_NAV = [
+  "members",
+  "general",
+  "paid",
+  "svc-asr",
+  "svc-mt",
+  "svc-tts",
+  "limit",
+  "transcripts",
+  "script",
+  "keywords",
+  "presenter",
+  "pace",
+  "cutwarn",
+  "video",
+  "fmt",
+  "voice",
+  "trlist",
+  "trans",
+  "tpl",
+  "wot",
+  "images",
+  "bars",
+  "grade",
+  "color",
+  "delivery",
+  "drive",
+  "presets",
+];
+
+const settingsNav = (panel: Locator) =>
+  SETTINGS_NAV.map((id) =>
+    panel.locator(`[data-set-nav="${id}"], [data-set-sub="${id}"]`),
+  );
+
 // Use real sequential keyboard focus and explicit expected controls at both wrap boundaries.
 async function cycleDialogKeys(page: Page, controls: Locator[]) {
   await expect(controls[0]!).toBeFocused();
@@ -6880,8 +6923,19 @@ for (const { width, height } of [
       await expect(panel.getByLabel("Role for the invitation")).toHaveValue(
         "R",
       );
-      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
-      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      // Nobody can take ownership: both are disabled, and dimmed as r7 draws them.
+      for (const control of ["[data-own-pick]", "[data-own-go]"]) {
+        await expect(panel.locator(control)).toBeDisabled();
+        await expect(panel.locator(control)).toHaveCSS(
+          "color",
+          "rgb(123, 130, 140)",
+        );
+        await expect(panel.locator(control)).toHaveCSS(
+          "background-color",
+          "rgb(23, 26, 32)",
+        );
+        await expect(panel.locator(control)).toHaveCSS("cursor", "not-allowed");
+      }
       await expect(panel.locator("[data-own-pick]")).toContainText(
         "No other Producers",
       );
@@ -6890,9 +6944,7 @@ for (const { width, height } of [
       const close = panel.locator("[data-set-close]");
       await cycleDialogKeys(page, [
         close,
-        ...["members", "pace", "delivery"].map((section) =>
-          panel.locator(`[data-set-nav="${section}"]`),
-        ),
+        ...settingsNav(panel),
         panel.getByLabel("Email address to invite"),
         panel.getByLabel("Role for the invitation"),
         panel.getByRole("button", { name: "Invite", exact: true }),
@@ -7298,7 +7350,7 @@ for (const { width, height } of [
 
   test(`RS-DF-10 dialog Project settings keyboard and delayed members at ${width}x${height}`, async ({
     browser,
-  }) => {
+  }, testInfo) => {
     const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
     const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
@@ -7397,7 +7449,9 @@ for (const { width, height } of [
         await gear.click();
         await requested;
         await expect(gear).toHaveAttribute("aria-expanded", "true");
-        await expect(panel).toHaveCount(0);
+        await expect(panel).toBeVisible();
+        await expect(panel.getByText("Reading project members…")).toBeVisible();
+        await expect(panel.locator("[data-invite-email]")).toHaveCount(0);
         await owner.keyboard.press("Escape");
         await expect(gear).toBeFocused();
         await expect(gear).toHaveAttribute("aria-expanded", "false");
@@ -7416,6 +7470,18 @@ for (const { width, height } of [
         "aria-current",
         "true",
       );
+      // r7 section labels and access descriptions are separate grid rows.
+      // The legacy frame's button reset previously flattened both into one line.
+      for (const nav of await panel.locator("[data-set-nav]").all()) {
+        await expect(nav).toHaveCSS("display", "grid");
+        await expect(nav).toHaveCSS("padding-left", "10px");
+        await expect(nav).toHaveCSS("padding-top", "8px");
+        const label = await nav.locator(".ps-nav-label").boundingBox();
+        const access = await nav.locator(".ps-nav-access").boundingBox();
+        expect(label).not.toBeNull();
+        expect(access).not.toBeNull();
+        expect(access!.y).toBeGreaterThanOrEqual(label!.y + label!.height);
+      }
       await expect(panel.locator("[data-mem-summary]")).toHaveText(
         "2 members · 2 can write the script",
       );
@@ -7429,8 +7495,9 @@ for (const { width, height } of [
       // Opening focused Close, the panel's first control.
       await expect(panel.locator("[data-set-close]")).toBeFocused();
       const close = panel.locator("[data-set-close]");
-      const nav = ["members", "pace", "delivery"].map((section) =>
-        panel.locator(`[data-set-nav="${section}"]`),
+      const nav = settingsNav(panel);
+      await expect(panel.locator("[data-set-nav], [data-set-sub]")).toHaveCount(
+        SETTINGS_NAV.length,
       );
       const inviteEmail = panel.locator("[data-invite-email]");
       const tip = owner.getByRole("tooltip", { name: "Not available yet" });
@@ -7450,9 +7517,69 @@ for (const { width, height } of [
       await cycleDialogKeys(owner, membersControls);
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
-      for (const section of ["delivery", "pace"]) {
+      // Every card's text is for users: no ticket numbers. A card's button
+      // keeps its own width at the card's left edge, never the whole card.
+      let cardButtons = 0;
+      for (const section of [
+        "general",
+        "paid",
+        "script",
+        "video",
+        "delivery",
+      ]) {
         await panel.locator(`[data-set-nav="${section}"]`).click();
-        await expect(panel.getByText("Not part of this shell.")).toBeVisible();
+        const cards = panel.locator("[data-set-body] .ps-card");
+        await expect(cards.first()).toBeVisible();
+        expect(await panel.innerText(), section).not.toMatch(
+          /#\d|\bslice\b|tracked by|held by|approved scope/i,
+        );
+        const buttons = await cards.evaluateAll((all) =>
+          all.flatMap((card) =>
+            [...card.querySelectorAll("button")].map((button) => {
+              const outer = card.getBoundingClientRect();
+              const inner = button.getBoundingClientRect();
+              const text = document.createRange();
+              text.selectNodeContents(button);
+              return {
+                name: button.textContent,
+                alone: !button.closest(".ps-row, .ps-actions"),
+                left: inner.left - outer.left,
+                width: inner.width,
+                text: text.getBoundingClientRect().width,
+                card: outer.width,
+              };
+            }),
+          ),
+        );
+        for (const button of buttons) {
+          expect(button.width, button.name!).toBeLessThan(button.card / 2);
+          // The text, 10px each side and the border.
+          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The card's own 12px padding and border.
+          if (button.alone)
+            expect(button.left, button.name!).toBeCloseTo(13, 0);
+        }
+        cardButtons += buttons.length;
+        expect(
+          await panel
+            .locator("[data-set-body]")
+            .evaluate((body) => body.scrollWidth - body.clientWidth),
+          section,
+        ).toBeLessThanOrEqual(0);
+        await owner.screenshot({
+          path: testInfo.outputPath(`r735-${section}-${width}x${height}.png`),
+        });
+      }
+      expect(cardButtons).toBeGreaterThan(10);
+      for (const section of ["general", "script", "video", "delivery"]) {
+        await panel.locator(`[data-set-nav="${section}"]`).click();
+        const body = panel.locator("[data-set-body]");
+        await expect(body.locator(".ps-card").first()).toBeVisible();
+        await expect(
+          body.locator(
+            "input:enabled, select:enabled, textarea:enabled, button:enabled",
+          ),
+        ).toHaveCount(0);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
         await cycleDialogKeys(owner, [close, ...nav]);
@@ -7461,6 +7588,79 @@ for (const { width, height } of [
       await expect(inviteEmail).toBeVisible();
       await close.focus();
       await cycleDialogKeys(owner, membersControls);
+      await owner.screenshot({
+        path: testInfo.outputPath(`r735-members-${width}x${height}.png`),
+      });
+      await panel.screenshot({
+        path: testInfo.outputPath(`r735-members-panel-${width}x${height}.png`),
+      });
+      const settingPath = `${accessListPath}/${project.id}/settings/source-captions`;
+      const initial = await json<{ preferred: boolean; version: number }>(
+        await api(ownerContext, settingPath),
+      );
+      await panel.locator('[data-set-sub="transcripts"]').click();
+      const captions = panel.getByLabel(
+        "Prefer captions that come with the source",
+      );
+      await expect(captions).toBeEnabled();
+      expect(await captions.isChecked()).toBe(initial.preferred);
+      await captions.click();
+      await expect(
+        panel.getByRole("status").filter({ hasText: "Saved ·" }),
+      ).toBeVisible();
+      const saved = await json<{ preferred: boolean; version: number }>(
+        await api(ownerContext, settingPath),
+      );
+      expect(saved).toMatchObject({
+        preferred: !initial.preferred,
+        version: initial.version + 1,
+      });
+      await owner.screenshot({
+        path: testInfo.outputPath(`r735-captions-${width}x${height}.png`),
+      });
+      await panel.screenshot({
+        path: testInfo.outputPath(`r735-captions-panel-${width}x${height}.png`),
+      });
+      await owner.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await gear.click();
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await panel.locator('[data-set-sub="transcripts"]').click();
+      await expect(captions).toBeEnabled();
+      expect(await captions.isChecked()).toBe(saved.preferred);
+      // Two real concurrent writes move the version while keeping the value.
+      for (const [version, preferred] of [
+        [saved.version, !saved.preferred],
+        [saved.version + 1, saved.preferred],
+      ] as const) {
+        expect(
+          (
+            await api(ownerContext, settingPath, "PATCH", {
+              preferred,
+              expectedVersion: version,
+              idempotencyKey: crypto.randomUUID(),
+            })
+          ).status(),
+        ).toBe(200);
+      }
+      await captions.click();
+      await expect(panel.getByText("Changed by another session")).toBeVisible();
+      await expect(
+        panel.getByRole("status").filter({ hasText: "Saved ·" }),
+      ).toHaveCount(0);
+      expect(await json(await api(ownerContext, settingPath))).toMatchObject({
+        preferred: saved.preferred,
+        version: saved.version + 2,
+      });
+      await panel.getByRole("button", { name: "Apply again" }).click();
+      await expect(
+        panel.getByRole("status").filter({ hasText: "Saved ·" }),
+      ).toBeVisible();
+      expect(await json(await api(ownerContext, settingPath))).toMatchObject({
+        preferred: !saved.preferred,
+        version: saved.version + 3,
+      });
       await owner.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await expect(gear).toBeFocused();
@@ -7487,6 +7687,50 @@ for (const { width, height } of [
       await expect(memberPanel.getByText("You: Editor")).toBeVisible();
       await expect(memberPanel.locator("[data-invite-email]")).toHaveCount(0);
       await expect(memberPanel.getByText("alice@example.test")).toHaveCount(0);
+      await memberPanel.locator('[data-set-sub="transcripts"]').click();
+      const readerCaptions = memberPanel.getByLabel(
+        "Prefer captions that come with the source",
+      );
+      await expect(readerCaptions).toBeDisabled();
+      expect(await readerCaptions.isChecked()).toBe(!saved.preferred);
+      // A different project's actual preference is not the last project's value.
+      const other = await json<{ id: string }>(
+        await api(ownerContext, "/cloud-api/api/projects", "POST", {
+          name: `Settings other ${width}`,
+        }),
+      );
+      const otherPath = `${accessListPath}/${other.id}/settings/source-captions`;
+      const otherInitial = await json<{ preferred: boolean; version: number }>(
+        await api(ownerContext, otherPath),
+      );
+      if (otherInitial.preferred === !saved.preferred) {
+        expect(
+          (
+            await api(ownerContext, otherPath, "PATCH", {
+              preferred: saved.preferred,
+              expectedVersion: otherInitial.version,
+              idempotencyKey: crypto.randomUUID(),
+            })
+          ).status(),
+        ).toBe(200);
+      }
+      await owner.reload();
+      await openProjectInUi(owner, other.id);
+      const otherPanel = await openMembers(owner);
+      await expect(otherPanel.locator("[data-mem-summary]")).toBeVisible();
+      await otherPanel.locator('[data-set-sub="transcripts"]').click();
+      const otherCaptions = otherPanel.getByLabel(
+        "Prefer captions that come with the source",
+      );
+      await expect(otherCaptions).toBeEnabled();
+      expect(await otherCaptions.isChecked()).toBe(saved.preferred);
+      await owner.keyboard.press("Escape");
+      await openProjectInUi(owner, project.id);
+      await gear.click();
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await panel.locator('[data-set-sub="transcripts"]').click();
+      await expect(captions).toBeEnabled();
+      expect(await captions.isChecked()).toBe(!saved.preferred);
     } finally {
       await ownerContext.close();
       await memberContext.close();

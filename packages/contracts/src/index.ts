@@ -6142,6 +6142,124 @@ export const PaidServiceBudgetDenialDetailsSchema = z
   })
   .strict();
 
+/** One paid job a person asks a Producer to approve. */
+export const PaidServiceRequestStateSchema = z.enum([
+  "pending",
+  "withdrawn",
+  "declined",
+  "approved",
+  "expired",
+  "released",
+  "revoked",
+  "estimate_rose",
+  "started",
+]);
+/** What leaves VERA for the provider. */
+export const PaidServiceSentSchema = z.discriminatedUnion("kind", [
+  z
+    .object({ kind: z.literal("audio"), seconds: z.number().int().positive() })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("transcript_text"),
+      estimatedCharacters: z.number().int().positive(),
+    })
+    .strict(),
+]);
+export const EstimatePaidServiceRequestSchema = z
+  .object({
+    sourceId: IdSchema,
+    service: LanguageServiceKindSchema,
+    providerId: ProviderIdSchema,
+  })
+  .strict();
+const PaidRequestProviderSchema = z
+  .object({ id: ProviderIdSchema, displayName: z.string().min(1) })
+  .strict();
+/** Nulls mean no estimate is possible, so nothing can be asked or started. */
+export const PaidServiceRequestEstimateSchema = z
+  .object({
+    provider: PaidRequestProviderSchema,
+    disclosureVersion: z.number().int().positive(),
+    sent: PaidServiceSentSchema.nullable(),
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    maximumMicros: PaidMicrosSchema.nullable(),
+    fits: z.boolean(),
+    freeRoute: z.literal("local"),
+  })
+  .strict();
+const PaidRequestMessageSchema = z.string().trim().min(1).max(500);
+export const CreatePaidServiceRequestSchema =
+  EstimatePaidServiceRequestSchema.extend({
+    disclosureVersion: z.number().int().positive(),
+    targetLanguage: LanguageTagSchema.default("en"),
+    fallback: z.enum(["local", "none"]).default("local"),
+    /** The amounts the person was shown. */
+    estimateMicros: PaidMicrosSchema,
+    maximumMicros: PaidMicrosSchema,
+    message: PaidRequestMessageSchema.optional(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  }).strict();
+export const PaidServiceRequestCommandSchema = z
+  .object({ expectedVersion: z.number().int().positive() })
+  .strict();
+export const DecidePaidServiceRequestSchema = z.discriminatedUnion("action", [
+  PaidServiceRequestCommandSchema.extend({
+    action: z.literal("approve"),
+  }).strict(),
+  PaidServiceRequestCommandSchema.extend({
+    action: z.literal("decline"),
+    message: PaidRequestMessageSchema.optional(),
+  }).strict(),
+  PaidServiceRequestCommandSchema.extend({
+    action: z.literal("revoke"),
+  }).strict(),
+]);
+export const StartPaidServiceRequestSchema =
+  PaidServiceRequestCommandSchema.extend({
+    /** The estimate shown beside Start. */
+    estimateMicros: PaidMicrosSchema,
+  }).strict();
+const PaidRequestPersonSchema = z
+  .object({ userId: IdSchema, displayName: z.string() })
+  .strict();
+export const PaidServiceRequestSchema = z
+  .object({
+    id: IdSchema,
+    projectId: IdSchema,
+    source: z.object({ id: IdSchema, title: z.string() }).strict(),
+    service: LanguageServiceKindSchema,
+    provider: PaidRequestProviderSchema,
+    disclosureVersion: z.number().int().positive(),
+    targetLanguage: z.string(),
+    fallback: z.enum(["local", "none"]),
+    sent: PaidServiceSentSchema,
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema,
+    maximumMicros: PaidMicrosSchema,
+    requestedBy: PaidRequestPersonSchema,
+    message: z.string().nullable(),
+    state: PaidServiceRequestStateSchema,
+    decidedBy: PaidRequestPersonSchema.nullable(),
+    decidedAt: UtcTimestampSchema.nullable(),
+    decisionMessage: z.string().nullable(),
+    /** An approval not started by this moment has ended. */
+    expiresAt: UtcTimestampSchema.nullable(),
+    batchId: IdSchema.nullable(),
+    version: z.number().int().positive(),
+    createdAt: UtcTimestampSchema,
+    updatedAt: UtcTimestampSchema,
+  })
+  .strict();
+export const PaidServiceRequestListSchema = z
+  .object({
+    requests: z.array(PaidServiceRequestSchema),
+    /** Producers only: requests waiting for a decision. */
+    pendingRequestCount: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
 export const ProjectPaidServicesSchema = z
   .object({
     services: z
@@ -6153,6 +6271,8 @@ export const ProjectPaidServicesSchema = z
     canEdit: z.boolean(),
     monthlyLimit: MonthlyPaidServiceLimitSchema.optional(),
     spending: PaidServiceSpendingSchema.optional(),
+    /** Producers only: the count for the settings gear. */
+    pendingRequestCount: z.number().int().nonnegative().optional(),
   })
   .strict();
 export const AccountPaidServiceProjectSchema = z
@@ -7261,6 +7381,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The estimate the person was shown. Paid work needs it to start. */
+    acceptedEstimateMicros: PaidMicrosSchema.optional(),
   });
 
 export const HostedTranscriptionApprovalSchema = z
@@ -9986,6 +10108,8 @@ export const TranscriptionJobPayloadSchema = z
     /** Internal durable authority references; never provider secrets. */
     transcriptionGrantId: IdSchema.optional(),
     translationGrantId: IdSchema.optional(),
+    /** The approved one-job request this work was started from. */
+    paidRequestId: IdSchema.optional(),
     translationConsent: CloudTranslationConsentSchema.optional(),
     creatorReportedLanguage: LanguageTagSchema.optional(),
     /** Someone asked for this foreign video to be put into English. */
@@ -10934,6 +11058,28 @@ export type PaidServiceSpending = z.infer<typeof PaidServiceSpendingSchema>;
 export type PaidServiceEstimate = z.infer<typeof PaidServiceEstimateSchema>;
 export type PaidServiceBudgetDenialDetails = z.infer<
   typeof PaidServiceBudgetDenialDetailsSchema
+>;
+export type PaidServiceRequest = z.infer<typeof PaidServiceRequestSchema>;
+export type PaidServiceRequestState = z.infer<
+  typeof PaidServiceRequestStateSchema
+>;
+export type PaidServiceRequestEstimate = z.infer<
+  typeof PaidServiceRequestEstimateSchema
+>;
+export type PaidServiceRequestList = z.infer<
+  typeof PaidServiceRequestListSchema
+>;
+export type EstimatePaidServiceRequest = z.infer<
+  typeof EstimatePaidServiceRequestSchema
+>;
+export type CreatePaidServiceRequest = z.infer<
+  typeof CreatePaidServiceRequestSchema
+>;
+export type DecidePaidServiceRequest = z.infer<
+  typeof DecidePaidServiceRequestSchema
+>;
+export type StartPaidServiceRequest = z.infer<
+  typeof StartPaidServiceRequestSchema
 >;
 export type AccountPaidServiceProject = z.infer<
   typeof AccountPaidServiceProjectSchema

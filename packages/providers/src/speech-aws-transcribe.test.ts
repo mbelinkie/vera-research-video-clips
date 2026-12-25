@@ -111,6 +111,7 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
         output_key text NOT NULL,
         state text NOT NULL,
         normalized_result jsonb,
+        work_id text,
         created_at timestamptz NOT NULL,
         updated_at timestamptz NOT NULL
       )
@@ -508,6 +509,71 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
         constructor: ProviderFinalFailureError,
         billed: true,
       });
+    });
+  });
+
+  it("lets a new job retry audio that failed, but not the job that failed", async () => {
+    const statuses = vi
+      .fn<AwsTranscribeSender["get"]>()
+      .mockResolvedValueOnce({ status: "failed" })
+      .mockResolvedValue({ status: "completed" });
+    const { provider, transcribe } = fixture({ statuses });
+    await withAudio(async (inputPath) => {
+      const run = (workId: string) =>
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath, workId });
+      for (let attempt = 0; attempt < 2; attempt += 1)
+        await expect(run("first")).rejects.toBeInstanceOf(
+          ProviderFinalFailureError,
+        );
+      expect(transcribe.start).toHaveBeenCalledTimes(1);
+      await expect(run("second")).resolves.toBeDefined();
+      await expect(run("second")).resolves.toBeDefined();
+    });
+    expect(transcribe.start).toHaveBeenCalledTimes(2);
+    const names = vi
+      .mocked(transcribe.start)
+      .mock.calls.map(([input]) => input.jobName);
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it("starts new work after a cancel, and settles the job it started", async () => {
+    const { provider, transcribe } = fixture();
+    await withAudio(async (inputPath) => {
+      const cancel = async (workId: string) => {
+        const abort = new AbortController();
+        vi.mocked(transcribe.get)
+          .mockImplementationOnce(async () => {
+            vi.mocked(transcribe.delete).mockRejectedValueOnce(inProgress);
+            abort.abort(
+              Object.assign(new Error("canceled"), { code: workCanceledCode }),
+            );
+            throw abort.signal.reason;
+          })
+          .mockResolvedValueOnce({ status: "running" });
+        await expect(
+          provider.transcribe({
+            videoId: "M7lc1UVf-VE",
+            inputPath,
+            workId,
+            signal: abort.signal,
+          }),
+        ).rejects.toMatchObject({ billed: true, cleanup: "failed" });
+        const { jobName } = vi.mocked(transcribe.start).mock.lastCall![0];
+        expect(vi.mocked(transcribe.get).mock.lastCall![0].jobName).toBe(
+          jobName,
+        );
+        return jobName;
+      };
+      const names = [await cancel("first"), await cancel("second")];
+      await expect(
+        provider.transcribe({
+          videoId: "M7lc1UVf-VE",
+          inputPath,
+          workId: "third",
+        }),
+      ).resolves.toBeDefined();
+      names.push(vi.mocked(transcribe.start).mock.lastCall![0].jobName);
+      expect(new Set(names).size).toBe(3);
     });
   });
 
