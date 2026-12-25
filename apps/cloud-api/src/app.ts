@@ -35,6 +35,7 @@ import {
 } from "@research-video/catalog";
 import {
   deterministicProviderOperationId,
+  batchProviderConsents,
   MonthlyLimitReachedError,
   type LanguageServiceControlPlane,
 } from "@research-video/catalog/language-services";
@@ -137,20 +138,17 @@ import {
   CreateProjectKeywordScanArtifactUploadRequestSchema,
   LookupDerivedTranslationSchema,
   LocalModelArtifactDownloadSchema,
-  CloudProviderAccessDecisionSchema,
   ClearCloudProviderPreferenceRequestSchema,
-  CreateCloudProviderAccessRequestSchema,
   EvaluateLocalModelCandidateRequestSchema,
-  IssueCloudProviderLaunchGrantRequestSchema,
   ProviderIdSchema,
   RefreshLocalModelSourceRequestSchema,
   RevokeCloudProviderLaunchGrantRequestSchema,
   UpdateCloudProviderConfigurationRequestSchema,
   UpdateCloudProviderPreferenceRequestSchema,
+  UpdateCloudProviderSelectionPreferenceRequestSchema,
   UpdateCloudProviderStateRequestSchema,
   UpdateLocalModelVersionAvailabilityRequestSchema,
   UpdateLocalModelSourceRequestSchema,
-  WithdrawCloudProviderAccessRequestSchema,
   RequestDerivedTranslationSchema,
   CancelTranscriptionBatchItemRequestSchema,
   RetryTranscriptionBatchItemRequestSchema,
@@ -396,7 +394,6 @@ const ProviderParamsSchema = z.object({ providerId: ProviderIdSchema });
 const ProviderPreferenceParamsSchema = z.object({
   service: z.enum(["translation", "transcription"]),
 });
-const AccessRequestParamsSchema = z.object({ requestId: z.uuid() });
 const GrantParamsSchema = z.object({ grantId: z.uuid() });
 const LocalModelSourceParamsSchema = z.object({ sourceId: ProviderIdSchema });
 const LocalModelCandidateParamsSchema = z.object({ candidateId: z.uuid() });
@@ -760,40 +757,30 @@ export function createCloudApi(
         ? "prefer-existing"
         : "force-generate"),
   });
-  const requireTranscriptionProviderAccess = async (
+  const requireBatchProviderConsent = async (
     actor: AuthenticatedActor,
     projectId: string,
     options: BatchOptions,
   ) => {
-    const policy = options.transcriptionExecutionPolicy;
-    if (!policy || policy.execution === "local") return undefined;
-    if (!policy.providerId) {
-      throw new CatalogInvalidRequestError(
-        "Cloud transcription requires a provider identifier.",
+    const paidTranscription =
+      options.transcriptionExecutionPolicy?.execution === "cloud";
+    const paidTranslation = Boolean(options.translationConsent);
+    if (!paidTranscription && !paidTranslation) return;
+    if (paidTranscription)
+      await catalog.requirePaidServiceAllowed(
+        actor,
+        projectId,
+        "transcription",
       );
-    }
-    await catalog.requirePaidServiceAllowed(actor, projectId, "transcription");
+    if (paidTranslation)
+      await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    return languageServices.requireApprovedProviderAccess(
-      actor,
-      policy.providerId,
-      "transcription",
-    );
-  };
-  const requireTranslationProviderAccess = async (
-    actor: AuthenticatedActor,
-    projectId: string,
-    options: BatchOptions,
-  ) => {
-    const consent = options.translationConsent;
-    if (!consent) return undefined;
-    await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
-    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    return languageServices.requireApprovedProviderAccess(
-      actor,
-      consent.provider,
-      "translation",
-    );
+    for (const consent of batchProviderConsents(options))
+      await languageServices.prepareProjectProviderConsent(
+        actor,
+        projectId,
+        consent,
+      );
   };
   if (languageServices) {
     const authenticateLanguageAdmin = async (request: FastifyRequest) => {
@@ -845,36 +832,59 @@ export function createCloudApi(
       },
     );
 
-    app.post("/api/account/cloud-provider-requests", async (request, reply) => {
-      const result = await languageServices.requestProviderAccess(
-        await authenticate(request),
-        CreateCloudProviderAccessRequestSchema.parse(request.body),
-      );
-      return reply.status(201).send(result);
-    });
-
-    app.post(
-      "/api/account/cloud-provider-access/:requestId/withdraw",
+    app.get(
+      "/api/account/cloud-provider-selection-preferences",
+      async (request) =>
+        languageServices.getAccountProviderSelectionPreferences(
+          await authenticate(request),
+        ),
+    );
+    app.put(
+      "/api/account/cloud-provider-selection-preferences/:service",
       async (request) => {
-        const { requestId } = AccessRequestParamsSchema.parse(request.params);
-        return languageServices.withdrawProviderAccess(
-          await authenticate(request),
-          requestId,
-          WithdrawCloudProviderAccessRequestSchema.parse(request.body),
+        const { service } = ProviderPreferenceParamsSchema.parse(
+          request.params,
         );
+        return languageServices.updateAccountProviderSelectionPreference(
+          await authenticate(request),
+          service,
+          UpdateCloudProviderSelectionPreferenceRequestSchema.parse(
+            request.body,
+          ),
+        );
+      },
+    );
+    app.delete(
+      "/api/account/cloud-provider-selection-preferences/:service",
+      async (request, reply) => {
+        const { service } = ProviderPreferenceParamsSchema.parse(
+          request.params,
+        );
+        await languageServices.clearAccountProviderPreference(
+          await authenticate(request),
+          service,
+          ClearCloudProviderPreferenceRequestSchema.parse(request.body),
+        );
+        return reply.status(204).send();
       },
     );
 
-    app.post(
-      "/api/account/cloud-provider-launch-grants",
-      async (request, reply) => {
-        const result = await languageServices.issueLaunchGrant(
-          await authenticate(request),
-          IssueCloudProviderLaunchGrantRequestSchema.parse(request.body),
-        );
-        return reply.status(201).send(result);
+    const retiredAccountAuthority = {
+      error: {
+        code: "account_provider_authority_retired",
+        message:
+          "Paid provider access is now set by the project. Update your app to start paid work.",
       },
-    );
+    };
+    for (const path of [
+      "/api/account/cloud-provider-requests",
+      "/api/account/cloud-provider-access/:requestId/withdraw",
+      "/api/account/cloud-provider-launch-grants",
+    ])
+      app.post(path, async (request, reply) => {
+        await authenticate(request);
+        return reply.status(410).send(retiredAccountAuthority);
+      });
 
     app.delete(
       "/api/account/cloud-provider-launch-grants/:grantId",
@@ -927,14 +937,9 @@ export function createCloudApi(
 
     app.post(
       "/api/admin/cloud-provider-requests/:requestId/decision",
-      async (request) => {
-        const actor = await authenticateLanguageAdmin(request);
-        const { requestId } = AccessRequestParamsSchema.parse(request.params);
-        return languageServices.decideProviderAccess(
-          actor,
-          requestId,
-          CloudProviderAccessDecisionSchema.parse(request.body),
-        );
+      async (request, reply) => {
+        await authenticateLanguageAdmin(request);
+        return reply.status(410).send(retiredAccountAuthority);
       },
     );
 
@@ -1540,13 +1545,7 @@ export function createCloudApi(
     const { projectId } = IdParamsSchema.parse(request.params);
     const body = CreatePaidServiceRequestSchema.parse(request.body);
     const actor = await authenticate(request);
-    // Without the provider's own access the requester could never start.
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    await languageServices.requireApprovedProviderAccess(
-      actor,
-      body.providerId,
-      body.service,
-    );
     return reply
       .status(201)
       .send(
@@ -1599,32 +1598,18 @@ export function createCloudApi(
     if (context.batchId)
       return catalog.getTranscriptionBatch(actor, projectId, context.batchId);
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    const access = await languageServices.requireApprovedProviderAccess(
-      actor,
-      context.providerId,
-      context.service,
-    );
-    const grant = await languageServices.requireActiveLaunchGrant(
-      actor,
-      context.providerId,
-      context.service,
-      access.id,
-    );
-    const started = await catalog.startPaidServiceRequest(
-      actor,
-      projectId,
-      {
-        requestId,
-        expectedVersion: body.expectedVersion,
-        estimateMicros: body.estimateMicros,
-        durationMs: await paidSourceDuration(
-          actor,
-          projectId,
-          context.sourceId,
-        ),
-      },
-      { accessRequestId: access.id, grantId: grant.id },
-    );
+    const started = await catalog.startPaidServiceRequest(actor, projectId, {
+      requestId,
+      expectedVersion: body.expectedVersion,
+      estimateMicros: body.estimateMicros,
+      ...(body.disclosureVersion !== undefined
+        ? { disclosureVersion: body.disclosureVersion }
+        : {}),
+      ...(body.consentAccepted === true
+        ? { consentAccepted: true as const }
+        : {}),
+      durationMs: await paidSourceDuration(actor, projectId, context.sourceId),
+    });
     return reply.status(201).send(started);
   });
 
@@ -3377,8 +3362,7 @@ export function createCloudApi(
       const actor = await authenticate(request);
       const body = BatchPreflightRequestSchema.parse(request.body);
       const options = await resolveBatchOptions(actor, projectId, body);
-      await requireTranscriptionProviderAccess(actor, projectId, options);
-      await requireTranslationProviderAccess(actor, projectId, options);
+      await requireBatchProviderConsent(actor, projectId, options);
       const collected = new Map<string, VideoMetadata>();
       const preflight = await preflightTranscriptionBatch(
         catalog,
@@ -3424,32 +3408,7 @@ export function createCloudApi(
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
         const options = await resolveBatchOptions(actor, projectId, body);
-        const transcriptionAccess = await requireTranscriptionProviderAccess(
-          actor,
-          projectId,
-          options,
-        );
-        const translationAccess = await requireTranslationProviderAccess(
-          actor,
-          projectId,
-          options,
-        );
-        const transcriptionGrant = transcriptionAccess
-          ? await languageServices!.requireActiveLaunchGrant(
-              actor,
-              body.transcriptionExecutionPolicy!.providerId!,
-              "transcription",
-              transcriptionAccess.id,
-            )
-          : undefined;
-        const translationGrant = translationAccess
-          ? await languageServices!.requireActiveLaunchGrant(
-              actor,
-              body.translationConsent!.provider,
-              "translation",
-              translationAccess.id,
-            )
-          : undefined;
+        await requireBatchProviderConsent(actor, projectId, options);
         const preflight = await preflightTranscriptionBatch(
           catalog,
           dependencies.videoMetadataProvider!,
@@ -3478,14 +3437,8 @@ export function createCloudApi(
           name: body.name,
           options: preflight.options,
           items: preflight.items,
-          ...(transcriptionAccess
-            ? { transcriptionAccessRequestId: transcriptionAccess.id }
-            : {}),
-          ...(transcriptionGrant
-            ? { transcriptionGrantId: transcriptionGrant.id }
-            : {}),
-          ...(translationGrant
-            ? { translationGrantId: translationGrant.id }
+          ...(body.acceptedEstimateMicros !== undefined
+            ? { acceptedEstimateMicros: body.acceptedEstimateMicros }
             : {}),
           trustVerifiedPreflight: Boolean(
             dependencies.verifyActiveTranscriptArtifacts,

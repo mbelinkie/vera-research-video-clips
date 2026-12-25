@@ -240,6 +240,7 @@ if (!config.workerAuthorization) {
            JOIN transcription_batches batch
              ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
             AND batch.transcription_grant_id = launch_grant.id AND batch.created_by = launch_grant.account_id
+            AND (launch_grant.project_id = batch.project_id OR launch_grant.project_id IS NULL)
            LEFT JOIN transcription_batch_items item
              ON item.job_id = job.id AND item.batch_id = batch.id
            WHERE provider.id = $1 AND provider.service = 'transcription'
