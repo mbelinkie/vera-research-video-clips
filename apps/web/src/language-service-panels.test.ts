@@ -15,10 +15,12 @@ import {
   currentProjectProvider,
   BatchTranscriptionProviderPanel,
   localTranscriptionPolicy,
+  PlatformPanelDidNotLoad,
   createLanguageServiceClient,
   transcriptionProviderOptions,
   translationLanguageOptions,
 } from "./language-service-panels.tsx";
+import { PlatformLanguageServicesPanel } from "./platform-language-services-panel.tsx";
 
 const localModelSource: LocalModelSource = {
   id: "argos-package-index",
@@ -288,5 +290,19 @@ describe("dynamic language-service UI seams", () => {
         overrideReason: "License provenance was independently verified.",
       },
     );
+  });
+
+  it("keeps platform administration when its panel loads apart from startup", () => {
+    expect(
+      renderToStaticMarkup(
+        createElement(PlatformLanguageServicesPanel, {
+          client: createLanguageServiceClient(vi.fn()),
+          signedIn: true,
+        }),
+      ),
+    ).toContain("Platform language administration</summary>");
+    expect(
+      renderToStaticMarkup(createElement(PlatformPanelDidNotLoad)),
+    ).toContain("Reload VERA to try again.");
   });
 });
