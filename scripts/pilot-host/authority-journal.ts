@@ -51,6 +51,7 @@ import {
   type AuthorityAbortProof,
   validExactIntent,
   type AuthorityReceiptProof,
+  type ExactAuthorityAction,
   type ExactAuthorityIntent,
   type ReceiptKey,
 } from "./authority-receipts.ts";
@@ -759,14 +760,12 @@ export class AuthorityJournal {
   }
 }
 
-// No grant replay. Unknown/pending intent or checkpoint mismatch refuses
-// promotion. Transfers and permanent closures need separately authorized appliers.
-export function planDenialReplay(
+/** This exact point is in this journal. Says nothing about pending work. */
+function assertCheckpoint(
   snapshot: JournalCheckpoint,
   latest: VerifiedJournal,
 ) {
   if (
-    latest.pending.size ||
     snapshot.deployment !== latest.deployment ||
     !Number.isSafeInteger(snapshot.sequence) ||
     snapshot.sequence < 1 ||
@@ -781,6 +780,16 @@ export function planDenialReplay(
         )
   )
     throw refuse();
+}
+
+// No grant replay. Unknown/pending intent or checkpoint mismatch refuses
+// promotion. Transfers and permanent closures need separately authorized appliers.
+export function planDenialReplay(
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+) {
+  if (latest.pending.size) throw refuse();
+  assertCheckpoint(snapshot, latest);
   const pendingAtSnapshot = new Set<string>();
   for (const { action } of latest.records.slice(0, snapshot.sequence)) {
     if (action.kind === "intent") pendingAtSnapshot.add(action.op);
@@ -864,4 +873,150 @@ export function onlyReservationsSince(
   return latest.records
     .slice(earlier.sequence)
     .every((record) => record.action.kind === "reserve");
+}
+
+const replacedNote = "replaced.json";
+/** The second folder alone: it holds the key, a copy and the anchor. */
+export type SurvivingJournal = {
+  latest: VerifiedJournal;
+  /** One record was written but never confirmed when the Mac stopped. */
+  unconfirmed: boolean;
+  changedAt: Date;
+  /** The record of one shared backup, or undefined if this journal never saw it. */
+  stage(operation: string): Promise<MaintenanceStage | undefined>;
+  /** Throws unless this journal signed exactly this backup's baseline. */
+  verifyBaseline(signed: AuthenticatedBaseline, manifestDigest: string): void;
+};
+
+/**
+ * Read-only, for a restore whose original database is gone (#1256). The live
+ * reader refuses anything but two identical copies; here the primary is lost.
+ * A record reaches this folder before anything it allows can happen, and its
+ * anchor last, so a power cut leaves at most one signed record too many.
+ */
+export async function readSurvivingJournal(
+  folder: string,
+): Promise<SurvivingJournal> {
+  await privateRoot(folder);
+  try {
+    await lstat(join(folder, replacedNote));
+    throw new Error(
+      "That journal was already used for a restore and has been replaced. Use the journal of the installation that replaced it.",
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const key = await privateFile(join(folder, "key"));
+  if (key.length !== 32) throw refuse();
+  const path = join(folder, "journal.ndjson");
+  // Whatever follows the last newline was never completely written.
+  const lines = (await privateFile(path)).toString("utf8").split("\n");
+  const records = lines
+    .slice(0, -1)
+    .map((line) => JSON.parse(line) as JournalRecord);
+  const { mac, ...anchor } = JSON.parse(
+    (await privateFile(join(folder, "anchor.json"))).toString("utf8"),
+  ) as Anchor;
+  if (
+    !keys(anchor, ["deployment", "sequence", "head", "ceiling"]) ||
+    !equal(mac, authenticate(key, "anchor", anchor)) ||
+    records.length < anchor.sequence ||
+    records.length > anchor.sequence + 1
+  )
+    throw refuse();
+  const anchored = verifyRecords(
+    records.slice(0, anchor.sequence),
+    anchor.deployment,
+    key,
+  );
+  if (anchored.head !== anchor.head || anchored.ceiling !== anchor.ceiling)
+    throw refuse();
+  const latest = verifyRecords(records, anchor.deployment, key);
+  return {
+    latest,
+    unconfirmed: records.length > anchor.sequence,
+    changedAt: (await lstat(path)).mtime,
+    async stage(operation) {
+      if (!uuid.test(operation)) throw refuse();
+      let text: string;
+      try {
+        text = (
+          await privateFile(join(folder, `maintenance-${operation}.json`))
+        ).toString("utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return undefined;
+        throw error;
+      }
+      const { mac: signed, ...stage } = JSON.parse(text) as SignedStage;
+      if (
+        !equal(signed, authenticate(key, "maintenance-stage-v1", stage)) ||
+        stage.format !== 1 ||
+        stage.kind !== "backup" ||
+        stage.fence.operation !== operation ||
+        stage.fence.deployment !== latest.deployment
+      )
+        throw refuse();
+      assertCheckpoint(stage.checkpoint, latest);
+      return stage;
+    },
+    verifyBaseline(signed, manifestDigest) {
+      const { mac: own, ...baseline } = signed;
+      if (
+        baseline.format !== 1 ||
+        baseline.manifestDigest !== manifestDigest ||
+        baseline.fence.deployment !== latest.deployment ||
+        !equal(own, authenticate(key, "canonical-baseline-v1", baseline))
+      )
+        throw refuse();
+      assertCheckpoint(baseline.checkpoint, latest);
+    },
+  };
+}
+
+/** After the replacement opened: a later restore of an old backup must not read
+ * this journal as if nothing had been decided since. */
+export const markJournalReplaced = (folder: string, by: string) =>
+  writeState(join(folder, replacedNote), {
+    format: 1,
+    replacedBy: by,
+    at: new Date().toISOString(),
+  });
+
+export type LaterChange = {
+  action: ExactAuthorityAction;
+  /** The number it took, or the one before it when it was never confirmed. */
+  generation: number;
+};
+/** Every removal, role change and closed account since a backup, oldest first.
+ * One that was never confirmed counts as done: access is only ever taken away. */
+export function changesSince(
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+): LaterChange[] {
+  assertCheckpoint(snapshot, latest);
+  const later = latest.records
+    .slice(snapshot.sequence)
+    .map(({ action }) => action);
+  const aborted = new Set(
+    later.flatMap((a) => (a.kind === "receipt-aborted" ? [a.op] : [])),
+  );
+  const changes: LaterChange[] = [];
+  for (const action of later) {
+    if (action.kind !== "intent" || aborted.has(action.op)) continue;
+    // A permanent closure needs the product's own closing step (#286).
+    if (action.denial.kind !== "exact-actions") throw refuse();
+    const proof = later.find(
+      (a) => a.kind === "receipt-committed" && a.op === action.op,
+    );
+    for (const [index, exact] of action.denial.actions.entries())
+      changes.push({
+        action: exact,
+        generation:
+          (proof?.kind === "receipt-committed"
+            ? proof.proof.receipts[index]?.generation
+            : undefined) ?? exact.generation,
+      });
+  }
+  return changes;
 }

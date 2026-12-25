@@ -147,11 +147,13 @@ test("keeps the page while the screen changes, and offers the new one's help", a
   await expect(
     side.getByText("On this screen: Project settings"),
   ).toBeVisible();
+  // It takes the focus once its members have loaded, so wait for them.
+  const settings = page.locator("#tl-settings");
+  await expect(settings.locator("[data-set-close]")).toBeFocused();
   await side
     .getByRole("button", { name: /^Sample page: invite/ })
     .first()
     .click();
-  const settings = page.locator("#tl-settings");
   await expect(settings).toBeVisible();
   const [left, right] = await Promise.all([
     settings.boundingBox(),

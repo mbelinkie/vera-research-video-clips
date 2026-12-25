@@ -131,6 +131,20 @@ it("builds an Authoring release from its own main, without a website or Git", as
   );
   expect(release.commit).toBe(head);
   expect(await readReleaseCommit(release.root)).toBe(head);
+  // An earlier commit on main can be built by name; anything else is refused.
+  await writeFile(join(repo, "later.txt"), "later");
+  await git("add", ".");
+  await git("commit", "-m", "Later on main");
+  const exact = (revision: string) =>
+    stagePilotRelease(repo, home, process.execPath, "authoring", revision);
+  const earlier = await exact(head);
+  expect(earlier.commit).toBe(head);
+  expect(await readdir(earlier.root)).not.toContain("later.txt");
+  await git("checkout", "-b", "elsewhere");
+  await git("commit", "--allow-empty", "-m", "Never on main");
+  const stray = (await git("rev-parse", "HEAD")).stdout.trim();
+  await expect(exact(stray)).rejects.toThrow("never on main");
+  await git("checkout", "main");
   const files = await readdir(release.root);
   expect(files).not.toContain(".git");
   // The marker that keeps saving closed belongs to the Research release alone.
@@ -239,6 +253,7 @@ it("builds with Help off unless the pilot's own settings name it (#840)", async 
       home,
       process.execPath,
       "research",
+      undefined,
       "https://help.example",
     );
     expect(await settings(on.root)).toEqual({

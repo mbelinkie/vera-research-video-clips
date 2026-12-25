@@ -44,6 +44,7 @@ import {
   type ReleasePair,
   type SharedHost,
 } from "./shared-release.ts";
+import { recoverRebuild } from "./shared-lost.ts";
 import { journalOf, versionProblems } from "./shared-start.ts";
 import {
   adoptOperation,
@@ -119,6 +120,11 @@ export const connectOperator = async (
   database: string,
 ) => connectTo(await sharedDatabaseUrl(shared, "operator", database));
 
+export const connectMaintenance = async (
+  shared: SharedSettings,
+  database: string,
+) => connectTo(await sharedDatabaseUrl(shared, "maintenance", database));
+
 /** A trusting pg_hba.conf makes every password file meaningless. */
 export async function assertPasswordsAreChecked(shared: SharedSettings) {
   for (const user of [
@@ -147,9 +153,9 @@ export async function assertPasswordsAreChecked(shared: SharedSettings) {
   }
 }
 
-const candidateNameFor = (operation: string) =>
+export const candidateNameFor = (operation: string) =>
   "vera_shared_" + operation.replaceAll("-", "");
-const candidateRootFor = (shared: SharedSettings, operation: string) =>
+export const candidateRootFor = (shared: SharedSettings, operation: string) =>
   join(shared.assetsRoot, "shared-candidate-" + operation);
 
 type Run = {
@@ -159,7 +165,7 @@ type Run = {
   started?: string[];
 };
 
-async function stopServices(ctx: SharedHostContext) {
+export async function stopServices(ctx: SharedHostContext) {
   const results = await Promise.allSettled(
     writers.map((job) => ctx.launchd.unload(job)),
   );
@@ -175,7 +181,9 @@ async function assertServicesStopped(ctx: SharedHostContext) {
 
 /** After stopServices: nobody may still hold a lease. Asked before the gate is
  * closed, while the answer "someone does" can still be undone by starting again. */
-async function assertNobodyHoldsLeases(ctx: SharedHostContext) {
+export async function assertNobodyHoldsLeases(ctx: SharedHostContext) {
+  // Never opened here, so no lease was ever given out.
+  if (!(await pathExists(join(ctx.shared.gateRoot, "fence.json")))) return;
   const gate = new SharedAdmissionGate(ctx.shared.gateRoot);
   const until = Date.now() + 10_000;
   // All services are stopped and this operation is the only one, so a mutex
@@ -321,8 +329,7 @@ async function buildHost(
     assetsRoot: shared.assetsRoot,
     releases: record.releases,
     connectOperatorTo: (name) => connectOperator(shared, name),
-    connectMaintenanceTo: async (name) =>
-      connectTo(await sharedDatabaseUrl(shared, "maintenance", name)),
+    connectMaintenanceTo: (name) => connectMaintenance(shared, name),
     async start(opened) {
       run.started = await openedRelease(ctx, run.operation, record, opened);
     },
@@ -633,7 +640,10 @@ async function completeUpdate(ctx: SharedHostContext, problems?: string[]) {
 }
 
 /** The schedules and the older release note follow the record. */
-async function followRecord(ctx: SharedHostContext, record: SharedRecord) {
+export async function followRecord(
+  ctx: SharedHostContext,
+  record: SharedRecord,
+) {
   await writeState(activeReleasePath(ctx.settings.home), {
     root: record.roots.research,
     commit: record.releases.research,
@@ -780,6 +790,7 @@ export async function recoverShared(
   await stopServices(ctx);
   await assertNobodyHoldsLeases(ctx);
   await clearAbandonedAccessLock(ctx);
+  if (operation.kind === "rebuild") return recoverRebuild(ctx, operation);
   const journalLock = async (deployment: string) => {
     if (await journalOf(ctx.shared, deployment).removeAbandonedWriterLock())
       ctx.log("Removed a journal lock; both copies of the journal agree.");
