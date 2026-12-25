@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { NormalizedTranscript } from "@research-video/contracts";
+import {
+  allowsOverlappingCueTiming,
+  segmentAtTime,
+} from "@research-video/transcript";
 
 import {
   caretAfter,
@@ -467,6 +471,53 @@ describe("Find occurrence navigation", () => {
     ],
     tokens: [],
   });
+  it.each(["manual-import", "translated"] as const)(
+    "does not invent a no-speech gap inside overlapping %s subtitle cues",
+    (source) => {
+      const raw = canonicalFixture({
+        track: track("cue"),
+        segments: [
+          segment("long", 0, 0, 20000, "Long cue"),
+          segment("nested", 1, 1000, 2000, "Nested cue"),
+          segment("inside", 2, 10000, 11000, "Still speaking"),
+          segment("later", 3, 30000, 31000, "Later"),
+        ],
+        tokens: [],
+      });
+      raw.track.source = source;
+      const overlapping = transcriptText(raw);
+      expect(overlapping.W.filter((word) => word.gap)).toEqual([
+        expect.objectContaining({ s: 20, e: 30 }),
+      ]);
+      expect(overlapping.VSENT[1]?.pause).toBe(0);
+      expect(
+        segmentAtTime(
+          raw.segments,
+          15000,
+          allowsOverlappingCueTiming(raw.track),
+        )?.text,
+      ).toBe("Long cue");
+      expect(
+        segmentAtTime(
+          raw.segments,
+          25000,
+          allowsOverlappingCueTiming(raw.track),
+        ),
+      ).toBeUndefined();
+      expect(
+        allowsOverlappingCueTiming({ ...raw.track, source: "youtube-auto" }),
+      ).toBe(false);
+      expect(wordAtTime(overlapping, 10.5)).toBe(-1);
+      expect(selectionFromCaptureWords(raw, overlapping, 0, 3)).toMatchObject({
+        transcriptStartMs: 0,
+        transcriptEndMs: 20000,
+        exportEndMs: 20000,
+        timingPrecision: "cue",
+        text: "Long cue Nested cue",
+      });
+    },
+  );
+
   it("counts repeated words and normalized cross-cue phrases, retaining the approved prefix rules", () => {
     expect(searchMatches(text.W, "heat")).toEqual([
       [0, 0],

@@ -37,8 +37,11 @@ import {
   buildClipLanguageEvidence,
   derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
+  clipRelativeSrt,
   normalizeTranscriptFixture,
   normalizeGeneratedTranscript,
+  normalizeTranslatedTranscript,
+  parseSrt,
 } from "@research-video/transcript";
 import {
   MemoryTranscriptObjectStore,
@@ -9398,10 +9401,10 @@ describe("project-video language decisions", () => {
       [previousTranscriptId, project.id, item.catalogVideoId],
     );
     const originalBytes = new TextEncoder().encode(
-      "1\n00:00:00,000 --> 00:00:01,000\nབཀྲ་ཤིས།\n",
+      "1\n00:00:00,000 --> 00:00:04,000\nབཀྲ་ཤིས།\n\n2\n00:00:00,500 --> 00:00:01,000\nNative second\n\n3\n00:00:02,000 --> 00:00:03,000\nNative later\n",
     );
     const englishBytes = new TextEncoder().encode(
-      "1\n00:00:00,000 --> 00:00:01,000\nHello\n",
+      "WEBVTT\n\n00:00.000 --> 00:04.000\nHello\n\n00:00.500 --> 00:01.000\nSecond speaker\n",
     );
     const command = {
       idempotencyKey: "timed-import-v1",
@@ -9415,7 +9418,7 @@ describe("project-video language decisions", () => {
         sha256: digest(originalBytes),
       },
       english: {
-        format: "srt" as const,
+        format: "vtt" as const,
         byteSize: englishBytes.byteLength,
         sha256: digest(englishBytes),
       },
@@ -9520,7 +9523,7 @@ describe("project-video language decisions", () => {
     const storedEnglish = await store.put({
       key: englishTarget.objectKey,
       bytes: englishBytes,
-      contentType: "application/x-subrip",
+      contentType: "text/vtt",
       sha256: digest(englishBytes),
     });
     const before = await database.query<{
@@ -9666,7 +9669,7 @@ describe("project-video language decisions", () => {
       project.id,
       item.catalogVideoId!,
       winner.candidate!.candidateId,
-      { offset: 0, limit: 1 },
+      { offset: 0, limit: 3 },
     );
     expect(review).toMatchObject({
       candidateId: winner.candidate!.candidateId,
@@ -9675,23 +9678,30 @@ describe("project-video language decisions", () => {
       languageDecisionId: decision.decision.id,
       languageDecisionVersion: decision.decision.decisionVersion,
       offset: 0,
-      limit: 1,
+      limit: 3,
       hasMore: false,
       original: {
         language: "dz",
         kind: "original",
         source: "manual-import",
         timingPrecision: "cue",
-        totalCues: 1,
-        cues: [{ startMs: 0, endMs: 1_000, text: "བཀྲ་ཤིས།" }],
+        totalCues: 3,
+        cues: [
+          { startMs: 0, endMs: 4000, text: "བཀྲ་ཤིས།" },
+          { startMs: 500, endMs: 1000, text: "Native second" },
+          { startMs: 2000, endMs: 3000, text: "Native later" },
+        ],
       },
       english: {
         language: "en",
         kind: "english",
         source: "manual-import",
         timingPrecision: "cue",
-        totalCues: 1,
-        cues: [{ startMs: 0, endMs: 1_000, text: "Hello" }],
+        totalCues: 2,
+        cues: [
+          { startMs: 0, endMs: 4000, text: "Hello" },
+          { startMs: 500, endMs: 1000, text: "Second speaker" },
+        ],
       },
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
@@ -9835,6 +9845,137 @@ describe("project-video language decisions", () => {
         item.catalogVideoId!,
       ),
     ).toMatchObject({ transcriptVersionId: review.transcriptVersionId });
+    const tracks = await catalog.readPublishedClipEvidenceTracks(
+      actor,
+      project.id,
+      "TimedImport1",
+    );
+    const original = tracks.original!;
+    const marks = {
+      sourceStartMs: 0,
+      sourceEndMs: 4000,
+      exportStartMs: 0,
+      exportEndMs: 4000,
+    };
+    const attachment = derivePlayerRangeTranscriptAttachment({
+      transcript: tracks.english,
+      ...marks,
+    })!;
+    expect(attachment.transcriptEndMs).toBe(4000);
+    const video = {
+      youtubeVideoId: "TimedImport1",
+      canonicalUrl: "https://www.youtube.com/watch?v=TimedImport1",
+      title: "Timed import fixture",
+    };
+    // The library's transcript-clip endpoint supplies the bound source ID.
+    const player = await catalog.createClipCandidate(
+      actor,
+      project.id,
+      {
+        idempotencyKey: "overlap-player",
+        video,
+        selection: {
+          selectionType: "player_time_range",
+          origin: "manual_player",
+          speechStatus: "speech",
+          ...marks,
+          transcriptAttachment: attachment,
+        },
+        languageEvidence: buildClipLanguageEvidence({
+          original,
+          english: tracks.english,
+          startMs: 0,
+          endMs: 4000,
+        }),
+        notes: "",
+        tags: [],
+      },
+      item.catalogVideoId!,
+      { transcriptVersionId: review.transcriptVersionId },
+    );
+    expect(player).toMatchObject({
+      selection: { transcriptAttachment: { transcriptEndMs: 4000 } },
+      languageEvidence: {
+        native: { text: "བཀྲ་ཤིས། Native second Native later" },
+        english: { text: "Hello Second speaker" },
+      },
+    });
+    const french = await normalizeTranslatedTranscript({
+      sourceTranscript: original,
+      targetLanguage: "fr",
+      provider: "fixture",
+      translations: original.segments.map((segment, index) => ({
+        sourceSegmentId: segment.id,
+        text: ["Premier", "Deuxieme", "Plus tard"][index]!,
+      })),
+    });
+    await catalog.updateSessionProfile(actor, { preferredLanguage: "fr" });
+    const translation = await catalog.publishDerivedTranslation(
+      actor,
+      project.id,
+      {
+        identity: {
+          projectId: project.id,
+          catalogVideoId: item.catalogVideoId!,
+          baseTranscriptVersionId: review.transcriptVersionId,
+          originalTrackId: original.track.id,
+          originalContentSha256: original.track.contentSha256,
+          targetLanguage: "fr",
+          provider: "fixture",
+          normalizationSchemaVersion: original.track.schemaVersion,
+        },
+        idempotencyKey: "overlap-preferred-fr",
+        transcript: french,
+      },
+    );
+    const preferredTracks = await catalog.readPublishedClipEvidenceTracks(
+      actor,
+      project.id,
+      "TimedImport1",
+    );
+    expect(preferredTracks.preferred).toEqual(french);
+    const selection = deriveTranscriptSelection({
+      transcript: french,
+      anchor: { segmentId: french.segments[0]!.id },
+      focus: { segmentId: french.segments[1]!.id },
+    });
+    expect(selection.exportEndMs).toBe(4000);
+    const logged = await catalog.createHostedClipCandidate(actor, project.id, {
+      transcriptVersionId: review.transcriptVersionId,
+      preferredTranslationVersionId: translation.manifest.id,
+      clip: {
+        idempotencyKey: "overlap-preferred-clip",
+        video,
+        selection,
+        languageEvidence: buildClipLanguageEvidence({
+          original,
+          english: tracks.english,
+          preferred: french,
+          startMs: selection.transcriptStartMs,
+          endMs: selection.transcriptEndMs,
+        }),
+        notes: "",
+        tags: [],
+      },
+    });
+    expect(logged).toMatchObject({
+      selection: { transcriptEndMs: 4000, exportEndMs: 4000 },
+      languageEvidence: { preferred: { text: "Premier Deuxieme Plus tard" } },
+    });
+    expect(
+      parseSrt(
+        clipRelativeSrt({
+          transcript: french,
+          startMs: logged.selection.exportStartMs,
+          endMs: logged.selection.exportEndMs,
+        }),
+      ),
+    ).toEqual([
+      { startMs: 0, endMs: 4000, text: "Premier" },
+      { startMs: 500, endMs: 1000, text: "Deuxieme" },
+      { startMs: 2000, endMs: 3000, text: "Plus tard" },
+    ]);
+    await catalog.updateSessionProfile(actor, { preferredLanguage: "en" });
     await database.query(
       `UPDATE project_videos
        SET active_transcript_version_id = $1, version = version + 1
@@ -9906,7 +10047,7 @@ describe("project-video language decisions", () => {
       const pendingStoredEnglish = await store.put({
         key: pendingEnglish.objectKey,
         bytes: englishBytes,
-        contentType: "application/x-subrip",
+        contentType: "text/vtt",
         sha256: digest(englishBytes),
       });
       return {
