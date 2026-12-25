@@ -1,0 +1,168 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  LIMITS,
+  LongPageStopped,
+  TIMES,
+  captureLongPage,
+} from "../src/long-page.mjs";
+import { PARTS, WORDS, WholePage } from "../src/whole-page.mjs";
+import {
+  SavedPageMaxPictureBytes,
+  SavedPageMaxPixels,
+  SavedPageMaxStripBytes,
+  SavedPageMaxStripPixels,
+  SavedPageMaxStripSide,
+  SavedPageMaxStrips,
+  SavedPageMaxWords,
+  SavedPageMaxWordsBytes,
+} from "@research-video/contracts";
+
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+it("keeps to the limits the server checks", () => {
+  expect(LIMITS).toEqual({
+    stripPixels: SavedPageMaxStripPixels,
+    stripSide: SavedPageMaxStripSide,
+    strips: SavedPageMaxStrips,
+    pixels: SavedPageMaxPixels,
+    pictureBytes: SavedPageMaxPictureBytes,
+    stripBytes: SavedPageMaxStripBytes,
+    words: SavedPageMaxWords,
+    wordBytes: SavedPageMaxWordsBytes,
+  });
+});
+
+it("says only what the mockup shows the Producer", () => {
+  const mockup = readFileSync(
+    "docs/prototypes/issue-905/r1/index.html",
+    "utf8",
+  ).replaceAll("${KEPT}", "Your quick picture is kept.");
+  for (const [title, detail] of [
+    ...Object.values(WORDS),
+    ...PARTS.map(([, part, why]) => [part, why]),
+  ])
+    for (const words of [title!, detail!])
+      expect(mockup.toLowerCase()).toContain(words.toLowerCase());
+});
+
+describe("a step that never answers", () => {
+  const start = {
+    key: "k",
+    width: 800,
+    height: 600,
+    view: 600,
+    scale: 1,
+    pinch: 1,
+    visible: true,
+    pageHeight: 3000,
+    scrollY: 0,
+    panel: false,
+    quoteBottom: null,
+  };
+  const never = () => new Promise<never>(() => {});
+
+  it.each(["start", "wake", "at"])("stops at its limit: %s", async (stuck) => {
+    const outcome = captureLongPage({
+      page: {
+        call: (name) => (name === stuck ? never() : Promise.resolve(start)),
+      },
+      photograph: never,
+    }).catch((error: LongPageStopped) => error.reason);
+    await vi.advanceTimersByTimeAsync(TIMES.wake! + TIMES.page!);
+    expect(await outcome).toBe("slow");
+  });
+
+  it("stops when Chrome never returns a photograph", async () => {
+    const outcome = captureLongPage({
+      page: { call: async () => ({ ...start, words: [], moving: [] }) },
+      photograph: never,
+    }).catch((error: LongPageStopped) => error.reason);
+    await vi.advanceTimersByTimeAsync(TIMES.photo! + 1000);
+    expect(await outcome).toBe("slow");
+  });
+});
+
+describe("the save window", () => {
+  function setUp(send: (...input: any[]) => Promise<unknown>) {
+    const elements = new Map<string, any>();
+    const document = {
+      getElementById: (id: string) => {
+        if (!elements.has(id))
+          elements.set(id, {
+            hidden: true,
+            textContent: "",
+            classList: { toggle: () => {} },
+            removeAttribute: () => {},
+          });
+        return elements.get(id);
+      },
+    };
+    const whole = new WholePage(
+      document,
+      { tabId: 1, windowId: 1, navigationKey: "k", quote: false },
+      { send, pause: async () => {} },
+    );
+    whole.result = { warnings: [] };
+    const save = {
+      origin: "https://vera.example",
+      key: "k",
+      projectId: "p",
+      captureId: "c",
+    };
+    return {
+      whole,
+      save,
+      says: () => elements.get("whole-page-title").textContent as string,
+      again: elements,
+    };
+  }
+
+  it("waits while VERA is busy, then closes once it is saved", async () => {
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("busy"), { status: 429 }))
+      .mockResolvedValue({});
+    const { whole, save, says } = setUp(send);
+    const close = vi.fn();
+    whole.attach(save);
+    whole.whenSaved(close);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(says()).toBe("✓ Whole page saved");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers to send again after a lost connection, and never closes on it", async () => {
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({});
+    const { whole, save, says, again } = setUp(send);
+    const close = vi.fn();
+    whole.attach(save);
+    whole.whenSaved(close);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(says()).toBe("Couldn’t send the whole page");
+    expect(close).not.toHaveBeenCalled();
+    const button = again.get("whole-page-again");
+    expect(button.hidden).toBe(false);
+    button.onclick();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(says()).toBe("✓ Whole page saved");
+    // The very same page: a repeat of a save that did arrive is harmless.
+    expect(send.mock.calls[0]).toEqual(send.mock.calls[1]);
+  });
+
+  it("stays open to say what was left out", async () => {
+    const { whole, save, says } = setUp(async () => ({}));
+    whole.result = { warnings: [{ code: "stopped_early", y: 900 }] };
+    const close = vi.fn();
+    whole.attach(save);
+    whole.whenSaved(close);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(says()).toBe("✓ Whole page saved: only part of the page");
+    expect(close).not.toHaveBeenCalled();
+  });
+});
