@@ -46,6 +46,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -552,6 +553,7 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
@@ -3509,6 +3511,24 @@ export class SharedProjectCatalog {
     await this.database.query(
       "DELETE FROM chrome_capture_connections WHERE user_id=$1 AND ($2::text IS NULL OR key_digest=$2)",
       [actor.userId, digest ?? null],
+    );
+  }
+
+  async importLibrary(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    input: LibraryImportRequest,
+  ) {
+    return this.transaction(() =>
+      importLibraryRecords(
+        this.sql,
+        actor,
+        targetProjectId,
+        input,
+        this.now().toISOString(),
+        (id) => this.authorizeLocked(actor, id, "write"),
+        (id, clipId) => this.readClipCandidate(id, clipId),
+      ),
     );
   }
 
