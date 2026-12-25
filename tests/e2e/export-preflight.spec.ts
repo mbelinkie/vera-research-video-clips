@@ -6,6 +6,8 @@ import {
   ExportStoragePreflightSchema,
   ExportStorageSafetyReserveBytes,
   LocalClipLibraryPageSchema,
+  LocalClipLibrarySelectionSchema,
+  UpdateLocalClipLibrarySelectionSchema,
   type ClipCandidate,
   type DesktopApiRequest,
   type DesktopApiResponse,
@@ -207,6 +209,28 @@ async function mount(
           clip.version++;
           return response(201, receipt);
         }
+        if (
+          request.path === prefix + "/selection" &&
+          request.method === "PUT"
+        ) {
+          const command = UpdateLocalClipLibrarySelectionSchema.parse(
+            JSON.parse(request.body!),
+          );
+          expect(request.target).toBe("local");
+          expect(command.pageClipIds).toEqual([payload.entries[0]!.clip.id]);
+          payload.selectedClipIds = [
+            ...payload.selectedClipIds.filter(
+              (id) => !command.pageClipIds.includes(id),
+            ),
+            ...command.selectedClipIds,
+          ];
+          return response(
+            200,
+            LocalClipLibrarySelectionSchema.parse({
+              selectedClipIds: payload.selectedClipIds,
+            }),
+          );
+        }
         if (request.path === prefix + "/latest" && request.method === "GET")
           return response(200, payload);
         if (
@@ -335,6 +359,147 @@ test("export preflight relink alert, retry, ordinary errors and malformed JSON",
   expect(replies).toHaveLength(0);
   expect(pageErrors).toEqual([]);
 });
+
+async function waitForFixtureCompletion(
+  page: Page,
+  path: string,
+  count: number,
+) {
+  await page.waitForFunction(
+    ({ path, count }) =>
+      (
+        window as unknown as { fixtureCompleted: string[] }
+      ).fixtureCompleted.filter((completed) => completed === path).length >=
+      count,
+    { path, count },
+  );
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+const selectionPath = `/api/projects/${projectId}/clip-library/selection`;
+const preflightPath = `/api/projects/${projectId}/clip-library/export-preflight`;
+
+async function changeSelection(
+  page: Page,
+  requests: DesktopApiRequest[],
+  checked: boolean,
+  count: number,
+) {
+  const checkbox = page.getByRole("checkbox", {
+    name: "Select Synthetic clip",
+  });
+  await checkbox.setChecked(checked);
+  await waitForFixtureCompletion(page, selectionPath, count);
+  const writes = requests.filter((request) => request.path === selectionPath);
+  expect(writes).toHaveLength(count);
+  expect(writes[count - 1]).toMatchObject({ target: "local", method: "PUT" });
+  expect(JSON.parse(writes[count - 1]!.body!)).toEqual({
+    pageClipIds: [clipId],
+    selectedClipIds: checked ? [clipId] : [],
+  });
+  if (checked) await expect(checkbox).toBeChecked();
+  else await expect(checkbox).not.toBeChecked();
+}
+
+test("export preflight selection clears only the relink alert", async ({
+  page,
+}) => {
+  const replies = [
+    relink(),
+    error(409, "conflict", "Ordinary storage conflict."),
+  ];
+  const { requests, pageErrors } = await mount(page, async (request) => {
+    assertPreflight(request, projectId, clipId);
+    const next = replies.shift();
+    if (!next) throw new Error("Unexpected additional preflight");
+    return next;
+  });
+  const button = page.getByRole("button", { name: "Preflight 1 clip" });
+  const message = page.locator(".clip-queue > .form-message");
+  await button.click();
+  await expect(page.getByRole("alert")).toHaveText(relinkText);
+  await changeSelection(page, requests, false, 1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(message).toHaveAttribute("role", "status");
+  await expect(message).toHaveText("1 cached result; 0 selected.");
+  await assertNoSubmit(page, requests);
+  await changeSelection(page, requests, true, 2);
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(message).toHaveText("Ordinary storage conflict.");
+  await changeSelection(page, requests, false, 3);
+  await expect(message).toHaveAttribute("role", "status");
+  await expect(message).toHaveText("Ordinary storage conflict.");
+  await changeSelection(page, requests, true, 4);
+  await expect(message).toHaveText("Ordinary storage conflict.");
+  await expect(button).toBeEnabled();
+  await assertNoSubmit(page, requests);
+  expect(replies).toHaveLength(0);
+  expect(pageErrors).toEqual([]);
+});
+
+for (const [kind, staleReply] of [
+  ["relink", relink()],
+  ["review", readyPreflight()],
+  ["ordinary error", error(409, "conflict", "Obsolete storage conflict.")],
+] as const) {
+  test(`export preflight selection ignores delayed ${kind}`, async ({
+    page,
+  }) => {
+    let release!: (value: DesktopApiResponse) => void;
+    const delayed = new Promise<DesktopApiResponse>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const { requests, pageErrors } = await mount(page, async (request) => {
+      assertPreflight(request, projectId, clipId);
+      calls++;
+      if (calls === 1) return delayed;
+      if (calls === 2) return readyPreflight();
+      throw new Error("Unexpected additional preflight");
+    });
+    const button = page.getByRole("button", { name: "Preflight 1 clip" });
+    const message = page.locator(".clip-queue > .form-message");
+    try {
+      await button.click();
+      await expect(button).toBeDisabled();
+      await expect.poll(() => calls).toBe(1);
+      await changeSelection(page, requests, false, 1);
+      // Return to the same IDs; equality of IDs cannot revive an old review.
+      await changeSelection(page, requests, true, 2);
+      await expect(button).toBeDisabled();
+      release(staleReply);
+      await waitForFixtureCompletion(page, preflightPath, 1);
+      await expect(button).toBeEnabled();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+      await assertNoSubmit(page, requests);
+      await expect(message).toHaveAttribute("role", "status");
+      await expect(message).toHaveText("1 cached result; 1 selected.");
+      await expect(
+        page.getByRole("checkbox", { name: "Select Synthetic clip" }),
+      ).toBeChecked();
+      await button.click();
+      await expect(
+        page.getByRole("button", { name: /Submit durable/ }),
+      ).toBeDisabled();
+      await expect(message).toHaveText(
+        "Storage preflight passed. Review the immutable settings before submitting.",
+      );
+      expect(calls).toBe(2);
+      expect(
+        requests.filter((request) => request.path.endsWith("/exports")),
+      ).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      release(staleReply);
+    }
+  });
+}
 
 test("export preflight relink ignores a delayed old-project response", async ({
   page,
