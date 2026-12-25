@@ -229,7 +229,7 @@ Object.assign(pages, {
   "a-grain": () =>
     shell(
       `${article(24)}<div id="grain"></div>`,
-      `#grain{position:fixed;inset:0;pointer-events:none;opacity:.12;z-index:9;background-image:${PHOTO}}`,
+      `#grain{position:fixed;inset:0;pointer-events:none;opacity:.12;filter:contrast(.5);z-index:9;background-image:${PHOTO}}`,
     ),
   "a-bootstrap-cards": () =>
     shell(

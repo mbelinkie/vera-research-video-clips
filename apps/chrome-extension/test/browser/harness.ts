@@ -239,6 +239,8 @@ type Expected = {
   text: string;
   top: number;
   bottom: number;
+  left: number;
+  right: number;
 };
 
 /** The words the page holds now, read independently of the extension. */
@@ -251,6 +253,8 @@ export const wordsOn = (page: Page): Promise<Expected[]> =>
         text: element.innerText,
         top: box.top + scrollY,
         bottom: box.bottom + scrollY,
+        left: box.left,
+        right: box.right,
       };
     }),
   );
@@ -290,6 +294,25 @@ export async function judge(saved: SavedPageRequest, words: Expected[]) {
   );
   return { wrong, missing: missing.length, found: found.size, raster };
 }
+
+/**
+ * Only the saved words that lie where the page has a colored one. The others
+ * have no color to judge, and over a photograph can pass for one by chance.
+ */
+export const onColor = (
+  saved: SavedPageRequest,
+  words: Expected[],
+): SavedPageRequest => ({
+  ...saved,
+  words: saved.words.filter((word) => {
+    const x = word.x + word.width / 2;
+    const y = word.y + word.height / 2;
+    return words.some(
+      ({ left, right, top, bottom }) =>
+        x > left && x < right && y > top && y < bottom,
+    );
+  }),
+});
 
 /** The color most of a word's box has in the picture: its background. */
 function commonColor(

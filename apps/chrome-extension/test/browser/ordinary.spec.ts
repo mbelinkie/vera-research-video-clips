@@ -5,6 +5,7 @@ import {
   expect,
   joined,
   judge,
+  onColor,
   test,
   withFaults,
   wordsOn,
@@ -51,14 +52,20 @@ for (const name of WHOLE)
     expect(saved.raster.height).toBeGreaterThanOrEqual(
       saved.documentHeight - 2,
     );
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(place);
+    // Headers stand where the save has them only at the top.
+    await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForTimeout(400);
     // Every word that has its own color and room to show it.
     if (!["dark", "code", "csp", "wide"].includes(name)) {
       const words = await wordsOn(page);
-      const { missing } = await judge(saved, words);
-      expect(missing).toBeLessThanOrEqual(words.length * 0.03);
+      // All of this page's words have a color. Its sidebar is saved where it
+      // rests, a little above where it sticks, so places can't be compared.
+      const judged = name === "news" ? saved : onColor(saved, words);
+      const { wrong, missing } = await judge(judged, words);
+      expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
     }
     expect(saved.words.length).toBeGreaterThan(name === "gallery" ? 11 : 200);
-    await expect.poll(() => page.evaluate(() => scrollY)).toBe(place);
   });
 
 /** Stopped at the box, which stays. Nothing below it was scrolled to. */
