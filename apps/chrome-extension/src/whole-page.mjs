@@ -40,25 +40,21 @@ export const WORDS = {
 export const PARTS = [
   [
     "page_covered",
-    "Only part of the page",
+    "Part of the page",
     "A box covers the page, so VERA stopped there.",
   ],
-  [
-    "inner_scroll",
-    "Only the first screen",
-    "This page scrolls inside a panel.",
-  ],
+  ["inner_scroll", "First screen", "This page scrolls inside a panel."],
   [
     "stopped_early",
-    "Only part of the page",
+    "Part of the page",
     "Further down, Chrome’s picture didn’t match the words.",
   ],
   [
     "quote_below_capture",
-    "Only the top of the page",
+    "Top of the page",
     "Your quote is further down. It’s in the quick picture.",
   ],
-  ["page_longer_than_capture", "The top of the page", "The rest is too long."],
+  ["page_longer_than_capture", "Top of the page", "The rest is too long."],
 ];
 
 /** Connects the page being saved to `captureLongPage`. */
@@ -239,7 +235,7 @@ export class WholePage {
     const part = PARTS.find(([code]) => codes.has(code));
     this.say(
       part
-        ? [`${title}: ${part[1].toLowerCase()}`, `${part[2]} ${detail}`.trim()]
+        ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]
         : [title, detail],
       { careful: part !== undefined },
     );

@@ -199,7 +199,7 @@ test("VERA refuses the whole page: the quick picture stays saved", async ({
   const page = await openPage(real.context, real.server.url("paywall"));
   const window = await press(real, page, "page");
   await expect(window.locator("#whole-page-title")).toHaveText(
-    "Whole page ready: only part of the page",
+    "Part of the page ready",
   );
   await window.locator("#submit").click();
   await expect(window.locator("#whole-page-title")).toHaveText(

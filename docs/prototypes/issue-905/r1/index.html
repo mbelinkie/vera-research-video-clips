@@ -335,7 +335,7 @@
         },
         {
           name: "A box covers the page",
-          title: "Whole page ready: only part of the page",
+          title: "Part of the page ready",
           detail:
             "A box covers the page, so VERA stopped there. It’s added when you save.",
           careful: true,
@@ -344,12 +344,12 @@
         },
         {
           name: "Only part saved",
-          title: "✓ Whole page saved: only part of the page",
+          title: "✓ Part of the page saved",
           detail: "Further down, Chrome’s picture didn’t match the words.",
           careful: true,
           saved: true,
           about:
-            "Everything above that place was checked and saved. Other reasons are below.",
+            "Everything above that place was checked and saved. Other reasons:",
           others: true,
         },
         {
@@ -370,10 +370,10 @@
         },
       ];
       const others = [
-        ["Only the first screen", "This page scrolls inside a panel."],
-        ["The top of the page", "The rest is too long."],
+        ["First screen", "This page scrolls inside a panel."],
+        ["Top of the page", "The rest is too long."],
         [
-          "Only the top of the page",
+          "Top of the page",
           "Your quote is further down. It’s in the quick picture.",
         ],
       ];
@@ -403,7 +403,7 @@
         byId("cancel").textContent = saved ? "Close" : "Cancel";
         let about = state.about;
         if (state.others)
-          about += ` ${others.map(([part, why]) => `“${part}: ${why}”`).join(" ")}`;
+          about += ` ${others.map(([part, why]) => `“✓ ${part} saved. ${why}”`).join(" ")}`;
         if (index === 7)
           about += ` Also: ${failures.map((words) => `“${words}”`).join(" ")}`;
         byId("about").textContent = about;

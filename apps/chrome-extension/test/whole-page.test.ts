@@ -162,7 +162,7 @@ describe("the save window", () => {
     whole.attach(save);
     whole.whenSaved(close);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(says()).toBe("✓ Whole page saved: only part of the page");
+    expect(says()).toBe("✓ Part of the page saved");
     expect(close).not.toHaveBeenCalled();
   });
 });
