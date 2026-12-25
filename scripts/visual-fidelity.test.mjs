@@ -1336,6 +1336,92 @@ test("the still detail is measured in the app's library-still state", () => {
   }
 });
 
+test("#915 all ten Library regions have real app-side captures without changing the locked still", async () => {
+  const { APP_STATE_OPENERS, appFixtureModeForState, needsFreshApp } =
+    await import("./visual-fidelity-capture.mjs");
+  const regions = inputs.regions.regions.filter(({ id }) =>
+    id.startsWith("research.library."),
+  );
+  assert.equal(regions.length, 10);
+  for (const region of regions) {
+    assert.equal(
+      typeof APP_STATE_OPENERS[region.app?.state],
+      "function",
+      region.id,
+    );
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    if (region.id.startsWith("research.library.detail.")) {
+      assert.deepEqual(region.design.frame, {
+        "1280x800": "#F1280",
+        "1024x768": "#F1024",
+      });
+    }
+  }
+  for (const state of ["library-audio", "library-unavailable"]) {
+    assert.equal(appFixtureModeForState(state), "library-extra-details");
+    assert.equal(needsFreshApp(state, undefined, false), true);
+  }
+  assert.equal(appFixtureModeForState("library-still"), undefined);
+  assert.equal(
+    needsFreshApp("library-still", "library-extra-details", false),
+    true,
+  );
+  const still = regions.find(
+    ({ id }) => id === "research.library.detail.still",
+  );
+  const locked = inputs.regions.regions.find(
+    ({ id }) => id === "research.stills.detail",
+  );
+  assert.equal(locked.status, "locked");
+  assert.deepEqual(still.design, locked.design);
+  assert.equal(still.app.state, locked.app.state);
+  assert.equal(still.app.selector, locked.app.selector);
+});
+
+test("#915 the synthetic refusal affects only the intended video in the supplemental fixture", async () => {
+  const { emptyPlayerStub } = await import("./visual-fidelity-capture.mjs");
+  const refusedId = "Fx3kW9qLm2A";
+  for (const [fixtureId, videoId, expected] of [
+    [null, refusedId, "ready"],
+    [refusedId, "Rf7pT2vNc8E", "ready"],
+    [refusedId, refusedId, "error 100"],
+  ]) {
+    const window = {};
+    runInNewContext(emptyPlayerStub(fixtureId), { window, queueMicrotask });
+    const result = await new Promise((resolve) => {
+      new window.YT.Player(null, {
+        videoId,
+        events: {
+          onReady: () => resolve("ready"),
+          onError: ({ data }) => resolve(`error ${data}`),
+        },
+      });
+    });
+    assert.equal(result, expected);
+  }
+});
+
+test("#915 Library audio and unavailable clip openers wait for the real detail states", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = { origin: "http://127.0.0.1:1" };
+  const audio = recordingPage();
+  await APP_STATE_OPENERS["library-audio"](audio, app);
+  assert.match(audio.actions.at(-1), /Heat doesn’t land evenly/);
+  assert.match(audio.waited.at(-1), /Play selection/);
+  const unavailable = recordingPage();
+  await APP_STATE_OPENERS["library-unavailable"](unavailable, app);
+  assert.ok(
+    unavailable.actions.some(
+      (action) =>
+        typeof action === "string" &&
+        action.includes("el asfalto guarda el calor"),
+    ),
+  );
+  assert.match(unavailable.actions.at(-1), /Play this clip/);
+  assert.match(unavailable.waited.at(-2), /data-player-state="error"/);
+  assert.match(unavailable.waited.at(-1), /Playback unavailable/);
+});
+
 test("the web page openers wait for the article text and the failed status", async () => {
   const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
   const article = recordingPage();

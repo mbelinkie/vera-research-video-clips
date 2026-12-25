@@ -4129,10 +4129,10 @@ h1 {
 .research-library-detail :has(> [data-f="pv-play"]) {
   isolation: isolate;
 }
-/* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
-   r14 design leaves font-synthesis at its initial value, so Chromium
-   synthesizes their bold; :root's "none" would draw them lighter. */
-.research-still-detail > section {
+/* Inter has no ⋯ or ✕, so they fall back to a system font. The r14
+   design leaves font-synthesis at its initial value, so Chromium
+   synthesizes their bold in every Library detail (RS-DF-17, #915). */
+.research-library-detail > section {
   font-synthesis: weight style small-caps;
 }
 /* The YouTube embed covers the design's player box while the range plays. */
