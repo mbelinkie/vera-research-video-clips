@@ -340,7 +340,6 @@ export class ManualTimedTranscriptImportError extends Error {
       | "manual_import_cue_text_too_large"
       | "manual_import_total_text_too_large"
       | "manual_import_cue_order_invalid"
-      | "manual_import_cue_overlap"
       | "manual_import_cue_out_of_bounds",
   ) {
     super(manualTimedImportErrorMessage(code));
@@ -998,6 +997,13 @@ export function segmentAtTime(
     else return segment;
   }
 
+  // A shorter overlapping cue may have ended while an earlier cue is
+  // still active. The binary search alone can skip that containing cue.
+  for (let index = low - 1; index >= 0; index -= 1) {
+    const segment = segments[index]!;
+    if (currentMs >= segment.startMs && currentMs < segment.endMs)
+      return segment;
+  }
   return undefined;
 }
 
@@ -1387,7 +1393,20 @@ export function deriveTranscriptSelection(input: {
   const hasDerivedEnd =
     tokenBounds !== undefined && lastToken?.endTiming === "derived";
   const transcriptStartMs = tokenBounds?.startMs ?? firstSegment.startMs;
-  const transcriptEndMs = tokenBounds?.endMs ?? lastSegment.endMs;
+  // Manual subtitle cues can overlap or be nested. Include the entire
+  // selected cue range, even if the last cue ends before an earlier one.
+  // Keep existing word-timed and acquired-caption selection semantics.
+  let cueEndMs = lastSegment.endMs;
+  if (!tokenBounds && transcript.track.source === "manual-import") {
+    for (
+      let index = first.segmentIndex;
+      index < last.segmentIndex;
+      index += 1
+    ) {
+      cueEndMs = Math.max(cueEndMs, orderedSegments[index]!.endMs);
+    }
+  }
+  const transcriptEndMs = tokenBounds?.endMs ?? cueEndMs;
   const text =
     first.tokenIndex !== undefined && last.tokenIndex !== undefined
       ? orderedTokens
@@ -2019,9 +2038,6 @@ function parseStrictManualTimedText(
         "manual_import_cue_order_invalid",
       );
     }
-    if (previous && cue.startMs < previous.endMs) {
-      throw new ManualTimedTranscriptImportError("manual_import_cue_overlap");
-    }
   }
   return cues;
 }
@@ -2116,8 +2132,6 @@ function manualTimedImportErrorMessage(
       return "A timed transcript contains too much cue text.";
     case "manual_import_cue_order_invalid":
       return "Timed transcript cues must be in strict source order.";
-    case "manual_import_cue_overlap":
-      return "Timed transcript cues must not overlap.";
     case "manual_import_cue_out_of_bounds":
       return "Timed transcript cues must stay within the verified video duration.";
     default:

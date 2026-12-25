@@ -189,23 +189,31 @@ export function transcriptText(
     else tokens.set(token.segmentId, [token]);
   }
   let wordTimed = transcript.track.timingPrecision === "word";
+  let coveredEnd = 0;
   segments.forEach((segment, index) => {
     const s0 = segment.startMs / 1_000;
     const e0 = segment.endMs / 1_000;
     const previous = VSENT[VSENT.length - 1];
-    if (previous && s0 - previous.e >= GAP_MIN_SECONDS) {
-      const gap = Math.round(s0 - previous.e);
+    const previousEnd =
+      transcript.track.source === "manual-import" ? coveredEnd : previous?.e;
+    coveredEnd = Math.max(coveredEnd, e0);
+    if (
+      previous &&
+      previousEnd !== undefined &&
+      s0 - previousEnd >= GAP_MIN_SECONDS
+    ) {
+      const gap = Math.round(s0 - previousEnd);
       W.push({
         t: `No speech · ${gap} s`,
         n: "",
-        s: previous.e,
+        s: previousEnd,
         e: s0,
         gap: true,
       });
       VSENT.push({
         first: W.length - 1,
         last: W.length - 1,
-        s: previous.e,
+        s: previousEnd,
         e: s0,
         pause: 0,
         gap: true,
@@ -284,7 +292,13 @@ export function transcriptText(
       last: W.length - 1,
       s: s0,
       e: e0,
-      pause: next ? Math.max(0, next.startMs / 1_000 - e0) : 0,
+      pause: next
+        ? Math.max(
+            0,
+            next.startMs / 1_000 -
+              (transcript.track.source === "manual-import" ? coveredEnd : e0),
+          )
+        : 0,
       txt: segment.text,
     });
   });
