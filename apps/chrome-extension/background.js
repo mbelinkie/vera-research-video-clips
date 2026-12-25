@@ -20,6 +20,8 @@ const lastScreenshotAt = new Map();
 const MEDIA_PATH =
   /\.(?:aac|aiff?|flac|m4a|m4v|mp3|mp4|mpeg|oga|ogg|opus|wav|webm)(?:$|[?#])/i;
 const SCREENSHOT_INTERVAL_MS = 550;
+// Off until the Producer approves the new progress words (#905). See README.md.
+const LONG_PAGE_DEFAULT = false;
 const YOUTUBE_SESSION_PREFIX = "veraYoutubeCapture:";
 
 class CaptureSafetyError extends Error {
@@ -624,6 +626,29 @@ async function captureStill(context, sourceUrl) {
   };
 }
 
+/** Whether the save window should go on to save the whole page. */
+async function longPageTarget(context, kind) {
+  let on = LONG_PAGE_DEFAULT;
+  try {
+    const stored = await chromeApi().storage?.local?.get?.("longPageCapture");
+    if (typeof stored?.longPageCapture === "boolean")
+      on = stored.longPageCapture;
+  } catch {
+    // The quick picture is already made; keep to that.
+    return {};
+  }
+  return on
+    ? {
+        longPage: {
+          tabId: context.tabId,
+          windowId: context.windowId,
+          navigationKey: context.navigationKey,
+          quote: kind === "quote",
+        },
+      }
+    : {};
+}
+
 function captureAudio(context, sourceUrl, title) {
   const url = isHttpUrl(sourceUrl);
   if (!url || !MEDIA_PATH.test(url))
@@ -679,6 +704,8 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   else if (kind === "audio") payload = captureAudio(context, sourceUrl, title);
   else if (kind === "youtube") payload = await captureYouTube(context);
   else throw new Error("Unknown capture action");
+  if (kind === "quote" || kind === "page")
+    payload = { ...payload, ...(await longPageTarget(context, kind)) };
   await openConfirmation(
     payload,
     kind === "youtube" && context.youtubeIdentity ? context : undefined,

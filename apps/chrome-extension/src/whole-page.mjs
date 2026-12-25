@@ -1,0 +1,281 @@
+import { gateway } from "../connect.js";
+import { LongPageStopped, captureLongPage, within } from "./long-page.mjs";
+
+/** Every new word this puts on screen. docs/prototypes/issue-905 shows them. */
+export const WORDS = {
+  saving: [
+    "Saving the whole page…",
+    "Keep the page in front. You can fill in the rest and save.",
+  ],
+  sending: ["Sending the whole page…", "Keep this window open."],
+  ready: ["Whole page ready", "It’s added when you save."],
+  saved: ["✓ Whole page saved", ""],
+  switched: [
+    "The whole page wasn’t saved",
+    "You switched tabs or covered the window. Your quick picture is kept.",
+  ],
+  changed: [
+    "The whole page wasn’t saved",
+    "The page or window changed. Your quick picture is kept.",
+  ],
+  zoomed: [
+    "The whole page wasn’t saved",
+    "Pinch back to normal size, then try again. Your quick picture is kept.",
+  ],
+  mismatch: [
+    "The whole page wasn’t saved",
+    "Chrome’s picture didn’t match the words. Your quick picture is kept.",
+  ],
+  failed: [
+    "The whole page wasn’t saved",
+    "The page didn’t answer in time. Your quick picture is kept.",
+  ],
+  unsent: ["Couldn’t send the whole page", "Your quick picture is saved."],
+  refused: [
+    "VERA couldn’t keep the whole page",
+    "Your quick picture is saved.",
+  ],
+};
+/** What was left out, worst first. Only the first that applies is shown. */
+export const PARTS = [
+  [
+    "page_covered",
+    "Only part of the page",
+    "A box covers the page, so VERA stopped there.",
+  ],
+  [
+    "inner_scroll",
+    "Only the first screen",
+    "This page scrolls inside a panel.",
+  ],
+  [
+    "stopped_early",
+    "Only part of the page",
+    "Further down, Chrome’s picture didn’t match the words.",
+  ],
+  [
+    "quote_below_capture",
+    "Only the top of the page",
+    "Your quote is further down. It’s in the quick picture.",
+  ],
+  ["page_longer_than_capture", "The top of the page", "The rest is too long."],
+];
+
+/** Connects the page being saved to `captureLongPage`. */
+export async function openPage(target) {
+  const { tabId, windowId, navigationKey } = target;
+  const [injected] = await within(
+    chrome.scripting.executeScript({
+      target: { tabId, frameIds: [0] },
+      files: ["page-agent.js"],
+    }),
+    10_000,
+  );
+  const port = chrome.tabs.connect(tabId, {
+    name: "vera.long-page",
+    ...(injected?.documentId
+      ? { documentId: injected.documentId }
+      : { frameId: 0 }),
+  });
+  const waiting = new Map();
+  let nextId = 0;
+  let closed = false;
+  let switched = false;
+  const onActivated = (active) => {
+    if (active.windowId === windowId && active.tabId !== tabId) switched = true;
+  };
+  chrome.tabs.onActivated.addListener(onActivated);
+  port.onMessage.addListener(({ id, ok, value }) => {
+    const { resolve, reject } = waiting.get(id) ?? {};
+    waiting.delete(id);
+    if (ok) resolve?.(value);
+    else reject?.(new LongPageStopped("failed"));
+  });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    closed = true;
+    for (const { reject } of waiting.values())
+      reject(new LongPageStopped("changed"));
+    waiting.clear();
+  });
+
+  async function inFront() {
+    const [tab, frame] = await Promise.all([
+      chrome.tabs.get(tabId).catch(() => null),
+      chrome.windows.get(windowId).catch(() => null),
+    ]);
+    if (!tab) throw new LongPageStopped("changed");
+    if (
+      switched ||
+      !tab.active ||
+      tab.windowId !== windowId ||
+      !frame ||
+      frame.state === "minimized"
+    )
+      throw new LongPageStopped("switched");
+  }
+
+  return {
+    page: {
+      async call(name, input) {
+        if (closed) throw new LongPageStopped("changed");
+        const id = ++nextId;
+        const answer = new Promise((resolve, reject) =>
+          waiting.set(id, { resolve, reject }),
+        );
+        port.postMessage({ id, name, input });
+        const value = await answer;
+        if (name === "start" && value.key !== navigationKey)
+          throw new LongPageStopped("changed");
+        return value;
+      },
+    },
+    async photograph() {
+      for (let attempt = 0; ; attempt++) {
+        await inFront();
+        let url;
+        try {
+          url = await chrome.tabs.captureVisibleTab(windowId, {
+            format: "png",
+          });
+        } catch {
+          await inFront();
+          // Chrome allows two pictures a second across the whole extension.
+          if (attempt >= 3) throw new LongPageStopped("failed");
+          await new Promise((resolve) => setTimeout(resolve, 700));
+          continue;
+        }
+        // The tab in front could have changed while Chrome took the picture.
+        await inFront();
+        return createImageBitmap(await (await fetch(url)).blob());
+      }
+    },
+    /** The page puts itself back when this closes. */
+    close() {
+      chrome.tabs.onActivated.removeListener(onActivated);
+      if (!closed) port.disconnect();
+      closed = true;
+    },
+  };
+}
+
+/** The part of the save window that saves the whole page and says how it goes. */
+export class WholePage {
+  constructor(document, target, tools = {}) {
+    this.target = target;
+    this.open = tools.open ?? openPage;
+    this.send = tools.send ?? gateway;
+    this.pause =
+      tools.pause ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+    const byId = (id) => document.getElementById(id);
+    this.section = byId("whole-page");
+    this.title = byId("whole-page-title");
+    this.progress = byId("whole-page-progress");
+    this.detail = byId("whole-page-detail");
+    this.again = byId("whole-page-again");
+    this.section.hidden = false;
+    this.closers = [];
+  }
+
+  say([title, detail], { progress, again, careful = false } = {}) {
+    // Screen readers hear a new line, not every percent.
+    if (this.title.textContent !== title) this.title.textContent = title;
+    this.detail.textContent = detail;
+    this.progress.hidden = progress === undefined;
+    if (progress === null) this.progress.removeAttribute("value");
+    else if (progress !== undefined)
+      this.progress.value = Math.round(progress * 100);
+    this.again.hidden = !again;
+    this.again.onclick = again ?? null;
+    this.section.classList.toggle("careful", careful);
+  }
+
+  async capture() {
+    this.result = undefined;
+    this.say(WORDS.saving, { progress: 0 });
+    let opened;
+    try {
+      opened = await this.open(this.target);
+      this.result = await captureLongPage({
+        page: opened.page,
+        photograph: () => opened.photograph(),
+        quote: this.target.quote,
+        onProgress: (progress) => this.say(WORDS.saving, { progress }),
+      });
+    } catch (error) {
+      const reason = error instanceof LongPageStopped ? error.reason : "failed";
+      this.say(WORDS[reason] ?? WORDS.failed, {
+        careful: true,
+        again: () => void this.capture(),
+      });
+      return;
+    } finally {
+      opened?.close();
+    }
+    if (this.save) await this.upload();
+    else this.report(WORDS.ready);
+  }
+
+  /** The quick picture is saved: the whole page can be added to it. */
+  attach(save) {
+    if (!save.captureId) return;
+    this.save = save;
+    if (this.result) void this.upload();
+  }
+
+  /** Runs `close` once the whole page is safely saved with nothing to add. */
+  whenSaved(close) {
+    this.closers.push(close);
+    if (this.finished) this.closeSoon();
+  }
+
+  closeSoon() {
+    setTimeout(() => this.closers.forEach((close) => close()), 900);
+  }
+
+  /** Says what was left out, if anything was. */
+  report([title, detail]) {
+    const codes = new Set(this.result.warnings.map(({ code }) => code));
+    const part = PARTS.find(([code]) => codes.has(code));
+    this.say(
+      part
+        ? [`${title}: ${part[1].toLowerCase()}`, `${part[2]} ${detail}`.trim()]
+        : [title, detail],
+      { careful: part !== undefined },
+    );
+    return part === undefined;
+  }
+
+  async upload() {
+    if (this.uploading) return;
+    this.uploading = true;
+    this.say(WORDS.sending, { progress: null });
+    const { origin, key, projectId, captureId } = this.save;
+    const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await this.send(origin, path, this.result, key);
+          break;
+        } catch (error) {
+          // Another page of theirs is still being stored.
+          if (error?.status !== 429 || attempt >= 4) throw error;
+          await this.pause(5_000);
+        }
+      }
+    } catch (error) {
+      const refused = [400, 403, 404, 409, 413, 422].includes(error?.status);
+      this.say(refused ? WORDS.refused : WORDS.unsent, {
+        careful: true,
+        again: refused ? undefined : () => void this.upload(),
+      });
+      return;
+    } finally {
+      this.uploading = false;
+    }
+    if (this.report(WORDS.saved)) {
+      this.finished = true;
+      if (this.closers.length) this.closeSoon();
+    }
+  }
+}
