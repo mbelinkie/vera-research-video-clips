@@ -1,3 +1,4 @@
+import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
@@ -499,6 +500,8 @@ export function BatchWorkspace({
     sameBatchSnapshot(preflightResult?.snapshot, snapshot)
       ? preflightResult?.response
       : undefined;
+  const paidStart =
+    preflight && reviewPaidStart(preflight, transcriptionExecutionPolicy);
 
   async function runPreflight() {
     if (
@@ -585,6 +588,7 @@ export function BatchWorkspace({
       staleExternal ||
       !projectId ||
       !preflight ||
+      !paidStart?.canStart ||
       !batchName.trim()
     )
       return;
@@ -600,6 +604,7 @@ export function BatchWorkspace({
             inputs,
             ...requestOptions,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
+            ...paidStart.start,
           }),
         },
       );
@@ -1021,7 +1026,7 @@ export function BatchWorkspace({
                       disabled={
                         !canWriteBatch ||
                         busy ||
-                        !preflight ||
+                        !paidStart?.canStart ||
                         !batchName.trim()
                       }
                       onClick={createBatch}
@@ -1029,6 +1034,9 @@ export function BatchWorkspace({
                       Create batch
                     </button>
                   </div>
+                  {paidStart?.estimate ? (
+                    <PaidEstimateLine estimate={paidStart.estimate} />
+                  ) : null}
                   {preflight ? <PreflightTable preflight={preflight} /> : null}
                 </article>
 

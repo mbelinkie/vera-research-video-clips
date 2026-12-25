@@ -598,37 +598,49 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
               message:
                 "This project does not allow this paid service for your role.",
             }
-          : code === "cloud_transcription_failed"
+          : code === "paid_estimate_rose"
             ? {
                 code,
                 message:
-                  "The paid transcription service could not transcribe this source. Use the free local route instead.",
+                  "The estimate is now above the approved maximum. Ask a Producer again.",
               }
-            : code === "recognizer_not_configured"
+            : code === "paid_approval_used"
               ? {
                   code,
                   message:
-                    "No captions are available and local speech recognition is not configured.",
+                    "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
                 }
-              : code === "translation_not_configured"
+              : code === "cloud_transcription_failed"
                 ? {
                     code,
                     message:
-                      "English translation is not configured for this source language.",
+                      "The paid transcription service could not transcribe this source. Use the free local route instead.",
                   }
-                : code === "alignment_shutdown_unconfirmed"
+                : code === "recognizer_not_configured"
                   ? {
                       code,
                       message:
-                        "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+                        "No captions are available and local speech recognition is not configured.",
                     }
-                  : code === "previous_alignment_pending"
+                  : code === "translation_not_configured"
                     ? {
                         code,
                         message:
-                          "An earlier word alignment attempt must stop before retrying on this worker.",
+                          "English translation is not configured for this source language.",
                       }
-                    : null;
+                    : code === "alignment_shutdown_unconfirmed"
+                      ? {
+                          code,
+                          message:
+                            "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+                        }
+                      : code === "previous_alignment_pending"
+                        ? {
+                            code,
+                            message:
+                              "An earlier word alignment attempt must stop before retrying on this worker.",
+                          }
+                        : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",
