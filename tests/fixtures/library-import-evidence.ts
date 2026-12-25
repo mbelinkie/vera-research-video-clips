@@ -405,15 +405,47 @@ export async function verifyLibraryImportEvidence(
   expect(newer.versionId).not.toBe(audioRef.versionId);
   const physical = (refs: typeof before.references) =>
     [...new Set(refs.map((ref) => JSON.stringify(ref)))].sort();
-  // Close the synthetic origin; no physical versions may be removed.
-  await db.query(
-    "UPDATE project_videos SET active_transcript_version_id=NULL WHERE project_id=$1",
-    [origin],
-  );
-  await db.query("DELETE FROM projects WHERE id=$1", [origin]);
-  expect(
-    (await db.query("SELECT id FROM projects WHERE id=$1", [origin])).rows,
-  ).toEqual([]);
+  if (reopen) {
+    // Native acceptance exercises the supported #286 close operation. It
+    // revokes membership but deliberately retains the closed project's rows.
+    const project = await catalog.getProjectSummary(actor, origin);
+    const closed = await catalog.changeProjectState(actor, origin, "delete", {
+      expectedVersion: project.version,
+      idempotencyKey: randomUUID(),
+    });
+    expect(closed.state).toBe("closed");
+    await expect(catalog.getOwnMembership(actor, origin)).rejects.toMatchObject(
+      {
+        code: "project_access_denied",
+      },
+    );
+    await expect(
+      catalog.importLibrary(actor, target, {
+        ...request,
+        operationId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+  } else {
+    // In the disposable PGlite fixture also remove the actual origin rows,
+    // including the two non-cascading local source dependencies, to prove
+    // independence from origin catalog records, not just access revocation.
+    await db.query(
+      "DELETE FROM library_local_file_assets WHERE project_id=$1",
+      [origin],
+    );
+    await db.query(
+      "DELETE FROM library_local_video_transcripts WHERE project_id=$1",
+      [origin],
+    );
+    await db.query(
+      "UPDATE project_videos SET active_transcript_version_id=NULL WHERE project_id=$1",
+      [origin],
+    );
+    await db.query("DELETE FROM projects WHERE id=$1", [origin]);
+    expect(
+      (await db.query("SELECT id FROM projects WHERE id=$1", [origin])).rows,
+    ).toEqual([]);
+  }
   const after = await readPilotObjectReferences(db);
   expect(physical(after.references)).toEqual(physical(before.references));
   expect(after.references).toEqual(
