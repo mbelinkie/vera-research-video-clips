@@ -2816,11 +2816,13 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
       app: "They show here as pending until they accept.",
     },
     "members-632-producer-description": {
-      design: "Everything in both modes, including settings, managing members, approving and releasing.",
+      design:
+        "Everything in both modes, including settings, managing members, approving and releasing.",
       app: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
     },
     "members-735-editor-description": {
-      design: "Write the script and do everything in Research. Can’t change settings or manage members.",
+      design:
+        "Write the script and do everything in Research. Can’t change settings or manage members.",
       app: "Research and write the script. Can’t change shared settings or manage members.",
     },
     "members-632-researcher-description": {
@@ -2828,11 +2830,13 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
       app: "Read and write Research items. Can’t change shared settings or manage members.",
     },
     "members-632-self-demote-wording": {
-      design: "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
+      design:
+        "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
       app: "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
     },
     "members-632-account-creator-name": {
-      design: "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
+      design:
+        "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
       app: "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.",
     },
     "members-632-open-to-join-wording": {
