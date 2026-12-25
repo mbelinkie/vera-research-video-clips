@@ -576,6 +576,30 @@ export function validatePageWorkspacePreset(
   );
 }
 
+const MEMBERS_ROSTER_PRESETS = new Set([
+  "members-20",
+  "members-long",
+  "members-owner-long",
+  "members-pending",
+]);
+
+// The accepted r7 Project settings file keeps the approved roster presets and
+// its own apply(name), but its State menu does not list them (#918). A mapping
+// can only name the preset for its own app state, never supply code or data.
+export function validateMembersRosterPreset(label, region) {
+  const preset = region.design?.membersRosterPreset;
+  if (preset === undefined) return;
+  invariant(
+    MEMBERS_ROSTER_PRESETS.has(preset) &&
+      region.app?.state === preset &&
+      region.id === "research.account." + preset &&
+      region.authority === "tl1106-settings-r7" &&
+      region.reference?.design === "tl1106-settings-r7" &&
+      region.reference.entry === "default",
+    `${label}: invalid Members roster preset`,
+  );
+}
+
 function validateTarget(label, target) {
   invariant(
     target && typeof target === "object",
@@ -690,6 +714,7 @@ export function validateRegionMap(map, references) {
       region.reference.entry,
       region.authority,
     );
+    validateMembersRosterPreset(label, region);
     // A floating panel's rounded corners show the page behind it, which is not
     // part of the panel. This blanks that page on both sides; it masks nothing
     // of the panel. Only the Members panels locked
