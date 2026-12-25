@@ -186,7 +186,7 @@ export function ArchivedList({
             <span role="columnheader">Project</span>
             <span role="columnheader">Your role</span>
             <span role="columnheader">Members</span>
-            <span role="columnheader">Restore</span>
+            <span role="columnheader">Actions</span>
           </div>
           {projects.map((project) => {
             const producer = ROLE[project.currentUserRole] === "Producer";

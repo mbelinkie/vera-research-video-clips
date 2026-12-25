@@ -423,6 +423,10 @@ for (const size of sizes) {
           document.documentElement.clientWidth,
       ),
     ).toBe(true);
+    // The column holds Open as well as Restore.
+    await expect(page.locator(".archived-head [role=columnheader]")).toHaveText(
+      ["Project", "Your role", "Members", "Actions"],
+    );
     await restore.scrollIntoViewIfNeeded();
     await keep(page, "archived-list");
     await restore.focus();
