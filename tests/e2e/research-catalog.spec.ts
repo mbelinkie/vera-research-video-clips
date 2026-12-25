@@ -9,7 +9,7 @@ import {
   type CatalogHorizontalMeasurement,
 } from "../fixtures/catalog-content-stress.ts";
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
-import { clickTranscriptWord } from "./transcript-word.ts";
+import { clickTranscriptWord, transcriptWordPoint } from "./transcript-word.ts";
 import {
   actionCoverageProblems,
   sampleActionCoverage,
@@ -12438,9 +12438,19 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         trackId: string,
         count: number,
       ) => {
-        await f.text.focus();
-        await f.text.press("Shift+ArrowRight");
-        await f.text.press("Shift+ArrowRight");
+        if (count === 1) {
+          // Drag across the displayed English without switching to Korean.
+          const start = await transcriptWordPoint(f.text, "Hello");
+          const end = await transcriptWordPoint(f.text, "everyone");
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 5 });
+          await page.mouse.up();
+        } else {
+          await f.text.focus();
+          await f.text.press("Shift+ArrowRight");
+          await f.text.press("Shift+ArrowRight");
+        }
         await expect(tools.getByLabel("Selected text")).toHaveText(
           `“${expected}”`,
         );
