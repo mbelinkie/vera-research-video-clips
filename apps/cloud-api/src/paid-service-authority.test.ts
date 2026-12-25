@@ -222,6 +222,42 @@ afterAll(async () => {
 });
 
 describe.each(services)("project authority for paid %s", (service) => {
+  const startJob = async (who: Person) => {
+    const batchId = (await start(who, service, 1_000_000)).body.batch.id;
+    const { rows } = await db.query<{ job_id: string; grant_id: string }>(
+      `SELECT item.job_id,
+                coalesce(batch.transcription_grant_id, batch.translation_grant_id) AS grant_id
+         FROM transcription_batch_items item
+         JOIN transcription_batches batch ON batch.id = item.batch_id
+         WHERE batch.id = $1`,
+      [batchId],
+    );
+    return rows[0]!;
+  };
+  const operation = (jobId: string, grantId: string) => ({
+    operationId:
+      service === "transcription"
+        ? jobId
+        : deterministicProviderOperationId(
+            jobId,
+            service,
+            providerFor(service),
+          ),
+    jobId,
+    projectId,
+    providerId: providerFor(service),
+    service,
+    grantId,
+    attempt: 1,
+    estimatedQuantity: 60,
+    quantityMeasured: true,
+    policySnapshot: { providerId: providerFor(service) },
+    inputMode:
+      service === "transcription"
+        ? ("direct_upload" as const)
+        : ("text_segments" as const),
+  });
+
   it.each([
     ["owner", "producers"],
     ["administrator", "producers"],
@@ -360,44 +396,8 @@ describe.each(services)("project authority for paid %s", (service) => {
 
   it("gives a queued job only its own project's current authority", async () => {
     await setPolicy(service, "everyone_except_viewers");
-    const startJob = async () => {
-      const batchId = (await start("researcher", service, 1_000_000)).body.batch
-        .id;
-      const { rows } = await db.query<{ job_id: string; grant_id: string }>(
-        `SELECT item.job_id,
-                coalesce(batch.transcription_grant_id, batch.translation_grant_id) AS grant_id
-         FROM transcription_batch_items item
-         JOIN transcription_batches batch ON batch.id = item.batch_id
-         WHERE batch.id = $1`,
-        [batchId],
-      );
-      return rows[0]!;
-    };
-    const mine = await startJob();
-    const other = await startJob();
-    const operation = (jobId: string, grantId: string) => ({
-      operationId:
-        service === "transcription"
-          ? jobId
-          : deterministicProviderOperationId(
-              jobId,
-              service,
-              providerFor(service),
-            ),
-      jobId,
-      projectId,
-      providerId: providerFor(service),
-      service,
-      grantId,
-      attempt: 1,
-      estimatedQuantity: 60,
-      quantityMeasured: true,
-      policySnapshot: { providerId: providerFor(service) },
-      inputMode:
-        service === "transcription"
-          ? ("direct_upload" as const)
-          : ("text_segments" as const),
-    });
+    const mine = await startJob("researcher");
+    const other = await startJob("researcher");
     const begin = (
       input: ReturnType<typeof operation> = operation(
         mine.job_id,
@@ -442,5 +442,53 @@ describe.each(services)("project authority for paid %s", (service) => {
     }
     expect(await recorded()).toEqual(before);
     await expect(begin()).resolves.toBeUndefined();
+  });
+
+  it("creates and runs no paid work in an archived or deleted project", async () => {
+    const shared = projectId;
+    const project = await catalog.createProject(actors.owner, {
+      name: `Closing ${service}`,
+    });
+    projectId = project.id;
+    try {
+      await setPolicy(service, "producers");
+      const { job_id, grant_id } = await startJob("owner");
+      const begin = () =>
+        control.beginProviderOperation(operation(job_id, grant_id));
+      const move = async (command: "archive" | "restore" | "delete") => {
+        const { rows } = await db.query<{ version: number }>(
+          "SELECT version FROM projects WHERE id=$1",
+          [projectId],
+        );
+        await catalog.changeProjectState(actors.owner, projectId, command, {
+          expectedVersion: Number(rows[0]!.version),
+          idempotencyKey: `${service}-${command}`,
+        });
+      };
+      const before = await recorded();
+      await move("archive");
+      for (const refused of [
+        await estimate("owner", service),
+        await start("owner", service, 1_000_000),
+      ]) {
+        expect(refused.status).toBe(409);
+        expect(refused.body.error.code).toBe("project_archived");
+      }
+      await expect(begin()).rejects.toMatchObject({ code: "project_archived" });
+      await move("restore");
+      await move("delete");
+      // Nobody is a member of a deleted project any more.
+      for (const refused of [
+        await estimate("owner", service),
+        await start("owner", service, 1_000_000),
+      ])
+        expect(refused.status).toBe(403);
+      await expect(begin()).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+      });
+      expect(await recorded()).toEqual(before);
+    } finally {
+      projectId = shared;
+    }
   });
 });

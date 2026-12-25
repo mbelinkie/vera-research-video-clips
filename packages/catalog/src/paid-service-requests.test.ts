@@ -452,6 +452,61 @@ describe("one-job paid requests", () => {
     ).toMatchObject({ heldMicros: 0, spentMicros: 900_000 });
   });
 
+  // #286: paid requests came after the archive was designed, so prove both meet.
+  it("286 asks, decides, starts and pays for nothing while the project is archived", async () => {
+    h.at("2026-12-10T12:00:00.000Z");
+    const p = await h.project();
+    const pending = await p.ask();
+    const waiting = await p.approved();
+    const queued = await p.approved();
+    const { batch } = await p.start(queued);
+    const job = await p.jobOf(batch.id);
+    const move = async (command: "archive" | "restore") =>
+      h.catalog.changeProjectState(p.mira, p.projectId, command, {
+        expectedVersion: (await h.catalog.getProject(p.mira, p.projectId))
+          .version,
+        idempotencyKey: randomUUID(),
+      });
+    const rows = async () =>
+      (
+        await h.db.query(
+          "SELECT to_jsonb(r)::text AS row FROM project_paid_service_requests r WHERE project_id=$1 ORDER BY id",
+          [p.projectId],
+        )
+      ).rows;
+    const sourceId = await p.source();
+    await move("archive");
+    const before = await rows();
+    for (const [name, attempt] of [
+      ["ask", () => p.ask({ sourceId })],
+      ["approve", () => p.decide(pending)],
+      ["decline", () => p.decide(pending, "decline")],
+      ["start", () => p.start(waiting)],
+      [
+        "withdraw",
+        () =>
+          h.catalog.closePaidServiceRequest(
+            p.jonah,
+            p.projectId,
+            pending.id,
+            "withdraw",
+            pending.version,
+          ),
+      ],
+      ["pay", () => h.control.beginProviderOperation(p.operation(job))],
+    ] as const)
+      expect(await refusal(attempt()), name).toSatisfy(
+        (error: { code?: string }) =>
+          error?.code === "project_archived" || error?.code === "VP409",
+      );
+    expect(await rows()).toEqual(before);
+    // Still there to read, and everything goes on after a restore.
+    expect(await p.state(pending.id)).toBe("pending");
+    await move("restore");
+    await h.control.beginProviderOperation(p.operation(job));
+    expect((await p.decide(pending)).state).toBe("approved");
+  });
+
   it("needs a new approval when the estimate rises, at Start and when paying", async () => {
     h.at("2026-12-10T12:00:00.000Z");
     const p = await h.project();

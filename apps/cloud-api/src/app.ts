@@ -81,6 +81,9 @@ import {
   DecideProjectInvitationRequestSchema,
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
+  RenameProjectRequestSchema,
+  ChangeProjectStateRequestSchema,
+  ProjectStateCommandSchema,
   UpdateProjectGovernanceRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -461,6 +464,11 @@ export function createCloudApi(
       code?: string;
       issues?: unknown;
     };
+    // The database's own refusal of a change to an archived or deleted project.
+    if (candidate.code === "VP409") {
+      candidate.statusCode = 409;
+      candidate.code = "project_archived";
+    }
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
     if (error instanceof UsageLimitError)
@@ -600,6 +608,11 @@ export function createCloudApi(
             .object({ token: z.string() })
             .parse(request.params).token;
           const capability = issuer.verify(token, "PUT");
+          if (capability.projectId)
+            await catalog.requireFileGrantProject(
+              capability.projectId,
+              "upload",
+            );
           const data = request.body;
           if (!Buffer.isBuffer(data))
             return reply
@@ -657,14 +670,17 @@ export function createCloudApi(
           .object({ token: z.string() })
           .parse(request.params).token;
         const capability = issuer.verify(token, "GET");
+        if (capability.projectId)
+          await catalog.requireFileGrantProject(
+            capability.projectId,
+            "download",
+          );
         if (browserAuth) {
-          const [namespace, projectId] = capability.key.split("/");
-          const project = z.uuid().safeParse(projectId);
-          if (namespace !== "projects" || !project.success)
+          if (!capability.projectId || !capability.key.startsWith("projects/"))
             return reply.code(404).send({ error: "Object version not found" });
           await catalog.getOwnMembership(
             await authenticate(request),
-            project.data,
+            capability.projectId,
           );
           reply
             .header("content-disposition", "attachment")
@@ -1426,9 +1442,24 @@ export function createCloudApi(
     );
   });
 
-  app.get("/api/projects", async (request) =>
-    catalog.listProjects(await authenticate(request)),
-  );
+  app.get("/api/projects", async (request) => {
+    const { state } = z
+      .object({ state: z.enum(["active", "archived"]).default("active") })
+      .parse(request.query);
+    return catalog.listProjects(await authenticate(request), false, state);
+  });
+
+  app.post("/api/projects/:projectId/state/:command", async (request) => {
+    const { projectId, command } = IdParamsSchema.extend({
+      command: ProjectStateCommandSchema,
+    }).parse(request.params);
+    return catalog.changeProjectState(
+      await authenticate(request),
+      projectId,
+      command,
+      ChangeProjectStateRequestSchema.parse(request.body),
+    );
+  });
 
   app.get("/api/account/paid-services", async (request) =>
     catalog.getAccountPaidServices(await authenticate(request)),
@@ -1658,6 +1689,15 @@ export function createCloudApi(
       );
     },
   );
+
+  app.patch("/api/projects/:projectId", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.renameProject(
+      await authenticate(request),
+      projectId,
+      RenameProjectRequestSchema.parse(request.body),
+    );
+  });
 
   app.patch("/api/projects/:projectId/governance", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);

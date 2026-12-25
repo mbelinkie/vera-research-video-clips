@@ -1316,6 +1316,119 @@ describe("unified membership transitions", () => {
     ).toMatchObject({ state: "pending", role: "editor" });
     expect(attempt).toHaveBeenCalledTimes(5);
   });
+  it("286 renames a project for any Producer, exactly once, and for nobody else", async () => {
+    const f = await membershipFixture();
+    const people = {} as Record<
+      "administrator" | "editor" | "researcher" | "viewer",
+      AuthenticatedActor
+    >;
+    for (const role of [
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+    ] as const) {
+      people[role] = await f.register(role);
+      await inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        people[role].userId,
+        role,
+      );
+    }
+    const stored = async () =>
+      (
+        await f.database.query<{ name: string; version: number }>(
+          "SELECT name, version FROM projects WHERE id = $1",
+          [f.project.id],
+        )
+      ).rows[0]!;
+    const events = async () =>
+      (await f.catalog.listGovernanceEvents(f.owner, f.project.id)).filter(
+        (e) => e.eventType === "project_renamed",
+      );
+    const { version } = await stored();
+    const request = {
+      name: "One name",
+      expectedVersion: version,
+      idempotencyKey: "rename-1",
+    };
+    for (const who of [
+      people.editor,
+      people.researcher,
+      people.viewer,
+      await f.register("Outsider"),
+    ])
+      await expect(
+        f.catalog.renameProject(who, f.project.id, request),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await stored()).toEqual({ name: "Membership fixture", version });
+
+    const renamed = await f.catalog.renameProject(
+      people.administrator,
+      f.project.id,
+      request,
+    );
+    expect(renamed).toMatchObject({ name: "One name", version: version + 1 });
+    // A lost reply is answered again; the same key cannot carry another name.
+    await expect(
+      f.catalog.renameProject(people.administrator, f.project.id, request),
+    ).resolves.toEqual(renamed);
+    await expect(
+      f.catalog.renameProject(people.administrator, f.project.id, {
+        ...request,
+        name: "Another",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      f.catalog.renameProject(f.owner, f.project.id, {
+        ...request,
+        name: "Stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await events()).toMatchObject([
+      { actorId: people.administrator.userId },
+    ]);
+
+    // The same name adds no event, yet its receipt outlives a later change.
+    const same = {
+      name: "One name",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-same",
+    };
+    const unchanged = await f.catalog.renameProject(
+      f.owner,
+      f.project.id,
+      same,
+    );
+    expect(unchanged.version).toBe(version + 1);
+    await f.catalog.renameProject(f.owner, f.project.id, {
+      name: "Newer",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-2",
+    });
+    await expect(
+      f.catalog.renameProject(f.owner, f.project.id, same),
+    ).resolves.toEqual(unchanged);
+    expect(await stored()).toEqual({ name: "Newer", version: version + 2 });
+    expect(await events()).toHaveLength(2);
+    for (const who of [f.owner, people.viewer])
+      expect(await f.catalog.listProjects(who)).toMatchObject([
+        { name: "Newer" },
+      ]);
+    // Someone who has lost the role cannot replay their old rename.
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      people.administrator.userId,
+      "viewer",
+      await f.version(people.administrator.userId),
+    );
+    await expect(
+      f.catalog.renameProject(people.administrator, f.project.id, request),
+    ).rejects.toMatchObject({ statusCode: 403 });
+  });
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");

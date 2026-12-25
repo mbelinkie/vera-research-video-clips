@@ -1,3 +1,4 @@
+import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -1315,6 +1316,11 @@ function CitationForm({
         <button
           type="submit"
           disabled={busy || conflict || !Object.keys(draft).length}
+          aria-description={offReason(
+            [busy, waitReason],
+            [conflict, "Resolve the conflicting change first."],
+            [!Object.keys(draft).length, "Change a citation field first."],
+          )}
         >
           Save citation
         </button>

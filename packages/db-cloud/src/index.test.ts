@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(107);
+    expect(applied).toHaveLength(109);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -265,7 +265,9 @@ describe("cloud migrations", () => {
           "0104_library_saved_pages",
           "0105_library_saved_page_quotes",
           "0106_pdf_page_representations",
-          "0107_project_provider_authority",
+          "0107_project_rename_event",
+          "0108_project_state",
+          "0109_project_provider_authority",
         ]);
         expect(
           (
@@ -303,7 +305,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(107);
+        expect(results.flat()).toHaveLength(109);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -319,7 +321,7 @@ describe("cloud migrations", () => {
     databases.add(database);
     const directory = mkdtempSync(join(tmpdir(), "vera-project-authority-"));
     temporaryDirectories.add(directory);
-    const migration = "0107_project_provider_authority.sql";
+    const migration = "0109_project_provider_authority.sql";
     for (const filename of readdirSync(cloudMigrationDirectory)) {
       if (filename < migration)
         copyFileSync(
@@ -412,7 +414,7 @@ describe("cloud migrations", () => {
       join(directory, migration),
     );
     expect(await runCloudMigrations(database, directory)).toEqual([
-      "0107_project_provider_authority",
+      "0109_project_provider_authority",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(
@@ -571,7 +573,9 @@ describe("cloud migrations", () => {
       "0104_library_saved_pages",
       "0105_library_saved_page_quotes",
       "0106_pdf_page_representations",
-      "0107_project_provider_authority",
+      "0107_project_rename_event",
+      "0108_project_state",
+      "0109_project_provider_authority",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

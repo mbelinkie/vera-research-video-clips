@@ -17,7 +17,8 @@ const encode = (value: unknown) =>
 const sign = (body: string) =>
   createHmac("sha256", secret).update(body).digest("base64url");
 const signed = (value: unknown) => {
-  const body = encode(value);
+  const plain = typeof value === "object" && value && !Array.isArray(value);
+  const body = encode(plain ? { projectId: null, ...value } : value);
   return body + "." + sign(body);
 };
 const tokenFrom = (url: string) => new URL(url).pathname.split("/").at(-1)!;
@@ -47,11 +48,16 @@ describe("local signed object capabilities", () => {
   it("binds both the object and pinned version to the signature", async () => {
     const signer = issuer();
     const put = tokenFrom(
-      await signer.issuePutUrl({ objectKey: key, expiresInSeconds: 30 }),
+      await signer.issuePutUrl({
+        objectKey: key,
+        projectId: null,
+        expiresInSeconds: 30,
+      }),
     );
     const get = tokenFrom(
       await signer.issueGetUrl({
         objectKey: key,
+        projectId: null,
         objectVersionId: "version-a",
         expiresInSeconds: 30,
       }),
@@ -59,14 +65,36 @@ describe("local signed object capabilities", () => {
     expect(signer.verify(put, "PUT")).toEqual({
       method: "PUT",
       key,
+      projectId: null,
       expiresAt,
     });
     expect(signer.verify(get, "GET")).toEqual({
       method: "GET",
       key,
+      projectId: null,
       versionId: "version-a",
       expiresAt,
     });
+    // A link says which project allowed it, or that none did; never nothing.
+    const authorizing = "fca4f774-f508-4e47-ae4e-a1a508f5ce11";
+    expect(
+      signer.verify(
+        tokenFrom(
+          await signer.issuePutUrl({
+            objectKey: key,
+            projectId: authorizing,
+            expiresInSeconds: 30,
+          }),
+        ),
+        "PUT",
+      ).projectId,
+    ).toBe(authorizing);
+    for (const projectId of [undefined, "", "not-a-project", 7])
+      expectRefused(
+        signer,
+        signed({ method: "PUT", key, expiresAt, projectId }),
+        "PUT",
+      );
     const substitute = (token: string, payload: unknown) =>
       encode(payload) + "." + token.split(".")[1];
     expectRefused(
@@ -116,7 +144,11 @@ describe("local signed object capabilities", () => {
         () => clock,
       );
       const token = tokenFrom(
-        await signer.issuePutUrl({ objectKey: key, expiresInSeconds: ttl }),
+        await signer.issuePutUrl({
+          objectKey: key,
+          projectId: null,
+          expiresInSeconds: ttl,
+        }),
       );
       const expiry = start + ttl * 1000;
       expect(signer.verify(token, "PUT").expiresAt).toBe(expiry);
@@ -131,7 +163,11 @@ describe("local signed object capabilities", () => {
     "refuses invalid issuance TTL %s",
     async (ttl) => {
       await expect(
-        issuer().issuePutUrl({ objectKey: key, expiresInSeconds: ttl }),
+        issuer().issuePutUrl({
+          objectKey: key,
+          projectId: null,
+          expiresInSeconds: ttl,
+        }),
       ).rejects.toThrow("TTL");
     },
   );
@@ -150,7 +186,11 @@ describe("local signed object capabilities", () => {
     async (unsafe) => {
       const signer = issuer();
       await expect(
-        signer.issuePutUrl({ objectKey: unsafe, expiresInSeconds: 30 }),
+        signer.issuePutUrl({
+          objectKey: unsafe,
+          projectId: null,
+          expiresInSeconds: 30,
+        }),
       ).rejects.toThrow("Unsafe transcript object key");
       expectRefused(
         signer,
@@ -164,6 +204,7 @@ describe("local signed object capabilities", () => {
     await expect(
       issuer().issueGetUrl({
         objectKey: key,
+        projectId: null,
         objectVersionId: "",
         expiresInSeconds: 30,
       }),
@@ -173,7 +214,11 @@ describe("local signed object capabilities", () => {
   it("rejects malformed and noncanonical tokens, including equivalent base64url encodings", async () => {
     const signer = issuer();
     const token = tokenFrom(
-      await signer.issuePutUrl({ objectKey: key, expiresInSeconds: 30 }),
+      await signer.issuePutUrl({
+        objectKey: key,
+        projectId: null,
+        expiresInSeconds: 30,
+      }),
     );
     const [body, signature] = token.split(".") as [string, string];
     // SHA-256 encodes as 43 characters; the last character has two unused bits.

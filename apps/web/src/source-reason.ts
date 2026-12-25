@@ -289,9 +289,13 @@ export class SourceReasonController {
       return;
     this.set({ draft: value.slice(0, 200), over: value.length > 200 });
   };
-  // Escape is not permission to discard an unsaved Add or edit draft.
+  // Escape is not permission to discard an unsaved Add or edit draft. An
+  // untouched box has nothing to lose, so it closes (#914).
   escape = () => {
-    if (!this.state.editing) this.cancel();
+    const { confirmed, draft, editing, over } = this.state;
+    const untouched =
+      !!confirmed && !over && draft === (confirmed.reason?.text ?? "");
+    if (!editing || untouched) this.cancel();
   };
   cancel = () => {
     if (!this.active || this.state.busy) return;

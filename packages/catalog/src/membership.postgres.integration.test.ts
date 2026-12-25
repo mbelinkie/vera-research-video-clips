@@ -216,7 +216,9 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         await admin.query(
           `GRANT SELECT (id, admission_disabled, admission_generation, handle, display_name) ON public.users TO ${runtime}`,
         );
-        await admin.query(`GRANT SELECT (id) ON public.projects TO ${runtime}`);
+        await admin.query(
+          `GRANT SELECT (id, name, version, state) ON public.projects TO ${runtime}`,
+        );
         await admin.query(
           `GRANT SELECT (project_id, user_id, role, version) ON public.project_members TO ${runtime}`,
         );
