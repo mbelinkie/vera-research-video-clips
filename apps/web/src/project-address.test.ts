@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { BrowserSessionSchema } from "./account-state.ts";
 import {
+  ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
@@ -53,4 +55,49 @@ describe("Research addresses", () => {
     );
     expect(signInReturnTo(at("/", "?signin=failed"))).toBe("/");
   });
+});
+
+it("offers the canonical Authoring address only for a configured owner session and admitted project", () => {
+  const session = BrowserSessionSchema.parse({
+    authenticated: true,
+    registered: true,
+    user: { id: "owner", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringAvailable: true,
+  });
+  expect(ownerAuthoringAddress(true, session, project)).toBe(
+    `/p/${project}/authoring`,
+  );
+  expect(ownerAuthoringAddress(false, session, project)).toBeUndefined();
+  expect(ownerAuthoringAddress(true, session, undefined)).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(true, session, "//outside.invalid/"),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      BrowserSessionSchema.parse({
+        ...session,
+        authoringAvailable: false,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      BrowserSessionSchema.parse({
+        ...session,
+        authoringAvailable: undefined,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      { authenticated: false, registered: false },
+      project,
+    ),
+  ).toBeUndefined();
 });

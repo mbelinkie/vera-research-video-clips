@@ -181,7 +181,7 @@ describe("local Intel desktop package boundary", () => {
     const initialLoad = main.indexOf(
       'await mainWindow.loadURL("rvc://app/index.html")',
     );
-    const activate = main.indexOf('app.on("activate", () => {');
+    const activate = main.indexOf('app.on("activate", () => {', initialLoad);
 
     expect(ready).toBeGreaterThan(-1);
     expect(install).toBeGreaterThan(ready);
@@ -200,6 +200,48 @@ describe("local Intel desktop package boundary", () => {
       'app.on("window-all-closed", () => {\n    mainWindow = undefined;\n    if (process.platform !== "darwin") app.quit();',
     );
     expect(main).not.toMatch(/partition:\s*["']/u);
+  });
+
+  it("selects the owner profile before any native authority and never gives it a preload", () => {
+    const profile = main.indexOf("await loadDesktopLaunchProfile()");
+    const owner = main.indexOf('if (launchProfile.kind === "owner")', profile);
+    const native = main.indexOf(
+      'const userData = app.getPath("userData")',
+      owner,
+    );
+    const ownerBranch = main.slice(owner, native);
+    expect(profile).toBeGreaterThan(-1);
+    expect(owner).toBeGreaterThan(profile);
+    expect(native).toBeGreaterThan(owner);
+    expect(ownerBranch).toContain('mainWindow = createMainWindow("owner")');
+    expect(ownerBranch).toContain("await ownerWindow.open(mainWindow)");
+    expect(ownerBranch).toContain("reopenOwnerWindow = openOwnerWindow");
+    expect(ownerBranch).toContain("pendingCallbacks.splice(0)");
+    expect(ownerBranch).toContain(
+      "await openOwnerWindow().catch(startupFailed);",
+    );
+    expect(ownerBranch).toMatch(/return;\s*\}\s*$/u);
+    for (const authority of [
+      "new DesktopAuthenticationBroker",
+      "startLoopbackCloudCredentialProxy(",
+      'await protocol.handle("rvc"',
+      "installIpcHandlers({",
+      "new LocalServiceSupervisor",
+    ])
+      expect(main.indexOf(authority)).toBeGreaterThan(native);
+    expect(main).toMatch(
+      /kind === "native"\s*\?\s*\{ preload: join\(desktopRoot, "preload.cjs"\) \}\s*:\s*\{\}/u,
+    );
+    expect(main).toContain("if (ownerWindow) return;");
+    expect(main).toContain("contextIsolation: true");
+    expect(main).toContain("nodeIntegration: false");
+    expect(main).toContain("sandbox: true");
+    expect(main).toContain("webSecurity: true");
+    expect(main).toContain("allowRunningInsecureContent: false");
+    expect(main).toContain('setWindowOpenHandler(() => ({ action: "deny" }))');
+    expect(main).toContain('on("will-attach-webview"');
+    expect(main).toContain("setPermissionCheckHandler(() => false)");
+    expect(main).toContain("callback(false)");
   });
 
   it("hardens BrowserWindow and obtains the child-owned port over private IPC", () => {

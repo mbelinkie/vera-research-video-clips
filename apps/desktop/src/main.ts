@@ -80,6 +80,7 @@ import {
   openYouTubeVideo,
 } from "./ipc.ts";
 import { serveDesktopLocalMedia } from "./desktop-local-media.ts";
+import { OwnerFrontDoorWindow } from "./front-door-window.ts";
 import {
   applyModelPinAvailability,
   mergeDesktopReadiness,
@@ -111,6 +112,7 @@ import {
 } from "./model-download.ts";
 import {
   hasCloudDesktopRuntimeConfiguration,
+  loadDesktopLaunchProfile,
   loadDesktopRuntimeConfiguration,
   type DesktopRuntimeConfiguration,
 } from "./runtime-config.ts";
@@ -153,6 +155,8 @@ if (!app.requestSingleInstanceLock()) {
   let cloudProxy: LoopbackCloudCredentialProxy | undefined;
   let supervisor: LocalServiceSupervisor | undefined;
   let mainWindow: BrowserWindow | undefined;
+  let ownerWindow: OwnerFrontDoorWindow | undefined;
+  let reopenOwnerWindow: (() => Promise<void>) | undefined;
   let notificationCoordinator: DesktopNotificationCoordinator | undefined;
   const localAgentEndpoint = new LocalAgentEndpointRegistry();
   let publicApiOrigin: string | undefined;
@@ -163,6 +167,7 @@ if (!app.requestSingleInstanceLock()) {
     "configuration_required";
 
   const acceptCallback = (candidate: string) => {
+    if (ownerWindow) return;
     if (broker) broker.acceptNativeCallback(candidate);
     else if (pendingCallbacks.length < 8) pendingCallbacks.push(candidate);
   };
@@ -180,6 +185,8 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    } else if (reopenOwnerWindow) {
+      void reopenOwnerWindow().catch(startupFailed);
     }
   });
 
@@ -204,6 +211,32 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
+    // Choose the trust profile before configuring any native broker, services,
+    // protocol handler or IPC. A bad explicit owner configuration is fatal.
+    const launchProfile = await loadDesktopLaunchProfile().catch(() => {
+      startupFailed();
+      return undefined;
+    });
+    if (!launchProfile) return;
+    if (launchProfile.kind === "owner") {
+      ownerWindow = new OwnerFrontDoorWindow(launchProfile);
+      pendingCallbacks.splice(0);
+      const openOwnerWindow = async () => {
+        if (mainWindow || !ownerWindow) return;
+        if (!ownerWindow.canOpen())
+          throw new Error("Owner entry is not available.");
+        mainWindow = createMainWindow("owner");
+        await ownerWindow.open(mainWindow);
+      };
+      reopenOwnerWindow = openOwnerWindow;
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0)
+          void openOwnerWindow().catch(startupFailed);
+      });
+      await openOwnerWindow().catch(startupFailed);
+      return;
+    }
+
     const userData = app.getPath("userData");
     notificationCoordinator = new DesktopNotificationCoordinator(
       new FileDesktopNotificationStore(userData),
@@ -385,7 +418,16 @@ if (!app.requestSingleInstanceLock()) {
   }
 }
 
-function createMainWindow(): BrowserWindow {
+function startupFailed(): void {
+  // Do not expose the launcher path or Electron load error in the UI/log.
+  dialog.showErrorBox(
+    "VERA",
+    "VERA could not open. Check the launch configuration.",
+  );
+  app.quit();
+}
+
+function createMainWindow(kind: "native" | "owner" = "native"): BrowserWindow {
   const window = new BrowserWindow({
     title: "VERA — Research Video Clips",
     width: 1_440,
@@ -395,7 +437,9 @@ function createMainWindow(): BrowserWindow {
     backgroundColor: "#111318",
     show: false,
     webPreferences: {
-      preload: join(desktopRoot, "preload.cjs"),
+      ...(kind === "native"
+        ? { preload: join(desktopRoot, "preload.cjs") }
+        : {}),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -411,7 +455,12 @@ function createMainWindow(): BrowserWindow {
   window.webContents.on("will-attach-webview", (event) =>
     event.preventDefault(),
   );
-  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  if (kind === "native") {
+    window.webContents.on("will-navigate", (event) => event.preventDefault());
+    window.webContents.on("will-redirect", (event) => {
+      if (event.isMainFrame) event.preventDefault();
+    });
+  }
   window.once("ready-to-show", () => window.show());
   return window;
 }

@@ -685,6 +685,7 @@ describe("the tunnel switch", () => {
       issuer,
       subject: `cognito:${issuer}#${randomUUID()}`,
       port,
+      authoringAvailable: true,
       publicPort: 1,
       operatorPort: 2,
       sessionAbsoluteMs: 3_600_000,
@@ -720,7 +721,8 @@ describe("the tunnel switch", () => {
       const cookie = opened.headers["set-cookie"]![0]!.split(";")[0]!;
       const session = JSON.parse(
         (await send(port, "GET", "/api/session", { host, cookie })).body,
-      ) as { csrfToken: string };
+      ) as { csrfToken: string; authoringAvailable?: boolean };
+      expect(session.authoringAvailable).toBe(true);
       return {
         host,
         cookie,
