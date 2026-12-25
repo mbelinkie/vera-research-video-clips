@@ -18,8 +18,17 @@ export function retainOutagePresentation(
   const header = root.querySelector(
     ":scope > .research-frame-header, :scope > header.topbar",
   );
+  // The sync dot must not stay green while nothing can be saved. r2 turns it
+  // the same red as Sync failed.
+  const dot = root
+    .querySelector("[data-sync]")
+    ?.previousElementSibling?.getBoundingClientRect();
   return {
-    boxes,
+    boxes: boxes.map((box) =>
+      dot && box.x === dot.x && box.y === dot.y && box.w === dot.width
+        ? { ...box, backgroundColor: "#e07a7a" }
+        : box,
+    ),
     headerBottom: Math.max(0, header?.getBoundingClientRect().bottom ?? 0),
   };
 }
@@ -93,6 +102,7 @@ export function ProjectUnavailableStrip({
             borderRadius: 6,
             background: "#2a1a1c",
             color: "#f6d4d4",
+            font: "600 12.5px/1 Inter,sans-serif",
             cursor: "pointer",
           }}
           onClick={onRetry}

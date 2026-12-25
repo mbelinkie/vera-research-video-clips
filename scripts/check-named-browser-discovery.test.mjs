@@ -115,13 +115,13 @@ for (const [name, result, contents, pattern] of [
     "stale selector",
     { status: 1 },
     JSON.stringify(reportFor(expiry, [])),
-    /child exit: 1.*expected 5, discovered 0.*different account.*revoked access/,
+    /child exit: 1.*expected 6, discovered 0.*different account.*revoked access/,
   ],
   [
     "partial match",
     { status: 0 },
     JSON.stringify(reportFor(expiry, expiry.expected.slice(0, 1))),
-    /expected 5, discovered 1.*missing:.*revoked access/,
+    /expected 6, discovered 1.*missing:.*revoked access/,
   ],
   [
     "nonzero even with matching report",
@@ -302,7 +302,7 @@ test("actual session-expiry and attribution preserve defaults, environment and n
         "--config",
         "playwright.auth.config.ts",
         "--grep",
-        "RS-DF-22 rebuilt Capture Frame|RS-772",
+        "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure",
       ],
     ],
     [

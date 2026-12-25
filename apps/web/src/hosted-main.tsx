@@ -3099,9 +3099,9 @@ function App() {
     if (retained && accountScreen === "unavailable" && !ownerEntry) {
       return (
         <ProjectUnavailableStrip
-          presentation={
-            retained.covered ? undefined : retained.outagePresentation
-          }
+          // Its boxes hold no words, so unlike the expiry backdrop it can stay
+          // when the person switches tabs, and the strip keeps its place.
+          presentation={retained.outagePresentation}
           hasClipDraft={Boolean(
             expiredDraft.current || captureExpiry.hasPending,
           )}

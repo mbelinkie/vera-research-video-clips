@@ -44,7 +44,9 @@ same-account/project/source admission. Reuse this recovery path for the outage
 strip; do not retain live components or credentials. The frame is represented
 by inert, redacted geometry, not the private project contents, while the
 account cannot be verified. An explicit refusal, a different account, or a
-hidden tab must not reveal old private content. The existing exact admission
+hidden tab must not reveal old private content. The outage geometry holds no
+words, pictures or inputs, so it stays when the person switches tabs: hiding it
+would move the strip to the top of an empty page. The existing exact admission
 checks remain authoritative. Distinguish a fresh visit with no project from
 a lost connection with an admitted project. Only claim retention of known
 unsent drafts, not server persistence.
