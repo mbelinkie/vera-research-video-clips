@@ -902,8 +902,8 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
 
 /**
  * The track a user reads: native when it is their language, English when they
- * prefer English, otherwise the published translation. Shared by hosted
- * logging and range revisions so both honor the same preference rule.
+ * prefer English, otherwise the published translation. The required preferred
+ * evidence still has to be available when selecting another published track.
  */
 function selectDisplayTrack(
   tracks: PublishedClipEvidenceTracks,
@@ -917,14 +917,30 @@ function selectDisplayTrack(
       : tracks.preferred;
 }
 
-/** The quote a clip shows: the words picked, where the evidence keeps the whole
- * captions around them. */
+/** Resolve the actual selection against the verified publication, not the
+ * user's default reading track. Keep the required preferred evidence rule. */
+function selectPublishedSelectionTrack(
+  tracks: PublishedClipEvidenceTracks,
+  selection: TranscriptSelection,
+): NormalizedTranscript | undefined {
+  const display = selectDisplayTrack(tracks);
+  if (!display) return undefined;
+  return [tracks.original, tracks.english, display].find(
+    (track) =>
+      track?.track.id === selection.trackId &&
+      track.track.version === selection.transcriptVersion,
+  );
+}
+
+/** Native English clips keep the precise words picked. Bilingual clips use the
+ * canonical time-linked English text regardless of which track was selected. */
 function quotedEnglish(
   selection: ClipSelection,
   evidence: ClipLanguageEvidenceV2 | undefined,
 ): string | null {
   if (!evidence) return null;
-  return selection.selectionType !== "player_time_range" &&
+  return evidence.native.trackId === evidence.english.trackId &&
+    selection.selectionType !== "player_time_range" &&
     selection.trackId === evidence.english.trackId
     ? selection.text
     : evidence.english.text;
@@ -5781,7 +5797,7 @@ export class SharedProjectCatalog {
       }
       throw error;
     }
-    const display = selectDisplayTrack(tracks);
+    const display = selectPublishedSelectionTrack(tracks, requested);
     if (!tracks.original || !display) throw invalid("tracks unavailable.");
     try {
       // A player attachment is derived from the player marks alone, by the
@@ -18600,7 +18616,7 @@ export class SharedProjectCatalog {
         ))
     )
       throw stale();
-    const display = selectDisplayTrack(tracks);
+    const display = selectPublishedSelectionTrack(tracks, selection);
     if (!display) throw stale();
 
     try {

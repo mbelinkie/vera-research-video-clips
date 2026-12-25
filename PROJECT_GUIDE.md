@@ -172,6 +172,13 @@ track/version provenance. Those preferred fields are an optional all-or-none
 group and are absent in every other case. Changing the user's preference never
 rewrites an existing logged clip.
 
+A clip may be selected from the published original, canonical English, or
+required preferred track. Resolve the exact selection against that track's
+published identity and derive the original and English evidence by source-time
+range, independently of the reading preference. The required evidence roles
+still must be available; a foreign original without published English cannot
+supply a logged transcript selection.
+
 ## 4. MVP definition
 
 ### 4.1 Included in the first usable release
