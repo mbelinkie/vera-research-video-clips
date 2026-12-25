@@ -367,6 +367,34 @@ describe("cloud migrations", () => {
         JSON.stringify({ id: grant, accessRequestId: access }),
       ],
     );
+    const [speechAccess, legacyBatch, scopedGrant, scopedBatch] = Array.from(
+      { length: 4 },
+      () => randomUUID(),
+    );
+    const policy = JSON.stringify({
+      schemaVersion: 1,
+      execution: "cloud",
+      providerId: "fixture-speech",
+      fallback: "none",
+    });
+    await database.query(`INSERT INTO language_service_providers(id,service,display_name,adapter_contract_version,configuration_revision,capability_revision,disclosure,pricing,state)
+      VALUES ('fixture-speech','transcription','Fixture',1,'config','capability','{}','{}','enabled')`);
+    await database.query(
+      `INSERT INTO cloud_provider_access_requests(id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
+       VALUES ($1,'fixture-speech','transcription',$2,1,now(),'approved',$2,now())`,
+      [speechAccess, user],
+    );
+    const insertBatch = (
+      id: string,
+      accessId: string | null,
+      grantId: string | null,
+    ) =>
+      database.query(
+        `INSERT INTO transcription_batches(id,project_id,name,target_language,execution_location,created_by,transcription_execution_policy,transcription_access_request_id,transcription_grant_id)
+         VALUES ($1,$2,'Fixture','en','local',$3,$4,$5,$6)`,
+        [id, project, user, policy, accessId, grantId],
+      );
+    await insertBatch(legacyBatch!, speechAccess!, null);
     const snapshot = async () =>
       (
         await database.query(
@@ -387,6 +415,28 @@ describe("cloud migrations", () => {
       "0107_project_provider_authority",
     ]);
     expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await database.query(
+          "SELECT transcription_access_request_id, transcription_grant_id FROM transcription_batches WHERE id=$1",
+          [legacyBatch],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        transcription_access_request_id: speechAccess,
+        transcription_grant_id: null,
+      },
+    ]);
+    await database.query(
+      `INSERT INTO cloud_provider_launch_grants(id,provider_id,service,account_id,project_id,project_disclosure_version,project_consent_accepted_at,grant_reference_sha256,issued_at,expires_at)
+       VALUES ($1,'fixture-speech','transcription',$2,$3,1,now(),$4,now(),now()+interval '15 minutes')`,
+      [scopedGrant, user, project, "c".repeat(64)],
+    );
+    await insertBatch(scopedBatch!, null, scopedGrant!);
+    await expect(insertBatch(randomUUID(), null, null)).rejects.toMatchObject({
+      constraint: "transcription_batches_provider_policy_authority",
+    });
     expect(
       (
         await database.query(

@@ -539,6 +539,10 @@ import {
   CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import {
+  batchProviderConsents,
+  insertBatchProviderAuthority,
+} from "./language-services.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
 export {
   PaidServiceRequestError,
@@ -547,6 +551,7 @@ export {
 import { PaidServiceStore } from "./paid-service-store.ts";
 import {
   PaidServiceRequestStore,
+  requireShownEstimate,
   requireRevivedHoldFits,
   type PaidStartClaim,
 } from "./paid-service-requests.ts";
@@ -640,9 +645,7 @@ export interface CreateTranscriptionBatchInput {
   name: string;
   options: BatchOptions;
   items: BatchPreflightItem[];
-  transcriptionAccessRequestId?: string;
-  transcriptionGrantId?: string;
-  translationGrantId?: string;
+  acceptedEstimateMicros?: number;
   /**
    * The caller verified active transcript artifacts while producing `items`.
    * Preserve a ready item instead of trusting a stale project-video pointer.
@@ -3694,7 +3697,6 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     claim: PaidStartClaim,
-    authority: { accessRequestId: string; grantId: string },
   ): Promise<CreateTranscriptionBatchResponse> {
     await this.authorize(actor, projectId, "write");
     const requests = this.paidRequests;
@@ -3710,12 +3712,6 @@ export class SharedProjectCatalog {
           youtubeVideoId: work.item.sourceIdentity!.providerMediaId,
         },
       ],
-      ...(work.options.translationConsent
-        ? { translationGrantId: authority.grantId }
-        : {
-            transcriptionAccessRequestId: authority.accessRequestId,
-            transcriptionGrantId: authority.grantId,
-          }),
       // The approval is for new work, even where a transcript exists.
       trustVerifiedPreflight: true,
       paidStart: claim,
@@ -13498,6 +13494,7 @@ export class SharedProjectCatalog {
     await this.transaction(async () => {
       await this.lockPilotAdmission(actor, input.projectId);
       const tx = this.database;
+      let approvedRequest: DbRow | undefined;
       if (input.chromeRequestId) {
         const member = await tx.query(
           "SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 AND m.role IN ('owner','administrator','editor','researcher') FOR SHARE OF m",
@@ -13582,12 +13579,15 @@ export class SharedProjectCatalog {
             statusCode: 422,
           });
       } else {
-        if (input.paidStart)
+        if (
+          input.paidStart ||
+          input.options.transcriptionExecutionPolicy?.execution === "cloud" ||
+          input.options.translationConsent
+        )
           // Same order as every paid decision: project, then member.
-          await tx.query(
-            "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
-            [input.projectId],
-          );
+          await tx.query("SELECT id FROM projects WHERE id = $1 FOR UPDATE", [
+            input.projectId,
+          ]);
         await this.authorizeLocked(actor, input.projectId, "write");
         if (input.paidStart) {
           const claim = await this.paidRequests.claimStart(
@@ -13599,6 +13599,73 @@ export class SharedProjectCatalog {
             batchId = claim.batchId;
             return;
           }
+          approvedRequest = claim.row;
+        }
+      }
+      let transcriptionGrantId: string | undefined;
+      let translationGrantId: string | undefined;
+      const consents = batchProviderConsents(input.options);
+      if (
+        input.paidStart &&
+        (!approvedRequest ||
+          consents.length !== 1 ||
+          consents[0]!.providerId !== approvedRequest.provider_id ||
+          consents[0]!.service !== approvedRequest.service ||
+          consents[0]!.disclosureVersion !==
+            Number(approvedRequest.disclosure_version) ||
+          input.items.length !== 1 ||
+          input.items[0]!.catalogVideoId !== approvedRequest.source_id ||
+          input.options.targetLanguage !== approvedRequest.target_language ||
+          (approvedRequest.service === "transcription" &&
+            input.options.transcriptionExecutionPolicy?.fallback !==
+              approvedRequest.fallback))
+      ) {
+        throw new CatalogInvalidRequestError(
+          "The batch must match the approved source and provider.",
+        );
+      }
+      if (consents.length) {
+        if (input.chromeRequestId)
+          throw new CatalogInvalidRequestError(
+            "Chrome capture uses local processing.",
+          );
+        if (!input.paidStart) {
+          for (const consent of consents)
+            await requirePaidServiceAllowed(
+              tx,
+              input.projectId,
+              actor.userId,
+              consent.service,
+            );
+        }
+        // Only this transaction can mint authority for its actual new batch.
+        for (const consent of consents) {
+          const grantId = await insertBatchProviderAuthority(
+            tx,
+            actor,
+            input.projectId,
+            consent,
+            this.now(),
+          );
+          if (consent.service === "transcription")
+            transcriptionGrantId = grantId;
+          else translationGrantId = grantId;
+        }
+        if (!input.paidStart) {
+          const project = await this.getProjectSummary(actor, input.projectId);
+          const budget = await new PaidServiceStore(tx).estimateBatch(
+            input.projectId,
+            project.currentUserRole,
+            input.items,
+            input.options,
+            this.now(),
+            true,
+          );
+          if (budget.paidEstimate)
+            requireShownEstimate(
+              budget.paidEstimate.estimateMicros,
+              input.acceptedEstimateMicros,
+            );
         }
       }
       await this.insertTranscriptionBatch(
@@ -13609,9 +13676,9 @@ export class SharedProjectCatalog {
         input.options,
         createdAt,
         "manual",
-        input.transcriptionAccessRequestId,
-        input.transcriptionGrantId,
-        input.translationGrantId,
+        undefined,
+        transcriptionGrantId,
+        translationGrantId,
       );
       for (const item of input.items) {
         let sourceDisposition: "created" | "reused" | undefined;
@@ -13624,8 +13691,8 @@ export class SharedProjectCatalog {
           createdAt,
           true,
           Boolean(input.trustVerifiedPreflight),
-          input.transcriptionGrantId,
-          input.translationGrantId,
+          transcriptionGrantId,
+          translationGrantId,
           actor.userId,
           (value) => {
             sourceDisposition = value;
@@ -16883,6 +16950,7 @@ export class SharedProjectCatalog {
          ON launch_grant.id = batch.translation_grant_id
        WHERE job.id = $1 AND job.kind = 'transcription'
          AND launch_grant.account_id = batch.created_by
+         AND (launch_grant.project_id = batch.project_id OR launch_grant.project_id IS NULL)
          AND launch_grant.provider_id = $2 AND launch_grant.service = 'translation'
        `,
       [jobId, providerId],

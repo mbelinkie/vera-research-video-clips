@@ -6221,6 +6221,10 @@ export const StartPaidServiceRequestSchema =
   PaidServiceRequestCommandSchema.extend({
     /** The estimate shown beside Start. */
     estimateMicros: PaidMicrosSchema,
+    /** Older clients may replay an already started request, but new work
+     * requires explicit consent to the disclosure shown beside Start. */
+    disclosureVersion: z.number().int().positive().optional(),
+    consentAccepted: z.literal(true).optional(),
   }).strict();
 const PaidRequestPersonSchema = z
   .object({ userId: IdSchema, displayName: z.string() })
@@ -7209,6 +7213,7 @@ export const BatchOptionsSchema = z.object({
   priority: BatchPrioritySchema.default("normal"),
   /** Absence is compatibility-only and is interpreted as local Whisper. */
   transcriptionExecutionPolicy: TranscriptionExecutionPolicySchema.optional(),
+  transcriptionConsent: ProjectProviderConsentSchema.optional(),
   translationConsent: CloudTranslationConsentSchema.optional(),
 });
 

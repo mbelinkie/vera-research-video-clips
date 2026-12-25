@@ -31,3 +31,17 @@ CREATE INDEX cloud_provider_launch_grants_project_scope
 -- remain intact; only the later integrated preference writer uses NULL.
 ALTER TABLE cloud_provider_account_preferences
   ALTER COLUMN access_request_id DROP NOT NULL;
+
+-- Existing account-issued cloud batches retain their access references.
+-- New project-issued cloud batches instead carry the launch grant itself;
+-- a cloud batch with neither authority reference is still invalid.
+ALTER TABLE transcription_batches
+  DROP CONSTRAINT transcription_batches_provider_policy_authority,
+  ADD CONSTRAINT transcription_batches_provider_policy_authority CHECK (
+    (transcription_execution_policy->>'execution' = 'local'
+      AND transcription_access_request_id IS NULL)
+    OR
+    (transcription_execution_policy->>'execution' = 'cloud'
+      AND (transcription_access_request_id IS NOT NULL
+        OR transcription_grant_id IS NOT NULL))
+  );
