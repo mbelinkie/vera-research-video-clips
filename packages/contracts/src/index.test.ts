@@ -38,6 +38,12 @@ import {
   LocalModelOperationSchema,
   LocalModelRuntimeOperationSchema,
   IssueCloudProviderLaunchGrantRequestSchema,
+  CloudProviderLaunchGrantSchema,
+  CloudProviderPreferenceSchema,
+  CloudProviderSelectionPreferenceSchema,
+  UpdateCloudProviderSelectionPreferenceRequestSchema,
+  ProjectProviderConsentSchema,
+  ProjectProviderLaunchAuthoritySchema,
   SignedLocalModelCatalogReleaseSchema,
   TranslationExecutionPolicySchema,
   TranscriptionExecutionPolicySchema,
@@ -614,6 +620,103 @@ describe("shared contracts", () => {
         revokedVersionIds: ["019fbb95-cd76-7920-93fa-e23ba755ee34"],
       }).revokedVersionIds,
     ).toEqual(["019fbb95-cd76-7920-93fa-e23ba755ee34"]);
+  });
+
+  it("keeps project provider consent, authority, and preference distinct from legacy account grants", () => {
+    const id = "019fbb95-cd76-7920-93fa-e23ba755ee31";
+    const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee32";
+    const accountId = "019fbb95-cd76-7920-93fa-e23ba755ee33";
+    const accessRequestId = "019fbb95-cd76-7920-93fa-e23ba755ee34";
+    const now = "2026-08-26T15:00:00.000Z";
+    const expiresAt = "2026-08-26T15:15:00.000Z";
+    const consent = {
+      providerId: "fixture-translate",
+      service: "translation",
+      disclosureVersion: 1,
+      consentAccepted: true,
+    };
+    expect(ProjectProviderConsentSchema.parse(consent)).toEqual(consent);
+    expect(
+      ProjectProviderConsentSchema.safeParse({
+        ...consent,
+        consentAccepted: false,
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectProviderConsentSchema.safeParse({ ...consent, accountId }).success,
+    ).toBe(false);
+    const authority = {
+      id,
+      projectId,
+      accountId,
+      providerId: consent.providerId,
+      service: consent.service,
+      disclosureVersion: 1,
+      consentAcceptedAt: now,
+      issuedAt: now,
+      expiresAt,
+      version: 1,
+    };
+    expect(ProjectProviderLaunchAuthoritySchema.parse(authority)).toEqual(
+      authority,
+    );
+    expect(
+      ProjectProviderLaunchAuthoritySchema.safeParse({
+        ...authority,
+        projectId: undefined,
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectProviderLaunchAuthoritySchema.safeParse({
+        ...authority,
+        expiresAt: now,
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectProviderLaunchAuthoritySchema.safeParse({
+        ...authority,
+        accessRequestId,
+      }).success,
+    ).toBe(false);
+    const preference = {
+      providerId: consent.providerId,
+      service: consent.service,
+      version: 1,
+      updatedAt: now,
+    };
+    expect(
+      CloudProviderPreferenceSchema.parse({ ...preference, accessRequestId }),
+    ).toEqual({ ...preference, accessRequestId });
+    expect(CloudProviderSelectionPreferenceSchema.parse(preference)).toEqual(
+      preference,
+    );
+    expect(
+      CloudProviderSelectionPreferenceSchema.safeParse({
+        ...preference,
+        consentAccepted: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateCloudProviderSelectionPreferenceRequestSchema.safeParse({
+        providerId: consent.providerId,
+        expectedVersion: 0,
+        idempotencyKey: "select-fixture",
+        accessRequestId,
+      }).success,
+    ).toBe(false);
+    const legacyGrant = {
+      id,
+      providerId: consent.providerId,
+      service: consent.service,
+      accessRequestId,
+      issuedAt: now,
+      expiresAt,
+      version: 1,
+      grantReference: "fixture-legacy-reference",
+    };
+    expect(CloudProviderLaunchGrantSchema.parse(legacyGrant)).toEqual(
+      legacyGrant,
+    );
   });
 
   it("requires range revision evidence only for selected or attached transcripts", () => {

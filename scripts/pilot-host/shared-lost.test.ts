@@ -23,8 +23,22 @@ const report = (...actions: ExactAuthorityAction[]): LostReport => ({
   takenAt: null,
   releases: { research: "1".repeat(40), authoring: "2".repeat(40) },
   projects: [
-    { id: shared, name: "Film", kind: "shared", owner: ann, members: 3 },
-    { id: personal, name: "Notes", kind: "personal", owner: ben, members: 1 },
+    {
+      id: shared,
+      name: "Film",
+      kind: "shared",
+      state: "active",
+      owner: ann,
+      members: 3,
+    },
+    {
+      id: personal,
+      name: "Notes",
+      kind: "personal",
+      state: "active",
+      owner: ben,
+      members: 1,
+    },
   ],
   accounts: [
     account(ann, "ann"),
@@ -37,7 +51,10 @@ const report = (...actions: ExactAuthorityAction[]): LostReport => ({
   unknownAccounts: [],
   journal: {
     changedAt: "2026-12-24T00:00:00.000Z",
-    later: actions.map((action) => ({ action, generation: 9 })),
+    later: actions.map((action) => ({
+      confirmed: true,
+      actions: [{ action, generation: 9 }],
+    })),
   },
 });
 const problems = (
@@ -101,6 +118,65 @@ describe("who may be named Owner after a lost catalog", () => {
     expect(problems(handed, { ...plain, [shared]: "nobody" })).toEqual([]);
     // Unless that person can no longer own it; then the earlier Owner may.
     expect(problems(handed, plain, { shutOut: [cat] })).toEqual([]);
+  });
+
+  it("asks for no Owner of a deleted project, and accepts none (#286)", () => {
+    const deletion = (confirmed: boolean): LostReport => ({
+      ...report(),
+      journal: {
+        changedAt: "2026-12-24T00:00:00.000Z",
+        later: [
+          {
+            confirmed,
+            actions: ([ann, cat] as const).map((user) => ({
+              generation: 9,
+              action: {
+                kind: "member-remove",
+                project: shared,
+                user,
+                generation: 5,
+                priorRole: user === ann ? "owner" : "editor",
+              },
+            })),
+          },
+        ],
+      },
+    });
+    const before = report();
+    before.projects[0] = {
+      ...before.projects[0]!,
+      state: "closed",
+      owner: null,
+      members: 0,
+    };
+    for (const [from, why, shown] of [
+      [before, "was deleted", "DELETED before this backup"],
+      [deletion(true), "was deleted", "DELETED since"],
+      [deletion(false), "may have been deleted", "PERHAPS DELETED since"],
+    ] as const) {
+      expect(problems(from, { [personal]: ben })).toEqual([]);
+      expect(problems(from, { ...plain, [shared]: "nobody" })).toEqual([]);
+      // Also not somebody who was no member when it was deleted.
+      for (const user of [ann, ben, cat])
+        expect(problems(from, { ...plain, [shared]: user })).toEqual([
+          expect.stringContaining(why),
+        ]);
+      expect(formatLostReport(from)).toContain(shown);
+    }
+    // An ordinary removal of an editor deletes nothing.
+    const removal = report({
+      kind: "member-remove",
+      project: shared,
+      user: cat,
+      generation: 5,
+      priorRole: "editor",
+    });
+    expect(problems(removal, { [personal]: ben })).toHaveLength(1);
+    expect(formatLostReport(removal)).not.toContain("DELETED");
+    // Without the journal nobody can know, so the preview says what happens.
+    expect(formatLostReport({ ...report(), journal: "lost" })).toContain(
+      "opens again for the Owner you name",
+    );
   });
 
   it("without the journal, asks about every account that is still open", () => {

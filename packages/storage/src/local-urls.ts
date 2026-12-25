@@ -6,6 +6,8 @@ import type { StagedUploadUrlIssuer } from "./index.ts";
 type Capability = {
   method: "PUT" | "GET";
   key: string;
+  /** Whose permission allowed it. Its state is checked again on every use. */
+  projectId: string | null;
   versionId?: string;
   expiresAt: number;
 };
@@ -56,6 +58,7 @@ export class LocalStagedUploadUrlIssuer implements StagedUploadUrlIssuer {
   private issue(
     method: Capability["method"],
     key: string,
+    projectId: string | null,
     expiresInSeconds: number,
     versionId?: string,
   ) {
@@ -71,6 +74,7 @@ export class LocalStagedUploadUrlIssuer implements StagedUploadUrlIssuer {
       JSON.stringify({
         method,
         key,
+        projectId,
         versionId,
         expiresAt: this.now() + expiresInSeconds * 1000,
       }),
@@ -81,13 +85,23 @@ export class LocalStagedUploadUrlIssuer implements StagedUploadUrlIssuer {
     ).toString();
   }
 
-  async issuePutUrl(input: { objectKey: string; expiresInSeconds: number }) {
-    return this.issue("PUT", input.objectKey, input.expiresInSeconds);
+  async issuePutUrl(input: {
+    objectKey: string;
+    projectId: string | null;
+    expiresInSeconds: number;
+  }) {
+    return this.issue(
+      "PUT",
+      input.objectKey,
+      input.projectId,
+      input.expiresInSeconds,
+    );
   }
 
   async issueGetUrl(input: {
     objectKey: string;
     objectVersionId: string;
+    projectId: string | null;
     expiresInSeconds: number;
   }) {
     if (!input.objectVersionId)
@@ -95,6 +109,7 @@ export class LocalStagedUploadUrlIssuer implements StagedUploadUrlIssuer {
     return this.issue(
       "GET",
       input.objectKey,
+      input.projectId,
       input.expiresInSeconds,
       input.objectVersionId,
     );
@@ -130,6 +145,11 @@ export class LocalStagedUploadUrlIssuer implements StagedUploadUrlIssuer {
       );
       if (
         payload.method !== method ||
+        (payload.projectId !== null &&
+          (typeof payload.projectId !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(
+              payload.projectId,
+            ))) ||
         !Number.isSafeInteger(payload.expiresAt) ||
         payload.expiresAt <= this.now() ||
         payload.expiresAt > this.now() + 900_000 ||

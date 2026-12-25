@@ -117,13 +117,14 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
       },
     ],
   ]);
-  const wide = veraHomeValues(input({ rosters, tooltip: "own" })).rows[1]!;
+  const wide = veraHomeValues(input({ rosters, tooltip: "own", userId: "1" }))
+    .rows[1]!;
   expect(wide.writers).toEqual([{ i: "AO" }, { i: "EE" }]);
   expect(wide.readers).toBe("+1 · 1 Viewer");
   expect(wide.tipGroups).toEqual([
-    { k: "Producer · 1", names: "Alice Owner (owner)" },
-    { k: "Editor · 1", names: "Ed Editor" },
-    { k: "Viewer · 1", names: "Zoe Viewer" },
+    { k: "Producers · 1", names: "Alice Owner (owner) (you)" },
+    { k: "Editors · 1", names: "Ed Editor" },
+    { k: "Viewers · 1", names: "Zoe Viewer" },
   ]);
   expect(wide.tipId).toBe("memtip-own");
   expect(

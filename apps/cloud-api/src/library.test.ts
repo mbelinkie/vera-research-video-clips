@@ -162,6 +162,11 @@ function clipFixture(idempotencyKey: string, identity = sourceIdentity) {
   };
 }
 
+// Today's API asks for the project's state (#286). Like added_by, these historical
+// fixtures borrow the column and drop it again before migrating.
+const addProjectState =
+  "ALTER TABLE projects ADD COLUMN state text NOT NULL DEFAULT 'active'";
+
 async function migrateBefore(database: PGlite, upperExclusive: string) {
   const migrations = fileURLToPath(
     new URL("../../../packages/db-cloud/migrations/", import.meta.url),
@@ -308,6 +313,7 @@ describe("project Library API", () => {
     // The current clip writer needs the transport column. Discard it before
     // migrating so the fixture has exactly the historical schema and evidence.
     await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
+    await database.exec(addProjectState);
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
       name: "Chronology fixture",
@@ -338,6 +344,7 @@ describe("project Library API", () => {
       [project.id, unlinked],
     );
     await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     await migrateBefore(database, "0063_");
     const id = (n: number) =>
       `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -2909,6 +2916,7 @@ describe("project Library API", () => {
 
     // Permit current clip creation solely to prepare pre-Library fixtures.
     await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
+    await database.exec(addProjectState);
     const { id: ownerId, read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy Library",
@@ -3023,6 +3031,7 @@ describe("project Library API", () => {
     );
 
     await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(await read("GET", clipUrl)).toEqual(savedClip);
@@ -3166,6 +3175,7 @@ describe("project Library API", () => {
   it("attributes concurrent legacy and Library edits without inventing historical or system writers", async () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0070_");
+    await database.exec(addProjectState);
     const { read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy edit attribution",
@@ -3181,6 +3191,7 @@ describe("project Library API", () => {
     );
     const savedClip = await read("GET", clipUrl);
     expect(savedClip.version).toBeGreaterThan(1);
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     const itemUrl = `${base}/items/${legacy.id}`;
     const item = await read<VersionedRecord & { sourceId: string }>(

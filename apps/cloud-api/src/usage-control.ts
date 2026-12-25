@@ -11,7 +11,10 @@ import { Transform, pipeline } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AuthenticationError, AuthorizationError } from "@research-video/auth";
-import type { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  CatalogProjectArchivedError,
+  type SharedProjectCatalog,
+} from "@research-video/catalog";
 import type { AuthenticatedActor } from "@research-video/contracts";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { accessIdentity } from "./cloudflare-access.ts";
@@ -326,8 +329,10 @@ export function installUsageLimits(
       try {
         await catalog.authorizeSourceWrite(actor, project);
       } catch (error) {
-        if (!(error instanceof AuthorizationError)) throw error;
-        project = undefined;
+        // This only decides whom to charge. A member of an archived project may
+        // still restore it, delete it or leave: the route decides (#286).
+        if (error instanceof AuthorizationError) project = undefined;
+        else if (!(error instanceof CatalogProjectArchivedError)) throw error;
       }
     usage.admit(request, {
       person: actor.userId,

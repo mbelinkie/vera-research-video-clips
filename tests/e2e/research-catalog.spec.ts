@@ -1365,6 +1365,230 @@ for (const surface of ["Library", "workspace"] as const) {
   }
 }
 
+test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
+  const { sent, addedSources } = await research(page, { localVideo: true });
+  const derivative = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: derivative }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+    (route) =>
+      route.fulfill({
+        json: {
+          transcript: {
+            original: localVideoIdentity,
+            language: "en",
+            model: "fixture",
+            timingPrecision: "cue",
+            segments: [{ startMs: 1000, endMs: 2000, text: "Local footage" }],
+          },
+        },
+      }),
+  );
+
+  // Session and routes are fixture setup. From here no pointer, locator.focus,
+  // fill, or synthetic DOM focus/activation is allowed.
+  async function tabTo(target: Locator) {
+    await expect(target).toBeVisible();
+    await expect(target).toHaveAccessibleName(/\S/);
+    for (let i = 0; i < 100; i++) {
+      if (await target.evaluate((el) => el.ownerDocument.activeElement === el))
+        return;
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  }
+  async function activate(target: Locator) {
+    await tabTo(target);
+    await page.keyboard.press("Enter");
+  }
+  async function enter(target: Locator, value: string) {
+    await tabTo(target);
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(value);
+    await expect(target).toHaveValue(value);
+  }
+
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  await tabTo(add);
+  await expect(add).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  const dialog = sources.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(add);
+  await expect(link).toBeFocused();
+  const submit = dialog.getByRole("button", {
+    name: "Add source",
+    exact: true,
+  });
+  await expect(submit).toHaveAccessibleDescription("Enter a link first.");
+  const url = "https://example.org/keyboard-research";
+  await page.keyboard.type(url);
+  await expect(submit).toHaveAccessibleDescription("");
+  await activate(submit);
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("heading").first()).toContainText(url);
+  expect(addedSources).toEqual([
+    expect.objectContaining({
+      details: expect.objectContaining({ submittedUrl: url }),
+    }),
+  ]);
+
+  await activate(
+    workspace.getByRole("button", { name: /^(← Sources|Back to Sources)$/ }),
+  );
+  await activate(
+    page.getByRole("button", { name: "Fixture local_video", exact: true }),
+  );
+  const video = page.getByLabel("Shared video preview", { exact: true });
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.duration))
+    .toBe(4);
+  await enter(
+    page.getByLabel("Title", { exact: true }).first(),
+    "Keyboard research clip",
+  );
+  await enter(page.getByLabel("In (seconds)"), "1");
+  await enter(page.getByLabel("Out (seconds)"), "2");
+  await enter(page.getByLabel("Topics (comma separated)"), "Keyboard");
+  await enter(
+    page.getByRole("textbox", { name: "Notes", exact: true }),
+    "Keyboard-only fixture",
+  );
+  await activate(page.getByRole("button", { name: "Log clip", exact: true }));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Clip saved to Library." }),
+  ).toBeVisible();
+  expect(sent).toEqual([
+    expect.objectContaining({
+      kind: "clip",
+      sourceId: localVideoId,
+      content: expect.objectContaining({
+        title: "Keyboard research clip",
+        startMs: 1000,
+        endMs: 2000,
+      }),
+    }),
+  ]);
+
+  await activate(
+    page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB),
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option", { name: /Keyboard research clip/ });
+  await expect(row).toBeVisible();
+  // Library is a roving-tabindex listbox. Enter the list, then use ArrowDown
+  // if its active option is not already the newly logged clip.
+  await tabTo(library.locator('[role="option"][tabindex="0"]'));
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 100; i++) {
+    if (await row.evaluate((el) => el.ownerDocument.activeElement === el))
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Library item detail" }),
+  ).toContainText("Keyboard research clip");
+});
+
+test("#914 every dialog here takes focus and gives it back to its opener", async ({
+  page,
+}) => {
+  await research(page, { failedArticle: true });
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${articleId}/reason`,
+    (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          sourceId: articleId,
+          reasonVersion: 0,
+          reason: null,
+        },
+      }),
+  );
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  // Opens with Enter, checks focus moved in, closes, and checks it came back.
+  async function returns(
+    opener: Locator,
+    dialog: Locator,
+    close: () => Promise<void> = () => page.keyboard.press("Escape"),
+  ) {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() =>
+        dialog.evaluate((el) => el.contains(el.ownerDocument.activeElement)),
+      )
+      .toBe(true);
+    await close();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  }
+
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  const adding = sources.getByRole("dialog", { name: "Add a source" });
+  await returns(add, adding);
+  for (const tab of ["Search YouTube", "File", "Typed", "PDF"])
+    await returns(add, adding, async () => {
+      await adding.getByRole("tab", { name: tab, exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    });
+  const bulk = page.getByRole("dialog", { name: /bulk|batch|links/i });
+  await add.press("Enter");
+  await adding.getByRole("button", { name: "Bulk add" }).press("Enter");
+  await expect(bulk).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bulk).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await sources
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .press("Enter");
+  await returns(
+    page.getByRole("button", { name: /^Comments/ }),
+    page.getByRole("dialog", { name: "Source comments" }),
+  );
+  await returns(
+    page.getByRole("button", { name: /Why this|Why added/ }),
+    page.getByRole("dialog", { name: "Why this source is here" }),
+  );
+  const editor = page.getByRole("region", { name: "Typed quotes" });
+  await returns(
+    page.getByRole("button", { name: "Type a quote instead" }),
+    editor,
+    () =>
+      editor.getByRole("button", { name: "Close", exact: true }).press("Enter"),
+  );
+
+  await workspace
+    .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+    .press("Enter");
+  await sources
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .press("Enter");
+  await returns(
+    workspace.getByRole("button", { name: "Type a quote" }),
+    workspace.getByRole("dialog", { name: "Type a quote" }),
+  );
+});
+
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
 }) => {
@@ -7006,14 +7230,17 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
-      await page.getByRole("button", { name: /Why this/ }).click();
+      const opener = page.getByRole("button", { name: /Why this|Why added/ });
+      await opener.click();
       const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await expect(why.getByRole("textbox")).toBeFocused();
       await why.getByRole("textbox").fill("The vote behind the cut");
       await why.getByRole("button", { name: "Save", exact: true }).click();
       await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
-      // Saving removes the focused Save button, so focus is on the page.
+      // Saving removes the focused Save button; focus stays in the popover.
       await page.keyboard.press("Escape");
       await expect(why).toHaveCount(0);
+      await expect(page.locator('[data-f="why"]')).toBeFocused();
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -7359,6 +7586,9 @@ for (const viewport of [
     );
     const wordControl = panel.locator('[data-f="m-words"]');
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
+    await expect(wordControl).toHaveAccessibleDescription(
+      "This page was saved without selectable words. Use Draw box.",
+    );
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
       "This page was saved without selectable words. Use Draw box.",
@@ -13707,6 +13937,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const rail = page.getByRole("complementary", { name: "Player" });
     for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
       const mark = rail.getByRole("button", { name });
+      await expect(mark).toHaveAccessibleDescription(
+        "Read-only — you cannot log clips in this project.",
+      );
       await mark.hover();
       const tip = rail.getByRole("tooltip");
       await expect(tip).toHaveText(
@@ -13745,7 +13978,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     };
     await openVideo(page, true, transcript, false, undefined, noteShown, true);
-    await page.locator('[data-f="why"]').click();
+    const opener = page.locator('[data-f="why"]');
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Why this source is here",
+    });
+    await expect(dialog).toBeVisible();
+    // The locked design keeps focus on Why added while the note is read.
+    await expect(opener).toBeFocused();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
     );
@@ -13753,6 +13994,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await inFullView(note)).toBe(true);
     await page.keyboard.press("Escape");
     await expect(note).toHaveCount(0);
+    await expect(opener).toBeFocused();
   });
 
   test("#794 what New clip says lines up with the rest of the panel", async ({

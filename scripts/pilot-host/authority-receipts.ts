@@ -57,7 +57,7 @@ export function validExactAction(a: unknown): a is ExactAuthorityAction {
       integer(a.generation, 1, 2147483647) &&
       role(a.priorRole) &&
       (a.kind === "member-remove"
-        ? keys(a, base) && a.priorRole !== "owner"
+        ? keys(a, base)
         : keys(a, [...base, "nextRole"]) &&
           role(a.nextRole) &&
           a.nextRole !== a.priorRole)
@@ -69,6 +69,17 @@ export function validExactAction(a: unknown): a is ExactAuthorityAction {
     integer(a.generation, 0) &&
     typeof a.priorDisabled === "boolean"
   );
+}
+
+/** The project these actions close, if any. Ownership is otherwise only ever
+ * transferred, so the owner's removal is how the journal records a closure. */
+export function closedProject(
+  actions: readonly ExactAuthorityAction[],
+): string | undefined {
+  const owner = actions.find(
+    (a) => a.kind === "member-remove" && a.priorRole === "owner",
+  );
+  return owner && "project" in owner ? owner.project : undefined;
 }
 
 export function validExactIntent(
@@ -93,8 +104,15 @@ export function validExactIntent(
     if (seen.has(identity)) return false;
     seen.add(identity);
   }
-  // Exactly one reciprocal owner change in the same project. Deletion of
-  // an owner is not supported until F3 closure is implemented.
+  // Removing the owner closes the project for good (#286), so such a set holds
+  // nothing but removals from that one project.
+  const closing = closedProject(actions);
+  if (
+    closing !== undefined &&
+    !actions.every((a) => a.kind === "member-remove" && a.project === closing)
+  )
+    return false;
+  // Exactly one reciprocal owner change in the same project.
   return actions.every(
     (a) =>
       a.kind !== "member-role" ||

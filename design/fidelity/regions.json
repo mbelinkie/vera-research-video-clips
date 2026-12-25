@@ -8058,6 +8058,13 @@
               "target": {
                 "selector": "[data-hstate]"
               }
+            },
+            {
+              "action": "press",
+              "key": "Shift",
+              "target": {
+                "selector": "[data-popen=\"river\"]"
+              }
             }
           ],
           "1024x768": [
@@ -8082,6 +8089,13 @@
               "value": "home-viewer-row",
               "target": {
                 "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Shift",
+              "target": {
+                "selector": "[data-popen=\"river\"]"
               }
             }
           ]
@@ -8136,6 +8150,13 @@
               "target": {
                 "selector": "[data-hstate]"
               }
+            },
+            {
+              "action": "press",
+              "key": "Shift",
+              "target": {
+                "selector": "[data-popen=\"ferry\"]"
+              }
             }
           ],
           "1024x768": [
@@ -8160,6 +8181,13 @@
               "value": "home-researcher-row",
               "target": {
                 "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Shift",
+              "target": {
+                "selector": "[data-popen=\"ferry\"]"
               }
             }
           ]
@@ -8435,6 +8463,13 @@
               "target": {
                 "selector": "[data-hstate]"
               }
+            },
+            {
+              "action": "press",
+              "key": "Shift",
+              "target": {
+                "selector": "[data-mcell=\"harbor\"]"
+              }
             }
           ],
           "1024x768": [
@@ -8459,6 +8494,13 @@
               "value": "home-members-popup",
               "target": {
                 "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Shift",
+              "target": {
+                "selector": "[data-mcell=\"harbor\"]"
               }
             }
           ]
@@ -8513,6 +8555,12 @@
               "target": {
                 "selector": "[data-hstate]"
               }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "[data-np-name]"
+              }
             }
           ],
           "1024x768": [
@@ -8537,6 +8585,12 @@
               "value": "new-empty-name",
               "target": {
                 "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "[data-np-name]"
               }
             }
           ]
@@ -8591,6 +8645,12 @@
               "target": {
                 "selector": "[data-hstate]"
               }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "[data-np-name]"
+              }
             }
           ],
           "1024x768": [
@@ -8615,6 +8675,12 @@
               "value": "new-name-taken",
               "target": {
                 "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "[data-np-name]"
               }
             }
           ]

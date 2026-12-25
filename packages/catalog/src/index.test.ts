@@ -1,4 +1,5 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import { allowFixturePaidTranslation } from "../../../tests/fixtures/paid-translation.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -1314,6 +1315,119 @@ describe("unified membership transitions", () => {
       ),
     ).toMatchObject({ state: "pending", role: "editor" });
     expect(attempt).toHaveBeenCalledTimes(5);
+  });
+  it("286 renames a project for any Producer, exactly once, and for nobody else", async () => {
+    const f = await membershipFixture();
+    const people = {} as Record<
+      "administrator" | "editor" | "researcher" | "viewer",
+      AuthenticatedActor
+    >;
+    for (const role of [
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+    ] as const) {
+      people[role] = await f.register(role);
+      await inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        people[role].userId,
+        role,
+      );
+    }
+    const stored = async () =>
+      (
+        await f.database.query<{ name: string; version: number }>(
+          "SELECT name, version FROM projects WHERE id = $1",
+          [f.project.id],
+        )
+      ).rows[0]!;
+    const events = async () =>
+      (await f.catalog.listGovernanceEvents(f.owner, f.project.id)).filter(
+        (e) => e.eventType === "project_renamed",
+      );
+    const { version } = await stored();
+    const request = {
+      name: "One name",
+      expectedVersion: version,
+      idempotencyKey: "rename-1",
+    };
+    for (const who of [
+      people.editor,
+      people.researcher,
+      people.viewer,
+      await f.register("Outsider"),
+    ])
+      await expect(
+        f.catalog.renameProject(who, f.project.id, request),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await stored()).toEqual({ name: "Membership fixture", version });
+
+    const renamed = await f.catalog.renameProject(
+      people.administrator,
+      f.project.id,
+      request,
+    );
+    expect(renamed).toMatchObject({ name: "One name", version: version + 1 });
+    // A lost reply is answered again; the same key cannot carry another name.
+    await expect(
+      f.catalog.renameProject(people.administrator, f.project.id, request),
+    ).resolves.toEqual(renamed);
+    await expect(
+      f.catalog.renameProject(people.administrator, f.project.id, {
+        ...request,
+        name: "Another",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      f.catalog.renameProject(f.owner, f.project.id, {
+        ...request,
+        name: "Stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await events()).toMatchObject([
+      { actorId: people.administrator.userId },
+    ]);
+
+    // The same name adds no event, yet its receipt outlives a later change.
+    const same = {
+      name: "One name",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-same",
+    };
+    const unchanged = await f.catalog.renameProject(
+      f.owner,
+      f.project.id,
+      same,
+    );
+    expect(unchanged.version).toBe(version + 1);
+    await f.catalog.renameProject(f.owner, f.project.id, {
+      name: "Newer",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-2",
+    });
+    await expect(
+      f.catalog.renameProject(f.owner, f.project.id, same),
+    ).resolves.toEqual(unchanged);
+    expect(await stored()).toEqual({ name: "Newer", version: version + 2 });
+    expect(await events()).toHaveLength(2);
+    for (const who of [f.owner, people.viewer])
+      expect(await f.catalog.listProjects(who)).toMatchObject([
+        { name: "Newer" },
+      ]);
+    // Someone who has lost the role cannot replay their old rename.
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      people.administrator.userId,
+      "viewer",
+      await f.version(people.administrator.userId),
+    );
+    await expect(
+      f.catalog.renameProject(people.administrator, f.project.id, request),
+    ).rejects.toMatchObject({ statusCode: 403 });
   });
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
@@ -9706,6 +9820,25 @@ describe("project-video language decisions", () => {
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
     expect(review).not.toHaveProperty("objectKey");
+    // An archived project stays readable (#286), for the same people only.
+    const move = async (command: "archive" | "restore") =>
+      catalog.changeProjectState(actor, project.id, command, {
+        expectedVersion: (await catalog.getProject(actor, project.id)).version,
+        idempotencyKey: randomUUID(),
+      });
+    await move("archive");
+    const reviewAs = (who: typeof actor) =>
+      catalog.reviewManualTimedTranscriptCandidate(
+        who,
+        project.id,
+        item.catalogVideoId!,
+        winner.candidate!.candidateId,
+        { offset: 0, limit: 3 },
+      );
+    expect(await reviewAs(actor)).toEqual(review);
+    for (const who of [viewer, outsider])
+      await expect(reviewAs(who)).rejects.toMatchObject({ statusCode: 403 });
+    await move("restore");
 
     const corruptedStore: TranscriptObjectStore = {
       put: (input) => store.put(input),
@@ -11941,6 +12074,7 @@ describe("claimed cloud translation source", () => {
         basis: "user_confirmation",
       },
     );
+    await allowFixturePaidTranslation(database, catalog, actor, project.id);
     const consent = {
       provider: "amazon-translate" as const,
       disclosureVersion: 1 as const,
@@ -11954,6 +12088,7 @@ describe("claimed cloud translation source", () => {
     const created = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
       name: "Consented batch",
+      acceptedEstimateMicros: 1_000_000,
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
@@ -11973,6 +12108,7 @@ describe("claimed cloud translation source", () => {
           canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
           title: "Romanian fixture",
           sourceLanguage: "ro",
+          durationMs: 1_000,
         },
       ],
     });

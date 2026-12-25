@@ -28,6 +28,8 @@ type HomeInput = {
   query: string;
   sort: HomeSort;
   rosters?: ReadonlyMap<string, HomeRoster>;
+  /** The signed-in member, marked "(you)" in the Members popup. */
+  userId?: string | undefined;
   tooltip: string | null;
   onOpen(id: string): void;
   onQuery(query: string): void;
@@ -161,12 +163,13 @@ export function veraHomeValues(
               ? by
                   .filter((g) => g.members.length)
                   .map((g) => ({
-                    k: g.group + " · " + g.members.length,
+                    k: g.group + "s · " + g.members.length,
                     names: g.members
                       .map(
                         (m) =>
                           m.displayName +
-                          (m.role === "owner" ? " (owner)" : ""),
+                          (m.role === "owner" ? " (owner)" : "") +
+                          (m.userId === input.userId ? " (you)" : ""),
                       )
                       .join(", "),
                   }))
@@ -210,8 +213,5 @@ export function veraHomeValues(
     headRowStyle:
       grid +
       "padding:9px 14px;background:#161920;border-radius:8px 8px 0 0;font:600 10.5px/1.4 Inter,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#8d949e",
-    homeStyle:
-      "flex:1 1 auto;min-height:0;overflow:auto;display:grid;align-content:start;gap:14px;padding:" +
-      (input.compact ? "22px 22px 28px" : "22px 28px 28px"),
   };
 }
