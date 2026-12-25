@@ -7,6 +7,7 @@ const names = {
   still: "Save as still",
   audio: "Save audio",
   youtube: "Save video",
+  pdf: "Save PDF",
 };
 const status = byId("status");
 const projects = byId("project");
@@ -277,7 +278,9 @@ async function load() {
       byId("heading").textContent = byId("submit").textContent =
         names[draft.kind];
       byId("source").textContent =
-        (draft.metadata?.title || draft.title || "") + " " + draft.url;
+        draft.kind === "pdf"
+          ? draft.title + " — " + new URL(draft.url).hostname
+          : (draft.metadata?.title || draft.title || "") + " " + draft.url;
       if (draft.kind === "youtube") {
         byId("video-reason").hidden = false;
         byId("time-label").hidden = false;
@@ -514,8 +517,12 @@ byId("save").onsubmit = async (event) => {
     }
     const receipt = await gateway(
       paired.origin,
-      "projects/" + encodeURIComponent(projectId) + "/captures",
-      body,
+      "projects/" +
+        encodeURIComponent(projectId) +
+        (draft.kind === "pdf" ? "/pdf" : "/captures"),
+      draft.kind === "pdf"
+        ? { url: body.url, requestId: body.requestId }
+        : body,
       paired.key,
     );
     const reused = receipt.sourceDisposition === "reused";
@@ -549,6 +556,8 @@ byId("save").onsubmit = async (event) => {
         reasonDrafts.set(projectId, reason.value);
         reasonDirty.set(projectId, false);
       }
+    } else if (draft.kind === "pdf" && reused) {
+      status.textContent = "Already in this project.";
     } else if (receipt.missingPictures?.length) {
       status.textContent =
         "Saved to " +

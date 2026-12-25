@@ -30,7 +30,7 @@ Submitting the same video again gives you a fresh comment field. In the same pro
 
 If Chrome cannot capture a picture, the confirmation shows which view is missing. After saving, keep the picture repair code. Capture the same page or exact quote again, choose the original project, and enter the code under **Add missing pictures to an earlier save**. Research adds the available pictures to the original item.
 
-Pictures reflect what Chrome can display in the active tab. Review their previews before saving. For a PDF, use Research’s PDF workflow.
+Pictures reflect what Chrome can display in the active tab. Review their previews before saving. For a PDF open in Chrome, choose **Save PDF** or use the Save page shortcut. The extension sends only the public link to Research (up to 20 MB); for a PDF on your computer or behind a sign-in, download it and add the file directly in Research.
 
 ## Whole pages (switched off)
 
