@@ -1377,6 +1377,7 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
   // fill, or synthetic DOM focus/activation is allowed.
   async function tabTo(target: Locator) {
     await expect(target).toBeVisible();
+    await expect(target).toHaveAccessibleName(/\S/);
     for (let i = 0; i < 100; i++) {
       if (await target.evaluate((el) => el.ownerDocument.activeElement === el))
         return;
@@ -1397,7 +1398,9 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
 
   const sources = page.getByRole("region", { name: "Research sources" });
   const add = sources.getByRole("button", { name: "+ Add source" });
-  await activate(add);
+  await tabTo(add);
+  await expect(add).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
   const dialog = sources.getByRole("dialog", { name: "Add a source" });
   const link = dialog.getByLabel("Link", { exact: true });
   await expect(link).toBeFocused();
@@ -6882,6 +6885,9 @@ for (const viewport of [
       const retry = page.getByRole("button", { name: "Try reading it again" });
       // Preserve the approved control appearance while refusing an unmounted action.
       await expect(retry).toHaveAttribute("aria-disabled", "true");
+      await expect(retry).toHaveAccessibleDescription(
+        "No same-source extraction retry is available. Type a quote instead.",
+      );
       await retry.focus();
       await expect(page.getByRole("tooltip")).toHaveText(
         "No same-source extraction retry is available. Type a quote instead.",
@@ -7371,6 +7377,9 @@ for (const viewport of [
     );
     const wordControl = panel.locator('[data-f="m-words"]');
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
+    await expect(wordControl).toHaveAccessibleDescription(
+      "Word selection on the page picture is not available yet. Use Draw box.",
+    );
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
       "Word selection on the page picture is not available yet. Use Draw box.",
@@ -13624,6 +13633,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const rail = page.getByRole("complementary", { name: "Player" });
     for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
       const mark = rail.getByRole("button", { name });
+      await expect(mark).toHaveAccessibleDescription(
+        "Read-only — you cannot log clips in this project.",
+      );
       await mark.hover();
       const tip = rail.getByRole("tooltip");
       await expect(tip).toHaveText(
@@ -13662,7 +13674,13 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     };
     await openVideo(page, true, transcript, false, undefined, noteShown, true);
-    await page.locator('[data-f="why"]').click();
+    const opener = page.locator('[data-f="why"]');
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Why this source is here",
+    });
+    await expect(dialog).toBeFocused();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
     );
@@ -13670,6 +13688,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await inFullView(note)).toBe(true);
     await page.keyboard.press("Escape");
     await expect(note).toHaveCount(0);
+    await expect(opener).toBeFocused();
   });
 
   test("#794 what New clip says lines up with the rest of the panel", async ({

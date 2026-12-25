@@ -600,22 +600,33 @@ export function PagePictureWorkspace({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  const unavailableReason = (control: Element) =>
+    control.matches(addPageControl)
+      ? alreadySavedReason
+      : control.matches('[data-f="m-words"]')
+        ? "Word selection on the page picture is not available yet. Use Draw box."
+        : control.matches("[data-edit]") && canEditGroups
+          ? "Editing text regions is not available yet."
+          : control.matches(groupControls + ', [data-edit], [data-f="m-box"]')
+            ? "Wait for the current saved Page revision before editing"
+            : !canWrite
+              ? "Read-only — you cannot edit this Page."
+              : !url
+                ? "Load the saved Page picture first."
+                : "This Page editing workflow is not mounted.";
   useLayoutEffect(() => {
     for (const el of root.current?.querySelectorAll(
       '[data-rpick], [data-edit], [data-f="m-box"], ' + groupControls,
     ) ?? [])
-      if (!el.matches(unavailableControls)) el.removeAttribute("aria-disabled");
+      if (!el.matches(unavailableControls)) {
+        el.removeAttribute("aria-disabled");
+        el.removeAttribute("aria-description");
+      }
     for (const el of root.current?.querySelectorAll(unavailableControls) ??
       []) {
       el.setAttribute("aria-disabled", "true");
-      if (el.matches('[data-f="m-words"]')) {
-        el.setAttribute(
-          "aria-description",
-          "Word selection on the page picture is not available yet. Use Draw box.",
-        );
-      }
+      el.setAttribute("aria-description", unavailableReason(el));
       if (el.matches(addPageControl)) {
-        el.setAttribute("aria-description", alreadySavedReason);
         el.setAttribute("title", alreadySavedReason);
       }
     }
@@ -628,19 +639,7 @@ export function PagePictureWorkspace({
     setTip({
       left: Math.max(0, Math.min(box.left - frame.left, frame.width - 160)),
       top: box.bottom - frame.top + 6,
-      reason: control.matches(addPageControl)
-        ? alreadySavedReason
-        : control.matches('[data-f="m-words"]')
-          ? "Word selection on the page picture is not available yet. Use Draw box."
-          : control.matches("[data-edit]") && canEditGroups
-            ? "Editing text regions is not available yet."
-            : control.matches(groupControls + ', [data-edit], [data-f="m-box"]')
-              ? "Wait for the current saved Page revision before editing"
-              : !canWrite
-                ? "Read-only — you cannot edit this Page."
-                : !url
-                  ? "Load the saved Page picture first."
-                  : "This Page editing workflow is not mounted.",
+      reason: unavailableReason(control),
     });
   }
   const values = pageWorkspaceValues({

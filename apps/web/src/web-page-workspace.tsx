@@ -88,8 +88,14 @@ function FailedArticle({
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
-      if (reasonFor(button)) button.setAttribute("aria-disabled", "true");
-      else button.removeAttribute("aria-disabled");
+      const reason = reasonFor(button);
+      if (reason) {
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("aria-description", reason);
+      } else {
+        button.removeAttribute("aria-disabled");
+        button.removeAttribute("aria-description");
+      }
     }
   });
   function pointTo(event: SyntheticEvent) {
