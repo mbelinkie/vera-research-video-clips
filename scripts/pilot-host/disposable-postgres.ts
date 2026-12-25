@@ -60,6 +60,8 @@ export async function startDisposablePostgres(
     bin?: string;
     /** Check passwords, with this one for the superuser. */
     password?: string;
+    /** Only to prove that another encoding is refused. */
+    encoding?: "SQL_ASCII";
   } = {},
 ): Promise<DisposablePostgres> {
   const binaries = options.bin ?? found;
@@ -102,7 +104,7 @@ export async function startDisposablePostgres(
         ? ["-A", "scram-sha-256", `--pwfile=${passwordFile}`]
         : ["-A", "trust"]),
       "-E",
-      "UTF8",
+      options.encoding ?? "UTF8",
       "--no-sync",
     ]);
     run("pg_ctl", [

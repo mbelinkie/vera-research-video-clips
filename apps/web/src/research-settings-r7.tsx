@@ -2,6 +2,7 @@
  * Only the Research-owned first slice is writable. No sample project data.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useHelpWidth } from "./help/help-state.ts";
 import type {
   ProjectRole,
   ProjectSourceCaptions,
@@ -652,21 +653,29 @@ export function ResearchSettingsR7({
   }
   useEffect(() => {
     function keys(event: KeyboardEvent) {
+      // Help is read beside this window (#840): its keys are its own, and Tab
+      // goes through both.
+      const help = document.querySelector<HTMLElement>("[data-help-panel]");
       if (event.key === "Escape") {
+        if (help?.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
         if (!onEscape?.()) onClose();
         return;
       }
       if (event.key !== "Tab" || !dialog.current) return;
-      const nodes = [
-        ...dialog.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]',
-        ),
-      ].filter((el) => el.offsetParent !== null);
+      const nodes = [dialog.current, help]
+        .flatMap((area) => [
+          ...(area?.querySelectorAll<HTMLElement>(
+            'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]',
+          ) ?? []),
+        ])
+        .filter((el) => el.getClientRects().length);
       const focus = document.activeElement;
       const from =
-        focus && dialog.current.contains(focus) ? focus : dialog.current;
+        focus && (dialog.current.contains(focus) || help?.contains(focus))
+          ? focus
+          : dialog.current;
       const next = event.shiftKey
         ? nodes.findLast((node) =>
             Boolean(from.compareDocumentPosition(node) & 2),
@@ -679,6 +688,7 @@ export function ResearchSettingsR7({
     document.addEventListener("keydown", keys, true);
     return () => document.removeEventListener("keydown", keys, true);
   }, [onClose, onEscape]);
+  const besideHelp = useHelpWidth() > 0;
   return (
     <div className="ps-scrim">
       <section
@@ -687,7 +697,7 @@ export function ResearchSettingsR7({
         id="tl-settings"
         data-pop="settings"
         role="dialog"
-        aria-modal="true"
+        aria-modal={besideHelp ? undefined : "true"}
         aria-label={`Project settings · ${source.projectName}`}
         tabIndex={-1}
       >

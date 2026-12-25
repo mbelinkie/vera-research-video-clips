@@ -3,7 +3,7 @@
 // belong to it, and what was being done when something stopped.
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, open, rm } from "node:fs/promises";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { ensurePrivateDir, syncDirectory, writeState } from "./files.ts";
@@ -14,6 +14,7 @@ import {
   type JobState,
 } from "./operations.ts";
 import {
+  gateRootOf,
   readSharedSettings,
   sharedDatabaseUrl,
   sharedModeIsOn,
@@ -41,7 +42,14 @@ export type SharedRecord = {
   pictures: string;
 };
 export type SharedOperationKind =
-  "activate" | "backup" | "drill" | "update" | "restore" | "undo" | "recover";
+  | "activate"
+  | "backup"
+  | "drill"
+  | "update"
+  | "restore"
+  | "undo"
+  | "recover"
+  | "rebuild";
 export type SharedOperation = {
   format: 1;
   operation: string;
@@ -56,6 +64,8 @@ export type SharedOperation = {
     pictures?: string;
   };
   sourceOperation?: string;
+  /** A rebuild (#1256): the lost installation's journal, marked once it opened. */
+  oldJournal?: string;
   /** An update is final from here: undo would drop saves people have made. */
   committed?: true;
   /** The unfinished update an undo belongs to. */
@@ -134,6 +144,13 @@ export async function resolveSharedMode(
   env: Record<string, string>,
 ): Promise<{ shared?: SharedSettings; record?: SharedRecord }> {
   if (!(await sharedModeIsOn(home, env))) return {};
+  // A rebuild (#1256) that was cut off between two renames left no gate folder,
+  // and without one no command could start to recover it.
+  if (
+    !(await pathExists(gateRootOf(home))) &&
+    (await readOperation(home))?.kind === "rebuild"
+  )
+    await mkdir(gateRootOf(home), { mode: 0o700 });
   const shared = await readSharedSettings(home, env);
   const record = await readRecord(home);
   if (record) env.PILOT_OBJECT_ROOT = record.objects;

@@ -57,6 +57,8 @@
     "test:page-review:hosted": "node scripts/verify-page-review-hosted.mjs",
     "test:aws:s3": "vitest run tests/integration/shared-transcript-store.aws.test.ts",
     "test:e2e": "playwright test",
+    "build:help": "node --import tsx scripts/build-help-pages.ts",
+    "test:help": "npm run build:web && vite build --config tests/help/vite.config.ts && playwright test -c playwright.help.config.ts",
     "test:e2e:extension:headless": "unset VERA_EXTENSION_PROFILE_DIR; export VERA_EXTENSION_REAL_CHROME=1 VERA_EXTENSION_HEADLESS=1; VERA_EXTENSION_CHROME_PATH=\"$(node --input-type=module -e 'import { chromium } from \"@playwright/test\"; console.log(chromium.executablePath())')\" && export VERA_EXTENSION_CHROME_PATH && playwright test -c playwright.extension.config.ts",
     "test:research-274:native": "node scripts/verify-research-274-native.mjs",
     "test:research-276:ci": "node scripts/test-research-276-ci.mjs",
