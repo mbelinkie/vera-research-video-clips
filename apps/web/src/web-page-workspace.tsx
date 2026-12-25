@@ -820,6 +820,7 @@ export function WebPageWorkspace({
               newest={wordsPage}
               quote={openQuote}
               words={quoteWords.error ? null : quoteWords.data}
+              wordsError={quoteWords.error}
               quotes={quotes.data ?? []}
               tools={pictureTools}
               onOpenQuote={(quote) => {
@@ -860,7 +861,7 @@ export function WebPageWorkspace({
                 ? { onSelectWords: () => chooseWords(true) }
                 : {
                     wordsOff: withWords.error
-                      ? "The words saved with this page couldn’t be loaded. Use Draw box."
+                      ? wordsFailedReason + " Use Draw box."
                       : withWords.loaded
                         ? noWordsReason + " Use Draw box."
                         : "Looking for this page’s words…",
@@ -890,7 +891,17 @@ export function WebPageWorkspace({
                 <nav aria-label="Picture views">
                   {wordsPage
                     ? wordsButton
-                    : !showPageWorkspace && asset && <NoWords />}
+                    : !showPageWorkspace &&
+                      asset && (
+                        <NoWords
+                          reason={
+                            withWords.error ? wordsFailedReason : noWordsReason
+                          }
+                          {...(withWords.error
+                            ? { onRetry: () => setRetry((n) => n + 1) }
+                            : {})}
+                        />
+                      )}
                   {selectedQuote && (
                     <>
                       <button
@@ -986,23 +997,35 @@ export function WebPageWorkspace({
 }
 
 const noWordsReason = "This page was saved without selectable words.";
+const wordsFailedReason = "The words saved with this page couldn’t be loaded.";
 
 /** Select words, off, with its reason in view. */
-function NoWords() {
-  const reason = useId();
+function NoWords({
+  reason,
+  onRetry,
+}: {
+  reason: string;
+  onRetry?: () => void;
+}) {
+  const id = useId();
   return (
     <>
       <button
         type="button"
         aria-disabled="true"
         aria-pressed={false}
-        aria-describedby={reason}
+        aria-describedby={id}
       >
         Select words
       </button>
-      <span id={reason} className="muted">
-        {noWordsReason}
+      <span id={id} className="muted">
+        {reason}
       </span>
+      {onRetry && (
+        <button type="button" onClick={onRetry}>
+          Try again
+        </button>
+      )}
     </>
   );
 }

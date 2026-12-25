@@ -102,6 +102,7 @@ export function SavedPageWorkspace({
   newest,
   quote,
   words,
+  wordsError,
   quotes,
   tools,
   onOpenQuote,
@@ -116,6 +117,7 @@ export function SavedPageWorkspace({
   quote: Quote | undefined;
   /** Its words: undefined while they load, null if it has none here. */
   words: SavedPageQuote | null | undefined;
+  wordsError: string | undefined;
   /** The source's quotes, as listed now. */
   quotes: readonly Quote[];
   tools: ReactNode;
@@ -296,6 +298,14 @@ export function SavedPageWorkspace({
         </p>
       )}
       {error && <p role="alert">{error}</p>}
+      {wordsError && (
+        <p role="alert">
+          This quote’s place on the page couldn’t be loaded. The quote is safe.{" "}
+          <button type="button" onClick={onReload}>
+            Try again
+          </button>
+        </p>
+      )}
       {read.error && (
         <p role="alert">
           {read.error}{" "}
