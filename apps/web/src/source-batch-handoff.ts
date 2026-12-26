@@ -64,3 +64,22 @@ export function sameBatchSnapshot(
 ) {
   return first === second;
 }
+
+export type BatchSubmission = Readonly<{
+  scope: BatchScope;
+  key: string;
+  id: string;
+}>;
+
+/** Keep the same ID after an ambiguous response, not after a different intent. */
+export function batchSubmissionFor(
+  previous: BatchSubmission | undefined,
+  scope: BatchScope,
+  intent: unknown,
+  newId: () => string = () => crypto.randomUUID(),
+): BatchSubmission {
+  const key = JSON.stringify(intent);
+  return previous?.scope === scope && previous.key === key
+    ? previous
+    : { scope, key, id: newId() };
+}

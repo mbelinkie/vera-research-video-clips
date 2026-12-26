@@ -4,6 +4,8 @@ import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
+  batchSubmissionFor,
+  type BatchSubmission,
   sameBatchSnapshot,
   currentBatchInputs,
   type BatchScope,
@@ -274,6 +276,7 @@ export function BatchWorkspace({
   const lastAppliedRefreshGeneration = useRef(0);
   const batchRequestGeneration = useRef(0);
   const createBatchInFlight = useRef(false);
+  const batchSubmission = useRef<BatchSubmission | undefined>(undefined);
   const timedImportGeneration = useRef(0);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const batchNameRef = useRef<HTMLInputElement>(null);
@@ -771,16 +774,26 @@ export function BatchWorkspace({
     createBatchInFlight.current = true;
     setBusy(true);
     try {
+      const intent = {
+        name: batchName.trim(),
+        inputs,
+        ...requestOptions,
+        ...paidStart.start,
+      };
+      const submission = batchSubmissionFor(
+        batchSubmission.current,
+        batchScope,
+        intent,
+      );
+      batchSubmission.current = submission;
       const payload = await request(
         `/api/projects/${projectId}/transcription-batches`,
         {
           method: "POST",
           body: JSON.stringify({
-            name: batchName,
-            inputs,
-            ...requestOptions,
+            ...intent,
+            submissionId: submission.id,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
-            ...paidStart.start,
           }),
         },
       );
@@ -790,6 +803,7 @@ export function BatchWorkspace({
         currentSnapshot.current.scope !== snapshot.scope
       )
         return;
+      batchSubmission.current = undefined;
       setSelectedBatch(created);
       setSelectedBatchId(created.batch.id);
       setBatchName("");
