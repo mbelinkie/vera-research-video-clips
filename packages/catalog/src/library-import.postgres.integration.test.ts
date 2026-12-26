@@ -100,9 +100,7 @@ it.skipIf(!adminUrl || !pgBin)(
       await restored?.close();
       await source?.close();
       for (const name of names)
-        await admin.query(
-          'DROP DATABASE IF EXISTS "' + name + '" WITH (FORCE)',
-        );
+        await admin.query('DROP DATABASE IF EXISTS "' + name + '"');
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }
@@ -216,7 +214,9 @@ it.skipIf(!adminUrl || !pgBin)(
     } finally {
       await other?.end();
       await db?.close();
-      await admin.query('DROP DATABASE IF EXISTS "' + name + '" WITH (FORCE)');
+      // Not WITH (FORCE): a closed pool's last connection can still be ending.
+      // An ordinary drop waits for it; FORCE ends it as an uncaught error.
+      await admin.query('DROP DATABASE IF EXISTS "' + name + '"');
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }
