@@ -21608,6 +21608,7 @@ export class SharedProjectCatalog {
           if ((transcriptionGrantId || translationGrantId) && !paidRequestId)
             idempotencyKey = await this.paidStartKey(
               projectId,
+              catalogVideoId,
               idempotencyKey,
               batchId,
             );
@@ -21726,34 +21727,39 @@ export class SharedProjectCatalog {
 
   /** The job key for a new paid Start, called with the project locked, which
    * also keeps Retry out. A finished job's key would only attach the Start to
-   * that old result, so it gets its own (#963), unless that could pay for the
-   * same work twice. */
+   * that old result, so it gets its own (#963), unless a provider may still
+   * charge for the old one. The disclosure accepted does not make it other
+   * work. A transcript an unfinished job paid for is reused by the worker. */
   private async paidStartKey(
     projectId: string,
+    catalogVideoId: string,
     key: string,
     batchId: string,
   ): Promise<string> {
-    const sameWork = `project_id = $1 AND kind = 'transcription'
-      AND (idempotency_key = $2 OR starts_with(idempotency_key, $2 || ':start-'))`;
+    const sameWork = `regexp_replace(%, '(:translate-.*)-v[0-9]+(:transcribe-)', '\\1\\2')`;
+    const [stored, wanted] = ["j.idempotency_key", "$3::text"].map((value) =>
+      sameWork.replace("%", value),
+    );
     const earlier = await this.database.query<DbRow>(
-      `SELECT j.id, j.idempotency_key,
+      `SELECT j.id, j.idempotency_key, j.state,
               j.payload->'translationConsent'->>'provider' AS translation_provider,
-              (j.state = 'failed' AND j.payload->'lastError'->>'retryable' = 'true'
-                AND EXISTS (
-                  SELECT 1 FROM amazon_transcribe_operations saved
-                  WHERE saved.work_id = j.id::text AND saved.state = 'succeeded'
-                    AND saved.normalized_result IS NOT NULL
-                )) AS holds_paid_result,
-              (j.state IN ('failed', 'canceled') OR EXISTS (
+              EXISTS (
                 SELECT 1 FROM transcription_batch_items bi
-                WHERE bi.job_id = j.id AND bi.error_code = $3
-              )) AS ended_unpaid
-       FROM jobs j WHERE ${sameWork}
+                WHERE bi.job_id = j.id AND bi.error_code = $4
+              ) AS paid_translation_missed
+       FROM jobs j
+       WHERE j.project_id = $1 AND j.kind = 'transcription'
+         AND j.payload->>'catalogVideoId' = $2
+         AND (${stored} = ${wanted} OR starts_with(${stored}, ${wanted} || ':start-'))
        ORDER BY j.created_at DESC, j.id`,
-      [projectId, key, paidTranslationMissedCode],
+      [projectId, catalogVideoId, key, paidTranslationMissedCode],
     );
     const newest = earlier.rows[0];
     if (!newest) return key;
+    const active = earlier.rows.find(
+      (job) => !["failed", "canceled", "complete"].includes(String(job.state)),
+    );
+    if (active) return String(active.idempotency_key);
     const operationIds = (job: DbRow) => [
       String(job.id),
       ...(job.translation_provider
@@ -21773,14 +21779,18 @@ export class SharedProjectCatalog {
       [earlier.rows.flatMap(operationIds)],
     );
     const mayStillCharge = new Set(charging.rows.map((row) => String(row.id)));
-    // Retry recovers what these already bought or may still be charged for.
-    const recoverable = earlier.rows.find(
-      (job) =>
-        job.holds_paid_result ||
-        operationIds(job).some((id) => mayStillCharge.has(id)),
+    // Retry recovers what these may still be charged for.
+    const recoverable = earlier.rows.find((job) =>
+      operationIds(job).some((id) => mayStillCharge.has(id)),
     );
     if (recoverable) return String(recoverable.idempotency_key);
-    if (!newest.ended_unpaid) return String(newest.idempotency_key);
+    const newestKey = String(newest.idempotency_key);
+    if (
+      newest.state === "complete" &&
+      !newest.paid_translation_missed &&
+      (newestKey === key || newestKey.startsWith(`${key}:start-`))
+    )
+      return newestKey;
     // Retry on a replaced job would pay for the same work beside the new one.
     await this.database.query(
       `UPDATE transcription_batch_items

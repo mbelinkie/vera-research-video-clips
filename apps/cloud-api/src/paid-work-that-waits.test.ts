@@ -122,8 +122,10 @@ const post = async (path: string, payload: object) => {
 const start = async (
   input: string,
   using: readonly Service[],
-  disclosureVersion = 1,
+  disclosure: number | Record<Service, number> = 1,
 ) => {
+  const accepted = (service: Service) =>
+    typeof disclosure === "number" ? disclosure : disclosure[service];
   const response = await post("transcription-batches", {
     name: "Waiting fixture",
     inputs: [input],
@@ -140,7 +142,7 @@ const start = async (
           transcriptionConsent: {
             providerId: "fixture-transcription",
             service: "transcription",
-            disclosureVersion,
+            disclosureVersion: accepted("transcription"),
             consentAccepted: true,
           },
         }
@@ -149,7 +151,7 @@ const start = async (
       ? {
           translationConsent: {
             provider: "fixture-translation",
-            disclosureVersion,
+            disclosureVersion: accepted("translation"),
             transcriptTextTransferAccepted: true,
           },
         }
@@ -508,23 +510,100 @@ it("does not start a second job while the first may still be charged", async () 
   expect(rows).toHaveLength(1);
 });
 
-it("keeps a paid transcription when its paid translation is refused", async () => {
-  const before = await charges();
+describe("a paid transcription whose paid translation was refused", () => {
+  const refuse = async (change: () => Promise<unknown>, free?: false) => {
+    const input = await newSource();
+    const item = await start(input, services);
+    wait(16);
+    await change();
+    const outcome = await work(free === false ? { freeTranslator: false } : {});
+    expect(paid).toEqual({ transcription: 1, translation: 0 });
+    wait(1);
+    return { input, item, outcome };
+  };
+  const paidOnce = async (item: Item, before: number) => {
+    expect(paid).toEqual({ transcription: 1, translation: 1 });
+    expect(await charges()).toBe(before + 2);
+    expect(await englishProvider(item)).toBe("fixture-translation");
+  };
+
+  it("is reused by Retry", async () => {
+    const before = await charges();
+    const { item } = await refuse(() => setPolicy("translation", "off"));
+    await setPolicy("translation", "producers");
+    expect((await retry(await read(item))).status).toBe(200);
+    await expect(work()).resolves.toBe("processed");
+    await paidOnce(item, before);
+  });
+
+  it("is reused by a new Start", async () => {
+    const before = await charges();
+    const { input, item } = await refuse(() => setPolicy("translation", "off"));
+    await setPolicy("translation", "producers");
+    const again = await start(input, services);
+    expect(again.jobId).not.toBe(item.jobId);
+    expect((await retry(await read(item))).status).toBe(409);
+    await expect(work()).resolves.toBe("processed");
+    await paidOnce(again, before);
+  });
+
+  it.each([
+    ["failed", false],
+    ["processed", undefined],
+  ] as const)(
+    "is reused by a new Start with a new disclosure, after the first %s",
+    async (outcome, free) => {
+      const before = await charges();
+      const refused = await refuse(() => setDisclosure("translation", 2), free);
+      expect(refused.outcome).toBe(outcome);
+      expect((await read(refused.item)).error?.code).toBe(
+        outcome === "failed" ? "paid_terms_changed" : "paid_translation_missed",
+      );
+      const again = await start(refused.input, services, {
+        transcription: 1,
+        translation: 2,
+      });
+      await expect(work()).resolves.toBe("processed");
+      await paidOnce(again, before);
+    },
+  );
+
+  it("is not reused in another language, or once a job delivered it", async () => {
+    const { input, item } = await refuse(() => setPolicy("translation", "off"));
+    await setPolicy("translation", "producers");
+    const { catalogVideoId } = await read(item);
+    await catalog.confirmProjectVideoLanguageDecision(
+      owner,
+      projectId,
+      catalogVideoId!,
+      {
+        idempotencyKey: randomUUID(),
+        expectedDecisionVersion: 1,
+        resolvedLanguage: "es",
+        basis: "user_confirmation",
+      },
+    );
+    await start(input, services);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.transcription).toBe(2);
+    // Everything was delivered, so transcribing alone is a fresh request.
+    wait(1);
+    await start(input, ["transcription"]);
+    await expect(work()).resolves.not.toBe("failed");
+    expect(paid.transcription).toBe(3);
+  });
+});
+
+it("joins a waiting job even when the disclosure changed since", async () => {
   const input = await newSource();
   const item = await start(input, services);
-  wait(16);
-  await setPolicy("translation", "off");
-  await expect(work()).resolves.toBe("failed");
-  expect(paid).toEqual({ transcription: 1, translation: 0 });
-  // Starting again would buy the transcription twice; Retry does not.
+  await setDisclosure("translation", 2);
   wait(1);
-  await setPolicy("translation", "producers");
-  expect((await start(input, services)).jobId).toBe(item.jobId);
-  expect((await retry(await read(item))).status).toBe(200);
-  await expect(work()).resolves.toBe("processed");
-  expect(paid).toEqual({ transcription: 1, translation: 1 });
-  expect(await charges()).toBe(before + 2);
-  expect(await englishProvider(item)).toBe("fixture-translation");
+  const again = await start(input, services, {
+    transcription: 1,
+    translation: 2,
+  });
+  expect(again.jobId).toBe(item.jobId);
 });
 
 it("says so when the free translator replaced the paid one", async () => {

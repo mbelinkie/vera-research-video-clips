@@ -115,6 +115,9 @@ export interface TranscriptPublicationClient {
   ): Promise<NormalizedTranscript>;
 }
 
+/** `alreadyPaid` hands back a saved result, so there is nothing to settle. */
+type PaidSpeechToText = SpeechToTextProvider & { alreadyPaid?: true };
+
 export type TranscriptPipelineOptions = {
   captions?: CaptionProvider;
   media?: MediaAcquisitionProvider;
@@ -132,10 +135,7 @@ export type TranscriptPipelineOptions = {
       /** Measured from the acquired audio; absent when unreadable. */
       audioSeconds?: number;
     },
-  ) =>
-    | SpeechToTextProvider
-    | undefined
-    | Promise<SpeechToTextProvider | undefined>;
+  ) => PaidSpeechToText | undefined | Promise<PaidSpeechToText | undefined>;
   finishCloudSpeechToText?: (input: {
     operationId: string;
     attempt: number;
@@ -936,7 +936,7 @@ async function resolveSourceTranscript(
     language: spokenLanguage,
     signal: context.signal,
   };
-  let selectedSpeechToText: SpeechToTextProvider;
+  let selectedSpeechToText: PaidSpeechToText;
   let startedCloud = false;
   let audioSeconds: number | undefined;
   // Admission can refuse before any paid operation exists. Only a successful
@@ -957,7 +957,8 @@ async function resolveSourceTranscript(
       true,
       audioSeconds,
     );
-    startedCloud = policy?.execution === "cloud";
+    startedCloud =
+      policy?.execution === "cloud" && !selectedSpeechToText.alreadyPaid;
   } catch (error) {
     context.signal.throwIfAborted();
     const code =
@@ -1079,7 +1080,7 @@ async function speechToTextForPolicy(
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
   start: boolean,
   audioSeconds?: number,
-): Promise<SpeechToTextProvider> {
+): Promise<PaidSpeechToText> {
   const policy = payload.transcriptionExecutionPolicy;
   if (!policy || policy.execution === "local") {
     if (!options.speechToText) throw new LocalRecognizerUnavailableError();
@@ -1224,7 +1225,16 @@ async function resolveEnglishTranscript(
               payload.targetLanguage,
               context.signal,
             ),
-        ),
+        ).catch((localError: unknown) => {
+          // Retry can't lift these refusals, so they must not be hidden behind
+          // a free translator that could not help either.
+          if (
+            !context.signal.aborted &&
+            (code === "paid_terms_changed" || code === "paid_approval_used")
+          )
+            throw error;
+          throw localError;
+        }),
         serverArtifacts: [],
       };
     }

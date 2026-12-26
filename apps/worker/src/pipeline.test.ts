@@ -48,7 +48,9 @@ import { WorkerBudgetDeniedError } from "./budget-denial.ts";
 import {
   createTranscriptPipelineExecutor,
   LocalTranslationUnavailableError,
+  PaidApprovalUsedError,
   PaidServiceDeniedError,
+  PaidTermsChangedError,
   executeDerivedTranslation,
   HttpTranscriptPublicationClient,
   type ClaimedTranslationClient,
@@ -1867,6 +1869,66 @@ describe("transcript pipeline", () => {
         ).toHaveLength(1);
       }
       expect(await readdir(scratchRoot)).toEqual([]);
+    },
+  );
+
+  it.each([PaidTermsChangedError, PaidApprovalUsedError])(
+    "keeps a final paid refusal when the free translator cannot help: %o",
+    async (Refusal) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        translationConsent: {
+          provider: "provider-alpha",
+          disclosureVersion: 3,
+          transcriptTextTransferAccepted: true,
+        },
+      };
+      const refusal = new Refusal();
+      const translate = vi.fn(async () => {
+        throw new Error("No approved local route.");
+      });
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () => [
+            {
+              id: "fixture:manual:es",
+              language: "es",
+              kind: "manual",
+              translatable: false,
+              downloadAccess: "available",
+            },
+          ],
+          acquire: async (videoId, track, scratch) => {
+            const path = join(scratch, "caption.vtt");
+            const contents =
+              "WEBVTT\n\n00:00.000 --> 00:00:01.000\nHola mundo.\n";
+            await writeFile(path, contents);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: Buffer.byteLength(contents),
+              provider: "fixture",
+            };
+          },
+        },
+        claimedTranslation: {
+          translate: async () => {
+            throw refusal;
+          },
+        },
+        translation: { translate },
+      });
+      await expect(executor(claimed, executionContext())).rejects.toBe(refusal);
+      expect(translate).toHaveBeenCalledOnce();
+      expect(publication.finalize).not.toHaveBeenCalled();
     },
   );
 

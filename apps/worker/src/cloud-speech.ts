@@ -23,7 +23,7 @@ export function createCloudSpeechToTextResolver(options: {
     providerId: string,
     configuration: { region: string; protectedCredentialReference?: string },
   ) => SpeechToTextProvider;
-  /** What this exact job already paid for and saved. */
+  /** What the given job paid for and saved. */
   savedResult: (jobId: string) => Promise<NormalizedTranscript | undefined>;
 }) {
   return async (
@@ -37,7 +37,7 @@ export function createCloudSpeechToTextResolver(options: {
       policy: TranscriptionExecutionPolicy;
       audioSeconds?: number;
     },
-  ): Promise<SpeechToTextProvider | undefined> => {
+  ): Promise<(SpeechToTextProvider & { alreadyPaid?: true }) | undefined> => {
     const { database, operations } = options;
     if (!database || !operations || !context.grantId)
       throw new PaidServiceDeniedError();
@@ -83,14 +83,21 @@ export function createCloudSpeechToTextResolver(options: {
     );
     const row = state.rows[0];
     if (!row) throw new PaidServiceDeniedError();
-    // A later step failed after this job's transcription was paid for. Use
-    // what it bought: nothing is sent, charged or recorded again.
-    const saved =
+    // A later step failed after the transcription was paid for, by this job or
+    // by one that this Start replaced. Use what it bought: nothing is sent,
+    // charged or recorded again.
+    const payers =
       row.operation_state === "succeeded"
-        ? await options.savedResult(context.operationId)
-        : undefined;
-    if (saved)
+        ? [context.operationId]
+        : row.operation_state
+          ? []
+          : await earlierPayers(database, context.operationId, providerId);
+    let saved: NormalizedTranscript | undefined;
+    for (const jobId of payers) saved ??= await options.savedResult(jobId);
+    if (saved) {
+      const transcript = saved;
       return {
+        alreadyPaid: true,
         checkLanguageSupport: (language) => ({
           state: "supported",
           provider: providerId,
@@ -98,8 +105,9 @@ export function createCloudSpeechToTextResolver(options: {
           sourceLanguage: language,
           version: "saved-result",
         }),
-        transcribe: async () => saved,
+        transcribe: async () => transcript,
       };
+    }
     const startOperation = {
       ...operation,
       // Prefer the duration measured from the downloaded audio; the
@@ -125,4 +133,43 @@ export function createCloudSpeechToTextResolver(options: {
     if (context.start) await operations.beginProviderOperation(startOperation);
     return adapter;
   };
+}
+
+/** Jobs that paid this provider to transcribe the same video in the same
+ * language, then ended without delivering everything. A later job that did
+ * deliver closes the matter: asking after that means a fresh transcription. */
+async function earlierPayers(
+  database: CloudDatabase,
+  jobId: string,
+  providerId: string,
+): Promise<string[]> {
+  const missed = `EXISTS (
+    SELECT 1 FROM transcription_batch_items notice
+    WHERE notice.job_id = % AND notice.error_code = 'paid_translation_missed')`;
+  const sameVideo = (other: string) => `${other}.project_id = job.project_id
+    AND ${other}.kind = 'transcription' AND ${other}.id <> job.id
+    AND ${other}.payload->>'catalogVideoId' = job.payload->>'catalogVideoId'`;
+  const { rows } = await database.query<{ id: string }>(
+    `SELECT earlier.id
+     FROM jobs job
+     JOIN jobs earlier ON ${sameVideo("earlier")}
+      AND earlier.created_at <= job.created_at
+      AND earlier.payload->>'transcriptionProfile' = job.payload->>'transcriptionProfile'
+      AND earlier.payload->'languageDecision'->>'resolvedLanguage'
+          IS NOT DISTINCT FROM job.payload->'languageDecision'->>'resolvedLanguage'
+     JOIN cloud_provider_operations operation
+       ON operation.id = earlier.id AND operation.provider_id = $2
+      AND operation.service = 'transcription' AND operation.state = 'succeeded'
+     WHERE job.id = $1
+       AND (earlier.state IN ('failed', 'canceled')
+         OR (earlier.state = 'complete' AND ${missed.replace("%", "earlier.id")}))
+       AND NOT EXISTS (
+         SELECT 1 FROM jobs delivered
+         WHERE ${sameVideo("delivered")} AND delivered.state = 'complete'
+           AND delivered.created_at > earlier.created_at
+           AND NOT ${missed.replace("%", "delivered.id")})
+     ORDER BY earlier.created_at DESC LIMIT 5`,
+    [jobId, providerId],
+  );
+  return rows.map((row) => row.id);
 }
