@@ -329,9 +329,13 @@ type PaidTranslationResult = {
 const providerCallLeaseMs = 5 * 60_000;
 /** Calls begun before this was recorded had no sign of life to read. */
 const callEndsAt = `COALESCE(o.call_expires_at, o.created_at + interval '10 minutes')`;
-/** Open paid work, aliased `o`, that nobody will come back to. */
+/** Open paid work, aliased `o`, that nobody will come back to. A worker told of
+ * a cancel reports the real cost within a minute, so it is given five (#1023). */
 const abandoned = (now: string) =>
-  `(o.service = 'translation' AND ${callEndsAt} <= ${now})`;
+  `((o.service = 'translation' AND ${callEndsAt} <= ${now})
+    OR (o.service = 'transcription' AND EXISTS (
+      SELECT 1 FROM jobs job WHERE job.id = o.id AND job.state = 'canceled'
+        AND job.updated_at <= ${now} - interval '5 minutes')))`;
 const unknownOutcome = (service: string) =>
   ({
     state: service === "translation" ? "failed" : "canceled",
@@ -1261,6 +1265,13 @@ export class LanguageServiceControlPlane {
       const row = authority.rows[0];
       if (!row) throw new PaidTermsChangedError();
       const accountId = String(row.account_id);
+      // A worker that missed the cancel must not start paying for the job.
+      const canceled = await this.#database.query<Row>(
+        "SELECT 1 FROM jobs WHERE id = $1 AND state = 'canceled'",
+        [input.jobId ?? null],
+      );
+      if (canceled.rows[0])
+        throw new LanguageServiceConflictError("This job was canceled.");
       const readOperation = async () =>
         (
           await this.#database.query<Row>(

@@ -586,6 +586,37 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
       }
     });
 
+    it("settles a canceled transcription once, whoever reports it first (#1023)", async () => {
+      await withTwoServers(async ({ db, servers, at, jobFor }) => {
+        for (let round = 0; round < 10; round++) {
+          at("2026-12-10T12:00:00.000Z");
+          const { jobId, operation, usage } = await jobFor("transcription");
+          await servers[0]!.beginProviderOperation(operation);
+          await db.query("UPDATE jobs SET state='canceled' WHERE id=$1", [
+            jobId,
+          ]);
+          at("2026-12-10T12:06:00.000Z");
+          await Promise.all([
+            servers[0]!.settleAbandonedOperations(),
+            servers[1]!.finishProviderOperation({
+              operationId: jobId,
+              attempt: 1,
+              state: "canceled",
+              cleanup: "completed",
+              billed: true,
+              quantity: 100,
+            }),
+            servers[1]!.settleAbandonedOperations(),
+          ]);
+          expect(await usage()).toEqual([100]);
+        }
+        const { rows } = await db.query<{ state: string }>(
+          "SELECT DISTINCT state FROM cloud_provider_operations",
+        );
+        expect(rows).toEqual([{ state: "canceled" }]);
+      });
+    }, 60_000);
+
     it("gives a translation to one of two servers and settles it once", async () => {
       await withTwoServers(async ({ db, servers, at, jobFor }) => {
         // Ten rounds: one round can pass by luck of timing.

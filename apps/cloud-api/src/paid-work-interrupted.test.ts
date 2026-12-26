@@ -44,7 +44,7 @@ import {
 import { readSpending } from "../../../packages/catalog/src/paid-service-limit.ts";
 import { createCloudApi } from "./app.ts";
 
-// Paid work cut off partway (#1021, #1022): the real API, catalog and
+// Paid work cut off partway (#1021, #1022, #1023): the real API, catalog and
 // worker, with fake providers that only count calls. Nothing here can reach a
 // provider or cost money.
 const db = new PGlite();
@@ -728,4 +728,134 @@ describe("a finished paid translation that was not saved (#1022)", () => {
       expect(await englishProvider(item)).toBe("fixture-translation");
     },
   );
+});
+
+describe("a canceled paid transcription whose worker never settles it (#1023)", () => {
+  /** Cancels while the provider works, then loses the worker one way. */
+  const cancelWhileRunning = async (
+    item: Item,
+    how: "reply lost" | "app quits",
+  ) => {
+    let canceled = false;
+    const fetcher: typeof fetch = async (url, init) => {
+      if (!canceled) return inject(url, init);
+      if (how === "reply lost") await inject(url, init);
+      throw new TypeError("fetch failed");
+    };
+    await expect(
+      work({
+        fetcher,
+        duringTranscription: async (signal) => {
+          await cancel(item);
+          canceled = true;
+          await aborted(signal);
+        },
+      }),
+    ).resolves.toBe("lease-lost");
+  };
+
+  it.each(["reply lost", "app quits"] as const)(
+    "is recorded as spent once after the %s, and the video can be started as paid again",
+    async (how) => {
+      const input = await newSource("en");
+      const item = await start(input, ["transcription"]);
+      await cancelWhileRunning(item, how);
+      expect(await held()).toBe(transcriptionMicros);
+
+      // The worker's hold has expired, and any worker asks for work.
+      wait(3);
+      await expect(work()).resolves.toBe("idle");
+      expect((await read(item)).state).toBe("canceled");
+      // It is not settled over a worker that may still report the real cost.
+      expect(await held()).toBe(transcriptionMicros);
+
+      const again = await start(input, ["transcription"]);
+      expect(again).toMatchObject({ state: "queued" });
+      expect(again.jobId).not.toBe(item.jobId);
+      wait(6);
+      await expect(work()).resolves.toBe("processed");
+      expect(paid.transcription).toBe(2);
+      expect((await read(again)).state).toBe("ready_for_review");
+
+      await expect(work()).resolves.toBe("idle");
+      expect(await operationState(item, "transcription")).toBe("canceled");
+      expect(await charged(item, "transcription")).toEqual([
+        transcriptionMicros,
+      ]);
+      expect(await charged(again, "transcription")).toEqual([
+        transcriptionMicros,
+      ]);
+      expect(await held()).toBe(0);
+
+      // The lost worker reporting much later changes nothing.
+      await control.finishProviderOperation({
+        operationId: item.jobId!,
+        attempt: 1,
+        state: "canceled",
+        cleanup: "completed",
+        billed: true,
+        quantity: 60,
+      });
+      expect(await charged(item, "transcription")).toHaveLength(1);
+    },
+  );
+
+  it("frees the held money when a new paid Start comes before any worker", async () => {
+    const input = await newSource("en");
+    const item = await start(input, ["transcription"]);
+    await cancelWhileRunning(item, "reply lost");
+    wait(6);
+    const again = await start(input, ["transcription"]);
+    expect(again.jobId).not.toBe(item.jobId);
+    expect(await held()).toBe(0);
+    expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  });
+
+  it("cannot begin paid work once it is canceled", async () => {
+    const item = await start(await newSource("en"), ["transcription"]);
+    await cancel(item);
+    const { rows } = await db.query<{ grant_id: string }>(
+      "SELECT transcription_grant_id AS grant_id FROM transcription_batches WHERE id=$1",
+      [item.batchId],
+    );
+    await expect(
+      control.beginProviderOperation({
+        operationId: item.jobId!,
+        jobId: item.jobId!,
+        projectId,
+        providerId: "fixture-transcription",
+        service: "transcription",
+        grantId: rows[0]!.grant_id,
+        attempt: 1,
+        policySnapshot: {},
+        inputMode: "direct_upload",
+        estimatedQuantity: 60,
+        quantityMeasured: true,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await operationState(item, "transcription")).toBeUndefined();
+  });
+
+  it("still records a charge a worker reports after its work was settled as free", async () => {
+    const item = await start(await newSource("en"), ["transcription"]);
+    await expect(
+      work({
+        duringTranscription: async () => {
+          throw new Error("Still running at the provider.");
+        },
+      }),
+    ).resolves.toBe("failed");
+    const settle = (billed: boolean) =>
+      control.finishProviderOperation({
+        operationId: item.jobId!,
+        attempt: 1,
+        state: "canceled",
+        cleanup: "completed",
+        ...(billed ? { billed: true, quantity: 60 } : {}),
+      });
+    await settle(false);
+    expect(await charged(item, "transcription")).toEqual([]);
+    for (const _ of [1, 2]) await settle(true);
+    expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  });
 });
