@@ -350,73 +350,6 @@
       ],
       "existingBehaviorEvidence": [
         "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members"
-      ],
-      "knownFindings": [
-        {
-          "profile": "1280x800",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "1024x768",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "wide",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "page is wider than the window",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Close",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Role for the invitation",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Role for Jun Park",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: More actions for Jun Park",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Role for Maya Chen",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: More actions for Maya Chen",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "area escapes viewport horizontally",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        }
       ]
     }
   ],
@@ -588,6 +521,141 @@
       "existingBehaviorEvidence": [
         "tests/e2e/research-catalog.spec.ts — Add dialog branches, explicit URL handoff and cancel are read-only",
         "tests/e2e/workspace.spec.ts — desktop staged file picker commits only the selected receipt and opens its local source"
+      ]
+    }
+  ],
+  "unavailableNote": "Drawn as designed, but switched off because nobody has connected it. Each names the open ticket that will. scripts/unavailable-controls.mjs checks this list against the code.",
+  "unavailableControls": [
+    {
+      "id": "header.authoring",
+      "area": "header",
+      "control": "Authoring",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/287",
+      "sites": [
+        {
+          "file": "lifted/vera-header-values.ts",
+          "text": "control === \"authoring\""
+        },
+        {
+          "file": "research-frame-header.tsx",
+          "text": "Coming later"
+        }
+      ]
+    },
+    {
+      "id": "header.view-settings",
+      "area": "header",
+      "control": "View settings",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "lifted/vera-header-values.ts",
+          "text": "control === \"view\""
+        }
+      ]
+    },
+    {
+      "id": "home.activity",
+      "area": "home",
+      "control": "Last update, Authoring column and New since you last opened",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/306",
+      "sites": [
+        {
+          "file": "lifted/vera-home-values.ts",
+          "text": "Coming later"
+        },
+        {
+          "file": "research-account-pages.tsx",
+          "text": "Coming later"
+        }
+      ]
+    },
+    {
+      "id": "source-article.show-images",
+      "area": "source-article",
+      "control": "Show images",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "web-page-body.tsx",
+          "text": "Coming later"
+        }
+      ]
+    },
+    {
+      "id": "source-failed.read-again",
+      "area": "source-failed",
+      "control": "Try reading it again",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "lifted/web-page-failed-values.ts",
+          "text": "No same-source extraction retry is available."
+        }
+      ]
+    },
+    {
+      "id": "source-page.edit-text-region",
+      "area": "source-page",
+      "control": "Edit, on a region made of selected words",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "page-picture-workspace.tsx",
+          "text": "Editing text regions is not available yet."
+        }
+      ]
+    },
+    {
+      "id": "add-source.open-in-desktop",
+      "area": "add-source-states",
+      "control": "File tab: Open in Desktop",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1057",
+      "sites": [
+        {
+          "file": "add-source-dialog.tsx",
+          "text": "Open VERA Desktop directly to add local files."
+        }
+      ]
+    },
+    {
+      "id": "library-detail.open-in-desktop",
+      "area": "library-detail",
+      "control": "Export on the web: Open in Desktop",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1057",
+      "sites": [
+        {
+          "file": "library-web-export-panel.tsx",
+          "text": "direct handoff is not available yet."
+        }
+      ]
+    },
+    {
+      "id": "library-detail.delete",
+      "area": "library-detail",
+      "control": "⋯ menu: Delete…, for a clip, still or audio item",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1058",
+      "sites": [
+        {
+          "file": "lifted/library-view-values.ts",
+          "text": "Deleting this item type is not supported."
+        }
+      ]
+    },
+    {
+      "id": "library-detail.export-destination",
+      "area": "library-detail",
+      "control": "Export on Desktop: Change…, beside the destination",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1059",
+      "sites": [
+        {
+          "file": "lifted/library-detail-values.ts",
+          "text": "The local export location is configured outside this sheet."
+        },
+        {
+          "file": "library-detail-export.tsx",
+          "text": "Destination is configured outside this sheet."
+        }
       ]
     }
   ]

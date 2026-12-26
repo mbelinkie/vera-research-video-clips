@@ -96,6 +96,19 @@ The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera
 | ------------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1106 Project settings r7 - Research 980 nav.dc.html` | `1ffce7f05fcd80d8b038f0fe166a1c35fe161c174cd8772968bac28d4c0aeb94` |
 
+## PDF sources r3 (RS248) and Import r3 (TL1258)
+
+The Producer [approved PDF sources r3 on December 8, 2026](https://github.com/mbelinkie/vera-research-video-clips/issues/248#issuecomment-7540496413). The file below is copied byte for byte from `exports/RS248-r3/source/` in the approved ZIP, `docs/prototypes/issue-248/rs248-pdf-sources-r3-approved.zip`, SHA-256 `5617501ffd86d023a487da376f1f1fc0dd5b26f309ea077c29a1bb3ce19f1a19`. It uses the same `support.js` listed above.
+
+The Producer [approved Import r3 the same day](https://github.com/mbelinkie/vera-script-to-timeline/issues/1258#issuecomment-7540729384). Its HTML was already here for the arrivals strip.
+
+Both are entered so that nothing approved is missing from the design check. No region is compared with either yet.
+
+| File                                           | SHA-256                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| `RS248 PDF sources r3.dc.html`                 | `2c1f221df5ac9403d0634806155c43ff1a8f0ce02d049023be71868bbf8e2367` |
+| `TL1258 Import from other projects r3.dc.html` | `9826d4587bbfe3b75a57da6f7e2c0dbfe45e5925452a8f4413c4c837fc0220b6` |
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)

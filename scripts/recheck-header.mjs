@@ -399,9 +399,8 @@ const rows = {
     await dialog.getByRole("button", { name: /^Create/ }).click();
     await titleIs(ctx, name);
     await page.reload();
-    await page
-      .getByRole("link", { name: `Open ${name} in Research`, exact: false })
-      .waitFor();
+    // The address names the open project, so a reload stays in it (#810).
+    await titleIs(ctx, name);
     await ctx.open();
     must(
       (await switcher.locator("option").allTextContents()).includes(name),

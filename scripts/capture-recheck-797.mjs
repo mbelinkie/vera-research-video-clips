@@ -68,7 +68,13 @@ export const states = [
   web("signin-returning"),
   web("signin-failed"),
   web("signin-unavailable"),
-  web("signin-session-expired", { clock: true }),
+  // A small notice over the open project since #772, not a page of its own.
+  web("signin-session-expired", {
+    clock: true,
+    selector: '[data-notice="expired"]',
+    cover: '[data-notice="expired"]',
+    opensOver: true,
+  }),
   web("onb-new-account"),
   web("onb-empty-name"),
   web("onb-no-project"),

@@ -50,6 +50,23 @@ revision and independent evidence, not a new screenshot or exception.
 The existing behavior-evidence names are pointers to tests, not current
 results or a substitute for testing actual actions at the pinned SHA.
 
+## Controls that are drawn but switched off
+
+`unavailableControls` in `composition.json` names every control that looks
+finished but is off because nobody has connected it, with the open ticket that
+will. `npm test` compares the list with the code: an unlisted one fails, and so
+does an entry whose control now works. The nightly verifiers fail if a ticket is
+closed. A control that is off for a role, a missing file or a running save is
+not one of these.
+
+The check knows these controls by the words they show, such as "Coming later".
+A new wording has to be added to `UNFINISHED` in
+`scripts/unavailable-controls.mjs`. A dead control that says nothing is not
+caught by it.
+
+A ticket for a screen closes only when each control on it works, or has its own
+open ticket here.
+
 ## Protected finish lane
 
 A pull request changes a screen if it can change what people see or do in
