@@ -604,10 +604,40 @@ test("a newer save waits until the words being logged are done with", async ({
   ).toHaveCount(0);
 
   // Another tab and back: the form and its note are still there.
-  const views = page.getByRole("navigation", { name: "Article views" });
-  await views.getByRole("button", { name: "Text" }).click();
+  const views = page.getByRole("group", { name: "Source view" });
+  const textView = views.getByRole("button", { name: "Text", exact: true });
+  const pictureView = views.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  const header = page.getByRole("navigation", {
+    name: "Research",
+    exact: true,
+  });
+  await expect(header).toBeInViewport({ ratio: 1 });
+  await expect(views).toBeInViewport({ ratio: 1 });
+  const scroller = sheet.locator("..");
+  const before = await scroller.evaluate((el) => ({
+    x: el.scrollLeft,
+    y: el.scrollTop,
+  }));
+  const outerY = await page.evaluate(() => window.scrollY);
+  await textView.focus();
+  await page.keyboard.press("Enter");
+  await expect(textView).toBeFocused();
   await expect(form).toBeHidden();
-  await views.getByRole("button", { name: "Page picture" }).click();
+  await expect(sheet).toBeHidden();
+  await pictureView.focus();
+  await page.keyboard.press("Space");
+  await expect(pictureView).toBeFocused();
+  await expect(sheet).toBeVisible();
+  await expect
+    .poll(() =>
+      scroller.evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop })),
+    )
+    .toEqual(before);
+  await expect(header).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(outerY);
   await expect(form.getByLabel("Note")).toHaveValue("Keep me");
   await form.getByRole("button", { name: "Save quote" }).click();
   await expect(form).toHaveCount(0);

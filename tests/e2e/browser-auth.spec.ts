@@ -5458,7 +5458,7 @@ test.describe("Research #274 native PostgreSQL", () => {
       expect(sources).toHaveLength(1);
       for (const actor of [a, b]) {
         await actor.page
-          .getByRole("button", { name: "Details & citation" })
+          .getByRole("button", { name: "Source details" })
           .click();
         await actor.page
           .locator(".research-citation")
