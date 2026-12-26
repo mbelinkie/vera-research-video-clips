@@ -18,8 +18,12 @@ import {
   type Response,
 } from "@playwright/test";
 import {
+  confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
   type CreateTranscriptClipItemRequest,
+  type ExportSettingsPreview,
+  type ProjectRightsBasis,
+  type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
 
 import {
@@ -2838,6 +2842,214 @@ async function saveCaptureRange(
   await expect(tools).toHaveCount(0);
   return receipt;
 }
+
+async function rightsSettingsProject(context: BrowserContext, name: string) {
+  const page = await signIn(context, "alice");
+  const { id } = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  const root = `/cloud-api/api/projects/${id}`;
+  const path = root + "/rights-basis";
+  const put = (
+    actor: BrowserContext,
+    basis: UpdateProjectRightsBasisRequest["basis"],
+    expectedVersion: number,
+  ) =>
+    api(actor, path, "PUT", {
+      basis,
+      expectedVersion,
+      idempotencyKey: randomUUID(),
+    }).then(json<ProjectRightsBasis>);
+  async function open() {
+    await page.reload();
+    await openProjectInUi(page, id);
+    const panel = await openMembers(page);
+    await panel.locator('[data-set-nav="general"]').click();
+    return { panel, card: panel.locator('[data-sub="rights"]') };
+  }
+  return { page, id, root, path, put, open };
+}
+
+test("RS335 rights settings checks the current basis after replaying an unreadable save", async ({
+  browser,
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights replay");
+  const bob = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(bob, "bob");
+    const invite = await json<{ id: string; version: number }>(
+      await api(context, project.root + "/members/by-email", "POST", {
+        email: "bob@example.test",
+        role: "administrator",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json(
+      await api(
+        bob,
+        "/cloud-api/api/project-invitations/" + invite.id,
+        "PATCH",
+        {
+          decision: "accept",
+          expectedVersion: invite.version,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+    const writes: UpdateProjectRightsBasisRequest[] = [];
+    await project.page.route(`**${project.path}`, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      writes.push(route.request().postDataJSON());
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      if (writes.length === 1)
+        await route.fulfill({ response, body: "unreadable response" });
+      else await route.fulfill({ response });
+    });
+    const { card } = await project.open();
+    await card.getByRole("radio", { name: /^Fair use/ }).check();
+    await card
+      .getByRole("button", { name: "Confirm for this project" })
+      .click();
+    const retry = card.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    expect(await json(await api(context, project.path))).toMatchObject({
+      basis: "fair_use",
+      version: 1,
+    });
+    await project.put(bob, "permission_on_file", 1);
+    await retry.click();
+    await expect(card.locator("[data-rt-current]")).toContainText(
+      "Permission on file",
+    );
+    await expect(card.getByRole("status")).toContainText(
+      "Permission on file is now in effect",
+    );
+    expect(writes).toEqual([writes[0], writes[0]]);
+    expect(await json(await api(context, project.path))).toMatchObject({
+      basis: "permission_on_file",
+      version: 2,
+    });
+  } finally {
+    await bob.close();
+  }
+});
+
+test("RS335 rights settings refreshes the export count and asks again if it changes", async ({
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights export count");
+  await project.put(context, "fair_use", 0);
+  const { sourceId, videoId } = await json<{
+    sourceId: string;
+    videoId: string;
+  }>(
+    await api(context, `/__fixture/projects/${project.id}/transcript`, "POST"),
+  );
+  await openCaptureSource(project.page, project.id, sourceId);
+  await saveCaptureRange(project.page, project.id, sourceId);
+  const [clip] = await json<Array<{ id: string }>>(
+    await api(context, project.root + "/clips"),
+  );
+  const selection = { base: "application_default", overrides: {} };
+  const sourceLanguageClass = "confirmed_english";
+  const preview = await json<ExportSettingsPreview>(
+    await api(context, project.root + "/export-settings/preview", "POST", {
+      sourceLanguageClass,
+      selection,
+    }),
+  );
+  async function queueExport() {
+    const response = await api(
+      context,
+      `${project.root}/clips/${clip!.id}/exports`,
+      "POST",
+      {
+        sourceLanguageClass,
+        settingsSelection: selection,
+        expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint,
+        idempotencyKey: randomUUID(),
+        sourceRights: confirmedClipExportSourceRights({
+          youtubeVideoId: videoId,
+        }),
+      },
+    );
+    expect(response.status(), await response.text()).toBe(201);
+    expect(await response.json()).toMatchObject({
+      rightsBasis: { version: 1, basis: "fair_use" },
+    });
+  }
+  const { card } = await project.open();
+  await expect(card.locator("[data-rt-current]")).toContainText(
+    "covers 0 exports",
+  );
+  await queueExport();
+  await card.getByRole("button", { name: "Change basis…" }).click();
+  const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  await proposed.check();
+  const prompt = card.locator("[data-rt-change-text]");
+  await expect(prompt).toContainText("1 earlier export keeps Fair use");
+  await queueExport();
+  const submit = card.getByRole("button", {
+    name: "Change basis",
+    exact: true,
+  });
+  await submit.click();
+  await expect(card.getByRole("alert")).toContainText(
+    "confirm the change again",
+  );
+  await expect(prompt).toContainText("2 earlier exports keep Fair use");
+  await expect(proposed).toBeChecked();
+  expect(await json(await api(context, project.path))).toMatchObject({
+    basis: "fair_use",
+    version: 1,
+    exportsCovered: 2,
+  });
+  await submit.click();
+  await expect(card.locator("[data-rt-current]")).toContainText(
+    "Permission on file",
+  );
+  await expect(card.getByRole("status")).toContainText(
+    "2 earlier exports keep Fair use",
+  );
+});
+
+test("RS335 rights settings Escape cancels the draft and returns focus without writing", async ({
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights keyboard");
+  await project.put(context, "fair_use", 0);
+  const writes: Request[] = [];
+  project.page.on("request", (request) => {
+    if (
+      new URL(request.url()).pathname === project.path &&
+      request.method() === "PUT"
+    )
+      writes.push(request);
+  });
+  const { card, panel } = await project.open();
+  const change = card.getByRole("button", { name: "Change basis…" });
+  await expect(change).toBeEnabled();
+  await change.focus();
+  await project.page.keyboard.press("Enter");
+  const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  await expect(proposed).toBeEnabled();
+  await proposed.focus();
+  await project.page.keyboard.press("Space");
+  await expect(proposed).toBeChecked();
+  await project.page.keyboard.press("Escape");
+  await expect(panel).toBeVisible();
+  await expect(change).toBeFocused();
+  await expect(proposed).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(await json(await api(context, project.path))).toMatchObject({
+    basis: "fair_use",
+    version: 1,
+  });
+  await project.page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
 
 test("owner sharing preserves role boundaries, clip durability, stale writes, revoke, and transfer", async ({
   browser,

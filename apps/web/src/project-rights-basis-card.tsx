@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ProjectRightsBasisSchema,
   RightsBasisSchema,
+  UpdateProjectRightsBasisResponseSchema,
   type ProjectRightsBasis,
   type ProjectRole,
   type UpdateProjectRightsBasisRequest,
@@ -35,6 +36,10 @@ const time = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
+
+function earlierExports(count: number) {
+  return `${count} earlier ${count === 1 ? "export keeps" : "exports keep"}`;
+}
 
 export function ProjectRightsBasisCard({
   source,
@@ -73,11 +78,12 @@ export function ProjectRightsBasisCard({
     );
   }
 
-  async function request(
+  async function request<T extends ProjectRightsBasis>(
     controller: AbortController,
+    schema: { parse(value: unknown): T },
     command?: UpdateProjectRightsBasisRequest,
   ) {
-    const value = ProjectRightsBasisSchema.parse(
+    const value = schema.parse(
       await requestProjectSettings(
         source.projectId,
         "/rights-basis",
@@ -102,8 +108,11 @@ export function ProjectRightsBasisCard({
     setBusy(true);
     setError(undefined);
     try {
-      const value = await request(controller);
-      if (active(controller)) setCurrent(value);
+      const value = await request(controller, ProjectRightsBasisSchema);
+      if (active(controller)) {
+        setCurrent(value);
+        return value;
+      }
     } catch {
       if (active(controller))
         setError("Couldn’t read the project’s rights basis.");
@@ -131,7 +140,19 @@ export function ProjectRightsBasisCard({
     source.auth.csrfToken,
   ]);
 
-  async function save(command: UpdateProjectRightsBasisRequest) {
+  async function openChange(draft?: Basis) {
+    const controller = lifetime.current;
+    if (!controller || !active(controller) || busy) return;
+    setSaved(undefined);
+    const value = await load(controller);
+    if (!value || !active(controller)) return;
+    setConflict(undefined);
+    setChoice(draft);
+    setChanging(true);
+    focus("[data-rt-pick] input:not(:disabled)");
+  }
+
+  async function save(command: UpdateProjectRightsBasisRequest, retry = false) {
     const controller = lifetime.current;
     if (
       !controller ||
@@ -147,8 +168,13 @@ export function ProjectRightsBasisCard({
     setSaved(undefined);
     setConflict(undefined);
     setPending(command);
+    let confirmedSave = false;
     try {
-      const answer = await request(controller, command);
+      const answer = await request(
+        controller,
+        UpdateProjectRightsBasisResponseSchema,
+        command,
+      );
       if (!active(controller)) return;
       if (
         answer.basis !== command.basis ||
@@ -156,20 +182,31 @@ export function ProjectRightsBasisCard({
         !answer.confirmedAt
       )
         throw new Error("The response did not confirm this change.");
-      setCurrent(answer);
+      confirmedSave = true;
+      const displayed = retry
+        ? await request(controller, ProjectRightsBasisSchema)
+        : answer;
+      if (!active(controller)) return;
+      setCurrent(displayed);
       setChoice(undefined);
       setChanging(false);
       setPending(undefined);
       const confirmedTime = time.format(new Date(answer.confirmedAt));
+      const previous = current.basis
+        ? ` The ${earlierExports(answer.previousExportsCovered)} ${labels[current.basis]}.`
+        : "";
       setSaved(
-        current.basis
-          ? `Saved ${confirmedTime} · new exports and paid online work run under ${labels[command.basis]}; the ${current.exportsCovered} earlier exports keep ${labels[current.basis]}.`
-          : `Confirmed ${confirmedTime} · paid online work and exports can run.`,
+        displayed.version > answer.version && displayed.basis
+          ? `Saved ${confirmedTime} · ${labels[displayed.basis]} is now in effect.${previous}`
+          : current.basis
+            ? `Saved ${confirmedTime} · new exports and paid online work run under ${labels[command.basis]}.${previous}`
+            : `Confirmed ${confirmedTime} · paid online work and exports can run.`,
       );
       focus("[data-rt-change]");
     } catch (cause) {
       if (!active(controller)) return;
       if (
+        !confirmedSave &&
         cause instanceof Error &&
         "status" in cause &&
         typeof cause.status === "number" &&
@@ -179,13 +216,20 @@ export function ProjectRightsBasisCard({
         if (
           cause.status === 409 &&
           "code" in cause &&
-          cause.code === "conflict"
+          (cause.code === "conflict" ||
+            cause.code === "rights_basis_export_count_changed")
         ) {
           setCurrent(undefined);
-          setChanging(false);
-          setChoice(undefined);
-          setConflict(command.basis);
-          await load(controller);
+          const refreshed = await load(controller);
+          if (!active(controller)) return;
+          if (refreshed && refreshed.version === command.expectedVersion) {
+            setError(cause.message);
+            focus("[data-rt-go]");
+          } else if (cause.code === "conflict" || refreshed) {
+            setChanging(false);
+            setChoice(undefined);
+            setConflict(command.basis);
+          }
         } else {
           setError(cause.message);
         }
@@ -289,8 +333,8 @@ export function ProjectRightsBasisCard({
               {basis && (
                 <span className="ps-rights-question" data-rt-change-text="1">
                   {selected
-                    ? `Change from ${labels[basis]} to ${labels[selected]}? New exports and paid online work run under the new basis. The ${current.exportsCovered} earlier exports keep ${labels[basis]}.`
-                    : `Choose the new basis. The ${current.exportsCovered} earlier exports keep the basis they ran under.`}
+                    ? `Change from ${labels[basis]} to ${labels[selected]}? New exports and paid online work run under the new basis. The ${earlierExports(current.exportsCovered)} ${labels[basis]}.`
+                    : `Choose the new basis. The ${earlierExports(current.exportsCovered)} ${labels[basis]}.`}
                 </span>
               )}
               <div className="ps-actions">
@@ -308,6 +352,7 @@ export function ProjectRightsBasisCard({
                       void save({
                         basis: selected,
                         expectedVersion: current.version,
+                        expectedExportsCovered: current.exportsCovered,
                         idempotencyKey: crypto.randomUUID(),
                       });
                   }}
@@ -341,13 +386,7 @@ export function ProjectRightsBasisCard({
               data-rt-change="1"
               disabled={busy || !!pending}
               aria-description={lockedReason}
-              onClick={() => {
-                setChanging(true);
-                setSaved(undefined);
-                setError(undefined);
-                setConflict(undefined);
-                focus("[data-rt-pick] input:not(:disabled)");
-              }}
+              onClick={() => void openChange()}
             >
               Change basis…
             </button>
@@ -385,13 +424,9 @@ export function ProjectRightsBasisCard({
               <button
                 type="button"
                 className="ps-btn ps-btn-gold"
-                onClick={() =>
-                  void save({
-                    basis: conflict,
-                    expectedVersion: current.version,
-                    idempotencyKey: crypto.randomUUID(),
-                  })
-                }
+                disabled={busy}
+                aria-description={lockedReason}
+                onClick={() => void openChange(conflict)}
               >
                 Apply {labels[conflict]} again
               </button>
@@ -417,7 +452,7 @@ export function ProjectRightsBasisCard({
               type="button"
               className="ps-btn ps-start"
               onClick={() => {
-                if (pending) void save(pending);
+                if (pending) void save(pending, true);
                 else if (lifetime.current) void load(lifetime.current);
               }}
             >

@@ -66,9 +66,10 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
             code: "conflict",
           });
           expect(won[0]!.value.version).toBe(version + 1);
-          expect(await b.getProjectRightsBasis(owner, project.id)).toEqual(
-            won[0]!.value,
-          );
+          expect(won[0]!.value).toEqual({
+            ...(await b.getProjectRightsBasis(owner, project.id)),
+            previousExportsCovered: 0,
+          });
         }
         // One history row per version, and one stored command per success.
         for (const table of [

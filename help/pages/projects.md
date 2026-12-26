@@ -21,4 +21,7 @@ Paid online work and media exports wait, and a Producer can’t approve a paid
 request.
 
 To update a confirmed basis, select **Change basis…** and choose the new basis.
-Review which exports keep the earlier basis before selecting **Change basis**.
+Review how many exports keep the earlier basis before selecting **Change basis**.
+If another export is requested while you review, check the updated count and
+select **Change basis** again. Press Escape to cancel the draft and stay in
+Project settings.

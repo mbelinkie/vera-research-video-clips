@@ -479,6 +479,7 @@ import {
   type UpdateProjectLocalProcessingRequest,
   ProjectRightsBasisSchema,
   UpdateProjectRightsBasisRequestSchema,
+  UpdateProjectRightsBasisResponseSchema,
   type ProjectRightsBasis,
   type UpdateProjectRightsBasisRequest,
   type UpdateProjectLocalProcessingResponse,
@@ -586,6 +587,7 @@ import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 import {
+  ProjectRightsBasisExportCountChangedError,
   requireConfirmedRightsBasis,
   requireRightsBasisForBatch,
 } from "./rights-basis.ts";
@@ -6915,6 +6917,11 @@ export class SharedProjectCatalog {
     const jobId = randomUUID();
     const now = this.now().toISOString();
     await this.transaction(async () => {
+      // Hold the basis steady until the new export is counted by a later change.
+      await this.database.query(
+        "SELECT id FROM projects WHERE id = $1 FOR KEY SHARE",
+        [projectId],
+      );
       await this.authorizeLocked(actor, projectId, "write");
       const lockedClip = await this.database.query<DbRow>(
         `SELECT * FROM clip_candidates
@@ -9992,7 +9999,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     input: UpdateProjectRightsBasisRequest,
-  ): Promise<ProjectRightsBasis> {
+  ) {
     await this.requireRegistered(actor);
     const command = UpdateProjectRightsBasisRequestSchema.parse(input);
     const now = this.now().toISOString();
@@ -10009,12 +10016,19 @@ export class SharedProjectCatalog {
         "rights_basis_set",
         command,
       );
-      if (replay !== undefined) return ProjectRightsBasisSchema.parse(replay);
+      if (replay !== undefined)
+        return UpdateProjectRightsBasisResponseSchema.parse(replay);
       const current = await this.loadProjectRightsBasis(projectId);
       if (command.expectedVersion !== current.version) {
         throw new CatalogConflictError(
           "Another Producer changed the rights basis; reload before trying again.",
         );
+      }
+      if (
+        command.expectedExportsCovered !== undefined &&
+        command.expectedExportsCovered !== current.exportsCovered
+      ) {
+        throw new ProjectRightsBasisExportCountChangedError();
       }
       if (command.basis !== current.basis) {
         await this.database.query(
@@ -10029,7 +10043,10 @@ export class SharedProjectCatalog {
           [current.version + 1, now, projectId],
         );
       }
-      const result = await this.loadProjectRightsBasis(projectId);
+      const result = {
+        ...(await this.loadProjectRightsBasis(projectId)),
+        previousExportsCovered: current.exportsCovered,
+      };
       await this.storeGovernanceCommand(
         actor,
         projectId,

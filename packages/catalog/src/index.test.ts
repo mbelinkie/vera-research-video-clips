@@ -21380,10 +21380,27 @@ describe("project rights basis", () => {
       owner,
       reconcileFailureCommand(fixture),
     );
-    await catalog.updateProjectRightsBasis(owner, projectId, {
-      basis: "licensed_or_public_domain",
+    const change = {
+      basis: "licensed_or_public_domain" as const,
       expectedVersion: 1,
       idempotencyKey: "change-basis",
+    };
+    await expect(
+      catalog.updateProjectRightsBasis(owner, projectId, {
+        ...change,
+        expectedExportsCovered: 0,
+      }),
+    ).rejects.toMatchObject({ code: "rights_basis_export_count_changed" });
+    const command = { ...change, expectedExportsCovered: 1 };
+    const receipt = await catalog.updateProjectRightsBasis(
+      owner,
+      projectId,
+      command,
+    );
+    expect(receipt).toMatchObject({
+      version: 2,
+      exportsCovered: 0,
+      previousExportsCovered: 1,
     });
     const [clip] = await createBatchClips(catalog, owner, projectId, 1);
     const later = await createLoggedExportFromClip(
@@ -21414,6 +21431,9 @@ describe("project rights basis", () => {
     expect(await catalog.getProjectRightsBasis(owner, projectId)).toMatchObject(
       { version: 2, exportsCovered: 1 },
     );
+    expect(
+      await catalog.updateProjectRightsBasis(owner, projectId, command),
+    ).toEqual(receipt);
 
     const before = await everyRow(database);
     for (const statement of [
@@ -21659,7 +21679,7 @@ describe("project rights basis", () => {
     });
     // Choosing the current basis again adds no version.
     expect(await set(f.owner, "permission_on_file", 2, "same")).toEqual(second);
-    expect(await read()).toEqual(second);
+    expect(second).toEqual({ ...(await read()), previousExportsCovered: 0 });
     expect(
       (
         await f.database.query(

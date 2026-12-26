@@ -664,6 +664,12 @@ export function ResearchSettingsR7({
         if (help?.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
+        const cancelRights =
+          dialog.current?.querySelector<HTMLButtonElement>("[data-rt-cancel]");
+        if (cancelRights) {
+          cancelRights.click();
+          return;
+        }
         if (!onEscape?.()) onClose();
         return;
       }

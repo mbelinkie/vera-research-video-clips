@@ -2758,9 +2758,16 @@ export const UpdateProjectRightsBasisRequestSchema = z
   .object({
     basis: RightsBasisSchema,
     expectedVersion: z.number().int().nonnegative(),
+    expectedExportsCovered: z.number().int().nonnegative().optional(),
     idempotencyKey: z.string().trim().min(1).max(512),
   })
   .strict();
+
+export const UpdateProjectRightsBasisResponseSchema =
+  ProjectRightsBasisSchema.safeExtend({
+    /** Exports covered by the previous basis when the command was saved. */
+    previousExportsCovered: z.number().int().nonnegative(),
+  });
 
 export const UpdateOwnProjectVideoFlagRequestSchema = z
   .object({

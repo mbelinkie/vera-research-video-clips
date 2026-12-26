@@ -10,6 +10,13 @@ export class ProjectRightsBasisRequiredError extends CatalogConflictError {
   }
 }
 
+export class ProjectRightsBasisExportCountChangedError extends CatalogConflictError {
+  override readonly code = "rights_basis_export_count_changed";
+  constructor() {
+    super("The export count changed. Review it and confirm the change again.");
+  }
+}
+
 /**
  * The gate for paid online work and media export (#335). Call it inside the
  * transaction that writes the work, and only for a member already allowed to
