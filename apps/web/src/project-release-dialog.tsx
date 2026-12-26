@@ -38,7 +38,7 @@ export function ProjectReleaseDialog({
     generation = useRef(0),
     alive = useRef(true),
     pending = useRef(false),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>();
+    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     alive.current = true;
     input.current?.focus();

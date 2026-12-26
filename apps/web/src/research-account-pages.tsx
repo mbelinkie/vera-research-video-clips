@@ -141,7 +141,7 @@ export function FirstProjectPage({
       command: ProjectReleaseCommand;
     };
   } | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const releaseOpener = useRef<HTMLButtonElement | null>(null);
   const releaseAlive = useRef(true);
   const releaseBusy = useRef(false);
