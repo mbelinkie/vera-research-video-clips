@@ -537,6 +537,90 @@ describe.skipIf(!permitted)(
           )
         ).rows,
       ).toHaveLength(5);
+
+      // The new full details command must serialize on real independent
+      // connections, not merely on the in-memory test database.
+      const detailsProject = await catalog.createProject(actor, {
+        name: "Atomic details PG fixture",
+      });
+      const details = await catalog.createProjectKeyword(
+        actor,
+        detailsProject.id,
+        {
+          label: "Coast",
+          aliases: [{ language: "es", phrase: "Costa" }],
+          idempotencyKey: "details-pg-create",
+        },
+      );
+      const command = {
+        label: "Shore",
+        description: "Revised on one connection",
+        expectedKeywordVersion: details.keyword.version,
+        aliases: [
+          ...details.keyword.aliases.map(
+            ({ id, version, language, phrase, enabled }) => ({
+              id,
+              expectedAliasVersion: version,
+              language,
+              phrase,
+              enabled: language === "es" ? false : enabled,
+            }),
+          ),
+          { language: "fr", phrase: "Rivage", enabled: true },
+        ],
+        idempotencyKey: "details-pg-save",
+      };
+      const saveDetails = (client: SharedProjectCatalog) =>
+        client.updateProjectKeywordDetails(
+          actor,
+          detailsProject.id,
+          details.keyword.id,
+          command,
+        );
+      const [savedLeft, savedRight] = await Promise.all([
+        saveDetails(catalog),
+        saveDetails(secondCatalog),
+      ]);
+      expect(savedLeft).toEqual(savedRight);
+      expect(savedLeft.keywordSetVersion).toBe(details.keywordSetVersion + 1);
+      expect(savedLeft.keyword.version).toBe(details.keyword.version + 1);
+      expect(savedLeft.keyword.aliases).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            language: "mul",
+            phrase: "Shore",
+            enabled: true,
+          }),
+          expect.objectContaining({
+            language: "es",
+            phrase: "Costa",
+            enabled: false,
+          }),
+          expect.objectContaining({
+            language: "fr",
+            phrase: "Rivage",
+            enabled: true,
+          }),
+        ]),
+      );
+      await expect(
+        secondCatalog.updateProjectKeywordDetails(
+          actor,
+          detailsProject.id,
+          details.keyword.id,
+          {
+            ...command,
+            description: "Stale writer",
+            idempotencyKey: "details-pg-stale",
+          },
+        ),
+      ).rejects.toMatchObject({ code: "stale_change" });
+      const persisted = await secondCatalog.listProjectKeywords(
+        actor,
+        detailsProject.id,
+      );
+      expect(persisted.keywordSetVersion).toBe(savedLeft.keywordSetVersion);
+      expect(persisted.keywords).toEqual([savedLeft.keyword]);
     });
   },
 );

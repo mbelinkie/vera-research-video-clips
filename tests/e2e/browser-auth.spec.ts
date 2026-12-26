@@ -7789,7 +7789,7 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Name, Archive, Delete and the keyword quick-add controls are connected.
+        // Name, Archive, Delete and the keyword management controls are connected.
         const connected =
           section === "general"
             ? [
@@ -7805,6 +7805,10 @@ for (const { width, height } of [
                     exact: true,
                   }),
                   body.getByRole("button", { name: "Add", exact: true }),
+                  body.getByRole("button", { name: "Add with details…" }),
+                  body.getByRole("searchbox", { name: "Find keywords" }),
+                  body.getByRole("combobox", { name: "Show keywords" }),
+                  body.getByRole("combobox", { name: "Sort keywords" }),
                 ]
               : [];
         for (const control of connected) await expect(control).toBeEnabled();
