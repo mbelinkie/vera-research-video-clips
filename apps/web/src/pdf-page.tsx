@@ -395,6 +395,7 @@ export function PdfPage({
             if (!navigationBlocked) onNavigate(event.key === "PageUp" ? -1 : 1);
           } else if (
             event.key.startsWith("Arrow") &&
+            event.shiftKey &&
             !navigationBlocked &&
             current &&
             status === "ready" &&
@@ -423,7 +424,7 @@ export function PdfPage({
             const horizontal =
               event.key === "ArrowLeft" || event.key === "ArrowRight";
             selection.modify(
-              event.shiftKey ? "extend" : "move",
+              "extend",
               event.key === "ArrowLeft" || event.key === "ArrowUp"
                 ? "backward"
                 : "forward",
@@ -441,6 +442,31 @@ export function PdfPage({
                 focus,
                 focusOffset,
               );
+            // Reveal the moving end, not the whole selection (which can be
+            // taller than the viewport). Keep scrolling local to this reader.
+            const scroller = scroll.current;
+            if (scroller && selection.focusNode) {
+              const caret = layer.ownerDocument.createRange();
+              caret.setStart(selection.focusNode, selection.focusOffset);
+              caret.collapse(true);
+              const rect = caret.getBoundingClientRect();
+              const viewport = scroller.getBoundingClientRect();
+              const top = viewport.top + scroller.clientTop;
+              const left = viewport.left + scroller.clientLeft;
+              const bottom = top + scroller.clientHeight;
+              const right = left + scroller.clientWidth;
+              const margin = 24;
+              if (rect.height > 0) {
+                if (rect.top - margin < top)
+                  scroller.scrollTop += rect.top - margin - top;
+                else if (rect.bottom + margin > bottom)
+                  scroller.scrollTop += rect.bottom + margin - bottom;
+                if (rect.left - margin < left)
+                  scroller.scrollLeft += rect.left - margin - left;
+                else if (rect.right + margin > right)
+                  scroller.scrollLeft += rect.right + margin - right;
+              }
+            }
             if (wrapper.current)
               onSelection?.(readPdfSelection(page, wrapper.current, layer));
           }

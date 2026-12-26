@@ -603,6 +603,49 @@ async function pdfWorkspaceScenario(
       const scroll = workspace.locator(".pdf-page-scroll");
       const word = page1.locator(".pdf-text-layer span").last();
       const log = workspace.getByRole("button", { name: "Log quote · Q" });
+      await scroll.focus();
+      await scroll.evaluate((element) => {
+        window.getSelection()!.removeAllRanges();
+        element.scrollTop = 0;
+      });
+      await scroll.press("ArrowDown");
+      await expect
+        .poll(() => scroll.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+      await scroll.evaluate((element) => {
+        const first = element.querySelector(
+          ".pdf-text-layer span",
+        )!.firstChild!;
+        window.getSelection()!.collapse(first, first.textContent!.length);
+        element.scrollTop = 0;
+      });
+      await scroll.press("Shift+ArrowRight");
+      await expect
+        .poll(() =>
+          scroll.evaluate((element) => {
+            const selection = window.getSelection()!;
+            const last = [
+              ...element.querySelectorAll(".pdf-text-layer span"),
+            ].at(-1)!;
+            if (!last.contains(selection.focusNode) || selection.isCollapsed)
+              return false;
+            const range = document.createRange();
+            range.setStart(selection.focusNode!, selection.focusOffset);
+            range.collapse(true);
+            const caret = range.getBoundingClientRect();
+            const viewport = element.getBoundingClientRect();
+            return (
+              caret.height > 0 &&
+              caret.top >= viewport.top &&
+              caret.bottom <= viewport.top + element.clientHeight
+            );
+          }),
+        )
+        .toBe(true);
+      await scroll.evaluate((element) => {
+        window.getSelection()!.removeAllRanges();
+        element.scrollTop = 0;
+      });
       let initialRect: number[] | undefined;
       for (const [zoom, key] of [
         [0.75, "Home"],
