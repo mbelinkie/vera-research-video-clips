@@ -4059,7 +4059,9 @@ for (const desktop of [false, true]) {
         });
       await check(
         title,
-        '[data-f="back"], .research-source-heading button',
+        title === "A fixture article"
+          ? '[aria-label="Source view"]'
+          : '[data-f="back"], .research-source-heading button',
         "standard",
       );
       await page.setViewportSize(sizes[0]!);
@@ -6713,7 +6715,9 @@ test("logs the exact article selection, confirms citation fields, and opens the 
     page.locator('[data-f="list"]').getByRole("button", { name: /Literal/ }),
   ).toBeFocused();
   await expect.poll(() => loggedText(text)).toBe(selected);
-  await page.getByRole("button", { name: "Source details" }).click();
+  await page
+    .getByRole("button", { name: "Source details", exact: true })
+    .click();
   await expect(page.getByText("Found automatically")).toBeVisible();
   await page.getByRole("button", { name: "Confirm title" }).click();
   await page.getByRole("button", { name: "Save citation" }).click();
@@ -7326,7 +7330,9 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
 
-      await page.getByRole("button", { name: "Source details" }).click();
+      await page
+        .getByRole("button", { name: "Source details", exact: true })
+        .click();
       await expect(
         page.getByRole("button", { name: "Save citation" }),
       ).toBeVisible();
@@ -8771,7 +8777,10 @@ for (const viewport of [
     ).toHaveAttribute("aria-pressed", "true");
     const article = page.getByRole("document", { name: /^Article text/ });
     await expect(article).toContainText("Paragraph 80:");
-    const details = page.getByRole("button", { name: "Source details" });
+    const details = page.getByRole("button", {
+      name: "Source details",
+      exact: true,
+    });
     await details.click();
     const detailsPanel = page.getByRole("dialog", { name: "Source details" });
     await expect(detailsPanel).toBeVisible();
@@ -8823,7 +8832,9 @@ test("shows read counts in the source workspace and retains the article reply dr
   );
   await dialog.getByRole("button", { name: "Close comments" }).click();
   await page.getByRole("button", { name: "Text", exact: true }).click();
-  await page.getByRole("button", { name: "Source details" }).click();
+  await page
+    .getByRole("button", { name: "Source details", exact: true })
+    .click();
   await expect(page.getByRole("button", { name: /^Comments/ })).toBeInViewport({
     ratio: 1,
   });
@@ -8991,7 +9002,9 @@ for (const viewport of [
     );
     await expect(reply).toHaveValue("@Maya synthetic note");
     await dialog.getByRole("button", { name: "Close comments" }).click();
-    await page.getByRole("button", { name: "Source details" }).click();
+    await page
+      .getByRole("button", { name: "Source details", exact: true })
+      .click();
     await page.getByRole("button", { name: "Text", exact: true }).click();
     await page
       .getByRole("button", { name: "Comments · 2", exact: true })
@@ -16223,8 +16236,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     }
     async function selectPassage() {
       await page
-        .locator('[data-f="list"] [data-open]')
-        .filter({ hasText: quoteText })
+        .getByRole("region", { name: "Saved quotes", exact: true })
+        .getByRole("button", { name: quoteText, exact: true })
         .click();
       await expect(
         page.getByRole("img", { name: "Saved picture of the quoted passage" }),
@@ -19203,10 +19216,12 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   await pictureTab.click();
   await expect(subtitle).toHaveText(confirmation);
   await expect(image).toHaveJSProperty("naturalWidth", 400);
-  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
-  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
-  expect(reopenedRasterReads.length).toBeGreaterThan(0);
-  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  await expect
+    .poll(() => sourceReads.length)
+    .toBeGreaterThan(readsBeforeReopen);
+  // The admitted immutable raster stays mounted across reading modes. Refresh
+  // the head, but never refetch or replace an already decoded matching pin.
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
   expect(replacementReads).toBe(1);
   expect(writes).toBe(1);
 });

@@ -4539,7 +4539,6 @@ h1 {
 }
 .research-project
   > .research-source-workspace--video:has(> .research-web-page-workspace) {
-  margin-inline: 0;
   block-size: max(12rem, calc(100dvh - var(--web-page-source-top, 85px)));
   min-block-size: 0;
 }

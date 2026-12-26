@@ -1262,6 +1262,34 @@ export function WebPageWorkspace({
             </p>
           )}
           {quoteStatus}
+          {view === "picture" &&
+            !wordsSelected &&
+            !quotes.refused &&
+            !!quotes.data?.length && (
+              <section className="research-quotes" aria-label="Saved quotes">
+                <h3>Saved quotes</h3>
+                <ul>
+                  {quotes.data.map((quote) => (
+                    <li key={quote.id}>
+                      <button
+                        type="button"
+                        aria-pressed={
+                          selectedQuote?.id === quote.id && !topPicture
+                        }
+                        onClick={() => {
+                          setSelectedQuote(quote);
+                          setTopPicture(false);
+                          if (readerScroll.current)
+                            readerScroll.current.scrollTop = 0;
+                        }}
+                      >
+                        {quote.content.text}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           {quotePagination}
           {records}
         </div>
