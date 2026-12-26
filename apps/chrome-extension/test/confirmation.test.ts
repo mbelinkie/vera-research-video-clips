@@ -44,6 +44,7 @@ async function runConfirmation(
     projects?: Array<{ id: string; name: string }>;
     lookupForProject?: (path: string) => Promise<unknown>;
     captureResponses?: Array<unknown | Error>;
+    formStore?: Map<string, string>;
   } = {},
 ) {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
@@ -55,6 +56,8 @@ async function runConfirmation(
   const paired = { origin: "https://vera.example", key: "fixture" };
   const elements = new Map<string, FakeElement>();
   const captures: unknown[] = [];
+  const formStore = options.formStore ?? new Map<string, string>();
+  const close = vi.fn();
   const byId = (id: string) => {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id)!;
@@ -120,8 +123,15 @@ async function runConfirmation(
       .replace("void load();\n", "load();\n"),
     {
       document: { getElementById: byId, createElement: () => element() },
-      window: { close: vi.fn() },
+      window: { close },
       setTimeout: vi.fn(),
+      setInterval: vi.fn(),
+      clearInterval: vi.fn(),
+      sessionStorage: {
+        getItem: (key: string) => formStore.get(key) ?? null,
+        setItem: (key: string, value: string) => formStore.set(key, value),
+        removeItem: (key: string) => formStore.delete(key),
+      },
       location: { hash: "#" + requestId },
       URL,
       URLSearchParams,
@@ -140,7 +150,7 @@ async function runConfirmation(
   await vi.waitFor(() =>
     expect(byId("status").textContent).toContain("Connected"),
   );
-  return { byId, gateway, captures, sendMessage, requestId };
+  return { byId, gateway, captures, sendMessage, requestId, formStore, close };
 }
 
 it("prefills and explicitly clears a general YouTube reason", async () => {
@@ -570,4 +580,85 @@ it("ignores a late lookup from another project and retains the active own-note d
     expect.anything(),
     "fixture",
   );
+});
+
+it("restores the selected project and every quote field, including failed-save retry IDs, on reload", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const projectId = "33333333-3333-4333-8333-333333333333";
+  const formStore = new Map<string, string>();
+  const options = {
+    draft: {
+      kind: "quote",
+      requestId,
+      url: "https://example.test/article",
+      quote: { text: "Selected words" },
+    },
+    projects: [
+      { id: "11111111-1111-4111-8111-111111111111", name: "First" },
+      { id: projectId, name: "Second" },
+    ],
+    formStore,
+  };
+  const first = await runConfirmation({
+    ...options,
+    captureResponses: [
+      new Error("lost receipt"),
+      new Error("lost receipt again"),
+    ],
+  });
+  first.byId("project").value = projectId;
+  first.byId("project").onchange!();
+  const fields = {
+    speaker: "Speaker",
+    "speaker-title": "Author",
+    topics: "news, editorial",
+    notes: "First draft",
+    "repair-code": "22222222-2222-4222-8222-222222222222",
+  };
+  for (const [id, value] of Object.entries(fields)) {
+    first.byId(id).value = value;
+    first.byId(id).oninput!();
+  }
+  await first.byId("save").onsubmit!({ preventDefault() {} });
+  first.byId("notes").value = "Changed draft";
+  first.byId("notes").oninput!();
+  await first.byId("save").onsubmit!({ preventDefault() {} });
+  expect(first.captures[1]).toMatchObject({ requestId: "fresh-request-id" });
+  expect(first.sendMessage).not.toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
+  const reloaded = await runConfirmation(options);
+  expect(reloaded.byId("project").value).toBe(projectId);
+  for (const [id, value] of Object.entries({
+    ...fields,
+    notes: "Changed draft",
+  }))
+    expect(reloaded.byId(id).value).toBe(value);
+  expect(reloaded.byId("excerpt").textContent).toBe("Selected words");
+  await reloaded.byId("save").onsubmit!({ preventDefault() {} });
+  expect(reloaded.captures[0]).toEqual(first.captures[1]);
+  expect(reloaded.sendMessage).toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
+  expect(formStore.size).toBe(0);
+});
+
+it("clears a pending form and explicitly discards the capture before closing on cancel", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const fixture = await runConfirmation({
+    draft: { kind: "page", requestId, url: "https://example.test/article" },
+  });
+  fixture.byId("repair-code").value = "22222222-2222-4222-8222-222222222222";
+  fixture.byId("repair-code").oninput!();
+  expect(fixture.formStore.size).toBe(1);
+  await fixture.byId("cancel").onclick!();
+  expect(fixture.sendMessage).toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
+  expect(fixture.formStore.size).toBe(0);
+  expect(fixture.close).toHaveBeenCalledOnce();
+  expect(fixture.captures).toHaveLength(0);
 });
