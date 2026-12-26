@@ -567,7 +567,10 @@ async function pdfWorkspaceScenario(
       secondPdfLine,
     );
     if (tallPageHeight) {
-      const zoomControl = workspace.getByLabel("Zoom");
+      const zoomControl = workspace.getByRole("combobox", {
+        name: "Zoom",
+        exact: true,
+      });
       const scroll = workspace.locator(".pdf-page-scroll");
       const word = page1.locator(".pdf-text-layer span").last();
       const log = workspace.getByRole("button", { name: "Log quote · Q" });
@@ -868,7 +871,9 @@ async function pdfWorkspaceScenario(
       .click();
     expect(savedQuotes).toHaveLength(0);
 
-    await workspace.getByLabel("Zoom").selectOption("1.5");
+    await workspace
+      .getByRole("combobox", { name: "Zoom", exact: true })
+      .selectOption("1.5");
     await expect(page1).toBeVisible();
     expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
     await expect(page1.locator(".pdf-highlight")).toHaveCount(2);
