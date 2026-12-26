@@ -83,3 +83,38 @@ global logout endpoint. Optional callback issuer, if present, must match
 the pinned Discord issuer; route enforcement and actual provider behavior
 remain later-phase/release checks. #1045 screens, #1048 invitation workflow
 and #278 security review remain separate. Do not enable on the pilot.
+
+## Canonical identity storage (phase two)
+
+A Discord identity is the exact decimal snowflake in
+`discord_account_identities`, with one immutable mapping per Discord ID and
+per canonical VERA UUID. A standalone account requires explicit trusted
+provisioning of both its canonical user row and identity mapping through a
+reviewed admission path; an OAuth proof cannot create either row. This ticket
+does not add an operator provisioning UI or approval route. Only an exact
+provisioned, admitted standalone identity can complete a pending profile.
+A linked Cognito account retains its UUID, canonical subject, existing VERA
+name and handle, verified email evidence, membership and history. Its Discord
+username is separate server-side metadata. Standalone names track the latest
+verified observation; the initial handle is the username when available (a
+stable UUID-derived suffix resolves collisions). Later username changes do not
+rewrite the handle or historical attribution. Equal observation timestamps
+retain the first committed name.
+
+The catalog requires a fresh login attempt's admission-clock snapshot for
+resolution, an exact canonical actor/generation and unrevoked initiating
+session digest for linking, and the exact provider-to-canonical mapping,
+current generation and durable revocation status on every Discord session
+admission. The route/session phase must check admission before and after
+provider refresh and cannot use a fresh login clock to renew an ended session.
+It must use only the canonical actor for authorization and keep provider
+identifiers out of public projections. The existing Cognito-only pilot People
+operator workflow and shared authority broker are not broadened by this slice.
+
+Research accepts handles of 2–32 letters, digits, underscores and periods
+(with no consecutive periods). The mention resolver prefers an exact existing
+handle, then treats a terminal period as sentence punctuation when that exact
+handle does not exist; an exact nonmember still fails closed. Authoring's
+separate handle validation in the Timeline repository needs a follow-up; it
+is outside this ticket's worktree and must not be assumed compatible until
+that change lands.

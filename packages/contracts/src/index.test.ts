@@ -3732,7 +3732,10 @@ describe("shared contracts", () => {
         handle: "@Case_Equivalent",
       }),
     ).toEqual({ displayName: "Researcher", handle: "case_equivalent" });
-    for (const handle of ["ab", "1researcher", "research-er", "a".repeat(33)]) {
+    for (const handle of ["ab", "1researcher", "jordan.okafor", "_a", ".a"]) {
+      expect(UserHandleSchema.parse(handle)).toBe(handle);
+    }
+    for (const handle of ["a", "a..b", "research-er", "a".repeat(33)]) {
       expect(UserHandleSchema.safeParse(handle).success).toBe(false);
     }
   });
@@ -4018,7 +4021,7 @@ describe("shared contracts", () => {
       { displayName: undefined },
       { displayName: " " },
       { displayName: "x".repeat(161) },
-      { handle: "ab" },
+      { handle: "a" },
       { handle: "a".repeat(34) },
       { handle: "bad-name" },
       { handle: null },

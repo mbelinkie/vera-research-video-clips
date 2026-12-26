@@ -7425,7 +7425,7 @@ describe("clip comment authority and atomic first comment", () => {
     const bob = authorityActor("collaboration-bob");
     const outsider = authorityActor("collaboration-outsider");
     await Promise.all([
-      catalog.registerUser(owner, "Collaboration Owner", "collab_owner"),
+      catalog.registerUser(owner, "Collaboration Owner", "jordan.okafor"),
       catalog.registerUser(alice, "Alice", "collab_alice"),
       catalog.registerUser(bob, "Bob", "collab_bob"),
       catalog.registerUser(outsider, "Outsider", "collab_outsider"),
@@ -7484,12 +7484,12 @@ describe("clip comment authority and atomic first comment", () => {
       clip.id,
       {
         idempotencyKey: "member-mention",
-        body: "The policy transition matters, @collab_owner.",
+        body: "The policy transition matters, @jordan.okafor.",
         sourceTimeMs: 500,
       },
     );
     expect(promoted).toMatchObject({
-      mentions: [{ id: owner.userId, handle: "collab_owner" }],
+      mentions: [{ id: owner.userId, handle: "jordan.okafor" }],
     });
     const ownerNotices = await catalog.listClipCommentNotices(owner);
     expect(ownerNotices).toMatchObject({

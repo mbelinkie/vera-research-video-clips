@@ -117,7 +117,7 @@ export const ProjectVisibilitySchema = z.enum([
 ]);
 
 export const UserHandleValidationMessage =
-  "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.";
+  "Handle must be 2–32 characters using letters, numbers, underscores, or periods (no consecutive periods).";
 
 export function normalizeUserHandle(value: string): string {
   const normalized = value
@@ -125,7 +125,7 @@ export function normalizeUserHandle(value: string): string {
     .replace(/^@/u, "")
     .normalize("NFKC")
     .toLocaleLowerCase("en-US");
-  if (!/^[a-z][a-z0-9_]{2,31}$/u.test(normalized)) {
+  if (!/^[a-z0-9_.]{2,32}$/u.test(normalized) || normalized.includes("..")) {
     throw new Error(UserHandleValidationMessage);
   }
   return normalized;
@@ -134,7 +134,7 @@ export function normalizeUserHandle(value: string): string {
 export const UserHandleSchema = z
   .string()
   .trim()
-  .min(3)
+  .min(2)
   .max(33)
   .transform((value, context) => {
     try {
@@ -147,6 +147,30 @@ export const UserHandleSchema = z
       return z.NEVER;
     }
   });
+
+/** Server-verified provider observation; never an HTTP-supplied identity. */
+export const DiscordIdentityObservationSchema = z
+  .object({
+    subject: z
+      .string()
+      .regex(/^discord:[1-9][0-9]{0,19}$/u)
+      .refine((subject) => {
+        const id = subject.slice("discord:".length);
+        return id.length < 20 || id <= "18446744073709551615";
+      }),
+    username: z
+      .string()
+      .min(1)
+      .max(160)
+      .refine(
+        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+      ),
+    observedAt: z.iso.datetime(),
+  })
+  .strict();
+export type DiscordIdentityObservation = z.infer<
+  typeof DiscordIdentityObservationSchema
+>;
 
 export const AuthenticatedActorSchema = z.object({
   userId: IdSchema,
