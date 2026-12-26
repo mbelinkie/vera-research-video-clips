@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { releaseDateLabel, releaseDay } from "../project-release.ts";
+import { releaseDate } from "../project-release.ts";
 import type { ProjectSummary, ProjectRole } from "@research-video/contracts";
 import type { LiftedVeraHomeProps } from "./vera-home.generated.tsx";
 import { initials } from "./vera-header-values.ts";
@@ -123,9 +123,7 @@ export function veraHomeValues(
           return {
             id: p.id,
             released: Boolean(p.release),
-            releaseLabel: p.release
-              ? "✓ Released " + releaseDateLabel(releaseDay(p.release))
-              : "",
+            releaseLabel: p.release ? "Released " + releaseDate(p.release) : "",
             menu: input.renderMenu?.(p),
             href: "#",
             name: p.name,

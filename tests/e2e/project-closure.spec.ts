@@ -318,7 +318,7 @@ for (const size of sizes) {
     await expect(confirm(page)).toBeEnabled();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
-    await expect(toast(page)).toContainText(`“${name}” is archived.`);
+    await expect(toast(page)).toContainText(`${name} is archived.`);
     await expect(page.locator("[data-archived-link]")).toBeFocused();
     await expect(page.locator(`[data-popen="${id}"]`)).toHaveCount(0);
     expect(new URL(page.url()).pathname).toBe("/");
@@ -344,9 +344,12 @@ for (const size of sizes) {
       await expect(dialog(page).locator("p")).toHaveText(
         "Deleting is permanent. It closes the project for everyone and can’t be undone.",
       );
-      await expect(dialog(page).locator("strong")).toHaveText(name, {
-        useInnerText: true,
-      });
+      await expect(dialog(page).locator("[data-closure-target]")).toHaveText(
+        name,
+        {
+          useInnerText: true,
+        },
+      );
       for (const almost of [
         "",
         name.toLowerCase(),
@@ -380,15 +383,18 @@ for (const size of sizes) {
     await openClosure(page, id, "delete");
     // What was typed before does not carry over.
     await expect(field).toHaveValue("");
-    await expect(dialog(page).locator("strong")).toHaveText(name, {
-      useInnerText: true,
-    });
+    await expect(dialog(page).locator("[data-closure-target]")).toHaveText(
+      name,
+      {
+        useInnerText: true,
+      },
+    );
     await page.keyboard.type(name);
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await expect(confirm(page)).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(toast(page)).toContainText("was deleted.");
+    await expect(toast(page)).toContainText("was deleted for everyone.");
     await expect(page.locator(`[data-popen="${id}"]`)).toHaveCount(0);
     await keep(page, "deleted-home");
     await page.locator("[data-archived-link]").click();
@@ -407,7 +413,7 @@ for (const size of sizes) {
     const name = `Restored ${size.width}`;
     const id = await create(name, ["producer", "viewer"]);
     const other = await create(
-      `A very long archived project name that has to stay on one line beside its Restore button ${size.width}`,
+      `A very long archived project name that has to stay on one line beside its Bring back button ${size.width}`,
     );
     const active = await create(`Still active ${size.width}`);
     for (const project of [id, other])
@@ -435,10 +441,18 @@ for (const size of sizes) {
           document.documentElement.clientWidth,
       ),
     ).toBe(true);
-    // The column holds Open as well as Restore.
-    await expect(page.locator(".archived-head [role=columnheader]")).toHaveText(
-      ["Project", "Your role", "Members", "Actions"],
+    // Approved r7 (#980): the count, and rows of name, who and when, Bring back.
+    const rows = page.getByRole("list", { name: "Archived projects" });
+    await expect(link).toHaveText(
+      `Archived${await rows.getByRole("listitem").count()}`,
     );
+    await expect(page.locator(`[data-archived="${id}"]`)).toContainText(
+      /Archived by Mira Chen on [A-Z][a-z]+ \d+, \d{4} · Read only/,
+    );
+    await expect(restore).toHaveText("Bring back");
+    // The page's own button reset must not win: both are plain until pointed at.
+    for (const plain of [link, menuTrigger(page, active)])
+      await expect(plain).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await restore.scrollIntoViewIfNeeded();
     await keep(page, "archived-list");
     await restore.focus();
@@ -586,7 +600,7 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
 
   // Renamed after the question opened: nothing is deleted under the old name.
   await openClosure(page, id, "delete");
-  await expect(dialog(page).locator("strong")).toHaveText(name);
+  await expect(dialog(page).locator("[data-closure-target]")).toHaveText(name);
   await page.locator("[data-closure-name]").fill(name);
   await call("producer", `/projects/${id}`, "PATCH", {
     name: "Renamed meanwhile",
@@ -595,7 +609,9 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
   });
   await confirm(page).click();
   await expect(problem).toContainText("It wasn’t deleted.");
-  await expect(dialog(page).locator("strong")).toHaveText("Renamed meanwhile");
+  await expect(dialog(page).locator("[data-closure-target]")).toHaveText(
+    "Renamed meanwhile",
+  );
   await expect(confirm(page)).toBeDisabled();
   await nothingWorked();
 
@@ -618,7 +634,7 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
   await expect(dialog(page)).toBeVisible();
   await nothingWorked();
   release();
-  await expect(toast(page)).toContainText("was deleted.");
+  await expect(toast(page)).toContainText("was deleted for everyone.");
   expect(sent).toHaveLength(1);
   await page.close();
 });
@@ -716,7 +732,7 @@ test("#286 nobody is told a project wasn’t deleted after it was", async () => 
   expect((await change("owner", other, "delete")).status).toBe(200);
   await restore.click();
   await expect(list.locator(".archived-body [role=alert]")).toHaveText(
-    "“Deleted while archived” can’t be restored. It was deleted, or you were removed from it.",
+    "“Deleted while archived” can’t be brought back. It was deleted, or you were removed from it.",
   );
   await expect(restore).toHaveCount(0);
   await list.close();
@@ -778,7 +794,7 @@ test("#286 Restore says so when it fails or someone was first", async () => {
   await page.unroute("**/state/restore");
   expect((await change("producer", id, "restore")).status).toBe(200);
   await restore.click();
-  await expect(problem).toContainText("nothing was restored here");
+  await expect(problem).toContainText("nothing was brought back here");
   await expect(restore).toHaveCount(0);
   await expect(page.locator(`[data-popen="${id}"]`)).toHaveCount(1);
   await page.close();
@@ -962,7 +978,7 @@ test("#286 a person’s own archive is not reported as someone else’s", async 
   });
   await openClosure(page, id, "archive");
   await page.locator("[data-closure-confirm]:enabled").click();
-  await expect(toast(page)).toContainText("“Own archive” is archived.", {
+  await expect(toast(page)).toContainText("Own archive is archived.", {
     timeout: 15_000,
   });
   await expect(toast(page)).not.toContainText("hadn’t saved");
@@ -1004,7 +1020,7 @@ test("#980 archived owner can delete without bringing the project back", async (
   await expect(confirm(page)).toBeDisabled();
   await page.locator("[data-closure-name]").fill(name);
   await confirm(page).click();
-  await expect(toast(page)).toContainText("was deleted.");
+  await expect(toast(page)).toContainText("was deleted for everyone.");
   await expect(row).toHaveCount(0);
   expect((await send("owner", `/projects/${id}/my-membership`)).status).toBe(
     403,
@@ -1018,11 +1034,14 @@ test("#980 archive preserves release and Bring back preserves the original date"
   await page.emulateMedia({ reducedMotion: "reduce" });
   await menuTrigger(page, id).click();
   await page.getByRole("menuitem", { name: "Mark as released" }).click();
-  await page.locator(".release-theater").click();
+  // With reduced motion nothing moves, and pressing shows a check mark.
+  const theater = page.locator(".release-theater");
+  await theater.click();
+  await expect(theater).toContainText("✓ RELEASED!");
   const row = page.locator(`[data-prow="${id}"]`);
-  await expect(row).toContainText("✓ Released");
-  const label = await row.locator(".release-row-label").innerText();
-  await expect(page.locator(".release-theater")).toHaveCount(0);
+  await expect(theater).toHaveCount(0);
+  await expect(row).toContainText("✓Released");
+  const label = (await row.locator("[data-release-label]").textContent())!;
   await openClosure(page, id, "archive");
   await confirm(page).click();
   await expect(row).toHaveCount(0);
@@ -1065,11 +1084,13 @@ for (const size of sizes) {
       page.getByRole("menuitem", { name: "Mark as released" }),
     ).toBeFocused();
     await fits(page, ".release-row-menu");
+    await keep(page, "release-menu");
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
     await open("Mark as released");
     await expect(query).toBeFocused();
     await fits(page, ".release-dialog");
+    await keep(page, "release-window");
     await page.keyboard.press("Escape");
     await expect(modal).toHaveCount(0);
     await expect(trigger).toBeFocused();
@@ -1079,15 +1100,20 @@ for (const size of sizes) {
       reducedMotion ? "none" : "release-chase",
     );
     for (const [link, message] of [
-      ["https://example.com/video", /valid YouTube video link/],
-      ["https://youtu.be/VERA980miss", /No video found/],
-      ["https://youtu.be/VERA980down", /YouTube could not be reached/],
+      ["https://example.com/video", /That link isn’t a YouTube video/],
+      ["https://youtu.be/VERA980miss", /No videos found for/],
+      [
+        "https://youtu.be/VERA980down",
+        /Couldn’t reach YouTube\. You can still/,
+      ],
     ] as const) {
       await query.fill(link);
-      await expect(modal.getByRole("status")).toHaveCount(0);
+      const answer = modal.locator("[role=status], [role=alert]");
+      await expect(answer).toHaveCount(0);
       await query.press("Enter");
-      await expect(modal.getByRole("status")).toHaveText(message);
+      await expect(answer).toContainText(message);
       await expect(theater).toBeEnabled();
+      await keep(page, `release-${link.slice(-5)}`);
     }
     const searchRequests: string[] = [];
     page.on("request", (request) => {
@@ -1097,7 +1123,9 @@ for (const size of sizes) {
     await query.fill("no matching release");
     expect(searchRequests).toHaveLength(0);
     await query.press("Enter");
-    await expect(modal.getByRole("status")).toHaveText("No videos found.");
+    await expect(modal.getByRole("status")).toContainText(
+      "No videos found for “no matching release”.",
+    );
     expect(searchRequests).toHaveLength(1);
     const count = modal.getByText(/searches left today for all of VERA/);
     const remaining = Number((await count.innerText()).split(" ")[0]);
@@ -1108,6 +1136,10 @@ for (const size of sizes) {
     );
     expect(searchRequests).toHaveLength(1);
     await modal.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(
+      modal.getByRole("group", { name: "Videos found" }),
+    ).toBeVisible();
+    await keep(page, "release-results");
     await modal
       .getByRole("button", { name: /Synthetic release video/ })
       .click();
@@ -1115,9 +1147,14 @@ for (const size of sizes) {
       `${remaining - 1} searches left today for all of VERA`,
     );
     expect(searchRequests).toHaveLength(2);
-    await expect(modal.locator(".release-selected")).toContainText(
+    await expect(modal.locator("[data-release-selected]")).toContainText(
       "Synthetic release video",
     );
+    // A chosen video takes the search's place until it is removed.
+    await expect(query).toHaveCount(0);
+    await modal.getByRole("button", { name: "Remove" }).click();
+    await expect(query).toBeFocused();
+    await expect(modal).toContainText("today");
     await query.fill("https://youtu.be/VERA980fake");
     const lookupResponse = page.waitForResponse(
       (response) =>
@@ -1126,7 +1163,10 @@ for (const size of sizes) {
     );
     await query.press("Enter");
     expect((await lookupResponse).status()).toBe(200);
-    await expect(modal.locator(".release-selected")).toContainText(
+    await modal
+      .getByRole("button", { name: /Synthetic release video/ })
+      .click();
+    await expect(modal.locator("[data-release-selected]")).toContainText(
       "Synthetic release video",
     );
     await expect(modal).toContainText("June 15, 2020");
@@ -1138,7 +1178,7 @@ for (const size of sizes) {
     }
     await expect(modal).toHaveCount(0);
     await expect(trigger).toBeFocused();
-    await expect(row).toContainText("✓ Released June 15, 2020");
+    await expect(row).toContainText("✓Released June 15, 2020");
     expect(await access("owner", id)).toEqual(before);
     const viewer = await home("viewer", size);
     await menuTrigger(viewer, id).click();
@@ -1148,15 +1188,21 @@ for (const size of sizes) {
     ).toHaveAttribute("href", "https://www.youtube.com/watch?v=VERA980fake");
     await expect(viewer.getByRole("menu")).toContainText("Only its Producers");
     await viewer.close();
+    await trigger.click();
+    await keep(page, "released-menu");
+    await page.keyboard.press("Escape");
     await open("Change video…");
+    await keep(page, "release-change");
     await modal.getByRole("button", { name: "Remove" }).click();
+    await keep(page, "release-removed");
     await modal.getByRole("button", { name: "Save", exact: true }).click();
     await expect(modal).toHaveCount(0);
-    await expect(row).toContainText("✓ Released");
+    await expect(row).toContainText("✓Released");
     await expect(row).not.toContainText("June 15, 2020");
-    const fallback = await row.locator(".release-row-label").innerText();
+    const fallback = (await row.locator("[data-release-label]").textContent())!;
     await open("Undo release");
-    await expect(row.locator(".release-row-label")).toHaveCount(0);
+    await expect(row.locator("[data-release-label]")).toHaveCount(0);
+    await keep(page, "release-undone");
     await toast(page).getByRole("button", { name: "Put it back" }).click();
     await expect(row).toContainText(fallback);
     expect(await access("owner", id)).toEqual(before);

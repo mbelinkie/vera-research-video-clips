@@ -1,3 +1,4 @@
+import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
   requestHostedSignOut,
@@ -3578,7 +3579,9 @@ function App() {
       {browserMode && plannedDowntimeBanner}
       {activeProject?.state === "archived" && (
         <p
-          className="archived-project-note"
+          style={css(
+            "margin:8px 28px 0;padding:8px 12px;border:1px solid #303640;border-radius:6px;color:#c3c8d0;background:#171a20;font:400 12px/1.45 Inter,sans-serif",
+          )}
           role="status"
           data-archived-project-note
         >

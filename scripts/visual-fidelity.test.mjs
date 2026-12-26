@@ -2861,6 +2861,21 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.equal(differences(editor, [was, 10], [now, 11]), 1);
 });
 
+test("980 changes only General's words in the settings design", async () => {
+  const settings = inputs.references.designs.find(
+    (d) => d.id === "tl1106-settings-r7",
+  );
+  const read = (file) =>
+    readFile(path.join(REPOSITORY_ROOT, settings.source.root, file), "utf8");
+  const words = "Name, description, rights, archive";
+  const original = await read("TL1106 Project settings r7.dc.html");
+  assert.equal(original.split(words).length, 2);
+  assert.equal(
+    await read(settings.entries.default),
+    original.replace(words, "Name, description, rights"),
+  );
+});
+
 test("631, 802 and 848 revisions are exact, and the sign-in pages use the newest", async () => {
   const original = inputs.references.designs.find(
     (d) => d.id === "tl1104-shell-r2",

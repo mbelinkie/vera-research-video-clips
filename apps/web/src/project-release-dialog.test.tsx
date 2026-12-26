@@ -35,7 +35,7 @@ test("typing does not search; refused link still permits releasing without video
     );
     expect(request).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain(
-      "Enter a valid YouTube video link.",
+      "That link isn’t a YouTube video.",
     );
     await act(async () =>
       panel.click(
@@ -43,7 +43,7 @@ test("typing does not search; refused link still permits releasing without video
       ),
     );
     expect(onSave).toHaveBeenCalledExactlyOnceWith(null);
-    expect(document.body.textContent).toContain("Not confirmed");
+    expect(document.body.textContent).toContain("VERA didn’t confirm this.");
     expect(document.querySelector(".release-success")).toBeNull();
   } finally {
     await panel.unmount();
@@ -56,7 +56,7 @@ test("change video starts unchanged and explicit removal enables Save", async ()
       markId: "m",
       revision: 1,
       markedBy: "p",
-      markedAt: "2026-12-25T00:00:00Z",
+      markedAt: "2026-12-25T12:00:00Z",
       video: {
         videoId: "abcdefghijk",
         title: "Original",
@@ -86,6 +86,50 @@ test("change video starts unchanged and explicit removal enables Save", async ()
     expect(document.body.textContent).toContain("December 25, 2026");
     await act(async () => panel.click(save));
     expect(onSave).toHaveBeenCalledExactlyOnceWith(null);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("an answer to an older search never replaces a newer choice", async () => {
+  let answer!: (value: unknown) => void;
+  const request = vi.fn(
+    () => new Promise<unknown>((resolve) => (answer = resolve)),
+  );
+  const panel = await renderPanel(
+    <ProjectReleaseDialog
+      project={project}
+      request={request}
+      onSave={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  try {
+    const form = document.querySelector("form")!;
+    const input = form.querySelector("input")!;
+    await act(async () => panel.type(input, "https://youtu.be/abcdefghijk"));
+    const submit = () =>
+      act(async () =>
+        form.dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        ),
+      );
+    await submit();
+    await submit();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Searching YouTube…");
+    await act(async () => panel.type(input, "something else"));
+    await act(async () =>
+      answer({
+        video: {
+          videoId: "abcdefghijk",
+          title: "Late",
+          publishedAt: "2026-12-01T00:00:00Z",
+          metadataFetchedAt: "2026-12-25T00:00:00Z",
+        },
+      }),
+    );
+    expect(document.body.textContent).not.toContain("Late");
   } finally {
     await panel.unmount();
   }

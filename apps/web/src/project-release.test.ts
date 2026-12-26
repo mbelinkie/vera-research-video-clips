@@ -1,8 +1,8 @@
 import { expect, test, vi } from "vitest";
 import {
   releaseMenuActions,
-  releaseDay,
-  releaseDateLabel,
+  releaseDate,
+  dayMarked,
   releaseLinkLike,
   findReleaseVideo,
   sendRelease,
@@ -12,7 +12,7 @@ const release: ProjectRelease = {
   markId: "00000000-0000-4000-8000-000000000003",
   markedBy: "producer",
   revision: 2,
-  markedAt: "2026-12-25T23:59:00Z",
+  markedAt: "2026-12-25T12:00:00Z",
   video: {
     videoId: "abcdefghijk",
     title: "Film",
@@ -47,8 +47,31 @@ test("role-based menu and video removal date", () => {
     "open-video",
     "delete",
   ]);
-  expect(releaseDay(release)).toBe("2026-12-01");
-  expect(releaseDateLabel(releaseDay(withoutVideo))).toBe("December 25, 2026");
+  // YouTube's date is the same everywhere; the marking day is this person's.
+  expect(releaseDate(release)).toBe("December 1, 2026");
+  expect(releaseDate(withoutVideo)).toBe(dayMarked(withoutVideo.markedAt));
+});
+test("a project marked in the evening was marked that day, not UTC's next", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    expect(dayMarked("2026-12-26T01:30:00Z")).toBe("December 25, 2026");
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+test("a used-up daily allowance is not reported as YouTube being down", async () => {
+  const answer = (state: string) => async () => ({
+    outcomes: [
+      { provider: "youtube", state, candidates: [], explanation: "No." },
+    ],
+  });
+  const find = async (state: string) =>
+    (await findReleaseVideo(answer(state), "p", "harbor lights")).failed;
+  expect(await find("quota-limited")).toBe("limit");
+  expect(await find("unavailable")).toBe("down");
+  expect(await find("failed")).toBe("down");
 });
 test("explicit link uses lookup and never search budget, including refused domains", async () => {
   const request = vi.fn(async () => ({ video: release.video }));
@@ -65,6 +88,8 @@ test("explicit link uses lookup and never search budget, including refused domai
       body: JSON.stringify({ link: "https://youtu.be/abcdefghijk" }),
     }),
   );
+  // hosted-main adds the content type. A second one makes the server refuse it.
+  expect(request.mock.calls[0]).not.toHaveProperty("1.headers");
 });
 test("mismatched receipt cannot confirm a release", async () => {
   const request = vi.fn(async () => ({

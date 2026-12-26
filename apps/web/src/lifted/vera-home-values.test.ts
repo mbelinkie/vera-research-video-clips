@@ -138,7 +138,7 @@ test("980 retains the release marker and menu slot without changing open order",
     markId: "m",
     revision: 1,
     markedBy: "owner",
-    markedAt: "2026-12-25T00:00:00Z",
+    markedAt: "2026-12-25T12:00:00Z",
   };
   const menu = vi.fn(() => "row menu");
   const values = veraHomeValues(
@@ -153,7 +153,7 @@ test("980 retains the release marker and menu slot without changing open order",
   expect(values.rows.map((r) => r.id)).toEqual(["view", "own"]);
   expect(values.rows[0]).toMatchObject({
     released: true,
-    releaseLabel: "✓ Released December 25, 2026",
+    releaseLabel: "Released December 25, 2026",
     menu: "row menu",
   });
   expect(values.rows[1]?.released).toBe(false);

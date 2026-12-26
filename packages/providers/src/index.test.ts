@@ -1307,7 +1307,7 @@ describe("release video details", () => {
     expect(looksLikeReleaseLink("a documentary film")).toBe(false);
   });
 
-  it("release search does not impose Research embedding filters or request extra statistics", async () => {
+  it("release search does not impose Research embedding filters", async () => {
     const fetcher = vi.fn<typeof fetch>(async () =>
       Response.json({
         items: [{ id: { videoId: id }, snippet: item.snippet }],
@@ -1325,6 +1325,10 @@ describe("release video details", () => {
     const url = new URL(String(fetcher.mock.calls[0]![0]));
     expect(url.searchParams.has("videoEmbeddable")).toBe(false);
     expect(url.searchParams.has("videoSyndicated")).toBe(false);
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    // One search, then one lookup for the lengths the approved list shows.
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(new URL(String(fetcher.mock.calls[1]![0])).pathname).toMatch(
+      /\/videos$/,
+    );
   });
 });

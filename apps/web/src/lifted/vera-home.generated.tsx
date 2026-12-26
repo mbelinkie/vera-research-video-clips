@@ -29,10 +29,10 @@ export type LiftedVeraHomeProps = {
     aria: ComponentProps<"a">["aria-label"];
     open: ComponentProps<"a">["onClick"];
     name: ReactNode & ComponentProps<"span">["title"];
-    opensLabel: ReactNode;
-    desc: ReactNode & ComponentProps<"span">["title"];
     released: unknown;
     releaseLabel: ReactNode;
+    opensLabel: ReactNode;
+    desc: ReactNode & ComponentProps<"span">["title"];
     role: ReactNode;
     owner: unknown;
     rNew: unknown;
@@ -237,6 +237,19 @@ export function LiftedVeraHome({
                     >
                       {fill(p.name)}
                     </span>
+                    {p.released ? (
+                      <>
+                        <span
+                          data-release-label="1"
+                          style={css(
+                            "display:inline-flex;align-items:center;gap:6px;font:600 12px/1.35 Inter,sans-serif;color:#9ed6b4;white-space:nowrap",
+                          )}
+                        >
+                          <span aria-hidden="true">{"✓"}</span>
+                          {fill(p.releaseLabel)}
+                        </span>
+                      </>
+                    ) : null}
                     <span
                       style={css(
                         "display:flex;min-width:0;font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap",
@@ -266,13 +279,6 @@ export function LiftedVeraHome({
                         {fill(p.desc)}
                       </span>
                     </span>
-                    {p.released ? (
-                      <>
-                        <span className="release-row-label">
-                          {fill(p.releaseLabel)}
-                        </span>
-                      </>
-                    ) : null}
                   </div>
                   <div
                     role="cell"
@@ -538,7 +544,13 @@ export function LiftedVeraHome({
                       </>
                     ) : null}
                   </div>
-                  <div role="cell" className="release-row-cell">
+                  <div
+                    role="cell"
+                    className="release-row-cell"
+                    style={css(
+                      "position:relative;display:flex;justify-content:flex-end",
+                    )}
+                  >
                     {fill(p.menu)}
                   </div>
                 </div>

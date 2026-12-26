@@ -988,7 +988,7 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
       candidates,
       ...(nextCursor ? { nextCursor } : {}),
     };
-    if (!candidates.length || input.releaseSearch) return page;
+    if (!candidates.length) return page;
     return this.enrich(page, input.signal);
   }
 

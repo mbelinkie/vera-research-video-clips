@@ -13,6 +13,7 @@ import {
   type ComponentType,
 } from "react";
 import type { ArchivedList } from "./archived-list.tsx";
+import { css } from "./lifted/lift-runtime.generated.tsx";
 import { projectAddress } from "./project-address.ts";
 import { readArchived, type ProjectLeft } from "./project-closure.ts";
 
@@ -65,6 +66,7 @@ export function ArchivedProjects({
 >) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [count, setCount] = useState<number>();
   const [List, setList] = useState(() => loaded);
   const [failed, setFailed] = useState(false);
   // Pressing the link again after a failure asks for the code again.
@@ -89,12 +91,31 @@ export function ArchivedProjects({
       <button
         type="button"
         className="archived-link"
+        style={css(
+          "display:inline-flex;align-items:center;gap:7px;height:28px;margin:0 0 0 -8px;padding:0 8px;border-radius:6px;color:#c3c8d0;font:600 12.5px/1 Inter,sans-serif;cursor:pointer",
+        )}
         data-archived-link="1"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
       >
+        <span
+          // Turned by a new element: React can't swap one border for another.
+          key={String(open)}
+          aria-hidden="true"
+          style={css(
+            "width:0;height:0;border:4px solid transparent;" +
+              (open
+                ? "border-top:6px solid currentColor;border-bottom:0"
+                : "border-left:6px solid currentColor;border-right:0"),
+          )}
+        />
         Archived
+        {count ? (
+          <span style={css("font:600 11px/1 Inter,sans-serif;color:#9aa1ab")}>
+            {count}
+          </span>
+        ) : null}
       </button>
       {List ? (
         // Closed, it stays mounted: it knows which restores are unconfirmed.
@@ -104,6 +125,7 @@ export function ArchivedProjects({
           address={projectAddress}
           request={request}
           onRestored={onRestored}
+          onCount={setCount}
           {...actions}
         />
       ) : (
@@ -144,7 +166,7 @@ export function ProjectLeftNotice({
     left.kind === "archived"
       ? [
           `“${left.name}” is archived.`,
-          "It has left everyone’s project list. Under Archived, at the bottom of this page, you can still read it and any Producer can restore it.",
+          "It has left everyone’s project list. Under Archived, at the bottom of this page, you can still read it and any Producer can bring it back.",
         ]
       : left.kind === "deleted"
         ? [`“${left.name}” was deleted.`, "Nobody can open it any more."]

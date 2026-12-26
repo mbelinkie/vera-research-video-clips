@@ -258,4 +258,113 @@ describe("project release on disposable PostgreSQL", () => {
       other.changeProjectRelease(producer, id, change),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
+
+  it("keeps a Producer of one project out of another, whatever they replay", async () => {
+    const mine = await person("Producer of mine");
+    const theirs = await person("Owner of theirs");
+    const own = (await catalog.createProject(mine, { name: "Mine" })).id;
+    const foreign = (await catalog.createProject(theirs, { name: "Theirs" }))
+      .id;
+    const rows = async () =>
+      (
+        await db.query(
+          "SELECT * FROM project_releases WHERE project_id=$1 ORDER BY project_id",
+          [foreign],
+        )
+      ).rows;
+
+    // Theirs is released, then undone, so every command has something to hit.
+    const marked = request("mark", 0, video.videoId);
+    await catalog.changeProjectRelease(theirs, foreign, marked, video);
+    const undone = {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: randomUUID(),
+    } as const;
+    await catalog.changeProjectRelease(theirs, foreign, undone);
+    const before = await rows();
+    const attempts: ProjectReleaseCommand[] = [
+      marked,
+      undone,
+      request("mark", 2),
+      request("change-video", 2, video.videoId),
+      { ...undone, idempotencyKey: randomUUID(), expectedRevision: 2 },
+      {
+        command: "put-back",
+        expectedRevision: 2,
+        undoKey: undone.idempotencyKey,
+        idempotencyKey: randomUUID(),
+      },
+    ];
+    for (const attempt of attempts) {
+      await expect(
+        catalog.prepareProjectRelease(mine, foreign, attempt),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.changeProjectRelease(mine, foreign, attempt, video),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+    await expect(
+      catalog.authorizeProjectRelease(mine, foreign),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.getProjectSummary(mine, foreign),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await rows()).toEqual(before);
+
+    // Their undo cannot be put back in my project, and my list shows only mine.
+    const ownMark = request("mark", 0);
+    await catalog.changeProjectRelease(mine, own, ownMark);
+    await catalog.changeProjectRelease(mine, own, {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: randomUUID(),
+    });
+    await expect(
+      catalog.changeProjectRelease(mine, own, attempts.at(-1)!, video),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect((await catalog.listProjects(mine)).map((p) => p.id)).toEqual([own]);
+  });
+
+  it("lets only the person who undid a release put it back, and only once", async () => {
+    const owner = await person("Undo owner");
+    const producer = await person("Undo producer");
+    const id = (await catalog.createProject(owner, { name: "Undo" })).id;
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      producer.userId,
+      "administrator",
+    );
+    await catalog.changeProjectRelease(owner, id, request("mark", 0));
+    const undo = {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: randomUUID(),
+    } as const;
+    await catalog.changeProjectRelease(owner, id, undo);
+    const back = () =>
+      ({
+        command: "put-back",
+        expectedRevision: 2,
+        undoKey: undo.idempotencyKey,
+        idempotencyKey: randomUUID(),
+      }) as const;
+    await expect(
+      other.changeProjectRelease(producer, id, back()),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    // A teammate released it again meanwhile: the late "Put it back" loses.
+    const results = await Promise.allSettled([
+      catalog.changeProjectRelease(owner, id, back()),
+      other.changeProjectRelease(producer, id, request("mark", 2)),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    expect((await catalog.getProjectSummary(owner, id)).releaseRevision).toBe(
+      3,
+    );
+  });
 });

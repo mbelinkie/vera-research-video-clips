@@ -1,241 +1,38 @@
-.release-row-cell {
-  position: relative;
-  z-index: 3;
-  min-width: 0;
+/* #980, approved r7. Only what an inline style can't say: pointing, focus and
+   the Theater lights. In the page's one stylesheet (project-settings-entry). */
+/* Outranks the page's button reset, as the Archived list's buttons do. */
+.research-frame-page .release-row-trigger {
+  border: 1px solid transparent;
+  background: none;
+  color: #c3c8d0;
 }
-.release-row-trigger {
-  width: 28px;
-  height: 28px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #1c2028;
-  color: #e7e4dd;
-  font:
-    700 20px/1 Inter,
-    sans-serif;
-  cursor: pointer;
+.research-frame-page .release-row-trigger:hover,
+.research-frame-page .release-row-trigger[aria-expanded="true"] {
+  border-color: #4a5260;
+  background: #262b33;
+  color: #fff;
 }
-.release-row-menu {
-  position: fixed;
-  z-index: 120;
-  width: 264px;
-  max-height: calc(100vh - 16px);
-  overflow: auto;
-  box-sizing: border-box;
-  display: grid;
-  gap: 2px;
-  padding: 5px;
-  border: 1px solid #3a4048;
-  border-radius: 8px;
-  background: #171a20;
-  color: #f2efe8;
-  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
-  font:
-    500 12.5px/1.4 Inter,
-    sans-serif;
+.release-item {
+  background: none;
 }
-.release-row-menu [role="menuitem"] {
-  display: block;
-  text-align: left;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  text-decoration: none;
-  font: inherit;
-  cursor: pointer;
+.release-item:hover {
+  background: #232833;
 }
-.release-row-menu [role="menuitem"]:hover,
-.release-row-menu [role="menuitem"]:focus-visible {
-  background: #2a2f38;
+.release-item:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: -2px;
 }
-.release-row-menu .release-danger {
-  color: #f1a3a3;
-}
-.release-menu-title,
-.release-menu-note {
-  padding: 7px 9px;
-  overflow-wrap: anywhere;
-}
-.release-menu-title {
-  font-weight: 600;
-}
-.release-menu-note {
-  color: #9aa1ab;
-  font-size: 11.5px;
-  border-top: 1px solid #3a4048;
-}
-.release-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 125;
-  display: grid;
-  place-items: center;
-  background: rgb(0 0 0 / 45%);
-  padding: 20px;
-}
-.release-dialog {
-  display: grid;
-  gap: 12px;
-  width: min(540px, 100%);
-  max-height: calc(100vh - 40px);
-  overflow: auto;
-  box-sizing: border-box;
-  padding: 20px;
-  border: 1px solid #3a4048;
-  border-radius: 10px;
-  background: #171a20;
-  color: #f2efe8;
-  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
-  font:
-    400 13px/1.45 Inter,
-    sans-serif;
-}
-.release-dialog h2,
-.release-dialog p {
-  margin: 0;
-}
-.release-dialog h2 {
-  font-size: 16px;
-}
-.release-dialog label {
-  display: block;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-.release-dialog button,
-.release-dialog input {
-  padding: 7px 10px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-  background: #1c2028;
-  color: #e7e4dd;
-  font: inherit;
-}
-.release-dialog button:not(:disabled) {
-  cursor: pointer;
-}
-.release-dialog button:disabled {
-  opacity: 0.55;
-}
-.release-search-row,
-.release-selected,
-.release-dialog-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.release-search-row input,
-.release-selected span {
-  flex: 1;
-  min-width: 0;
-}
-.release-results {
-  display: grid;
-  gap: 4px;
-  max-height: 180px;
-  overflow: auto;
-}
-.release-results button {
-  text-align: left;
-}
-.release-results button[aria-pressed="true"] {
-  border-color: #c49b50;
-}
-.release-results small {
-  display: block;
-  color: #9aa1ab;
-}
-.release-selected {
-  padding: 8px;
-  border: 1px solid #3a4048;
-  border-radius: 6px;
-}
-.release-dialog-actions {
-  justify-content: flex-end;
-}
-.release-youtube-brand {
-  display: inline-flex;
-  float: right;
-  background: #fff;
-  padding: 4px;
-  border-radius: 3px;
-  margin-bottom: 4px;
-}
-.release-youtube-brand img {
-  display: block;
-  height: 20px;
-  width: auto;
-}
-.release-provider-terms {
-  font-size: 11.5px;
-  color: #9aa1ab;
-}
-.release-provider-terms a {
-  color: inherit;
-  text-decoration: underline;
-}
-.release-dialog .release-theater {
-  position: relative;
-  width: 270px;
-  height: 56px;
-  max-width: 100%;
-  padding: 0;
-  border: 1px solid #5d5036;
-  border-radius: 8px;
-  background: #17120a;
-  color: #17120a;
-  font:
-    800 23px/1 Inter,
-    sans-serif;
-  letter-spacing: 0.05em;
-}
-.release-theater::before {
-  content: "";
-  position: absolute;
-  inset: 12px;
-  border-radius: 4px;
-  background: #c49b50;
-}
-.release-theater span {
-  position: relative;
-  z-index: 2;
-}
 .release-bulb {
-  position: absolute;
-  width: 6px;
-  height: 6px;
-  margin: -3px;
-  border-radius: 50%;
   background: #5d5036;
   animation: release-chase 0.96s linear 5 both;
 }
-.release-theater:hover .release-bulb,
-.release-theater:focus-visible .release-bulb {
-  animation-name: release-chase-hover;
-  animation-iteration-count: 5;
+.release-theater:is(:hover, :focus-visible) .release-bulb {
+  animation-iteration-count: infinite;
 }
-.release-theater.release-success {
-  opacity: 1;
-}
-.release-theater.release-success .release-bulb {
-  animation: release-all-on 0.9s ease-in-out both;
+.release-success .release-bulb {
+  animation: release-all-on 0.9s ease-in-out both !important;
 }
 @keyframes release-chase {
-  0%,
-  30%,
-  100% {
-    background: #fff3cf;
-  }
-  42%,
-  88% {
-    background: #5d5036;
-  }
-}
-@keyframes release-chase-hover {
   0%,
   30%,
   100% {
@@ -258,39 +55,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .release-theater .release-bulb,
-  .release-theater:hover .release-bulb,
-  .release-theater.release-success .release-bulb {
+  .release-bulb {
     animation: none !important;
     background: #fff3cf;
   }
-}
-.release-toast {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 110;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100vw - 48px);
-  padding: 10px 14px;
-  border: 1px solid #3a4048;
-  border-radius: 8px;
-  background: #171a20;
-  color: #f2efe8;
-  box-shadow: 0 10px 32px #0008;
-}
-.release-toast button {
-  color: #e8bb6b;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-
-.release-row-label {
-  color: #bfe3c9;
-  font:
-    600 11.5px/1.3 Inter,
-    sans-serif;
 }

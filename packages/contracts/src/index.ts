@@ -1085,6 +1085,7 @@ export const ProjectSummarySchema = z
     release: ProjectReleaseSchema.optional(),
     ownerDisplayName: UserSchema.shape.displayName.optional(),
     archivedByDisplayName: UserSchema.shape.displayName.optional(),
+    archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
     memberCount: z.number().int().positive().max(100_000),
   })

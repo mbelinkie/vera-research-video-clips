@@ -55,13 +55,10 @@
   flex: 1 1 auto;
   min-width: 0;
 }
-.ps-dialog-title,
-.ps-closure-title {
+.ps-dialog-title {
   font:
     700 14px/1.3 Inter,
     sans-serif;
-}
-.ps-dialog-title {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -452,62 +449,4 @@
   background: #171a20 !important;
   color: #7b828c !important;
   cursor: not-allowed !important;
-}
-
-/* #286: the New project dialog's box (TL1104 r2) with this panel's controls. */
-.ps-dialog.ps-closure {
-  width: min(480px, 100%);
-  height: auto;
-  grid-template-rows: none;
-  gap: 14px;
-  padding: 16px 18px;
-  overflow: visible;
-}
-.ps-closure-title,
-.ps-closure-body {
-  margin: 0;
-}
-.ps-closure-body {
-  color: #c3c8d0;
-  font:
-    400 12.5px/1.45 Inter,
-    sans-serif;
-}
-.ps-closure-name {
-  color: #f2efe8;
-  overflow-wrap: anywhere;
-  user-select: text;
-  white-space: pre-wrap;
-}
-.ps-closure-actions {
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.ps-dialog.ps-closure {
-  max-height: calc(100vh - 48px);
-  overflow: auto;
-}
-.ps-closure[data-closure="delete"] {
-  width: min(600px, 100%);
-}
-.ps-closure-lists {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  color: #c3c8d0;
-  font-size: 12.5px;
-  line-height: 1.45;
-}
-.ps-closure-lists h3 {
-  margin: 0 0 8px;
-  font-size: 13px;
-  color: #f2efe8;
-}
-.ps-closure-lists ul {
-  margin: 0;
-  padding-left: 18px;
-}
-.ps-closure-lists li + li {
-  margin-top: 5px;
 }

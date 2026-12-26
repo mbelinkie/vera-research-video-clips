@@ -697,7 +697,8 @@ const RELEASE_SUMMARY_COLUMNS = `
     r.metadata_fetched_at > $4::timestamptz - interval '720 hours'
     THEN r.metadata_fetched_at END AS release_metadata_fetched_at,
   owner_user.display_name AS owner_display_name,
-  archive_user.display_name AS archived_by_display_name`;
+  archive_user.display_name AS archived_by_display_name,
+  archive_user.created_at AS archived_at`;
 const RELEASE_SUMMARY_JOINS = `
   LEFT JOIN project_releases r ON r.project_id = p.id
   LEFT JOIN LATERAL (
@@ -705,7 +706,7 @@ const RELEASE_SUMMARY_JOINS = `
     WHERE m.project_id=p.id AND m.role='owner' LIMIT 1
   ) owner_user ON true
   LEFT JOIN LATERAL (
-    SELECT u.display_name FROM project_governance_audit_events e
+    SELECT u.display_name, e.created_at FROM project_governance_audit_events e
     JOIN users u ON u.id=e.actor_user_id
     WHERE e.project_id=p.id AND e.event_type='project_archived' AND p.state='archived'
     ORDER BY e.created_at DESC, e.id DESC LIMIT 1
@@ -24398,6 +24399,7 @@ function mapProjectSummary(row: DbRow, includeRelease = true): ProjectSummary {
         }),
         ...(typeof row.archived_by_display_name === "string" && {
           archivedByDisplayName: row.archived_by_display_name,
+          archivedAt: iso(row.archived_at),
         }),
         ...(row.release_released === true && {
           release: {
