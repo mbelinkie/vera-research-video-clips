@@ -1081,7 +1081,7 @@ export function ResearchProject({
                 }
               />
             </>
-          ) : (
+          ) : source?.kind !== "audio" ? (
             <div className="section-heading research-source-heading">
               <button type="button" onClick={onCloseSource}>
                 Back to Sources
@@ -1111,7 +1111,7 @@ export function ResearchProject({
               )}
               {textSizeControl}
             </div>
-          )}
+          ) : null}
           {(sourceState.error || refusedDetails) && (
             <p role="alert">
               {refusedDetails ?? sourceState.error}{" "}
@@ -1400,6 +1400,8 @@ export function ResearchProject({
           {source?.kind === "audio" && (
             <AudioWorkspace
               key={source.id}
+              onBack={onCloseSource}
+              headingRef={sourceHeading}
               openSelection={audioTarget}
               transcriptController={audioTranscripts}
               request={request}

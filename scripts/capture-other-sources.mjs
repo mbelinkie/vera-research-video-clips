@@ -128,11 +128,11 @@ const walkthroughs = {
     await open(page, app, "audio", desktop);
     const form = page.locator("form.audio-form");
     await page.getByRole("button", { name: "Play selection" }).waitFor(WAIT);
-    await form.getByLabel("Selection name").fill("Cooling centre hours");
-    await form.getByLabel("In (seconds)").fill("2");
-    await form.getByLabel("Out (seconds)").fill("5.5");
-    await form.getByLabel("Selection role").selectOption("speech");
-    await form.getByLabel("Topics (comma-separated)").fill("Canopy");
+    await form.getByLabel("Name").fill("Cooling centre hours");
+    await form.getByLabel("In").fill("2");
+    await form.getByLabel("Out").fill("5.5");
+    await absent(form.getByLabel("Selection role"));
+    await form.getByLabel("Topics").fill("Canopy");
     await page.getByRole("button", { name: "Play selection" }).click();
     await page.waitForFunction(
       () => document.querySelector("audio")?.currentTime >= 2,
@@ -140,13 +140,13 @@ const walkthroughs = {
       { timeout: 10_000 },
     );
     await snap("audio-draft");
-    await form.getByRole("button", { name: "Save selection" }).click();
+    await form.getByRole("button", { name: "Log clip · C" }).click();
     const saved = page.getByRole("region", { name: "Saved audio selections" });
     await visible(saved.getByRole("button", { name: "Cooling centre hours" }));
     await page.reload();
     await open(page, app, "audio", desktop);
     await visible(saved.getByRole("button", { name: "Cooling centre hours" }));
-    await visible(saved.getByText(/0:02.*0:05\.5.*Speech/));
+    await visible(saved.getByText(/0:02.*0:05\.5/));
     const detail = await openLibraryItem(page, /Cooling centre hours/);
     await visible(detail.getByText("Canopy"));
     await snap("audio-library");

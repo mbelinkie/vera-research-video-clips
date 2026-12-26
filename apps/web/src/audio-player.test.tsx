@@ -151,7 +151,9 @@ describe("Sound media transport", () => {
     const panel = await renderPanel(<Fixture />);
     try {
       const overview = panel.find('[aria-label="Whole sound overview"]');
-      const old = overview.getAttribute("aria-valuetext");
+      expect(overview.getAttribute("aria-valuetext")).toBe(
+        "16:35.000 to 16:50.000",
+      );
       await act(async () => panel.click(panel.button("Fit selection")));
       expect(overview.getAttribute("aria-valuetext")).toBe(
         "16:40.000 to 16:45.000",
@@ -175,7 +177,9 @@ describe("Sound media transport", () => {
         endMs: 1005000,
       });
       await act(async () => panel.click(panel.button("Whole sound")));
-      expect(overview.getAttribute("aria-valuetext")).toBe(old);
+      expect(overview.getAttribute("aria-valuetext")).toBe(
+        "0:00.000 to 30:00.000",
+      );
       expect(
         panel.find('[aria-label="In handle"]').getAttribute("aria-valuenow"),
       ).toBe("1000100");

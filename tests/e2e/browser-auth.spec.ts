@@ -9112,10 +9112,10 @@ test.describe("Research #276 live arrivals", () => {
       await expect(saved.getByText("No clips logged yet.")).toBeVisible();
       const name = workspace.getByLabel("Name", { exact: true });
       await name.fill("Unsaved audio");
-      const from = workspace.getByLabel("In (seconds)");
-      const to = workspace.getByLabel("Out (seconds)");
-      await from.fill("0.2");
-      await to.fill("0.8");
+      const from = workspace.getByLabel("In");
+      const to = workspace.getByLabel("Out");
+      await from.fill("0:00.2");
+      await to.fill("0:00.8");
       const item = accepted<SharedItem>(
         await browserWrite(
           b,
@@ -9135,8 +9135,8 @@ test.describe("Research #276 live arrivals", () => {
       const arrivalMs = Date.now() - savedAt;
       expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(name).toHaveValue("Unsaved audio");
-      await expect(from).toHaveValue("0.2");
-      await expect(to).toHaveValue("0.8");
+      await expect(from).toHaveValue("0:00.2");
+      await expect(to).toHaveValue("0:00.8");
       await expect(to).toBeFocused();
       await test.info().attach("live-arrivals", {
         body: JSON.stringify({

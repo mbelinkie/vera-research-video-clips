@@ -15,7 +15,6 @@ import type {
 import { prepareStill } from "@research-video/media/still-images";
 import {
   AudioPeakCount,
-  AudioPreviewLimitMs,
   TranscriptionJobPayloadSchema,
   type ClaimedTranscriptionJob,
   type CreateItemRequest,
@@ -422,8 +421,8 @@ export const SAMPLE_STILLS = [
 /**
  * The interview's kept audio (RS-DF-18, #261), published through the
  * catalog's own audio path so the Sources view opens a real waveform. The
- * waveform is a fixed synthetic shape and the 15 s preview is silence; the
- * original stays on its owner's machine, so only its checksum is recorded.
+ * waveform is a fixed synthetic shape. The kept recording has the same
+ * duration as the manifest, so Sound transport is genuinely playable.
  */
 function sampleAudioAnalysis(durationMs: number) {
   return {
@@ -433,21 +432,16 @@ function sampleAudioAnalysis(durationMs: number) {
       (_, index) =>
         Math.round((0.35 + 0.3 * Math.sin(index / 5) ** 2) * 1000) / 1000,
     ),
-    playbackDurationMs: AudioPreviewLimitMs,
-    origin: {
-      kind: "file" as const,
-      originalSha256: createHash("sha256")
-        .update("fidelity-audio:ortiz-interview")
-        .digest("hex"),
-    },
+    playbackDurationMs: durationMs,
+    origin: { kind: "url" as const },
     mimeType: "audio/wav" as const,
   };
 }
 
-/** Silence in Research's fixed preview layout: PCM, 8 kHz, mono, 16-bit. */
-function sampleAudioPreview() {
-  const dataSize = (AudioPreviewLimitMs / 1000) * 16_000;
-  const wav = Buffer.alloc(44 + dataSize);
+/** Synthetic PCM, 8 kHz, mono, 8-bit; no real recording or external fetch. */
+export function sampleAudioPlayback(durationMs: number, silence = false) {
+  const dataSize = durationMs * 8;
+  const wav = Buffer.alloc(44 + dataSize, 128);
   wav.write("RIFF", 0, "ascii");
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.write("WAVEfmt ", 8, "ascii");
@@ -455,11 +449,20 @@ function sampleAudioPreview() {
   wav.writeUInt16LE(1, 20);
   wav.writeUInt16LE(1, 22);
   wav.writeUInt32LE(8000, 24);
-  wav.writeUInt32LE(16_000, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
+  wav.writeUInt32LE(8000, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
   wav.write("data", 36, "ascii");
   wav.writeUInt32LE(dataSize, 40);
+  if (!silence) {
+    const second = Buffer.from(
+      Array.from({ length: 8000 }, (_, i) =>
+        Math.round(128 + 32 * Math.sin((i * Math.PI * 440) / 8000)),
+      ),
+    );
+    for (let offset = 44; offset < wav.length; offset += second.length)
+      second.copy(wav, offset);
+  }
   return wav;
 }
 
@@ -530,7 +533,9 @@ export async function seedSampleProject(
             sampleAudioAnalysis(
               (source.details as { durationMs: number }).durationMs,
             ),
-            sampleAudioPreview(),
+            sampleAudioPlayback(
+              (source.details as { durationMs: number }).durationMs,
+            ),
           )
         : await catalog.library.createSource(
             creators[creator],

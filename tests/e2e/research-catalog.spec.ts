@@ -1151,7 +1151,7 @@ test("a second member plays a shared audio preview without the original", async 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
   await expect(workspace.locator(".audio-missing-original")).toHaveCount(1);
   await expect(workspace.locator(".audio-missing-original")).toContainText(
-    "shared preview (0:12.000)",
+    "shared preview (0:12.0)",
   );
   await expect(workspace.locator(".audio-missing-original")).toContainText(
     "read any transcript and saved clips",
@@ -1160,7 +1160,10 @@ test("a second member plays a shared audio preview without the original", async 
     workspace.getByRole("img", { name: "Waveform, 0:32.000" }),
   ).toBeVisible();
   const player = workspace.getByLabel("Audio playback", { exact: true });
-  await expect(player).toBeVisible();
+  await expect(player).toBeAttached();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
   await expect
     .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.readyState))
     .toBeGreaterThanOrEqual(1);
@@ -1313,7 +1316,11 @@ for (const surface of ["Library", "workspace"] as const) {
         await expect
           .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
           .toBe(2);
-        await expect(selection).toBeDisabled();
+        if (surface === "Library") await expect(selection).toBeDisabled();
+        else {
+          await expect(selection).toHaveCount(0);
+          await expect(detail.locator("form.audio-form")).toHaveCount(0);
+        }
         if (surface === "Library") {
           const player = detail.locator(".audio-player");
           await expect(detail.locator(".audio-player + p")).toHaveText(
@@ -1346,7 +1353,11 @@ for (const surface of ["Library", "workspace"] as const) {
           await expect
             .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
             .toBe(2);
-          await expect(selection).toBeDisabled();
+          if (surface === "Library") await expect(selection).toBeDisabled();
+          else {
+            await expect(selection).toHaveCount(0);
+            await expect(detail.locator("form.audio-form")).toHaveCount(0);
+          }
           const beforeFocus = availabilityRequests;
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
           await expect.poll(() => completedChecks).toBeGreaterThan(beforeFocus);
@@ -9150,7 +9161,7 @@ for (const edit of ["numeric", "player"] as const) {
       ] as const) {
         if (edit === "numeric") {
           await form
-            .getByLabel(bound === "in" ? "In (seconds)" : "Out (seconds)")
+            .getByLabel(bound === "in" ? "In" : "Out")
             .fill(String(seconds));
         } else {
           const player = workspace.locator("audio");
@@ -9162,8 +9173,10 @@ for (const edit of ["numeric", "player"] as const) {
           await player.evaluate((audio: HTMLAudioElement, position) => {
             audio.currentTime = position;
           }, seconds);
-          await form
-            .getByRole("button", { name: `Set ${bound} from player` })
+          await workspace
+            .getByRole("button", {
+              name: bound === "in" ? "In · I" : "Out · O",
+            })
             .click();
         }
       }
@@ -9175,7 +9188,7 @@ for (const edit of ["numeric", "player"] as const) {
           response.request().method() === "POST" &&
           new URL(response.url()).pathname.endsWith("/items"),
       );
-      await form.getByRole("button", { name: "Log clip" }).click();
+      await form.getByRole("button", { name: "Log clip · C" }).click();
       expect((await response).status()).toBe(201);
       await expect(
         workspace.getByText("Audio selection saved.", { exact: true }),
@@ -9240,7 +9253,7 @@ for (const edit of ["numeric", "player"] as const) {
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
 
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    await page.getByRole("button", { name: "← Sources" }).click();
     await openAudio();
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
@@ -9321,11 +9334,11 @@ for (const viewport of [
       topics: string,
     ) => {
       await form.getByLabel("Name", { exact: true }).fill(name);
-      await form.getByLabel("In (seconds)").fill(start);
-      await form.getByLabel("Out (seconds)").fill(end);
+      await form.getByLabel("In").fill(start);
+      await form.getByLabel("Out").fill(end);
       await form.getByLabel("Topics", { exact: true }).fill(topics);
     };
-    const save = form.getByRole("button", { name: "Log clip" });
+    const save = form.getByRole("button", { name: "Log clip · C" });
     await openAudio();
     await expect(workspace.getByLabel("Source role")).toHaveCount(0);
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
@@ -9385,7 +9398,7 @@ for (const viewport of [
     expect(
       sources.find((source) => source.id === audioId)?.details,
     ).toMatchObject({ role: "speech" });
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    await page.getByRole("button", { name: "← Sources" }).click();
     const beforeReopen = itemQueries.length;
     await openAudio();
     await expect(workspace.getByLabel("Source role")).toHaveCount(0);
@@ -9414,8 +9427,8 @@ for (const viewport of [
     await attachAudioEvidence(page, "saved-role-snapshots");
 
     await row("Second range").getByRole("button").click();
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("4.125");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("6.875");
+    await expect(form.getByLabel("In")).toHaveValue("0:04.125");
+    await expect(form.getByLabel("Out")).toHaveValue("0:06.875");
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
     expect(sent).toHaveLength(3);
@@ -9439,8 +9452,8 @@ for (const viewport of [
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("0");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
+    await expect(form.getByLabel("In")).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
     // The whole handle must be inside the visible waveform, including at the
     // exact beginning/end. Grabbing the inset handle without moving is not an edit.
     const editableWaveform = workspace.locator(".audio-editable-waveform");
@@ -9453,8 +9466,8 @@ for (const viewport of [
       expect(box.x).toBeGreaterThanOrEqual(track.x);
       expect(box.x + box.width).toBeLessThanOrEqual(track.x + track.width);
       await handle.click();
-      await expect(form.getByLabel("In (seconds)")).toHaveValue("0");
-      await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
+      await expect(form.getByLabel("In")).toHaveValue("0:00.0");
+      await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
     }
     const startHandle = workspace.getByRole("slider", {
       name: "In handle",
@@ -9470,15 +9483,17 @@ for (const viewport of [
     );
     await page.mouse.up();
     expect(
-      Number(await form.getByLabel("In (seconds)").inputValue()),
+      Number((await form.getByLabel("In").inputValue()).split(":").at(-1)),
     ).toBeCloseTo(3, 1);
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
+    await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
     await form.getByLabel("Name", { exact: true }).fill("Manual interview");
-    await form.getByLabel("In (seconds)").fill("2");
-    await form.getByLabel("Out (seconds)").fill("1");
+    await form.getByLabel("In").fill("0:02.0");
+    await form.getByLabel("Out").fill("0:01.0");
 
-    await expect(form.getByRole("button", { name: "Log clip" })).toBeDisabled();
-    await form.getByLabel("Out (seconds)").fill("5");
+    await expect(
+      form.getByRole("button", { name: "Log clip · C" }),
+    ).toBeDisabled();
+    await form.getByLabel("Out").fill("0:05.0");
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await form
       .getByLabel("Topics", { exact: true })
@@ -9486,13 +9501,13 @@ for (const viewport of [
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
       "Manual interview",
     );
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("2");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("5");
+    await expect(form.getByLabel("In")).toHaveValue("0:02.0");
+    await expect(form.getByLabel("Out")).toHaveValue("0:05.0");
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
     await attachAudioEvidence(page, "speech-absent-selected-waveform");
-    await form.getByRole("button", { name: "Log clip" }).click();
+    await form.getByRole("button", { name: "Log clip · C" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
     ).toBeVisible();
@@ -9520,8 +9535,8 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("0.01");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("1");
+    await expect(form.getByLabel("In")).toHaveValue("0:00.010");
+    await expect(form.getByLabel("Out")).toHaveValue("0:01.0");
     // Selecting a saved range is not an edit of the saved record.
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
@@ -9579,11 +9594,11 @@ for (const viewport of [
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
     await form.getByLabel("Name", { exact: true }).fill("Unavailable draft");
-    await form.getByLabel("In (seconds)").fill("3");
-    await form.getByLabel("Out (seconds)").fill("4.5");
+    await form.getByLabel("In").fill("0:03.0");
+    await form.getByLabel("Out").fill("0:04.5");
     await form.getByLabel("Topics", { exact: true }).fill("Evidence");
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("3");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("4.5");
+    await expect(form.getByLabel("In")).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out")).toHaveValue("0:04.5");
     await expect
       .poll(() =>
         waveform.locator(".audio-waveform-selection").evaluate((element) => {
@@ -9640,8 +9655,8 @@ for (const viewport of [
     await expect(form.getByLabel("Topics", { exact: true })).toHaveValue(
       "Evidence",
     );
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("3");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("4.5");
+    await expect(form.getByLabel("In")).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out")).toHaveValue("0:04.5");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
@@ -9698,7 +9713,7 @@ for (const viewport of [
     await expect(workspace.locator("form.audio-form")).toHaveCount(0);
     await expect(player).toHaveCount(0);
     await expect(
-      workspace.getByRole("button", { name: "Log clip" }),
+      workspace.getByRole("button", { name: "Log clip · C" }),
     ).toHaveCount(0);
     await expect(
       workspace.getByRole("button", { name: "Play selection" }),
@@ -9717,8 +9732,8 @@ for (const viewport of [
     await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
       256,
     );
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("0");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
+    await expect(form.getByLabel("In")).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
@@ -9731,8 +9746,8 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("0.01");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("1");
+    await expect(form.getByLabel("In")).toHaveValue("0:00.010");
+    await expect(form.getByLabel("Out")).toHaveValue("0:01.0");
     expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
     expect(audioReads.playback).toBeGreaterThan(0);
     expect(sent).toHaveLength(0);
@@ -9757,6 +9772,9 @@ test("audio reader retains playback and saved selections without draft writes", 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
   await expect(
     workspace.getByLabel("Audio playback", { exact: true }),
+  ).toBeAttached();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
   ).toBeVisible();
   await expect(
     workspace.getByText("Transcript pending", { exact: true }),
@@ -9769,9 +9787,9 @@ test("audio reader retains playback and saved selections without draft writes", 
   ).toBeEnabled();
   await expect(workspace.getByLabel("Source role")).toHaveCount(0);
   await expect(workspace.getByLabel("Name", { exact: true })).toHaveCount(0);
-  await expect(workspace.getByRole("button", { name: "Log clip" })).toHaveCount(
-    0,
-  );
+  await expect(
+    workspace.getByRole("button", { name: "Log clip · C" }),
+  ).toHaveCount(0);
   await expect(
     workspace.getByRole("button", { name: /Transcribe speech/ }),
   ).toHaveCount(0);
@@ -9802,7 +9820,7 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
     name: "Saved audio selections",
   });
   await form.getByLabel("Name", { exact: true }).fill("Retry selection");
-  await form.getByRole("button", { name: "Log clip" }).click();
+  await form.getByRole("button", { name: "Log clip · C" }).click();
   await expect(
     workspace.getByText(
       "Item does not belong to the selected project or source.",
@@ -9817,7 +9835,7 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   await expect(
     saved.getByRole("button", { name: "Retry selection", exact: true }),
   ).toHaveCount(0);
-  await form.getByRole("button", { name: "Log clip" }).click();
+  await form.getByRole("button", { name: "Log clip · C" }).click();
   await expect(
     workspace.getByText("Audio selection saved.", { exact: true }),
   ).toBeVisible();
@@ -9846,14 +9864,16 @@ test("Sound starts recognition automatically and keeps logging while pending", a
     const workspace = page.getByRole("region", { name: "Audio workspace" });
     const form = workspace.locator("form.audio-form");
     await expect.poll(() => audioReads.recognition).toBe(1);
-    await expect(form.getByRole("button", { name: "Log clip" })).toBeVisible();
+    await expect(
+      form.getByRole("button", { name: "Log clip · C" }),
+    ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: /Transcribe speech/ }),
     ).toHaveCount(0);
     await form.getByLabel("Name", { exact: true }).fill("Logged while pending");
-    await form.getByLabel("In (seconds)").fill("2");
-    await form.getByLabel("Out (seconds)").fill("4");
-    await form.getByRole("button", { name: "Log clip" }).click();
+    await form.getByLabel("In").fill("0:02.0");
+    await form.getByLabel("Out").fill("0:04.0");
+    await form.getByRole("button", { name: "Log clip · C" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
     ).toBeVisible();
@@ -9867,7 +9887,7 @@ test("Sound starts recognition automatically and keeps logging while pending", a
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
       "Keep this draft",
     );
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    await page.getByRole("button", { name: "← Sources" }).click();
     await page
       .getByRole("button", { name: "Fixture audio", exact: true })
       .click();

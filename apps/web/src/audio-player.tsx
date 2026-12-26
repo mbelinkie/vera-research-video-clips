@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { offReason } from "./off-reason.ts";
 import {
   useEffect,
@@ -38,6 +39,13 @@ export type { AudioRange } from "./audio-range.ts";
 export function audioTime(ms: number) {
   const seconds = (ms % 60000) / 1000;
   return `${Math.floor(ms / 60000)}:${seconds.toFixed(3).padStart(6, "0")}`;
+}
+
+/** Display tenths where sufficient, retaining exact millisecond bounds. */
+export function soundTime(ms: number) {
+  if (!Number.isSafeInteger(ms) || ms < 0) return "";
+  const decimals = ms % 100 === 0 ? 1 : 3;
+  return `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(decimals).padStart(3 + decimals, "0")}`;
 }
 
 export function AudioWaveform({
@@ -104,7 +112,37 @@ export function SoundWaveform({
 }) {
   const duration = manifest.durationMs;
   const whole = { startMs: 0, endMs: duration };
-  const [viewport, setViewport] = useState(whole);
+  const [viewport, setViewport] = useState(() =>
+    range && validAudioRange(range, duration)
+      ? audioWindow(
+          duration,
+          Math.max(1000, (range.endMs - range.startMs) * 3),
+          (range.startMs + range.endMs) / 2,
+        )
+      : whole,
+  );
+  const priorRange = useRef(range);
+  useEffect(() => {
+    const previous = priorRange.current;
+    priorRange.current = range;
+    // A new short selection in the whole-source view gets a useful zoom;
+    // preserve the user's current zoom while they adjust brackets.
+    if (
+      range &&
+      previous &&
+      previous.startMs === 0 &&
+      previous.endMs === duration &&
+      range.endMs - range.startMs < duration / 3
+    ) {
+      setViewport(
+        audioWindow(
+          duration,
+          Math.max(1000, (range.endMs - range.startMs) * 3),
+          (range.startMs + range.endMs) / 2,
+        ),
+      );
+    }
+  }, [range, duration]);
   const view = audioWindow(
     duration,
     viewport.endMs - viewport.startMs,
@@ -312,11 +350,10 @@ export function SoundWaveform({
               ),
           )}
       </div>
-      <div className="audio-time-labels">
-        <span>{audioTime(view.startMs)}</span>
-        <span>{audioTime(view.endMs)}</span>
-      </div>
       <div className="audio-zoom">
+        <span className="audio-window-times">
+          {soundTime(view.startMs)} – {soundTime(view.endMs)}
+        </span>
         <button
           type="button"
           aria-label="Zoom out"
@@ -383,6 +420,10 @@ export function AudioPlayer({
   onOriginalFallback,
   onRange,
   seekTarget,
+  soundMode = Boolean(onRange),
+  onMark,
+  selectionActionTarget,
+  missingOriginal = false,
 }: {
   request: ResearchRequest;
   path: string;
@@ -398,6 +439,10 @@ export function AudioPlayer({
   player: RefObject<HTMLAudioElement | null>;
   onRange?: ((range: AudioRange) => void) | undefined;
   seekTarget?: { intentId: string; ms: number } | undefined;
+  soundMode?: boolean;
+  onMark?: ((bound: AudioBound) => void) | undefined;
+  selectionActionTarget?: HTMLElement | null | undefined;
+  missingOriginal?: boolean;
 }) {
   const [playback, setPlayback] = useState<{
     path: string;
@@ -409,6 +454,7 @@ export function AudioPlayer({
   const [retry, setRetry] = useState(0);
   const [position, setPosition] = useState(0);
   const [ready, setReady] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const [error, setError] = useState("");
   const [failedOriginal, setFailedOriginal] = useState<string>();
   const failedAt = useRef(0);
@@ -490,6 +536,7 @@ export function AudioPlayer({
     setPlayback(undefined);
     setPosition(0);
     setReady(false);
+    setPlaying(false);
     setError("");
     cancelRange();
     if (activeOriginal) {
@@ -576,9 +623,76 @@ export function AudioPlayer({
       });
   }
 
+  const selectionAction = range && !missingOriginal && (
+    <button
+      type="button"
+      disabled={!ready || !validAudioRange(range, playableMs)}
+      aria-description={offReason(
+        [!ready, "The audio is not ready to play."],
+        [
+          !validAudioRange(range, manifest.durationMs),
+          "Enter a valid start and end time.",
+        ],
+        [
+          range.endMs > playableMs,
+          "This selection goes past the audio that can play here.",
+        ],
+      )}
+      onClick={playRange}
+    >
+      Play selection
+    </button>
+  );
   return (
     <div className="audio-player">
-      {onRange ? (
+      {soundMode && (
+        <div className="audio-custom-transport">
+          <button
+            type="button"
+            aria-label={playing ? "Pause audio" : "Play audio"}
+            disabled={!ready}
+            onClick={() => {
+              const audio = player.current;
+              if (!audio || !ready) return;
+              cancelRange();
+              if (!audio.paused) audio.pause();
+              else
+                void audio
+                  .play()
+                  .catch(() => setError("This recording could not be played."));
+            }}
+          >
+            {playing ? "❚❚" : "▶"}
+          </button>
+          <output
+            className="audio-current-time"
+            aria-label="Current audio time"
+          >
+            {soundTime(position)} / {soundTime(playableMs)}
+          </output>
+          {onMark && !missingOriginal && (
+            <>
+              <button
+                type="button"
+                className="audio-mark"
+                disabled={!ready}
+                onClick={() => onMark("startMs")}
+              >
+                In · I
+              </button>
+              <button
+                type="button"
+                className="audio-mark"
+                disabled={!ready}
+                onClick={() => onMark("endMs")}
+              >
+                Out · O
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {onRange && !missingOriginal ? (
         <SoundWaveform
           key={path}
           manifest={manifest}
@@ -606,7 +720,8 @@ export function AudioPlayer({
           ref={player}
           aria-label="Audio playback"
           src={current.url}
-          controls
+          controls={!soundMode}
+          hidden={soundMode}
           preload="metadata"
           onLoadedMetadata={() => setReady(true)}
           onError={() => {
@@ -623,8 +738,15 @@ export function AudioPlayer({
             }
             setError("This recording could not be played by this browser.");
           }}
-          onPause={cancelRange}
-          onEnded={cancelRange}
+          onPlay={() => setPlaying(true)}
+          onPause={() => {
+            setPlaying(false);
+            cancelRange();
+          }}
+          onEnded={() => {
+            setPlaying(false);
+            cancelRange();
+          }}
           onSeeking={(event) => {
             if (stopAt.current === undefined) return;
             if (
@@ -660,31 +782,11 @@ export function AudioPlayer({
             full-quality playback.
           </p>
         )}
-      {onRange && ready && (
-        <output className="audio-current-time" aria-label="Current audio time">
-          {audioTime(position)} / {audioTime(playableMs)}
-        </output>
-      )}
-      {range && (
-        <button
-          type="button"
-          disabled={!ready || !validAudioRange(range, playableMs)}
-          aria-description={offReason(
-            [!ready, "The audio is not ready to play."],
-            [
-              !validAudioRange(range, manifest.durationMs),
-              "Enter a valid start and end time.",
-            ],
-            [
-              range.endMs > playableMs,
-              "This selection goes past the audio that can play here.",
-            ],
-          )}
-          onClick={playRange}
-        >
-          Play selection
-        </button>
-      )}
+      {selectionActionTarget === undefined
+        ? selectionAction
+        : selectionActionTarget
+          ? createPortal(selectionAction, selectionActionTarget)
+          : null}
     </div>
   );
 }

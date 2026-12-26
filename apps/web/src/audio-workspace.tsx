@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type RefObject,
 } from "react";
 import { z } from "zod";
 import {
@@ -32,10 +33,12 @@ import {
   AudioPlayer,
   audioRoles,
   audioTime,
+  soundTime,
   type AudioRange,
 } from "./audio-player.tsx";
 import {
   researchError,
+  sourceTitle,
   useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
@@ -121,7 +124,7 @@ export function AudioTranscriptStatus({
     >
       <strong>
         {silent
-          ? "No speech detected"
+          ? "No speech"
           : unavailable
             ? "Transcript unavailable"
             : status?.active
@@ -177,6 +180,42 @@ export async function readAudioSelections(
   );
 }
 
+export function parseSoundTime(value: string) {
+  const input = value.trim();
+  const parts = /^(?:(\d+):)?(\d+(?:\.\d{1,3})?)$/.exec(input);
+  if (!parts || (parts[1] !== undefined && Number(parts[2]) >= 60)) return NaN;
+  const ms = Math.round((Number(parts[1] ?? 0) * 60 + Number(parts[2])) * 1000);
+  return Number.isSafeInteger(ms) ? ms : NaN;
+}
+
+function SoundTimeInput({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: number;
+  onChange(ms: number): void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  return (
+    <input
+      id={id}
+      required
+      type="text"
+      inputMode="decimal"
+      value={draft ?? soundTime(value)}
+      onFocus={() => setDraft(soundTime(value))}
+      onBlur={() => setDraft(undefined)}
+      onChange={(event) => {
+        const text = event.currentTarget.value;
+        setDraft(text);
+        onChange(parseSoundTime(text));
+      }}
+    />
+  );
+}
+
 type Selection = AudioRange & {
   excerpt?: (AudioRange & { text: string }) | undefined;
 };
@@ -192,6 +231,8 @@ export function AudioWorkspace({
   onLogged,
   openSelection,
   transcriptController,
+  onBack,
+  headingRef,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
@@ -203,6 +244,8 @@ export function AudioWorkspace({
   onLogged(): void;
   openSelection?: AudioSelectionTarget | undefined;
   transcriptController?: AudioTranscriptController | undefined;
+  onBack?: (() => void) | undefined;
+  headingRef?: RefObject<HTMLHeadingElement | null> | undefined;
 }) {
   const { id, projectId } = source;
   const reference = registeredFile(source);
@@ -562,7 +605,7 @@ export function AudioWorkspace({
 
   function save(event: FormEvent) {
     event.preventDefault();
-    if (!canWrite || selectionUnverified) return;
+    if (!canWrite || selectionUnverified || missingOriginal) return;
     void mutate("save", async (signal) => {
       const result = CreateItemRequestSchema.safeParse({
         kind: "audio",
@@ -627,6 +670,16 @@ export function AudioWorkspace({
 
   const validRange = validAudioRange(selection, manifest?.durationMs ?? 0);
   const formRef = useRef<HTMLFormElement>(null);
+  const [selectionActionTarget, setSelectionActionTarget] =
+    useState<HTMLSpanElement | null>(null);
+  const missingOriginal = Boolean(
+    manifest?.origin.kind === "file" &&
+    (originalPlaybackFallback ||
+      !(reference ? original.status === "available" : file)),
+  );
+  const findOriginal = () =>
+    reference ? void original.relink() : filePicker.current?.click();
+  const canFindOriginal = canWrite && (!reference || Boolean(original.path));
   const keywords = useProjectKeywords(
     request,
     projectId,
@@ -694,13 +747,14 @@ export function AudioWorkspace({
         )
           return;
         const key = event.key.toLowerCase();
-        if (key === "i" || key === "o") {
+        if (!missingOriginal && (key === "i" || key === "o")) {
           event.preventDefault();
           mark(key === "i" ? "startMs" : "endMs");
         }
         if (
           key === "c" &&
           canWrite &&
+          !missingOriginal &&
           validRange &&
           !selectionUnverified &&
           !busy
@@ -710,6 +764,62 @@ export function AudioWorkspace({
         }
       }}
     >
+      <header className="audio-screen-heading">
+        {onBack && (
+          <>
+            <button type="button" onClick={onBack}>
+              ← Sources
+            </button>
+            <span aria-hidden="true">/</span>
+          </>
+        )}
+        <h2 ref={headingRef} tabIndex={-1}>
+          {sourceTitle(source)}
+        </h2>
+        <span className="audio-heading-kind">
+          Audio
+          {manifest ? ` · ${soundTime(manifest.durationMs).split(".")[0]}` : ""}
+        </span>
+        <details className="audio-original-menu">
+          <summary aria-label="Sound actions">⋯</summary>
+          {manifest?.origin.kind === "file" &&
+          canFindOriginal &&
+          !missingOriginal ? (
+            <button
+              type="button"
+              disabled={relinking || original.pending}
+              onClick={findOriginal}
+            >
+              Find the file…
+            </button>
+          ) : (
+            <span>No actions available</span>
+          )}
+        </details>
+      </header>
+      {missingOriginal && manifest && (
+        <div className="audio-missing-original" role="status">
+          <span>
+            Original not available here. You can listen to the shared preview (
+            {soundTime(manifest.playbackDurationMs)}) and read any transcript
+            and saved clips.
+          </span>
+          {canFindOriginal && (
+            <button
+              type="button"
+              disabled={relinking || original.pending}
+              onClick={findOriginal}
+            >
+              Find the file…
+            </button>
+          )}
+          {reference && original.status === "unavailable" && (
+            <button type="button" onClick={original.refresh}>
+              Check again
+            </button>
+          )}
+        </div>
+      )}
       <div className="audio-transcript-pane">
         {transcript.data ? (
           <>
@@ -766,10 +876,6 @@ export function AudioWorkspace({
               )}
             </div>
             <section aria-label="Speech transcript" className="audio-speech">
-              <p className="audio-timing-note">
-                Approximate cue timing. Click a sentence to select it, or
-                Shift-click to extend the passage. Adjust in and out as needed.
-              </p>
               <VirtualTranscript
                 segments={transcript.data.segments}
                 tokens={transcript.data.tokens}
@@ -838,62 +944,14 @@ export function AudioWorkspace({
                 range={validRange ? selection : undefined}
                 onRange={editBounds}
                 seekTarget={seekTarget}
+                onMark={mark}
+                missingOriginal={missingOriginal}
+                selectionActionTarget={
+                  canWrite ? selectionActionTarget : undefined
+                }
               />
               {manifest.origin.kind === "file" && (
                 <>
-                  {reference && (
-                    <p className="muted">
-                      {reference.format.toUpperCase()} ·{" "}
-                      {audioTime(manifest.durationMs)}
-                    </p>
-                  )}
-                  {(originalPlaybackFallback ||
-                    !(reference ? original.status === "available" : file)) && (
-                    <div className="audio-missing-original" role="status">
-                      <p>
-                        Original not available here. You can listen to the
-                        shared preview ({audioTime(manifest.playbackDurationMs)}
-                        ), read any transcript and saved clips, and{" "}
-                        {canWrite ? "log ranges." : "view logged ranges."}
-                      </p>
-                      {canWrite && (!reference || original.path) && (
-                        <button
-                          type="button"
-                          disabled={relinking || original.pending}
-                          onClick={() =>
-                            reference
-                              ? void original.relink()
-                              : filePicker.current?.click()
-                          }
-                        >
-                          Find the file…
-                        </button>
-                      )}
-                      {reference && original.status === "unavailable" && (
-                        <button type="button" onClick={original.refresh}>
-                          Check again
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {canWrite &&
-                    !originalPlaybackFallback &&
-                    (reference ? original.status === "available" : file) && (
-                      <details className="audio-original-menu">
-                        <summary aria-label="Sound actions">⋯</summary>
-                        <button
-                          type="button"
-                          disabled={relinking || original.pending}
-                          onClick={() =>
-                            reference
-                              ? void original.relink()
-                              : filePicker.current?.click()
-                          }
-                        >
-                          Find the file…
-                        </button>
-                      </details>
-                    )}
                   {canWrite && !reference && (
                     <input
                       hidden
@@ -916,13 +974,80 @@ export function AudioWorkspace({
                 </>
               )}
             </div>
-            {canWrite && (
+            {canWrite && missingOriginal && (
+              <p className="audio-find-first">
+                Find the file first to log a new clip.
+              </p>
+            )}
+            {canWrite && !missingOriginal && (
               <form ref={formRef} className="audio-form" onSubmit={save}>
-                <h3>New clip</h3>
+                <div className="audio-form-heading">
+                  <h3>New clip</h3>
+                  <span>
+                    {validRange
+                      ? soundTime(selection.endMs - selection.startMs)
+                      : "—"}
+                  </span>
+                </div>
+                <div className="audio-bounds">
+                  {(["startMs", "endMs"] as const).map((bound, index) => (
+                    <div key={bound}>
+                      <label htmlFor={topicsList + bound}>
+                        {index ? "Out" : "In"}
+                      </label>
+                      <div className="audio-nudge">
+                        <button
+                          type="button"
+                          aria-label={(index ? "Out" : "In") + " earlier"}
+                          onClick={() =>
+                            editBounds(
+                              moveAudioBound(
+                                selection,
+                                bound,
+                                selection[bound] - 100,
+                                manifest.durationMs,
+                              ),
+                            )
+                          }
+                        >
+                          ‹
+                        </button>
+                        <SoundTimeInput
+                          id={topicsList + bound}
+                          value={selection[bound]}
+                          onChange={(ms) =>
+                            editBounds({
+                              startMs: selection.startMs,
+                              endMs: selection.endMs,
+                              [bound]: ms,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          aria-label={(index ? "Out" : "In") + " later"}
+                          onClick={() =>
+                            editBounds(
+                              moveAudioBound(
+                                selection,
+                                bound,
+                                selection[bound] + 100,
+                                manifest.durationMs,
+                              ),
+                            )
+                          }
+                        >
+                          ›
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 <label>
                   Name
                   <input
                     required
+                    name="clip-name"
                     placeholder="What’s in this part?"
                     maxLength={500}
                     value={name}
@@ -932,93 +1057,37 @@ export function AudioWorkspace({
                     }}
                   />
                 </label>
-                <div className="audio-bounds">
-                  {(["startMs", "endMs"] as const).map((bound, index) => (
-                    <div key={bound}>
-                      <label>
-                        {index ? "Out (seconds)" : "In (seconds)"}
-                        <input
-                          type="number"
-                          min="0"
-                          max={manifest.durationMs / 1000}
-                          step="0.001"
-                          required
-                          value={
-                            Number.isNaN(selection[bound])
-                              ? ""
-                              : selection[bound] / 1000
-                          }
-                          onChange={(event) =>
-                            editBounds({
-                              startMs: selection.startMs,
-                              endMs: selection.endMs,
-                              [bound]: Math.round(
-                                event.target.valueAsNumber * 1000,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                      <div className="audio-nudge">
-                        {[-100, 100].map((delta) => (
-                          <button
-                            key={delta}
-                            type="button"
-                            aria-label={
-                              (index ? "Out" : "In") +
-                              (delta < 0 ? " earlier" : " later")
-                            }
-                            onClick={() =>
-                              editBounds(
-                                moveAudioBound(
-                                  selection,
-                                  bound,
-                                  selection[bound] + delta,
-                                  manifest.durationMs,
-                                ),
-                              )
-                            }
-                          >
-                            {delta < 0 ? "‹" : "›"}
-                          </button>
-                        ))}
-                      </div>
-                      <button type="button" onClick={() => mark(bound)}>
-                        {index ? "Set out from player" : "Set in from player"}
-                      </button>
-                    </div>
-                  ))}
+                <div className="audio-form-metadata">
+                  <label>
+                    Speaker
+                    <input
+                      name="speaker"
+                      value={speaker}
+                      maxLength={300}
+                      onChange={(event) => {
+                        setSpeaker(event.target.value);
+                        changeIntent();
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Topics
+                    <input
+                      value={topics}
+                      placeholder="Separate with commas"
+                      list={topicsList}
+                      onChange={(event) => {
+                        setTopics(event.target.value);
+                        changeIntent();
+                      }}
+                    />
+                    <datalist id={topicsList}>
+                      {existingTopics?.map((topic) => (
+                        <option key={topic} value={topic} />
+                      ))}
+                    </datalist>
+                  </label>
                 </div>
-                {selectionText && <blockquote>{selectionText}</blockquote>}
-                <label>
-                  Speaker
-                  <input
-                    name="speaker"
-                    value={speaker}
-                    maxLength={300}
-                    onChange={(event) => {
-                      setSpeaker(event.target.value);
-                      changeIntent();
-                    }}
-                  />
-                </label>
-                <label>
-                  Topics
-                  <input
-                    value={topics}
-                    placeholder="Separate with commas"
-                    list={topicsList}
-                    onChange={(event) => {
-                      setTopics(event.target.value);
-                      changeIntent();
-                    }}
-                  />
-                  <datalist id={topicsList}>
-                    {existingTopics?.map((topic) => (
-                      <option key={topic} value={topic} />
-                    ))}
-                  </datalist>
-                </label>
                 <label>
                   Note
                   <textarea
@@ -1031,6 +1100,7 @@ export function AudioWorkspace({
                     }}
                   />
                 </label>
+                {selectionText && <blockquote>{selectionText}</blockquote>}
                 {selectionUnverified && (
                   <p role="status">
                     The previous transcript selection has not been verified.
@@ -1049,21 +1119,26 @@ export function AudioWorkspace({
                     .
                   </p>
                 )}
-                <button
-                  type="submit"
-                  disabled={Boolean(busy) || !validRange || selectionUnverified}
-                  aria-description={
-                    busy
-                      ? "Wait for the current operation to finish."
-                      : !validRange
-                        ? "Enter a valid start and end time."
-                        : selectionUnverified
-                          ? "Select the transcript range again or use time bounds only."
-                          : undefined
-                  }
-                >
-                  {busy === "save" ? "Saving…" : "Log clip"}
-                </button>
+                <div className="audio-form-actions">
+                  <span ref={setSelectionActionTarget} />
+                  <button
+                    type="submit"
+                    disabled={
+                      Boolean(busy) || !validRange || selectionUnverified
+                    }
+                    aria-description={
+                      busy
+                        ? "Wait for the current operation to finish."
+                        : !validRange
+                          ? "Enter a valid start and end time."
+                          : selectionUnverified
+                            ? "Select the transcript range again or use time bounds only."
+                            : undefined
+                    }
+                  >
+                    {busy === "save" ? "Saving…" : "Log clip · C"}
+                  </button>
+                </div>
               </form>
             )}
           </>

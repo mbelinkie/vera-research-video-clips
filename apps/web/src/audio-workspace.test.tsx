@@ -12,6 +12,7 @@ import { addAudio, emptyAddDetails } from "./add-source-intake.ts";
 import {
   AudioWorkspace,
   AudioTranscriptStatus,
+  parseSoundTime,
   audioKeywordHits,
 } from "./audio-workspace.tsx";
 import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
@@ -236,9 +237,7 @@ describe("approved Sound layout values", () => {
       expect(right.textContent).toContain("Previously logged");
       await act(async () => {
         panel.type(
-          panel.find<HTMLInputElement>(
-            "form input[required]:not([type=number])",
-          ),
+          panel.find<HTMLInputElement>('form input[name="clip-name"]'),
           "New clip",
         );
         panel.type(
@@ -287,9 +286,7 @@ describe("approved Sound layout values", () => {
       const form = panel.find("form.audio-form");
       await act(async () =>
         panel.type(
-          panel.find<HTMLInputElement>(
-            "form input[required]:not([type=number])",
-          ),
+          panel.find<HTMLInputElement>('form input[name="clip-name"]'),
           "A clip",
         ),
       );
@@ -533,7 +530,7 @@ describe("live automatic Sound workspace", () => {
     );
     try {
       await vi.waitFor(() =>
-        expect(panel.host.textContent).toContain("No speech detected"),
+        expect(panel.host.textContent).toContain("No speech"),
       );
       expect(panel.host.querySelector("form.audio-form")).toBeNull();
       expect(panel.host.textContent).not.toContain("Try again");
@@ -570,7 +567,7 @@ describe("live automatic Sound workspace", () => {
       ).toBe(false);
       await act(async () => panel.click(panel.button("Try again")));
       await vi.waitFor(() =>
-        expect(panel.host.textContent).toContain("No speech detected"),
+        expect(panel.host.textContent).toContain("No speech"),
       );
       const writes = request.mock.calls.filter(
         ([, init]) => init?.method === "POST",
@@ -617,9 +614,23 @@ describe("live automatic Sound workspace", () => {
         ).toHaveLength(1),
       );
       expect(writer.button("Find the file…")).toBeDefined();
+      expect(writer.host.querySelector("form.audio-form")).toBeNull();
+      expect(writer.host.textContent).toContain("Find the file first");
+      expect(writer.host.textContent).not.toContain("Play selection");
+      expect(writer.host.textContent).not.toContain("Fit selection");
       expect(writer.host.querySelector('input[type="file"]')).not.toBeNull();
     } finally {
       await writer.unmount();
     }
+  });
+});
+
+describe("Sound time entry", () => {
+  it("accepts exact minutes and seconds without losing sub-second precision", () => {
+    expect(parseSoundTime("1:10.4")).toBe(70400);
+    expect(parseSoundTime("0:04.125")).toBe(4125);
+    expect(parseSoundTime("70.4")).toBe(70400);
+    for (const value of ["", "-1", "0:60", "1:10.1234", "1e3", "abc"])
+      expect(parseSoundTime(value)).toBeNaN();
   });
 });
