@@ -833,7 +833,9 @@ export function ProjectKeywordsCard({
           </ul>
         ) : current.keywords.length ? (
           <span role="status" className="ps-note">
-            No keywords match this view.
+            {find.trim()
+              ? `No keywords match “${find.trim()}”.`
+              : "No keywords match this filter."}
           </span>
         ) : (
           <div data-kw-empty="1" className="ps-kw-empty">

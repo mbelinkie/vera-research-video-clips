@@ -577,6 +577,9 @@
   gap: 6px;
   min-width: 0;
 }
+.ps-kw-form strong {
+  font-weight: 700;
+}
 .ps-kw-form-aliases > .ps-btn {
   justify-self: start;
 }
@@ -587,7 +590,7 @@
 .ps-dialog .ps-kw-filter .ps-text {
   height: 28px;
 }
-.ps-kw-disable {
+.ps-dialog .ps-kw-disable {
   margin-left: auto;
 }
 .ps-kw-count-plain {

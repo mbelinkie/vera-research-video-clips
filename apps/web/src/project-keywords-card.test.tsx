@@ -358,8 +358,18 @@ describe("keyword details and filtering", () => {
     await act(async () => panel!.click(panel!.find("[data-kw-count]")));
     expect(navigate).toHaveBeenCalledWith(saved);
     await act(async () =>
-      panel!.type(panel!.find('[aria-label="Find keywords"]'), "no match"),
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "  no match  "),
     );
-    expect(panel.host.textContent).toContain("No keywords match this view.");
+    expect(panel.host.textContent).toContain("No keywords match “no match”.");
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "  "),
+    );
+    const show = panel.find<HTMLSelectElement>('[aria-label="Show keywords"]');
+    await act(async () => {
+      show.querySelector('option[value="all"]')!.removeAttribute("selected");
+      show.querySelector('option[value="off"]')!.setAttribute("selected", "");
+      show.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    expect(panel.host.textContent).toContain("No keywords match this filter.");
   });
 });
