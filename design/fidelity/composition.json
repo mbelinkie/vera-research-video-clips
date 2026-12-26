@@ -233,7 +233,7 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/research-catalog.spec.ts — audio saves inherited and explicit-none role snapshots"
+        "tests/e2e/research-catalog.spec.ts — audio preserves legacy role and saves roleless metadata"
       ]
     },
     {

@@ -8983,8 +8983,8 @@ test.describe("Research #276 live arrivals", () => {
       const saved = workspace.getByRole("region", {
         name: "Saved audio selections",
       });
-      await expect(saved.getByText("No selections yet.")).toBeVisible();
-      const name = workspace.getByLabel("Selection name");
+      await expect(saved.getByText("No clips logged yet.")).toBeVisible();
+      const name = workspace.getByLabel("Name", { exact: true });
       await name.fill("Unsaved audio");
       const from = workspace.getByLabel("In (seconds)");
       const to = workspace.getByLabel("Out (seconds)");
