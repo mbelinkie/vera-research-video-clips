@@ -52,10 +52,17 @@ results or a substitute for testing actual actions at the pinned SHA.
 
 ## Protected finish lane
 
-For changes affecting rendered UI, independently identify affected manifest
-areas (including surrounding shell, popovers and changed downstream
-workflows). Download the composition artifact for the exact candidate and authenticated checkout SHA,
-inspect actual full-window PNGs with an image-capable reviewer and exercise
+A pull request changes a screen if it can change what people see or do in
+Research. Workflow files under `.github/workflows/`, infrastructure under
+`infra/`, plain Markdown documentation and recognized test files affect no
+screen. Markdown that supplies in-app help or empty-screen text can change a
+screen. A change to a file used by a known screen affects its listed areas.
+Shared styles, shell code and any unclear path require review of every area.
+Check both names when a file moves and the old name when it is deleted.
+
+For affected screens, download the composition artifact for the exact
+candidate and authenticated checkout SHA. Inspect actual full-window PNGs
+with an image-capable reviewer and exercise
 ordinary controls with generated fixtures. Inspect both supported widths,
 wide and narrow/large-text profiles. Review the matching design authority
 and record actual geometry, scrolling, focus, wrapping and clipping.
@@ -71,10 +78,9 @@ BLOCKED, record the prerequisite and next action; for explicitly deferred
 work, link the issue and authorized scope decision. Those states are not
 PASS. Do not claim a comprehensive review from this initial inventory.
 
-**Not enforced yet.** Nothing calls the verifier below, so a missing receipt
-does not stop a merge today. #798 owns that. Check cannot do it as it stands:
-the receipt describes pictures taken by the same run, and Check cannot tell who
-wrote it. Until #798 lands, the reviewer runs the verifier by hand.
+Nothing enforces the visual receipt at merge today. #798 owns merge
+enforcement, receipt storage and reviewer identity. The reviewer currently
+runs the verifier by hand after the pictures are available.
 
 The verifier's interface:
 
@@ -99,8 +105,15 @@ parents, verify the candidate is the second parent, and pass those identities
 explicitly; do not derive them from the supplied report or receipt. Reject
 stale run/base linkage. Legacy reports cannot be relabeled as candidate evidence.
 
-Supply affected area IDs independently of the receipt. JSON receipt fields:
-`sha` (candidate), `checkoutSha` (actual inspected commit), `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
+Use `requiredCompositionReviewAreas` from `scripts/composition-review-scope.mjs`
+with the complete changed-file list, including old and new paths, and the file
+count from the diff source. Pass every resulting ID from `composition.json`'s
+`areas` list to the verifier. For IDs in `separateAreas`, inspect the pictures
+from each area's listed capture script. The caller skips the verifier when no
+area from `areas` is affected. Passing an empty area list is a usage error.
+
+The JSON receipt records `sha` (candidate), `checkoutSha` (actual inspected
+commit), `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
 has `area`, `profile`, `image`, `imageSha256`, `renderer`, `role`,
 `visual`, `observedLayout`, `evidence`, `controls` and `workflow`.
 Each control has its report inventory `index` and `name`, plus `action`,
@@ -112,8 +125,7 @@ but the case must repeat its exact text in its own `knownFindings` list;
 `visual: "PASS"` then means nothing else is wrong. Its control still needs a
 passing action. The finish lane must independently authenticate reviewer
 identity and actual artifact linkage; JSON assertions alone do not prove
-independence. Under this policy a missing receipt is non-pass for affected UI,
-not a blanket block on unrelated backend or plain-Markdown changes.
+independence.
 
 Do not grant the protected review status for affected UI based solely on
 the automatic geometry gate. #798 decides where the verifier is called before
@@ -136,7 +148,7 @@ inventory below. `pendingIssue` in `composition.json` names the same ticket.
 | Add a source                                      | Empty Link tab; 21 states by their own script                          | #796                                 |
 | Project settings                                  | Members                                                                | #735                                 |
 | Sign-in, first visit, Home, no access             | 28 states, by their own script                                         | #797                                 |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it                                      | #798                                 |
+| Receipt enforced before merge                     | Verifier runs by hand                                                  | #798                                 |
 | Controls hidden behind another part of the screen | Checked in every area, since #792                                      | #792                                 |
 
 Paid or live providers, native Resolve and real data need their own scoped

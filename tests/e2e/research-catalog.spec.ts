@@ -17880,14 +17880,17 @@ for (const surface of ["Desktop", "Web"] as const)
     await expect(sync).toHaveText("Synced");
     await expect(again).toHaveCount(0);
 
-    // And at once when Try again succeeds, without dropping the keyboard.
+    // And at once when Try again succeeds, without dropping the keyboard. Time
+    // stands still, so the page's own next round can't bring it back first.
     failing = "all";
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
     await nextRound();
     await nextRound();
     await expect(sync).toHaveText("Sync failed");
     failing = undefined;
     await again.press("Enter");
     await expect(sync).toHaveText("Synced");
+    await page.clock.resume();
     await expect(header.locator('[data-mode="research"]')).toBeFocused();
     await expect(row).toBeVisible();
 
