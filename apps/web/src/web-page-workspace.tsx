@@ -66,6 +66,7 @@ import {
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
 import { SavedPageWorkspace } from "./saved-page-workspace.tsx";
+import { readingViewOf, WebPageSourceView } from "./web-page-source-view.tsx";
 
 const failedControls =
   '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4, [data-f="lq-edit"]';
@@ -188,17 +189,30 @@ export function WebPageWorkspace({
   onViewInLibrary?(quote: Quote): void;
   onCaptureCrop?(target?: CaptureCropTarget): void;
   recentQuote?: Quote | undefined;
-  comments?: ReactNode;
+  comments?(onOpen: () => void): ReactNode;
   /** The source's other records (stills, the manual quote editor). */
   records?: ReactNode;
   userId?: string | undefined;
 }) {
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
-  const [view, setView] = useExpiryField<"text" | "picture" | "details">(
+  const [storedView, setView] = useExpiryField<"text" | "picture" | "details">(
     `page:${sourceId}:${source.version}:view`,
     startOnPicture ? "picture" : "text",
   );
+  const view = readingViewOf(storedView);
+  const [detailsOpen, setDetailsOpen] = useExpiryField(
+    `page:${sourceId}:${source.version}:details-open`,
+    false,
+  );
+  // Older expiry drafts can contain the third, citation-only view. Migrate
+  // that value into the independent panel without changing the reader key.
+  useLayoutEffect(() => {
+    if (storedView === "details") {
+      setDetailsOpen(true);
+      setView("text");
+    }
+  }, [storedView, setDetailsOpen, setView]);
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
@@ -461,17 +475,6 @@ export function WebPageWorkspace({
     (!!page.data ||
       retainedPage ||
       ((picture.loaded || picture.error) && !asset));
-
-  useLayoutEffect(() => {
-    if ((showPageWorkspace || showWords) && workspace.current) {
-      workspace.current.scrollTop = 0;
-      // Bring the real Article views and picture section into view on entry,
-      // rather than requiring a screenshot or the user to scroll past Text.
-      workspace.current
-        .querySelector(".research-page-view")
-        ?.scrollIntoView({ block: "start", inline: "nearest" });
-    }
-  }, [showPageWorkspace, showWords]);
 
   useEffect(() => {
     if (
@@ -745,13 +748,35 @@ export function WebPageWorkspace({
     </form>
   );
 
-  // Capture Frame r13's body fills the view; the page picture, citation,
-  // comments and quote paging are the app's records below it.
+  // r5 places the shared source controls above either reader. The remaining
+  // records and quote actions keep their existing callbacks.
   return (
     <div
       ref={workspace}
       className={`video-source-view research-article${showPageWorkspace || showWords ? " research-article--page" : ""}`}
     >
+      <WebPageSourceView
+        view={view}
+        picture={
+          showWords
+            ? "words"
+            : (showPageWorkspace && page.data) || asset
+              ? "picture"
+              : "unconfirmed"
+        }
+        onView={setView}
+        detailsOpen={detailsOpen}
+        onDetails={setDetailsOpen}
+        comments={comments?.(() => setDetailsOpen(false))}
+        details={
+          <CitationEditor
+            request={request}
+            source={source}
+            canWrite={canWrite}
+            onSourceChange={onSourceChange}
+          />
+        }
+      />
       <div className="video-source-frame video-source-body web-page-body">
         {text ? (
           <WebPageBody
@@ -803,30 +828,6 @@ export function WebPageWorkspace({
       <div className="video-source-records research-web-page-records">
         <div className="research-page-view">
           <div className="research-toolbar">
-            <nav aria-label="Article views">
-              <button
-                type="button"
-                aria-pressed={view === "text"}
-                onClick={() => setView("text")}
-              >
-                Text
-              </button>
-              <button
-                type="button"
-                aria-pressed={view === "picture"}
-                onClick={() => setView("picture")}
-              >
-                Page picture
-              </button>
-              <button
-                type="button"
-                aria-pressed={view === "details"}
-                onClick={() => setView("details")}
-              >
-                Details &amp; citation
-              </button>
-            </nav>
-            {comments && <div hidden={view === "details"}>{comments}</div>}
             {canWrite && text && (
               <button type="button" onClick={() => onManualQuote()}>
                 New quote
@@ -1023,14 +1024,6 @@ export function WebPageWorkspace({
                 </>
               )}
             </>
-          )}
-          {view === "details" && (
-            <CitationEditor
-              request={request}
-              source={source}
-              canWrite={canWrite}
-              onSourceChange={onSourceChange}
-            />
           )}
         </div>
         {records}

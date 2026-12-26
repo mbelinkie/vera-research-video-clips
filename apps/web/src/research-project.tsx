@@ -1221,7 +1221,7 @@ export function ResearchProject({
                   : undefined
               }
               records={sourceRecords}
-              comments={
+              comments={(onOpen) => (
                 <div className="research-toolbar">
                   <SourceDiscussion
                     key={JSON.stringify([projectId, source.id, userId])}
@@ -1231,10 +1231,11 @@ export function ResearchProject({
                     sourceId={source.id}
                     refresh={refresh}
                     onChanged={bump}
+                    onOpen={onOpen}
                   />
                   {textSizeControl}
                 </div>
-              }
+              )}
             />
           )}
           {videoSourceId && (
