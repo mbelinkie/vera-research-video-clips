@@ -545,6 +545,7 @@ import {
   CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   editorialConflict,
+  CatalogExportAccessEndedError,
   CatalogProjectArchivedError,
   CatalogProjectBusyError,
   CatalogStaleChangeError,
@@ -581,6 +582,7 @@ export {
   CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   CatalogProjectArchivedError,
+  CatalogExportAccessEndedError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
@@ -2430,7 +2432,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery)
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale or unauthorized.",
         );
       const cancelIntent = await this.database.query<{ requested_at: unknown }>(
@@ -2579,7 +2583,9 @@ export class SharedProjectCatalog {
           nowDate.getTime() ||
         new Date(iso(execution.expires_at)).getTime() <= nowDate.getTime()
       ) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The logged export execution lease is stale or unauthorized.",
         );
       }
@@ -2699,7 +2705,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery)
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale or unauthorized.",
         );
       assertLoggedExportCanceledMatchesRequest(delivery, parsed.result);
@@ -2925,7 +2933,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale, mismatched, or unauthorized.",
         );
       }
@@ -3133,7 +3143,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale, mismatched, or unauthorized.",
         );
       }
@@ -23001,6 +23013,44 @@ export class SharedProjectCatalog {
 
   /** #286: an accepted export is never handed out twice, so it may finish while
    * its project is archived. The guard still refuses a deleted project. */
+  /** Only the worker that holds this exact accepted delivery is told that its
+   * access ended. Every other mismatch stays the ordinary conflict. */
+  private async acceptedExportRefusal(
+    actor: AuthenticatedActor,
+    held: {
+      deliveryId: string;
+      workerId: string;
+      workerEpoch: number;
+      generation: number;
+      reservationToken: string;
+    },
+    message: string,
+  ): Promise<CatalogConflictError> {
+    const { rows } = await this.database.query(
+      `SELECT 1 FROM logged_export_deliveries d
+       JOIN registered_export_workers w ON w.id = d.worker_id
+       JOIN export_requests er ON er.id = d.export_request_id
+       WHERE d.id = $2 AND d.worker_id = $3 AND d.worker_epoch = $4
+         AND d.generation = $5 AND d.reservation_token = $6
+         AND d.accepted_at IS NOT NULL AND w.owner_user_id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM project_members m
+           WHERE m.project_id = er.project_id AND m.user_id = $1
+         )`,
+      [
+        actor.userId,
+        held.deliveryId,
+        held.workerId,
+        held.workerEpoch,
+        held.generation,
+        held.reservationToken,
+      ],
+    );
+    return rows[0]
+      ? new CatalogExportAccessEndedError()
+      : new CatalogConflictError(message);
+  }
+
   private async finishAcceptedExport() {
     await this.database.query(
       "SELECT pg_catalog.set_config('vera.finish_export', 'on', true)",
