@@ -95,11 +95,18 @@ contextBridge.exposeInMainWorld("researchVideoDesktop", {
       .parse(
         await ipcRenderer.invoke(desktopIpcChannels.openYouTubeVideo, url),
       ),
-  request: async (input: unknown) =>
+  cancelAudioTranscript: async (id: string) => {
+    await ipcRenderer.invoke(
+      desktopIpcChannels.cancelAudioTranscript,
+      z.uuid().parse(id),
+    );
+  },
+  request: async (input: unknown, cancelId?: string) =>
     DesktopApiResponseSchema.parse(
       await ipcRenderer.invoke(
         desktopIpcChannels.request,
         DesktopApiRequestSchema.parse(input),
+        z.uuid().optional().parse(cancelId),
       ),
     ),
   chooseLocalFile: async (input: unknown) =>

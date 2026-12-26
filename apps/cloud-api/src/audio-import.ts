@@ -474,6 +474,16 @@ export function registerAudioRoutes(
             abort.signal,
           );
           abort.signal.throwIfAborted();
+          if (
+            transcript.audioSha256 !== lease.audioSha256 ||
+            transcript.segments.some(
+              (segment) => segment.endMs > lease.durationMs,
+            )
+          )
+            throw new LibraryAudioSpeechError(
+              409,
+              "Speech transcript does not match the source.",
+            );
           result = { ...lease, outcome: "ready", transcript };
         } catch (error) {
           failure = error;
@@ -488,7 +498,8 @@ export function registerAudioRoutes(
             const deferred =
               abort.signal.aborted ||
               !(error instanceof LibraryAudioSpeechError) ||
-              [429, 503, 504].includes(error.statusCode);
+              error instanceof LibraryAudioNoSpeech ||
+              [409, 429, 503, 504].includes(error.statusCode);
             result = {
               ...lease,
               outcome: deferred ? "deferred" : "unavailable",
@@ -498,12 +509,30 @@ export function registerAudioRoutes(
         clearInterval(heartbeat);
         await renewal;
         if (abort.signal.aborted) result = { ...lease, outcome: "deferred" };
-        await catalog.library.completeAudioTranscript(
-          actor,
-          projectId,
-          sourceId,
-          result,
-        );
+        try {
+          await catalog.library.completeAudioTranscript(
+            actor,
+            projectId,
+            sourceId,
+            result,
+          );
+        } catch (error) {
+          if (!(error instanceof CatalogConflictError)) throw error;
+          abort.signal.throwIfAborted();
+          const status = await catalog.library.getAudioTranscriptStatus(
+            actor,
+            projectId,
+            sourceId,
+          );
+          if (status.state === "ready")
+            return catalog.library.getAudioTranscript(
+              actor,
+              projectId,
+              sourceId,
+            );
+          if (status.state === "no_speech") return reply.send(null);
+          return reply.code(202).send(status);
+        }
         abort.signal.throwIfAborted();
         if (failure) throw failure;
         return result.outcome === "ready"

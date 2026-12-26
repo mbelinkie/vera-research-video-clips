@@ -13,6 +13,8 @@ import { z } from "zod";
 import {
   AudioAssetManifestSchema,
   AudioSpeechTranscriptSchema,
+  AudioTranscriptStatusSchema,
+  type AudioTranscriptStatus as TranscriptJobStatus,
   CreateItemRequestSchema,
   LibraryItemSchema,
   MaxAudioBytes,
@@ -50,11 +52,7 @@ import {
   recordAuthorDescription,
 } from "./video-rail-records.ts";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
-import {
-  LocalOriginalStatus,
-  registeredFile,
-  useLocalOriginal,
-} from "./local-file-player.tsx";
+import { registeredFile, useLocalOriginal } from "./local-file-player.tsx";
 
 import { useProjectKeywords } from "./video-transcript-records.ts";
 import {
@@ -66,6 +64,7 @@ import {
   matchesAudioTarget,
   type AudioSelectionTarget,
 } from "./source-route.ts";
+import { type AudioTranscriptController } from "./audio-transcript-controller.ts";
 import "./audio-workspace.css";
 
 export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
@@ -104,20 +103,39 @@ export function audioKeywordHits(
 
 export function AudioTranscriptStatus({
   error,
+  status,
+  canWrite = true,
   onRetry,
 }: {
   error: string | undefined;
+  status?: TranscriptJobStatus | undefined;
+  canWrite?: boolean;
   onRetry(): void;
 }) {
+  const unavailable = status?.state === "unavailable" || Boolean(error);
+  const silent = status?.state === "no_speech";
   return (
-    <div className="audio-transcript-status" role={error ? "alert" : "status"}>
-      <strong>{error ? "Transcript unavailable" : "Transcript pending"}</strong>
+    <div
+      className="audio-transcript-status"
+      role={unavailable ? "alert" : "status"}
+    >
+      <strong>
+        {silent
+          ? "No speech detected"
+          : unavailable
+            ? "Transcript unavailable"
+            : status?.active
+              ? "Transcribing…"
+              : "Transcript pending"}
+      </strong>
       <p>
-        {error
-          ? "VERA couldn’t read the words. You can still listen and log clips."
-          : "The words will appear here when they’re ready. You can listen and log clips now."}
+        {silent
+          ? "No words were detected. You can still listen and log clips."
+          : unavailable
+            ? "VERA couldn’t read the words. You can still listen and log clips."
+            : "The words will appear here when they’re ready. You can listen and log clips now."}
       </p>
-      {error && (
+      {unavailable && (error || canWrite) && (
         <button type="button" onClick={onRetry}>
           Try again
         </button>
@@ -126,6 +144,10 @@ export function AudioTranscriptStatus({
   );
 }
 
+const pendingPoll = {
+  intervalMs: 4000,
+  while: (status: TranscriptJobStatus) => status.state === "pending",
+};
 const transcriptResponse = z.object({
   transcript: AudioSpeechTranscriptSchema.nullable(),
 });
@@ -169,6 +191,7 @@ export function AudioWorkspace({
   onRelinked,
   onLogged,
   openSelection,
+  transcriptController,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
@@ -179,6 +202,7 @@ export function AudioWorkspace({
   onRelinked(file: File): void;
   onLogged(): void;
   openSelection?: AudioSelectionTarget | undefined;
+  transcriptController?: AudioTranscriptController | undefined;
 }) {
   const { id, projectId } = source;
   const reference = registeredFile(source);
@@ -192,6 +216,7 @@ export function AudioWorkspace({
   const path = `${project}/audio/${id}`;
   const transcriptPath = `${path}/transcript`;
   const player = useRef<HTMLAudioElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
   const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
   const [selectionIntent, setSelectionIntent] = useExpiryField(
     audioDraftKey + ":intent",
@@ -251,6 +276,8 @@ export function AudioWorkspace({
   const [transcriptRefresh, setTranscriptRefresh] = useState(0);
   const [sourceRetry, setSourceRetry] = useState(0);
   const [relinkError, setRelinkError] = useState("");
+  const [originalPlaybackFallback, setOriginalPlaybackFallback] =
+    useState(false);
   const [relinking, setRelinking] = useState(false);
   const [busy, setBusy] = useState<"save">();
   const [message, setMessage] = useState("");
@@ -319,6 +346,68 @@ export function AudioWorkspace({
     Boolean(manifest),
     transcriptRefresh + refreshFromProject,
   );
+  const readStatus = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        transcriptPath + "/status",
+        AudioTranscriptStatusSchema,
+        { signal },
+      ),
+    [request, transcriptPath],
+  );
+  const job = useResearchRead(
+    readStatus,
+    Boolean(manifest && transcriptController && !transcript.data),
+    transcriptRefresh +
+      refreshFromProject +
+      (transcriptController?.revision ?? 0),
+    pendingPoll,
+  );
+  const startTranscript = transcriptController?.start;
+  const jobTarget = useMemo(
+    () =>
+      manifest
+        ? {
+            sourceId: id,
+            manifest,
+            registered: Boolean(reference),
+            originalAvailable: original.status === "available",
+            file,
+          }
+        : undefined,
+    [manifest, id, reference, original.status, file],
+  );
+  useEffect(() => {
+    if (job.data?.state === "ready" && !transcript.data)
+      setTranscriptRefresh((value) => value + 1);
+  }, [job.data?.state, transcript.data]);
+  useEffect(() => {
+    if (
+      canWrite &&
+      !transcript.data &&
+      jobTarget &&
+      job.data?.state === "pending" &&
+      !job.data.active
+    )
+      startTranscript?.(jobTarget);
+  }, [
+    canWrite,
+    transcript.data,
+    jobTarget,
+    job.data,
+    startTranscript,
+    transcriptController?.revision,
+  ]);
+  function retryTranscript() {
+    if (
+      canWrite &&
+      jobTarget &&
+      (job.data?.state === "unavailable" || transcriptController?.errorFor(id))
+    )
+      startTranscript?.(jobTarget, true);
+    setTranscriptRefresh((value) => value + 1);
+  }
   const loadSelections = useCallback(
     (signal: AbortSignal) =>
       readAudioSelections(request, projectId, id, page, signal),
@@ -704,8 +793,16 @@ export function AudioWorkspace({
           </>
         ) : (
           <AudioTranscriptStatus
-            error={transcript.error}
-            onRetry={() => setTranscriptRefresh((value) => value + 1)}
+            error={
+              transcript.error ||
+              job.error ||
+              (job.data?.state === "pending" && !job.data.active
+                ? transcriptController?.errorFor(id)
+                : undefined)
+            }
+            status={job.data}
+            canWrite={canWrite}
+            onRetry={retryTranscript}
           />
         )}
       </div>
@@ -736,42 +833,86 @@ export function AudioWorkspace({
                 originalUrl={original.url}
                 onOriginalError={original.refresh}
                 originalChecks={original.checks}
+                hideOriginalNotice
+                onOriginalFallback={setOriginalPlaybackFallback}
                 range={validRange ? selection : undefined}
                 onRange={editBounds}
                 seekTarget={seekTarget}
               />
-              {reference && (
+              {manifest.origin.kind === "file" && (
                 <>
-                  <p className="muted">
-                    {reference.format.toUpperCase()} ·{" "}
-                    {audioTime(manifest.durationMs)}
-                  </p>
-                  <LocalOriginalStatus
-                    original={original}
-                    canWrite={canWrite}
-                  />
-                </>
-              )}
-              {canWrite && manifest.origin.kind === "file" && !reference && (
-                <>
-                  <label>
-                    {file ? "Relink original again" : "Relink original"}
+                  {reference && (
+                    <p className="muted">
+                      {reference.format.toUpperCase()} ·{" "}
+                      {audioTime(manifest.durationMs)}
+                    </p>
+                  )}
+                  {(originalPlaybackFallback ||
+                    !(reference ? original.status === "available" : file)) && (
+                    <div className="audio-missing-original" role="status">
+                      <p>
+                        Original not available here. You can listen to the
+                        shared preview ({audioTime(manifest.playbackDurationMs)}
+                        ), read any transcript and saved clips, and{" "}
+                        {canWrite ? "log ranges." : "view logged ranges."}
+                      </p>
+                      {canWrite && (!reference || original.path) && (
+                        <button
+                          type="button"
+                          disabled={relinking || original.pending}
+                          onClick={() =>
+                            reference
+                              ? void original.relink()
+                              : filePicker.current?.click()
+                          }
+                        >
+                          Find the file…
+                        </button>
+                      )}
+                      {reference && original.status === "unavailable" && (
+                        <button type="button" onClick={original.refresh}>
+                          Check again
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {canWrite &&
+                    !originalPlaybackFallback &&
+                    (reference ? original.status === "available" : file) && (
+                      <details className="audio-original-menu">
+                        <summary aria-label="Sound actions">⋯</summary>
+                        <button
+                          type="button"
+                          disabled={relinking || original.pending}
+                          onClick={() =>
+                            reference
+                              ? void original.relink()
+                              : filePicker.current?.click()
+                          }
+                        >
+                          Find the file…
+                        </button>
+                      </details>
+                    )}
+                  {canWrite && !reference && (
                     <input
+                      hidden
+                      ref={filePicker}
                       type="file"
                       accept={acceptAudio}
-                      disabled={relinking || Boolean(busy)}
                       onChange={(event) => {
-                        const original = event.currentTarget.files?.[0];
+                        const selected = event.currentTarget.files?.[0];
                         event.currentTarget.value = "";
-                        if (original) void relink(original);
+                        if (selected) void relink(selected);
                       }}
                     />
-                  </label>
-                  {file && (
-                    <p className="muted">Original linked on this device.</p>
                   )}
-                  {relinking && <p role="status">Verifying original…</p>}
-                  {relinkError && <p role="alert">{relinkError}</p>}
+                  {(relinking || original.pending) && (
+                    <p role="status">Verifying original…</p>
+                  )}
+                  {(relinkError || original.error) && (
+                    <p role="alert">{relinkError || original.error}</p>
+                  )}
                 </>
               )}
             </div>

@@ -4,6 +4,7 @@ import {
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
+  isCancelableAudioTranscriptRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isOfflineSourceTransportFailure,
@@ -142,6 +143,7 @@ describe("desktop IPC channel vocabulary", () => {
       "desktop:get-notification-support",
       "desktop:notification-navigation",
       "desktop:request",
+      "desktop:cancel-audio-transcript",
       "desktop:open-youtube-video",
       "desktop:choose-local-file",
       "desktop:pick-local-file",
@@ -357,4 +359,53 @@ describe("explicit YouTube browser opener", () => {
       "Browser unavailable",
     );
   });
+});
+
+it("only permits scoped cancellation and exact retry paths for transcript POSTs", () => {
+  const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee42";
+  const source = "/019fbb95-cd76-7920-93fa-e23ba755ee43/transcript";
+  const audio = project + "/audio" + source;
+  const file = project + "/local-files" + source;
+  expect(
+    isCancelableAudioTranscriptRequest({
+      target: "local",
+      method: "POST",
+      path: file + "?retry=true",
+    }),
+  ).toBe(true);
+  expect(
+    isLocalFileProjectRequest({
+      target: "local",
+      method: "POST",
+      path: file + "?retry=true",
+    }),
+  ).toBe(true);
+  expect(
+    isCancelableAudioTranscriptRequest({
+      target: "cloud",
+      method: "POST",
+      path: audio,
+    }),
+  ).toBe(true);
+  for (const path of [
+    audio + "?retry=true&extra=1",
+    audio + "/claim",
+    file + "?retry=false",
+    project + "/sources",
+  ]) {
+    expect(
+      isCancelableAudioTranscriptRequest({
+        target: "local",
+        method: "POST",
+        path,
+      }),
+    ).toBe(false);
+  }
+  expect(
+    isCancelableAudioTranscriptRequest({
+      target: "cloud",
+      method: "GET",
+      path: audio,
+    }),
+  ).toBe(false);
 });

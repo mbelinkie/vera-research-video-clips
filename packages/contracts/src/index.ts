@@ -265,7 +265,7 @@ export function isDesktopAudioPlaybackPath(path: string) {
 }
 
 export function isLocalAudioTranscriptionPath(path: string) {
-  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript$/iu.test(
+  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
     path,
   );
 }

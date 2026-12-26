@@ -1,0 +1,184 @@
+import { describe, expect, it, vi } from "vitest";
+import { AudioAssetManifestSchema } from "@research-video/contracts";
+import {
+  audioTranscriptEligible,
+  startAudioTranscript,
+} from "./audio-transcript-controller.ts";
+import type { ResearchRequest } from "./research-library-data.ts";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const sourceId = "22222222-2222-4222-8222-222222222222";
+const sha = "a".repeat(64);
+const url = AudioAssetManifestSchema.parse({
+  durationMs: 2000,
+  playbackDurationMs: 2000,
+  peaks: Array(256).fill(0),
+  origin: { kind: "url" },
+  playbackSha256: sha,
+  mimeType: "audio/wav",
+});
+const file = AudioAssetManifestSchema.parse({
+  ...url,
+  origin: { kind: "file", originalSha256: sha },
+});
+const target = {
+  sourceId,
+  manifest: url,
+  registered: false,
+  originalAvailable: false,
+};
+const policy = (state: "automatic" | "paused") => ({
+  projectId,
+  policy: { state, version: 1 },
+  workload: {
+    queuedJobs: 0,
+    activeJobs: 0,
+    queuedKnownDurationMs: 0,
+    activeKnownDurationMs: 0,
+    queuedUnknownDurationCount: 0,
+    activeUnknownDurationCount: 0,
+    unprocessedActiveVideoCount: 0,
+  },
+});
+const pending = { state: "pending", attempt: 1, active: true };
+const signal = () => new AbortController().signal;
+describe("automatic Sound runner", () => {
+  it("waits for verified local original; never sends original bytes to cloud", async () => {
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      Response.json(
+        path.endsWith("local-processing") ? policy("automatic") : pending,
+      ),
+    );
+    const missing = { ...target, manifest: file, registered: true };
+    expect(audioTranscriptEligible(missing, true)).toBe(false);
+    await startAudioTranscript(
+      request,
+      projectId,
+      missing,
+      true,
+      false,
+      signal(),
+    );
+    expect(request).not.toHaveBeenCalled();
+    await startAudioTranscript(
+      request,
+      projectId,
+      { ...missing, originalAvailable: true },
+      true,
+      true,
+      signal(),
+    );
+    expect(request.mock.calls[1]).toEqual([
+      expect.stringContaining(
+        "/local-files/" + sourceId + "/transcript?retry=true",
+      ),
+      expect.objectContaining({ method: "POST", body: "{}" }),
+      "local",
+    ]);
+    request.mockClear();
+    const original = new File(["original"], "recording.wav");
+    await startAudioTranscript(
+      request,
+      projectId,
+      { ...missing, registered: false, file: original },
+      true,
+      false,
+      signal(),
+    );
+    expect(request.mock.calls[1]).toEqual([
+      expect.stringContaining("/audio/" + sourceId + "/transcript"),
+      expect.objectContaining({ body: original }),
+      "local",
+    ]);
+  });
+  it("paused policy makes no write, host auto and explicit retry use correct request", async () => {
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      Response.json(
+        path.endsWith("local-processing") ? policy("paused") : pending,
+      ),
+    );
+    await startAudioTranscript(
+      request,
+      projectId,
+      target,
+      false,
+      false,
+      signal(),
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockImplementation(async (path) =>
+      Response.json(
+        path.endsWith("local-processing") ? policy("automatic") : pending,
+      ),
+    );
+    await startAudioTranscript(
+      request,
+      projectId,
+      target,
+      false,
+      false,
+      signal(),
+    );
+    await startAudioTranscript(
+      request,
+      projectId,
+      target,
+      false,
+      true,
+      signal(),
+    );
+    const posts = request.mock.calls.filter(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(posts.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { mode: "url", retry: false },
+      { mode: "url", retry: true },
+    ]);
+  });
+  it("prefers local URL recognition and falls back only on unavailable local provider", async () => {
+    const request = vi.fn<ResearchRequest>(async (path, _init, target) =>
+      path.endsWith("local-processing")
+        ? Response.json(policy("automatic"))
+        : path.endsWith("playback")
+          ? new Response(new Blob(["kept"]))
+          : target === "local"
+            ? Response.json({}, { status: 503 })
+            : Response.json(pending),
+    );
+    await startAudioTranscript(
+      request,
+      projectId,
+      target,
+      true,
+      false,
+      signal(),
+    );
+    const posts = request.mock.calls.filter(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(posts[0]?.[2]).toBe("local");
+    expect(posts[1]?.[2]).toBeUndefined();
+    expect(JSON.parse(String(posts[1]?.[1]?.body))).toEqual({
+      mode: "url",
+      retry: false,
+    });
+  });
+  it("cancellation during policy read prevents recognition even when transport ignores abort", async () => {
+    const abort = new AbortController();
+    const request = vi.fn<ResearchRequest>(async () => {
+      abort.abort();
+      return Response.json(policy("automatic"));
+    });
+    await expect(
+      startAudioTranscript(
+        request,
+        projectId,
+        target,
+        false,
+        false,
+        abort.signal,
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});

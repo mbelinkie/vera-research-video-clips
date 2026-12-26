@@ -359,6 +359,8 @@ export function AudioPlayer({
   player,
   onOriginalError,
   originalChecks = 0,
+  hideOriginalNotice = false,
+  onOriginalFallback,
   onRange,
   seekTarget,
 }: {
@@ -369,6 +371,8 @@ export function AudioPlayer({
   onOriginalError?: (() => void) | undefined;
   /** Completed availability checks; a newer one lets a failed original retry. */
   originalChecks?: number;
+  hideOriginalNotice?: boolean;
+  onOriginalFallback?: ((fallback: boolean) => void) | undefined;
   originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
@@ -449,6 +453,9 @@ export function AudioPlayer({
     setFailedOriginal(undefined);
     setNotice("");
   }, [failedOriginal, originalChecks, originalUrl]);
+  useEffect(() => {
+    onOriginalFallback?.(Boolean(originalUrl && !activeOriginal));
+  }, [originalUrl, activeOriginal, onOriginalFallback]);
   const playableMs =
     file || activeOriginal ? manifest.durationMs : manifest.playbackDurationMs;
   const current =
@@ -623,13 +630,16 @@ export function AudioPlayer({
       )}
       {!current && <p role="status">Loading audio…</p>}
       {error && <p role="alert">{error}</p>}
-      {notice && <p role="alert">{notice}</p>}
-      {manifest.origin.kind === "file" && !file && !activeOriginal && (
-        <p className="muted">
-          Shared preview · {audioTime(playableMs)}. Relink the original for
-          full-quality playback.
-        </p>
-      )}
+      {notice && !hideOriginalNotice && <p role="alert">{notice}</p>}
+      {!hideOriginalNotice &&
+        manifest.origin.kind === "file" &&
+        !file &&
+        !activeOriginal && (
+          <p className="muted">
+            Shared preview · {audioTime(playableMs)}. Relink the original for
+            full-quality playback.
+          </p>
+        )}
       {onRange && ready && (
         <output className="audio-current-time" aria-label="Current audio time">
           {audioTime(position)} / {audioTime(playableMs)}

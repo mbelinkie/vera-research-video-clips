@@ -9,3 +9,7 @@ related: log-clip, log-quote
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+Sound recordings do not need a role. When automatic processing is enabled,
+Research tries to transcribe eligible audio using local speech recognition.
+For a referenced recording, keep the original available on the workstation.

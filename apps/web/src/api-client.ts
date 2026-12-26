@@ -41,7 +41,11 @@ export type DesktopBridge = Readonly<{
   onModelDownloadProgress(
     listener: (progress: ModelDownloadProgress) => void,
   ): () => void;
-  request(request: DesktopApiRequest): Promise<DesktopApiResponse>;
+  request(
+    request: DesktopApiRequest,
+    cancelId?: string,
+  ): Promise<DesktopApiResponse>;
+  cancelAudioTranscript?(id: string): Promise<void>;
   openYouTubeVideo(url: string): Promise<void>;
   chooseLocalFile(input: {
     projectId: string;
@@ -124,9 +128,32 @@ export async function apiFetch(
   });
   if (bridge) {
     options.signal?.throwIfAborted();
-    const response = DesktopApiResponseSchema.parse(
-      await bridge.request(request),
-    );
+    const cancelId =
+      options.signal &&
+      bridge.cancelAudioTranscript &&
+      request.method === "POST" &&
+      (isLocalAudioTranscriptionPath(path) ||
+        /^\/api\/projects\/[a-f0-9-]{36}\/local-files\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
+          path,
+        ))
+        ? crypto.randomUUID()
+        : undefined;
+    const cancel = () => {
+      if (cancelId)
+        void bridge.cancelAudioTranscript?.(cancelId).catch(() => {});
+    };
+    if (cancelId)
+      options.signal?.addEventListener("abort", cancel, { once: true });
+    let response: DesktopApiResponse;
+    try {
+      response = DesktopApiResponseSchema.parse(
+        await (cancelId
+          ? bridge.request(request, cancelId)
+          : bridge.request(request)),
+      );
+    } finally {
+      options.signal?.removeEventListener("abort", cancel);
+    }
     options.signal?.throwIfAborted();
     const responseBody = response.bytes
       ? new Uint8Array(response.bytes).buffer

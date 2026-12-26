@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   AudioSpeechTranscriptSchema,
+  AudioTranscriptStatusSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   LocalFileFormatSchema,
@@ -35,7 +36,6 @@ import {
   type WithVerifiedAudioFile,
 } from "@research-video/providers/library-audio-media";
 import {
-  LibraryAudioSpeechError,
   type LibraryAudioTranscriber,
   type LibraryReferenceAudioTranscriber,
 } from "@research-video/providers/library-audio-speech";
@@ -47,6 +47,8 @@ import {
   resolveOriginal,
   streamVerified,
 } from "./local-file-original.ts";
+
+import { runAudioTranscriptJob } from "./audio-transcript-job.ts";
 
 const Project = z.object({ projectId: z.uuid() });
 const Source = Project.extend({ sourceId: z.uuid() });
@@ -855,14 +857,6 @@ export function registerLocalFileRoutes(
           503,
           "Set up FFmpeg and local Whisper in Research before transcribing.",
         );
-      if (
-        audio &&
-        (!("role" in source.details) || source.details.role !== "speech")
-      )
-        throw fileError(
-          409,
-          "Set the source role to Speech before transcribing.",
-        );
       const duration =
         "durationMs" in source.details ? source.details.durationMs : undefined;
       if (!duration)
@@ -870,38 +864,46 @@ export function registerLocalFileRoutes(
       if (!audio && duration > MaxAudioDurationMs)
         throw fileError(422, SpeechDurationMessage);
       if (audio) {
-        const transcript = await transcribeReference!(
-          sourceId,
-          verifiedAudioFile(location, identity, signal),
-          identity.sha256,
-          duration,
+        const { retry } = z
+          .object({ retry: z.enum(["true", "false"]).optional() })
+          .parse(request.query);
+        const status = await runAudioTranscriptJob({
+          cloud: (suffix, schema, jobSignal, method, body) =>
+            cloud(request, path + suffix, schema, jobSignal, method, body),
+          identity: {
+            origin: "file",
+            audioSha256: identity.sha256,
+            durationMs: duration,
+          },
+          retry: retry === "true",
           signal,
-        ).catch((error: unknown) => {
-          signal.throwIfAborted();
-          if (
-            error instanceof OriginalUnavailable ||
-            error instanceof LibraryAudioSpeechError
-          )
-            throw error;
-          throw fileError(
-            422,
-            "Speech transcription failed. Check the audio format and local Whisper setup, then try again.",
-          );
+          verify: async (jobSignal) => {
+            const verified = await resolveOriginal(
+              location,
+              identity,
+              jobSignal,
+            );
+            await verified.file.close();
+          },
+          recognize: (jobSignal) =>
+            transcribeReference!(
+              sourceId,
+              verifiedAudioFile(location, identity, jobSignal),
+              identity.sha256,
+              duration,
+              jobSignal,
+            ),
         });
-        // Whisper may run long after decoding. Reverify before publishing, even
-        // if the decoder already checked its descriptor.
-        const verified = await resolveOriginal(location, identity, signal);
-        await verified.file.close();
-        signal.throwIfAborted();
-        if (transcript.audioSha256 !== identity.sha256)
-          throw fileError(
-            409,
-            "Speech transcript does not match the original.",
+        if (status.state === "ready") {
+          const ready = await cloud(
+            request,
+            path,
+            z.object({ transcript: AudioSpeechTranscriptSchema.nullable() }),
+            signal,
           );
-        return cloud(request, path, schema, signal, "POST", {
-          mode: "file",
-          transcript,
-        });
+          if (ready.transcript) return ready.transcript;
+        }
+        return AudioTranscriptStatusSchema.parse(status);
       }
       const original = await resolveOriginal(location, identity, signal);
       let bytes: Buffer;

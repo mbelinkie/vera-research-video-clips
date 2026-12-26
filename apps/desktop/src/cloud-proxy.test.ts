@@ -142,14 +142,51 @@ describe("loopback cloud credential proxy", () => {
       model: "fixture",
       segments: [{ startMs: 1000, endMs: 2000, text: "A fixture for Speech." }],
     };
+    const lease = {
+      origin: "file",
+      audioSha256: sha256,
+      durationMs: 20_000,
+      token: "11111111-1111-4111-8111-111111111111",
+    };
     const upstream = vi.fn(async (url: URL, init: RequestInit) => {
       expect(init.headers).toEqual({
         accept: "application/json",
         authorization: `Bearer ${cloudBearer}`,
+        ...(init.method === "POST"
+          ? { "content-type": "application/json" }
+          : {}),
       });
-      expect(init.body).toBeUndefined();
+      if (init.method !== "POST") expect(init.body).toBeUndefined();
       if (url.pathname === access && init.method === "HEAD")
         return new Response(null, { status: 204 });
+      if (
+        url.pathname === source + "/transcript/claim" &&
+        init.method === "POST"
+      ) {
+        expect(await new Response(init.body).json()).toEqual({
+          origin: "file",
+          audioSha256: sha256,
+          durationMs: 20_000,
+          retry: false,
+        });
+        return Response.json({
+          status: { state: "pending", active: true, attempt: 1 },
+          lease,
+        });
+      }
+      if (
+        url.pathname === source + "/transcript/complete" &&
+        init.method === "POST"
+      ) {
+        expect(await new Response(init.body).json()).toEqual({
+          ...lease,
+          outcome: "ready",
+          transcript: result,
+        });
+        return Response.json({ state: "ready", active: false, attempt: 1 });
+      }
+      if (url.pathname === source + "/transcript")
+        return Response.json({ transcript: result });
       expect(url.pathname).toBe(source);
       expect(init.method).toBe("GET");
       return Response.json({
@@ -192,7 +229,7 @@ describe("loopback cloud credential proxy", () => {
       const response = await submit(launchSecret);
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json()).toEqual(result);
-      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(upstream).toHaveBeenCalledTimes(5);
       expect(transcribe).toHaveBeenCalledExactlyOnceWith(
         source.split("/").at(-1),
         original,

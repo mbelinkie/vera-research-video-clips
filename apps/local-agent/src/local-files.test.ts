@@ -2468,17 +2468,6 @@ describe("files registered by reference", () => {
         url: `${project}/local-files/${source.id}/transcript`,
         headers: desktopHeaders(),
       });
-    expect((await invokeSpeech()).statusCode).toBe(409);
-    const role = await cloud.inject({
-      method: "PATCH",
-      url: project + "/sources/" + source.id,
-      headers: auth(owner),
-      payload: {
-        expectedVersion: source.version,
-        details: { ...source.details, role: "speech" },
-      },
-    });
-    expect(role.statusCode, role.body).toBe(200);
     const beforeSpeech = writes.length;
     const bufferCalls = transcribe.mock.calls.length;
     referenceSpeech.mockClear();
@@ -2508,7 +2497,9 @@ describe("files registered by reference", () => {
       throw new Error("Descriptor verification did not reject the rewrite");
     });
     expect((await invokeSpeech()).statusCode).toBe(409);
-    expect(writes).toHaveLength(beforeSpeech);
+    expect(JSON.parse(writes.at(-1)!.body!)).toMatchObject({
+      outcome: "deferred",
+    });
     expect((await request(transcriptPath, viewer)).json()).toEqual({
       transcript: null,
     });
@@ -2529,14 +2520,18 @@ describe("files registered by reference", () => {
       return fakeTranscript;
     });
     expect((await invokeSpeech()).statusCode).toBe(409);
-    expect(writes).toHaveLength(beforeSpeech);
+    expect(JSON.parse(writes.at(-1)!.body!)).toMatchObject({
+      outcome: "deferred",
+    });
     await restore();
     referenceSpeech.mockImplementationOnce(async () => ({
       ...fakeTranscript,
       audioSha256: digest(playback.rawPayload),
     }));
     expect((await invokeSpeech()).statusCode).toBe(409);
-    expect(writes).toHaveLength(beforeSpeech);
+    expect(JSON.parse(writes.at(-1)!.body!)).toMatchObject({
+      outcome: "deferred",
+    });
     const saved = await invokeSpeech();
     expect(saved.statusCode, saved.body).toBe(200);
     expect(saved.json()).toEqual(fakeTranscript);
@@ -2548,14 +2543,21 @@ describe("files registered by reference", () => {
       expect.any(AbortSignal),
     ]);
     expect(transcribe).toHaveBeenCalledTimes(bufferCalls);
-    expect(writes.slice(beforeSpeech)).toEqual([
-      { path: project + transcriptPath, body: expect.any(String) },
-    ]);
-    expect(JSON.parse(writes[beforeSpeech]!.body!)).toEqual({
-      mode: "file",
+    const jobWrites = writes.slice(beforeSpeech);
+    expect(jobWrites.map((write) => write.path)).toEqual(
+      Array.from({ length: 4 }, () => [
+        project + transcriptPath + "/claim",
+        project + transcriptPath + "/complete",
+      ]).flat(),
+    );
+    expect(JSON.parse(jobWrites.at(-1)!.body!)).toMatchObject({
+      origin: "file",
+      audioSha256: originalSha256,
+      durationMs: 300_000,
+      outcome: "ready",
       transcript: fakeTranscript,
     });
-    expect(Buffer.byteLength(writes[beforeSpeech]!.body!)).toBeLessThan(4096);
+    expect(Buffer.byteLength(jobWrites.at(-1)!.body!)).toBeLessThan(4096);
     expect((await request(transcriptPath, viewer)).json()).toEqual({
       transcript: fakeTranscript,
     });
@@ -2564,7 +2566,7 @@ describe("files registered by reference", () => {
     agent = launch(false);
     expect((await invokeSpeech()).json()).toEqual(fakeTranscript);
     expect(referenceSpeech).toHaveBeenCalledTimes(4);
-    expect(writes).toHaveLength(beforeSpeech + 1);
+    expect(writes).toHaveLength(beforeSpeech + 8);
     expect(
       (await request(`/audio/${source.id}/playback`, viewer)).rawPayload,
     ).toEqual(playback.rawPayload);

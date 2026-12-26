@@ -14,6 +14,7 @@ import {
   AudioTranscriptStatus,
   audioKeywordHits,
 } from "./audio-workspace.tsx";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 import type { AudioSelectionTarget } from "./source-route.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -430,5 +431,195 @@ describe("role-free audio intake", () => {
       idempotencyKey: "audio-intent",
     });
     expect(source.details).toHaveProperty("role", "speech");
+  });
+});
+
+describe("live automatic Sound workspace", () => {
+  const policy = {
+    projectId,
+    policy: { state: "automatic", version: 1 },
+    workload: {
+      queuedJobs: 0,
+      activeJobs: 0,
+      queuedKnownDurationMs: 0,
+      activeKnownDurationMs: 0,
+      queuedUnknownDurationCount: 0,
+      activeUnknownDurationCount: 0,
+      unprocessedActiveVideoCount: 0,
+    },
+  };
+  function Mounted({
+    request,
+    canWrite,
+    selected = source,
+  }: {
+    request: ResearchRequest;
+    canWrite: boolean;
+    selected?: typeof source;
+  }) {
+    const controller = useAudioTranscriptController(
+      request,
+      projectId,
+      userId,
+      canWrite,
+      false,
+    );
+    return (
+      <AudioWorkspace
+        request={request}
+        source={selected}
+        canWrite={canWrite}
+        userId={userId}
+        file={undefined}
+        onRelinked={vi.fn()}
+        onLogged={vi.fn()}
+        transcriptController={controller}
+      />
+    );
+  }
+  it("starts pending audio automatically, refreshes ready words and preserves the log form", async () => {
+    let state = "pending";
+    const recognizing = deferredResponse();
+    const base = fakeRead(async () =>
+      Response.json({ transcript: state === "ready" ? speech : null }),
+    );
+    const request = vi.fn<ResearchRequest>(async (path, init, target) => {
+      if (path.endsWith("/local-processing")) return Response.json(policy);
+      if (path.endsWith("/transcript/status"))
+        return Response.json({
+          state,
+          active: false,
+          attempt: state === "pending" ? 0 : 1,
+        });
+      if (path.endsWith("/transcript") && init?.method === "POST") {
+        const response = await recognizing.promise;
+        state = "ready";
+        return response;
+      }
+      return base(path, init, target);
+    });
+    const panel = await renderPanel(<Mounted request={request} canWrite />);
+    try {
+      const form = panel.find("form.audio-form");
+      await vi.waitFor(() =>
+        expect(
+          request.mock.calls.filter(([, init]) => init?.method === "POST"),
+        ).toHaveLength(1),
+      );
+      await act(async () => recognizing.resolve(Response.json(speech)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(
+          panel.host.querySelector(".audio-speech")?.textContent,
+        ).toContain("Maple");
+      });
+      expect(panel.find("form.audio-form")).toBe(form);
+      expect(
+        request.mock.calls.filter(([, init]) => init?.method === "POST"),
+      ).toHaveLength(1);
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("a Viewer reads durable silence but never starts recognition or sees a mutation retry", async () => {
+    const base = fakeRead(async () => Response.json({ transcript: null }));
+    const request = vi.fn<ResearchRequest>(async (path, init, target) =>
+      path.endsWith("/transcript/status")
+        ? Response.json({ state: "no_speech", active: false, attempt: 1 })
+        : base(path, init, target),
+    );
+    const panel = await renderPanel(
+      <Mounted request={request} canWrite={false} />,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(panel.host.textContent).toContain("No speech detected"),
+      );
+      expect(panel.host.querySelector("form.audio-form")).toBeNull();
+      expect(panel.host.textContent).not.toContain("Try again");
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+      expect(
+        request.mock.calls.some(([path]) => path.endsWith("local-processing")),
+      ).toBe(false);
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("does not auto-retry terminal recognition failure; retry is a distinct action", async () => {
+    const base = fakeRead(async () => Response.json({ transcript: null }));
+    let state = "unavailable";
+    const request = vi.fn<ResearchRequest>(async (path, init, target) => {
+      if (path.endsWith("/local-processing")) return Response.json(policy);
+      if (path.endsWith("/transcript/status"))
+        return Response.json({ state, active: false, attempt: 1 });
+      if (path.endsWith("/transcript") && init?.method === "POST") {
+        state = "no_speech";
+        return Response.json(null);
+      }
+      return base(path, init, target);
+    });
+    const panel = await renderPanel(<Mounted request={request} canWrite />);
+    try {
+      await vi.waitFor(() =>
+        expect(panel.host.textContent).toContain("Transcript unavailable"),
+      );
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+      await act(async () => panel.click(panel.button("Try again")));
+      await vi.waitFor(() =>
+        expect(panel.host.textContent).toContain("No speech detected"),
+      );
+      const writes = request.mock.calls.filter(
+        ([, init]) => init?.method === "POST",
+      );
+      expect(writes).toHaveLength(1);
+      expect(JSON.parse(String(writes[0]?.[1]?.body))).toEqual({
+        mode: "url",
+        retry: true,
+      });
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("one missing-original notice remains read-only for Viewer and uses checksum picker for writer", async () => {
+    const base = fakeRead(async () => Response.json({ transcript: speech }));
+    const request = vi.fn<ResearchRequest>(async (path, init, target) =>
+      path.endsWith("/audio/" + sourceId)
+        ? Response.json({
+            ...manifest,
+            origin: { kind: "file", originalSha256: sha256 },
+            playbackDurationMs: 1000,
+          })
+        : base(path, init, target),
+    );
+    const viewer = await renderPanel(
+      <Mounted request={request} canWrite={false} />,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(
+          viewer.host.querySelectorAll(".audio-missing-original"),
+        ).toHaveLength(1),
+      );
+      expect(viewer.host.textContent).not.toContain("Find the file");
+      expect(viewer.host.textContent).not.toContain("Relink the original for");
+    } finally {
+      await viewer.unmount();
+    }
+    const writer = await renderPanel(<Mounted request={request} canWrite />);
+    try {
+      await vi.waitFor(() =>
+        expect(
+          writer.host.querySelectorAll(".audio-missing-original"),
+        ).toHaveLength(1),
+      );
+      expect(writer.button("Find the file…")).toBeDefined();
+      expect(writer.host.querySelector('input[type="file"]')).not.toBeNull();
+    } finally {
+      await writer.unmount();
+    }
   });
 });

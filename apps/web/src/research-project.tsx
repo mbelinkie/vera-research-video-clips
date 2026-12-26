@@ -53,6 +53,7 @@ import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
 import { AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import {
@@ -195,6 +196,13 @@ export function ResearchProject({
     () =>
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
+  );
+  const audioTranscripts = useAudioTranscriptController(
+    request,
+    projectId,
+    userId,
+    canWrite,
+    localImport,
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
@@ -1393,6 +1401,7 @@ export function ResearchProject({
             <AudioWorkspace
               key={source.id}
               openSelection={audioTarget}
+              transcriptController={audioTranscripts}
               request={request}
               source={source}
               canWrite={canWrite}
