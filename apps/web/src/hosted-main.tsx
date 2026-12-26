@@ -1,4 +1,8 @@
 import {
+  confirmsPendingSignOut,
+  requestHostedSignOut,
+} from "./hosted-sign-out.ts";
+import {
   AccountScope,
   BrowserSessionSchema,
   sessionIdentity,
@@ -304,6 +308,8 @@ function App() {
   const knownSession = useRef(false);
   const previousSession = useRef<BrowserSession | undefined>(undefined);
   const accountOperation = useRef(false);
+  // A lost logout response is not proof the server ended the session.
+  const signOutUnconfirmed = useRef(false);
   // Quarantined in this tab only, never written to browser storage or sent
   // during sign-in. Reopen only after fresh account and project admission.
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
@@ -742,8 +748,17 @@ function App() {
           attemptedCredential.current = undefined;
         const previouslyKnown = knownSession.current;
         const previous = previousSession.current;
+        const confirmedSignOut = confirmsPendingSignOut(
+          signOutUnconfirmed.current,
+          loaded,
+        );
+        signOutUnconfirmed.current = false;
+        if (confirmedSignOut) {
+          discardDrafts();
+          keepReloadPlace(undefined);
+        }
         if (!loaded.authenticated && previous?.authenticated) {
-          failAccount("expired");
+          failAccount("expired", undefined, !confirmedSignOut);
           return;
         }
         const retained = pendingProjectExpiry.current;
@@ -878,7 +893,13 @@ function App() {
         if (active()) failAccount("unavailable", Date.now(), unanswered);
       }
     },
-    [accountScope, captureExpiry, clearPrivateState, failAccount],
+    [
+      accountScope,
+      captureExpiry,
+      clearPrivateState,
+      discardDrafts,
+      failAccount,
+    ],
   );
   // Someone else may have signed in from another tab. Coming back to this one
   // shows the retained project only once the server says nobody has.
@@ -980,40 +1001,37 @@ function App() {
       return;
     const active = () => accountScope.current(generation);
     accountOperation.current = true;
+    signOutUnconfirmed.current = true;
     sessionRead.current++;
     setSessionBusy(true);
     try {
-      const response = await cloudFetch(
-        "/cloud-api/auth/logout",
-        { method: "POST" },
-        {
-          authorization,
-          csrfToken,
-          onUnavailable: (reason) => {
-            loseSession(reason);
-            // They asked to leave, so nothing waits here for them.
-            if (reason !== "expired") discardDrafts();
-          },
+      await requestHostedSignOut({
+        request: (onUnavailable) =>
+          cloudFetch(
+            "/cloud-api/auth/logout",
+            { method: "POST" },
+            { authorization, csrfToken, onUnavailable },
+          ),
+        isCurrent: active,
+        loseSession,
+        failAccount,
+        discardDrafts,
+        confirmed: (logoutUrl) => {
+          signOutUnconfirmed.current = false;
+          knownSession.current = false;
+          keepReloadPlace(undefined);
+          accountScope.invalidate();
+          previousSession.current = undefined;
+          sessionRead.current++;
+          clearPrivateState();
+          setSession({ authenticated: false, registered: false });
+          setUnavailableCheck(undefined);
+          setAccountScreen("welcome");
+          accountOperation.current = false;
+          setSessionBusy(false);
+          window.location.assign(logoutUrl);
         },
-      );
-      const result = (await response.json()) as { logoutUrl?: string };
-      if (!active()) return;
-      if (!response.ok || !result.logoutUrl) throw new Error();
-      knownSession.current = false;
-      keepReloadPlace(undefined);
-      discardDrafts();
-      accountScope.invalidate();
-      previousSession.current = undefined;
-      sessionRead.current++;
-      clearPrivateState();
-      setSession({ authenticated: false, registered: false });
-      setUnavailableCheck(undefined);
-      setAccountScreen("welcome");
-      accountOperation.current = false;
-      setSessionBusy(false);
-      window.location.assign(result.logoutUrl);
-    } catch {
-      if (active()) failAccount("unavailable", undefined, false);
+      });
     } finally {
       if (active()) {
         accountOperation.current = false;
