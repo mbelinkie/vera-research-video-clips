@@ -5,9 +5,16 @@ import {
   SESSION_COOKIE,
   MemorySessionStore,
 } from "./sessions.ts";
-import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
+import type {
+  IdentityProvider,
+  CognitoVerifiedTokens,
+  VerifiedTokens,
+} from "./provider.ts";
 
-const token = (subject: string, expiresAtMs: number): VerifiedTokens => ({
+const token = (
+  subject: string,
+  expiresAtMs: number,
+): CognitoVerifiedTokens => ({
   subject,
   accessToken: "server-only",
   refreshToken: "server-only-refresh",

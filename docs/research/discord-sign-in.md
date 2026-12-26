@@ -1,0 +1,85 @@
+# Discord identity-only sign-in: gate decision (#1047)
+
+Decision recorded December 26, 2026, from the ticket's vendor-documentation
+research and the current repository. This is a disabled server foundation,
+not a live Discord federation or authorization approval.
+
+## Cognito: keep the existing pool
+
+The low-cost template (`infra/aws/low-cost-development.yaml`) uses email as
+the username, auto-verifies email, recovers accounts through verified email,
+allows admin-created accounts only, and declares a Cognito-only client.
+Cognito requires the external provider to return mapped required attributes;
+OIDC federation needs valid OIDC identity tokens and userinfo. Username
+attributes are a pool-creation choice. Discord documents OAuth authorization
+code with S256 PKCE and `identify`, which supplies its stable account ID and
+username without email. The discovery metadata observed in the prep brief
+lists RS256 ID tokens and userinfo, but the documented scopes do not establish
+an interoperable `openid` flow. Direct email-free federation into this pool
+is not demonstrated. Do not manufacture email or migrate the pool.
+
+Instead use the existing VERA browser BFF, with a narrow Discord OAuth
+adapter beside Cognito: fixed HTTPS code/token/revoke endpoints and a
+server-authenticated GET of `/users/@me` after exchange and refresh. No
+browser-provided identity, unverified JWT or email scope. Discord account ID
+is a decimal string, not a floating-point number. Identity proof is separate
+from account admission and project permission. Explicit authenticated linking
+must preserve the canonical VERA account and must never match names or email.
+
+Sources checked in the ticket brief on December 26, 2026:
+
+- [AWS OIDC identity providers](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-oidc-idp.html)
+- [AWS attribute mapping](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-specifying-attribute-mapping.html)
+- [AWS user pool attributes](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-attributes.html)
+- [Discord OAuth2](https://docs.discord.com/developers/topics/oauth2)
+- [Discord OAuth2 and permissions](https://github.com/discord/discord-api-docs/blob/main/developers/platform/oauth2-and-permissions.mdx)
+
+## Cloudflare Access: an unresolved deployment choice
+
+The pilot's explicit-email Access Allow policy cannot admit a Discord-only
+user as configured. The tunnel validates Access tokens and the API verifies
+issuer and audience again. Bypassing only the callback would not admit the
+login bootstrap or later API requests. Generic OIDC Access configuration
+requires openid and an email claim (or a configured alternate email claim);
+no documented non-email Discord mapping has been demonstrated.
+
+| Option                                                                           | Exposure and cost                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keep the existing gate                                                           | No new exposure or incremental service spend. Email-free users cannot enter.                                                                                                                                                                                                                                                                                                                                                                                         |
+| Reviewed edge identity broker/IdP or individually provisioned device credentials | Could retain a closed edge with stable identity allowlist and valid Access assertions. Generic OIDC email requirement remains unresolved. Device certificates/service auth prove device/service identity, not Discord identity; require individual provisioning, revocation and operator changes. Never distribute shared browser service tokens. Cloudflare lists a free tier for up to 50 users; broker hosting, additional seats and provisioning may cost money. |
+| Narrow public bootstrap and app-authenticated API on the existing tunnel         | Potentially no new service or seat cost, but relaxes the independent edge gate and exposes at least the bootstrap to anonymous Internet traffic. Needs separately reviewed topology, origin authentication, rate/abuse controls, WAF, CSRF and cookie/redirect safeguards. No blanket Bypass/Everyone; operator, maintenance, worker, owner and database paths must stay unreachable.                                                                                |
+
+Sources from the ticket brief:
+
+- [Cloudflare Access identity provider configuration](https://developers.cloudflare.com/api/zero-trust/identity-providers/methods/create/)
+- [Generic OIDC](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/generic-oidc/)
+- [Access policy semantics](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)
+- [Common policies](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/common-policies/)
+- [Zero Trust plans](https://www.cloudflare.com/plans/zero-trust-services/)
+
+## Recommendation and release boundary
+
+Build the independent offline-testable foundation in the existing BFF and
+database with no new service, expenditure or gate relaxation. Keep today's
+edge and Cognito unchanged. At go-live consider the narrowly scoped public
+bootstrap only if Matthew explicitly approves the changed exposure and #278
+validates it; otherwise investigate individually provisioned edge identities.
+Confirm actual plan costs and provider behavior before any deployment.
+No real provider handshake has been performed.
+
+The configuration is off unless `DISCORD_SIGN_IN_ENABLED` is exactly
+`true`. The server-only `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`
+are required only when enabled in browser cloud API mode. The callback is
+derived from the existing exact HTTPS browser origin as
+`/cloud-api/auth/discord/callback`, not from a request or arbitrary override.
+Phase one implements only the pure provider and configuration, no routes.
+Later phases must refuse disabled routes and persisted Discord authority,
+enforce one-use state/PKCE, canonical admission and linking, and preserve
+the existing Cognito path. The Discord revocation endpoint may revoke the
+whole authorization, so other browsers can lose their provider refresh
+authorization; local durable session revocation must remain independent.
+Logout returns to the configured local origin, not an invented Discord
+global logout endpoint. Optional callback issuer, if present, must match
+the pinned Discord issuer; route enforcement and actual provider behavior
+remain later-phase/release checks. #1045 screens, #1048 invitation workflow
+and #278 security review remain separate. Do not enable on the pilot.

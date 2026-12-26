@@ -41,7 +41,7 @@ import {
 } from "./people-fixture.ts";
 import type {
   IdentityProvider,
-  VerifiedTokens,
+  CognitoVerifiedTokens,
 } from "../../apps/cloud-api/src/browser-auth/provider.ts";
 import { request as httpRequest } from "node:http";
 import multilingualFixture from "../fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
@@ -182,7 +182,7 @@ let identityProviderDown = false;
 const tokenFor = (
   code: (typeof codes)[number],
   includeVerifiedEmail = true,
-): VerifiedTokens => ({
+): CognitoVerifiedTokens => ({
   subject: subjectFor(code),
   accessToken: "fixture-access",
   refreshToken: "fixture-refresh",

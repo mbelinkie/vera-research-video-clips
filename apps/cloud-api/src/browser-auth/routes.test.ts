@@ -28,7 +28,7 @@ import { createCloudApi } from "../app.ts";
 import { createOwnerEntry } from "./owner.ts";
 import { createBrowserAuth } from "./routes.ts";
 import { LOGIN_COOKIE, SESSION_COOKIE } from "./sessions.ts";
-import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
+import type { IdentityProvider, CognitoVerifiedTokens } from "./provider.ts";
 
 const apps: ReturnType<typeof createCloudApi>[] = [];
 const dbs: PGlite[] = [];
@@ -46,7 +46,7 @@ function identityProvider(
   now: () => number,
   emails: Record<TestIdentity, string | null>,
 ): IdentityProvider {
-  const tokens = (code: TestIdentity): VerifiedTokens => ({
+  const tokens = (code: TestIdentity): CognitoVerifiedTokens => ({
     ...(emails[code] ? { verifiedEmail: emails[code] } : {}),
     subject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[codes.indexOf(code)]}`,
     accessToken: "hidden",
