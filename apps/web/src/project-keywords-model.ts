@@ -3,12 +3,15 @@ import {
   CreateProjectKeywordRequestSchema,
   CreateProjectKeywordResponseSchema,
   ProjectKeywordCatalogSchema,
+  ReviewProjectKeywordSuggestionRequestSchema,
+  ReviewProjectKeywordSuggestionResponseSchema,
   UpdateProjectKeywordRequestSchema,
   UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordResponseSchema,
   normalizeProjectKeywordPhrase,
   type ProjectKeyword,
   type ProjectKeywordCatalog,
+  type ProjectKeywordSuggestion,
   type ProjectRole,
 } from "@research-video/contracts";
 import { requestProjectSettings } from "./project-settings-request.ts";
@@ -145,6 +148,17 @@ export function keywordDraft(
     })),
   };
 }
+function assertPhraseFree(
+  catalog: ProjectKeywordCatalog,
+  phrase: string,
+  keywordId?: string,
+) {
+  const owner = otherPhraseOwner(catalog, phrase, keywordId);
+  if (owner)
+    throw new Error(
+      `“${phrase}” already matches under the keyword “${owner.label}”${owner.enabled ? ". A phrase can belong to only one keyword." : ", which is disabled. Restore that keyword or choose another phrase."}`,
+    );
+}
 export function detailsKeyword(
   catalog: ProjectKeywordCatalog,
   draft: KeywordDraft,
@@ -154,13 +168,8 @@ export function detailsKeyword(
   if (!label) throw new Error("Enter the keyword.");
   const aliases = draft.aliases.filter((a) => a.id || a.phrase.trim());
   const seen = new Set([normalizeProjectKeywordPhrase(label)]);
-  const checkOwner = (phrase: string) => {
-    const owner = otherPhraseOwner(catalog, phrase, draft.original?.id);
-    if (owner)
-      throw new Error(
-        `“${phrase}” already matches under the keyword “${owner.label}”${owner.enabled ? ". A phrase can belong to only one keyword." : ", which is disabled. Restore that keyword or choose another phrase."}`,
-      );
-  };
+  const checkOwner = (phrase: string) =>
+    assertPhraseFree(catalog, phrase, draft.original?.id);
   // Existing legacy collisions remain reserved but do not prevent unrelated edits.
   if (
     !draft.original ||
@@ -284,6 +293,54 @@ export function hasKeywordCountLink(
     !catalog.counts.notCurrentSourceCount
   );
 }
+/** What Researchers suggested and nobody has answered, oldest first. */
+export function pendingSuggestions(catalog: ProjectKeywordCatalog) {
+  return catalog.suggestions
+    .filter((s) => s.state === "pending")
+    .sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+}
+/** The keyword a suggestion adds, or adds a phrase to. */
+export function suggestionKeywordLabel(
+  catalog: ProjectKeywordCatalog,
+  suggestion: ProjectKeywordSuggestion,
+) {
+  return (
+    catalog.keywords.find((k) => k.id === suggestion.keywordId)?.label ??
+    suggestion.proposedLabel ??
+    suggestion.phrase
+  );
+}
+export function reviewSuggestion(
+  catalog: ProjectKeywordCatalog,
+  suggestion: ProjectKeywordSuggestion,
+  action: "approve" | "reject",
+  key: string,
+) {
+  if (suggestion.projectId !== catalog.projectId)
+    throw new Error("This suggestion belongs to another project.");
+  if (action === "approve") {
+    assertPhraseFree(catalog, suggestion.phrase, suggestion.keywordId);
+    if (!suggestion.keywordId)
+      assertPhraseFree(catalog, suggestion.proposedLabel!);
+  }
+  return {
+    projectId: catalog.projectId,
+    path:
+      "/keyword-suggestions/" + encodeURIComponent(suggestion.id) + "/review",
+    method: "POST",
+    suggestionId: suggestion.id,
+    body: ReviewProjectKeywordSuggestionRequestSchema.parse({
+      action,
+      expectedSuggestionVersion: suggestion.version,
+      expectedKeywordSetVersion: catalog.keywordSetVersion,
+      idempotencyKey: key,
+    }),
+  } as const;
+}
+export type KeywordReview = ReturnType<typeof reviewSuggestion>;
 export type KeywordCommand =
   | ReturnType<typeof quickKeyword>
   | ReturnType<typeof toggleKeyword>
@@ -430,6 +487,62 @@ export async function writeKeyword(
   )
     throw new Error("Could not verify the saved keyword.");
   return result;
+}
+
+export async function writeReview(scope: KeywordScope, command: KeywordReview) {
+  if (!scope.writable()) throw new Error("Only Producers can manage keywords.");
+  if (scope.projectId !== command.projectId)
+    throw new Error("Settings command belongs to another project.");
+  const result = ReviewProjectKeywordSuggestionResponseSchema.parse(
+    await ask(scope, command.path, {
+      method: command.method,
+      body: JSON.stringify(command.body),
+    }),
+  );
+  const { suggestion, keyword } = result;
+  if (
+    result.projectId !== scope.projectId ||
+    suggestion.projectId !== scope.projectId ||
+    suggestion.id !== command.suggestionId ||
+    suggestion.state !==
+      (command.body.action === "approve" ? "approved" : "rejected") ||
+    (keyword &&
+      (!scopedKeyword(keyword, scope.projectId) ||
+        keyword.id !== suggestion.keywordId))
+  )
+    throw new Error("Could not verify the reviewed suggestion.");
+  return result;
+}
+
+export function reviewNotice({
+  suggestion,
+  keyword,
+}: Awaited<ReturnType<typeof writeReview>>) {
+  if (!keyword)
+    return `Rejected “${suggestion.phrase}”. Keywords are unchanged.`;
+  return (
+    `Approved “${suggestion.phrase}”` +
+    (normalizeProjectKeywordPhrase(keyword.label) ===
+    suggestion.normalizedPhrase
+      ? ""
+      : ` for “${keyword.label}”`) +
+    (keyword.enabled
+      ? ". Match counts are updating."
+      : ", which is disabled. Restore it to mark it in Research.")
+  );
+}
+
+/** Why a review was refused, read against the list as it is now. */
+export function reviewConflict(
+  command: KeywordReview,
+  latest: ProjectKeywordCatalog,
+  message: string,
+) {
+  if (!pendingSuggestions(latest).some((s) => s.id === command.suggestionId))
+    return "Someone else already answered this suggestion. This is the latest list.";
+  if (latest.keywordSetVersion !== command.body.expectedKeywordSetVersion)
+    return "The keyword list changed first. This is the latest list. Check the suggestion and try again.";
+  return message;
 }
 
 export function keywordSaveNotice(

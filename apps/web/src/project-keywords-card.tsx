@@ -3,6 +3,7 @@ import {
   normalizeProjectKeywordPhrase,
   type ProjectKeyword,
   type ProjectKeywordCatalog,
+  type ProjectKeywordSuggestion,
   type ProjectRole,
 } from "@research-video/contracts";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
@@ -22,11 +23,18 @@ import {
   keywordSaveNotice,
   KeywordRequestError,
   quickKeyword,
+  pendingSuggestions,
   readKeywords,
+  reviewConflict,
+  reviewNotice,
+  reviewSuggestion,
+  suggestionKeywordLabel,
   toggleKeyword,
   visibleKeywords,
   writeKeyword,
+  writeReview,
   type KeywordCommand,
+  type KeywordReview,
   type KeywordScope,
 } from "./project-keywords-model.ts";
 
@@ -55,7 +63,7 @@ export function ProjectKeywordsCard({
   const formLabel = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const [pending, setPending] = useState<KeywordCommand>();
+  const [pending, setPending] = useState<KeywordCommand | KeywordReview>();
   const writable = canEditKeywords(role, source.archived);
   const valid = (scope: KeywordScope) =>
     active.current === scope && !scope.signal.aborted && scope.isCurrent();
@@ -165,7 +173,7 @@ export function ProjectKeywordsCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, busy, pending, error]);
 
-  async function save(command: KeywordCommand) {
+  async function save(command: KeywordCommand | KeywordReview) {
     const scope = active.current;
     if (!scope || !valid(scope) || operation.current || !scope.writable())
       return;
@@ -176,30 +184,50 @@ export function ProjectKeywordsCard({
     setNotice(undefined);
     let confirmed = false;
     try {
-      const result = await writeKeyword(scope, command);
+      let result: { keywordSetVersion: number; keyword?: ProjectKeyword };
+      let message: string;
+      if ("suggestionId" in command) {
+        const reviewed = await writeReview(scope, command);
+        const { keywordSetVersion, keyword } = reviewed;
+        result = { keywordSetVersion, ...(keyword ? { keyword } : {}) };
+        message = reviewNotice(reviewed);
+      } else {
+        const written = await writeKeyword(scope, command);
+        result = written;
+        message = keywordSaveNotice(command, written.keyword);
+      }
       if (!valid(scope)) return;
       confirmed = true;
       setPending(undefined);
-      if (command.method === "POST") setLabel("");
+      if ("suggestionId" in command)
+        returnFocus.current = "[data-kw-suggestions] button";
+      else if (command.method === "POST") setLabel("");
       if (draft) closeDraft();
-      setNotice(keywordSaveNotice(command, result.keyword));
-      latest.current.source.onKeywordsChanged?.();
+      setNotice(message);
+      // A rejected suggestion changes no keyword.
+      if (result.keyword) latest.current.source.onKeywordsChanged?.();
       const refreshed = await readKeywords(scope);
       if (valid(scope)) {
-        const persisted = refreshed.keywords.find(
-          (k) => k.id === result.keyword.id,
-        );
+        const saved = result.keyword;
+        const persisted = refreshed.keywords.find((k) => k.id === saved?.id);
         if (
           refreshed.keywordSetVersion < result.keywordSetVersion ||
-          !persisted ||
-          persisted.version < result.keyword.version ||
-          (refreshed.keywordSetVersion === result.keywordSetVersion &&
-            !sameKeywordDetails(persisted, result.keyword))
+          ("suggestionId" in command &&
+            pendingSuggestions(refreshed).some(
+              (s) => s.id === command.suggestionId,
+            )) ||
+          (saved &&
+            (!persisted ||
+              persisted.version < saved.version ||
+              (refreshed.keywordSetVersion === result.keywordSetVersion &&
+                !sameKeywordDetails(persisted, saved))))
         )
           throw new Error("Could not verify the persisted keyword.");
         if (
-          persisted.version > result.keyword.version ||
-          !sameKeywordDetails(persisted, result.keyword)
+          saved &&
+          persisted &&
+          (persisted.version > saved.version ||
+            !sameKeywordDetails(persisted, saved))
         )
           setNotice(
             "Saved, then changed in another session. Showing the latest list.",
@@ -229,13 +257,18 @@ export function ProjectKeywordsCard({
       ) {
         setPending(undefined);
         if (
+          ("suggestionId" in command && cause.status !== 401) ||
           cause.code === "stale_change" ||
           cause.code === "phrase_owned" ||
           cause.code === "keyword_exists"
         ) {
           try {
             const refreshed = await readKeywords(scope);
-            if (valid(scope)) setCatalog(refreshed);
+            if (valid(scope)) {
+              setCatalog(refreshed);
+              if ("suggestionId" in command)
+                setError(reviewConflict(command, refreshed, cause.message));
+            }
           } catch {
             if (valid(scope)) setCatalog(undefined);
           }
@@ -312,6 +345,25 @@ export function ProjectKeywordsCard({
     }
   }
 
+  function review(
+    suggestion: ProjectKeywordSuggestion,
+    action: "approve" | "reject",
+  ) {
+    if (!catalog || !writable || operation.current || pending || draft) return;
+    returnFocus.current = `[data-kw-suggestion="${suggestion.id}"] [data-kw-review="${action}"]`;
+    try {
+      void save(
+        reviewSuggestion(catalog, suggestion, action, crypto.randomUUID()),
+      );
+    } catch (cause) {
+      returnFocus.current = undefined;
+      setNotice(undefined);
+      setError(
+        cause instanceof Error ? cause.message : "Could not review suggestion.",
+      );
+    }
+  }
+
   // Do not display old data during the render before effect cleanup.
   const current = active.current && valid(active.current) ? catalog : undefined;
   const locked = busy || Boolean(pending);
@@ -322,6 +374,8 @@ export function ProjectKeywordsCard({
   };
   const counts = current?.counts;
   const off = current?.keywords.filter((k) => !k.enabled).length ?? 0;
+  // Only for people the server lets answer them.
+  const suggestions = current && writable ? pendingSuggestions(current) : [];
   const rows = current ? visibleKeywords(current, find, show, sort) : [];
   const displayed =
     draft?.original && current && !rows.some((k) => k.id === draft.original!.id)
@@ -690,6 +744,69 @@ export function ProjectKeywordsCard({
         </form>
       )}
       {draft && !draft.original && editForm}
+      {current && suggestions.length > 0 && (
+        <div className="ps-stack" data-kw-suggestions="1">
+          <span className="ps-label">
+            Suggested by the team · {suggestions.length}
+          </span>
+          <ul className="ps-kw-list" aria-label="Suggested keywords">
+            {suggestions.map((s) => (
+              <li key={s.id} data-kw-suggestion={s.id}>
+                <div className="ps-kw-description">
+                  <span className="ps-kw-label">
+                    <strong>{suggestionKeywordLabel(current, s)}</strong>
+                    {current.keywords.some(
+                      (k) => k.id === s.keywordId && !k.enabled,
+                    ) && <span className="ps-kw-disabled">Disabled</span>}
+                  </span>
+                  <span className="ps-note">
+                    {s.keywordId
+                      ? "New phrase for this keyword: "
+                      : "New keyword, matches: "}
+                    {s.phrase} ({keywordLanguageName(s.language)}) · from{" "}
+                    {s.proposedBy.displayName}
+                  </span>
+                  {s.proposedDescription && (
+                    <span className="ps-note ps-kw-row-description">
+                      {s.proposedDescription}
+                    </span>
+                  )}
+                  {s.rationale && (
+                    <span className="ps-note ps-kw-row-description">
+                      Why: {s.rationale}
+                    </span>
+                  )}
+                </div>
+                <div className="ps-row ps-kw-actions">
+                  {(["approve", "reject"] as const).map((action) => {
+                    const name = action === "approve" ? "Approve" : "Reject";
+                    return (
+                      <button
+                        key={action}
+                        type="button"
+                        className="ps-btn"
+                        data-kw-review={action}
+                        aria-label={`${name} ${s.phrase}`}
+                        onClick={() => review(s, action)}
+                        disabled={locked || !!draft}
+                        aria-description={
+                          locked
+                            ? disabledReason
+                            : draft
+                              ? "Finish or cancel the open keyword form first."
+                              : undefined
+                        }
+                      >
+                        {name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {current && (
         <div className="ps-row ps-kw-filter">
           <input

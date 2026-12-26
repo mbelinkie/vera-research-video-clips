@@ -177,6 +177,9 @@ function catalog(
   });
 }
 
+// The keyword itself always matches, whatever the transcript's language.
+const anyLanguage = (phrase: string) => ({ phrase, language: "mul" });
+
 function apiError(status: number, message: string) {
   return Response.json(
     { error: { code: "fixture_error", message, retryable: false } },
@@ -262,7 +265,10 @@ describe("useVideoTranscript", () => {
     const hook = await video(request);
     try {
       expect(hook.current.load).toEqual({ state: "loading" });
-      expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
+      expect(hook.current.keywords).toEqual([
+        anyLanguage("Zebra"),
+        anyLanguage("Apple"),
+      ]);
       expect(textReads(request)).toHaveLength(2);
       expect(request).toHaveBeenCalledWith(
         base + "/transcripts/clip-evidence/fixture%2Fa%3Fb?form=compact",
@@ -932,7 +938,10 @@ describe("useVideoTranscript", () => {
       });
       const hook = await video(request);
       expect(hook.current.load).toEqual(expected);
-      expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
+      expect(hook.current.keywords).toEqual([
+        anyLanguage("Zebra"),
+        anyLanguage("Apple"),
+      ]);
       expect(textReads(request)).toHaveLength(2);
     },
   );
@@ -1000,7 +1009,10 @@ describe("useVideoTranscript", () => {
           else old.reject(new Error("Old request failed"));
         });
         expectReady(hook.current.load, newPublication, ["New", "words"]);
-        expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
+        expect(hook.current.keywords).toEqual([
+          anyLanguage("Zebra"),
+          anyLanguage("Apple"),
+        ]);
         expect(
           request.mock.calls.filter(([path]) => path === keywordsPath),
         ).toHaveLength(1);
@@ -1098,11 +1110,14 @@ describe("useVideoTranscript", () => {
     });
     const hook = await video(request);
     expectReady(hook.current.load, initial, ["Initial", "words"]);
-    expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
+    expect(hook.current.keywords).toEqual([
+      anyLanguage("Zebra"),
+      anyLanguage("Apple"),
+    ]);
     generation++;
     await hook.rerender({ mediaId: first, refresh: 1 });
     expectReady(hook.current.load, refreshed, ["Refreshed", "words"]);
-    expect(hook.current.keywords).toEqual(["Updated"]);
+    expect(hook.current.keywords).toEqual([anyLanguage("Updated")]);
     expect(
       textReads(request)
         .map(([path]) => path)
@@ -1307,12 +1322,12 @@ describe("useProjectKeywords", () => {
     expect(hook.current).toEqual([]);
     expect(request).not.toHaveBeenCalled();
     await hook.rerender({ enabled: true, refresh: 0 });
-    expect(hook.current).toEqual(["Zebra", "Apple"]);
+    expect(hook.current).toEqual([anyLanguage("Zebra"), anyLanguage("Apple")]);
     request.mockResolvedValueOnce(
       Response.json(catalog([keyword(55, "New", true)])),
     );
     await hook.rerender({ enabled: true, refresh: 1 });
-    expect(hook.current).toEqual(["New"]);
+    expect(hook.current).toEqual([anyLanguage("New")]);
     request.mockResolvedValueOnce(
       Response.json(catalog([keyword(55, "New", false)])),
     );
@@ -1322,7 +1337,7 @@ describe("useProjectKeywords", () => {
       Response.json(catalog([keyword(55, "New", true)])),
     );
     await hook.rerender({ enabled: true, refresh: 3 });
-    expect(hook.current).toEqual(["New"]);
+    expect(hook.current).toEqual([anyLanguage("New")]);
     expect(textReads(request)).toHaveLength(4);
     for (const call of request.mock.calls)
       expect(call).toEqual([
@@ -1353,11 +1368,40 @@ describe("useProjectKeywords", () => {
       Response.json(catalog([entry, disabled])),
     );
     const hook = await keywords(request, true);
-    expect(hook.current).toEqual(["Canopy", "tree cover"]);
+    expect(hook.current).toEqual([
+      anyLanguage("Canopy"),
+      { phrase: "tree cover", language: "en" },
+    ]);
     entry.aliases[1]!.enabled = false;
     entry.aliases[2]!.enabled = false;
     await hook.rerender({ enabled: true, refresh: 1 });
-    expect(hook.current).toEqual(["Canopy"]);
+    expect(hook.current).toEqual([anyLanguage("Canopy")]);
+  });
+
+  it("keeps the language with each phrase, and one entry per phrase and language", async () => {
+    const entry = keyword(55, "Bread", true);
+    const alias = (n: number, phrase: string, language: string) => ({
+      ...entry.aliases[0]!,
+      id: id(n),
+      phrase,
+      normalizedPhrase: phrase.toLowerCase(),
+      language,
+    });
+    entry.aliases = [
+      alias(155, "Bread", "mul"),
+      alias(156, "pan", "es"),
+      alias(157, "PAN", "es"),
+      alias(158, "pan", "fr"),
+    ];
+    const hook = await keywords(
+      vi.fn<ResearchRequest>(async () => Response.json(catalog([entry]))),
+      true,
+    );
+    expect(hook.current).toEqual([
+      anyLanguage("Bread"),
+      { phrase: "pan", language: "es" },
+      { phrase: "pan", language: "fr" },
+    ]);
   });
 
   it("returns no labels after a failed read", async () => {

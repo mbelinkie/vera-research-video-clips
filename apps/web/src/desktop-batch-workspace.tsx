@@ -3005,8 +3005,8 @@ export function ProjectKeywordSuggestions({
       </p>
 
       <p className="muted">
-        Manage approved keywords in Project settings → Research &amp; script →
-        Keywords.
+        Producers approve suggestions and manage keywords in Project settings →
+        Research &amp; script → Keywords.
       </p>
 
       <h4>Suggest a literal keyword or alias</h4>

@@ -3,6 +3,7 @@
  * project's verified publication (preferred display, or English for review), and the project's
  * keywords. Both are existing reads; a 404 means no transcript is published.
  */
+import type { ProjectKeywordPhrase } from "./project-keyword-phrases.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -60,7 +61,7 @@ export function useVideoTranscript(
 ): {
   load: TranscriptLoad;
   evidenceLoad: TranscriptLoad;
-  keywords: readonly string[];
+  keywords: readonly ProjectKeywordPhrase[];
   /** Whether word times are on their way for the captions on screen. */
   wordTiming: TranscriptWordTimingStatus | undefined;
   /** The server refused this publication: the next refresh downloads it again,
@@ -340,13 +341,14 @@ export function desktopPreferredEvidencePolicy(
     : { state: "not_required" };
 }
 
-/** Enabled labels and alternate phrases, in the project's order. */
+/** Enabled labels and alternate phrases with their language, in the project's
+ * order. `keywordPhrasesFor` picks the ones for the text on screen. */
 export function useProjectKeywords(
   request: ResearchRequest,
   projectId: string,
   enabled: boolean,
   refresh: number,
-): readonly string[] {
+): readonly ProjectKeywordPhrase[] {
   const loadKeywords = useCallback(
     async (signal: AbortSignal) => {
       const catalog = await readResearch(
@@ -356,18 +358,22 @@ export function useProjectKeywords(
         { signal },
       );
       // The implicit label alias and the same phrase in another language
-      // must not create duplicate chips for the same displayed phrase.
-      const phrases = new Map<string, string>();
+      // must not repeat a phrase that any language already covers.
+      const phrases = new Map<string, ProjectKeywordPhrase>();
       for (const keyword of catalog.keywords) {
         if (!keyword.enabled) continue;
-        for (const phrase of [
-          keyword.label,
-          ...keyword.aliases
-            .filter((alias) => alias.enabled)
-            .map((alias) => alias.phrase),
+        for (const { phrase, language } of [
+          // The keyword itself always matches.
+          { phrase: keyword.label, language: "mul" },
+          ...keyword.aliases.filter((alias) => alias.enabled),
         ]) {
-          const key = normalizeProjectKeywordPhrase(phrase);
-          if (!phrases.has(key)) phrases.set(key, phrase);
+          const normalized = normalizeProjectKeywordPhrase(phrase);
+          const key = JSON.stringify([language, normalized]);
+          if (
+            !phrases.has(key) &&
+            !phrases.has(JSON.stringify(["mul", normalized]))
+          )
+            phrases.set(key, { phrase, language });
         }
       }
       return [...phrases.values()];

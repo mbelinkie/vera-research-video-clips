@@ -10033,6 +10033,269 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await context.close();
   }
 });
+test("RS-1008 a keyword added in settings is marked in a video and a web page, by language", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const name = "RS-1008 readers " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    // English: "This fixture has accurate word timing. Click any word…"
+    await json(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/transcript`,
+        "POST",
+      ),
+    );
+    const webPage = await api(context, base + "/sources", "POST", {
+      kind: "web_page",
+      idempotencyKey: randomUUID(),
+      bibliography: {
+        title: { value: "Synthetic saved page", state: "confirmed" },
+      },
+      details: {
+        extraction: {
+          status: "ready",
+          text: "An accurate word about timing on a saved page.",
+        },
+      },
+    });
+    expect(webPage.status(), await webPage.text()).toBe(201);
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Project settings · " + name,
+    });
+    await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    const card = dialog.locator('[data-sub="keywords"]');
+    const quick = card.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await quick.fill("Accurate");
+    await quick.press("Enter");
+    await expect(card.getByText(/^Added “Accurate”/)).toBeVisible();
+    await card.getByRole("button", { name: "Add with details…" }).click();
+    const form = card.locator("[data-kw-form]");
+    await form
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Timing");
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await form.getByRole("textbox", { name: "Phrase 1" }).fill("word");
+    await form
+      .getByRole("combobox", { name: "Language for phrase 1" })
+      .selectOption("es");
+    await form
+      .getByRole("button", { name: "Add keyword", exact: true })
+      .click();
+    await expect(
+      card.getByText(/^Added “Timing” with 2 phrases/),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+
+    const chip = (label: string) =>
+      page.getByRole("button", {
+        name: new RegExp(`^${label}, \\d+ mentions?\\. Jump to next`),
+      });
+    for (const title of [
+      "Synthetic browser transcript",
+      "Synthetic saved page",
+    ]) {
+      await page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
+      await page.getByRole("button", { name: title, exact: true }).click();
+      await expect(chip("Accurate")).toBeVisible();
+      await expect(chip("Timing")).toBeVisible();
+      // The Spanish phrase is in both English texts, and in neither row.
+      await expect(chip("word")).toHaveCount(0);
+      await expect(page.getByTitle(/^No hits here: \S/)).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("RS-1008 a Producer approves and rejects Researcher suggestions in settings", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const [owner, researcher] = await Promise.all(
+    [0, 1].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  try {
+    const page = await signIn(owner!, role285Codes[0]);
+    const researcherPage = await signIn(researcher!, role285Codes[3]);
+    const name = "RS-1008 suggestions " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(owner!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const invited = await json<{ id: string; version: number }>(
+      await api(owner!, base + "/members/by-email", "POST", {
+        email: role285Codes[3] + "@example.test",
+        role: "researcher",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          researcher!,
+          "/cloud-api/api/project-invitations/" + invited.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invited.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    const bread = await json<{ keyword: { id: string } }>(
+      await api(owner!, base + "/keywords", "POST", {
+        label: "Bread",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const suggest = (body: object) =>
+      api(researcher!, base + "/keyword-suggestions", "POST", {
+        ...body,
+        idempotencyKey: randomUUID(),
+      });
+    const riptide = await json<{ suggestion: { id: string } }>(
+      await suggest({
+        proposedLabel: "Rip current",
+        proposedDescription: "Water moving away from the beach",
+        language: "en",
+        phrase: "riptide",
+        rationale: "Lifeguards use this word",
+      }),
+    );
+    expect(
+      (
+        await suggest({
+          keywordId: bread.keyword.id,
+          language: "es",
+          phrase: "pan",
+        })
+      ).status(),
+    ).toBe(200);
+    const open = async (target: Page) => {
+      await target.reload();
+      await openProjectInUi(target, project.id);
+      await target.locator("[data-gear]").click();
+      const dialog = target.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      const card = dialog.locator('[data-sub="keywords"]');
+      await expect(card.locator("[data-kw-summary]")).toContainText(
+        "1 keyword",
+      );
+      return card;
+    };
+
+    // Someone without the right sees no review, and the server refuses one.
+    const readOnly = await open(researcherPage);
+    await expect(readOnly.getByText("Bread")).toBeVisible();
+    await expect(readOnly.locator("[data-kw-suggestions]")).toHaveCount(0);
+    expect(
+      (
+        await api(
+          researcher!,
+          `${base}/keyword-suggestions/${riptide.suggestion.id}/review`,
+          "POST",
+          {
+            action: "approve",
+            expectedSuggestionVersion: 1,
+            expectedKeywordSetVersion: 2,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(403);
+
+    const card = await open(page);
+    const suggestions = card.locator("[data-kw-suggestions]");
+    await expect(suggestions.getByRole("listitem")).toHaveCount(2);
+    for (const [width, height] of [
+      [1280, 800],
+      [1024, 768],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await suggestions.scrollIntoViewIfNeeded();
+      for (const button of await suggestions.getByRole("button").all()) {
+        const box = (await button.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      }
+      await testInfo.attach(`rs-1008-pending-suggestion-${width}x${height}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    }
+    await card
+      .getByRole("button", { name: "Approve riptide", exact: true })
+      .click();
+    await expect(
+      card.getByText(
+        "Approved “riptide” for “Rip current”. Match counts are updating.",
+      ),
+    ).toBeVisible();
+    await expect(
+      card.getByRole("button", { name: "Approve pan", exact: true }),
+    ).toBeFocused();
+    await card.getByRole("button", { name: "Reject pan", exact: true }).click();
+    await expect(
+      card.getByText("Rejected “pan”. Keywords are unchanged."),
+    ).toBeVisible();
+    await expect(suggestions).toHaveCount(0);
+
+    const saved = await json<{
+      keywords: {
+        label: string;
+        aliases: { language: string; phrase: string }[];
+      }[];
+      suggestions: { phrase: string; state: string }[];
+    }>(await api(owner!, base + "/keywords"));
+    expect(
+      Object.fromEntries(
+        saved.keywords.map((keyword) => [
+          keyword.label,
+          keyword.aliases.map((a) => `${a.language}:${a.phrase}`).sort(),
+        ]),
+      ),
+    ).toEqual({
+      Bread: ["mul:Bread"],
+      "Rip current": ["en:riptide", "mul:Rip current"],
+    });
+    expect(
+      Object.fromEntries(saved.suggestions.map((s) => [s.phrase, s.state])),
+    ).toEqual({ riptide: "approved", pan: "rejected" });
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    await page.locator('[data-set-sub="keywords"]').click();
+    await expect(
+      page.locator('[data-sub="keywords"] [data-kw-summary]'),
+    ).toContainText("2 keywords");
+  } finally {
+    await Promise.all([owner!.close(), researcher!.close()]);
+  }
+});
+
 test("RS-1008 signed-in role matrix and revoked or archived writes", async ({
   browser,
 }) => {

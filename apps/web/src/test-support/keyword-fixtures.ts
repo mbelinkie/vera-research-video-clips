@@ -1,6 +1,7 @@
 import {
   ProjectKeywordCatalogSchema,
   ProjectKeywordSchema,
+  ProjectKeywordSuggestionSchema,
   normalizeProjectKeywordPhrase,
 } from "@research-video/contracts";
 
@@ -69,5 +70,28 @@ export function keywordCatalogFixture(
     phraseConflicts: [],
     suggestions: [],
     keywords,
+  });
+}
+
+export function keywordSuggestionFixture(
+  n: number,
+  fields: {
+    phrase: string;
+    language: string;
+    keywordId?: string;
+    proposedLabel?: string;
+    rationale?: string;
+  },
+) {
+  return ProjectKeywordSuggestionSchema.parse({
+    id: keywordId(n),
+    projectId: keywordProject,
+    ...fields,
+    normalizedPhrase: normalizeProjectKeywordPhrase(fields.phrase),
+    state: "pending",
+    version: 1,
+    proposedBy: actor,
+    createdAt: time,
+    updatedAt: time,
   });
 }

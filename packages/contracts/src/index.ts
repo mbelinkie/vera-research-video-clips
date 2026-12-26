@@ -46,6 +46,19 @@ export function languagesEquivalent(left: string, right: string): boolean {
   return primaryLanguage(left) === primaryLanguage(right);
 }
 
+/** A project phrase matches text in its own language, or any text for "mul". */
+export function keywordPhraseAppliesTo(
+  phraseLanguage: string,
+  textLanguage: string | undefined,
+): boolean {
+  const language = normalizeLanguageTag(phraseLanguage);
+  return (
+    language === "mul" ||
+    (textLanguage !== undefined &&
+      language === normalizeLanguageTag(textLanguage))
+  );
+}
+
 export function formatLanguageLabel(
   value: string,
   displayLocale = "en",

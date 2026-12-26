@@ -5,6 +5,7 @@ import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
 import {
   keywordCatalogFixture,
   keywordFixture,
+  keywordSuggestionFixture,
   keywordProject,
   keywordUser,
   keywordId,
@@ -371,5 +372,246 @@ describe("keyword details and filtering", () => {
       show.dispatchEvent(new window.Event("change", { bubbles: true }));
     });
     expect(panel.host.textContent).toContain("No keywords match this filter.");
+  });
+});
+
+describe("Researcher keyword suggestions", () => {
+  const base = `/cloud-api/api/projects/${keywordProject}`;
+  const newKeyword = keywordSuggestionFixture(300, {
+    proposedLabel: "Rip current",
+    phrase: "riptide",
+    language: "en",
+    rationale: "Lifeguards say this",
+  });
+  const newPhrase = keywordSuggestionFixture(301, {
+    keywordId: keywordId(10),
+    phrase: "mar",
+    language: "es",
+  });
+  const reviewed = (
+    suggestion: typeof newKeyword,
+    state: "approved" | "rejected",
+    id = suggestion.keywordId,
+  ) => ({
+    ...suggestion,
+    ...(id ? { keywordId: id } : {}),
+    state,
+    version: 2,
+    reviewedBy: suggestion.proposedBy,
+    reviewedAt: suggestion.createdAt,
+  });
+  const ocean = keywordFixture(10, "Ocean");
+  const withSuggestions = (
+    suggestions: unknown[],
+    keywords = [ocean],
+    version = 1,
+  ) => ({ ...keywordCatalogFixture(keywords, false, version), suggestions });
+  const refused = (status: number, code: string, message: string) =>
+    Response.json({ error: { code, message, retryable: false } }, { status });
+  const list = () => panel!.host.querySelector("[data-kw-suggestions]");
+  const press = (name: string) =>
+    act(async () => panel!.click(panel!.find(`[aria-label="${name}"]`)));
+
+  it("approves a suggested keyword through the review route and refreshes the list", async () => {
+    const saved = keywordFixture(11, "Rip current");
+    saved.aliases.push({
+      ...saved.aliases[0]!,
+      id: keywordId(212),
+      phrase: "riptide",
+      normalizedPhrase: "riptide",
+      language: "en",
+    });
+    const approved = reviewed(newKeyword, "approved", saved.id);
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(withSuggestions([newKeyword, newPhrase])),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 2,
+          suggestion: approved,
+          keyword: saved,
+          alias: saved.aliases[1],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          withSuggestions([newPhrase, approved], [ocean, saved], 2),
+        ),
+      );
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="administrator" />,
+    );
+    expect(list()!.textContent).toContain("Rip current");
+    expect(list()!.textContent).toContain("riptide (English)");
+    expect(list()!.textContent).toContain("Fixture Member");
+    expect(list()!.textContent).toContain("Lifeguards say this");
+    expect(list()!.textContent).toContain("mar (Spanish)");
+    await press("Approve riptide");
+    expect([fetch.mock.calls[1]![0], fetch.mock.calls[1]![1].method]).toEqual([
+      `${base}/keyword-suggestions/${newKeyword.id}/review`,
+      "POST",
+    ]);
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
+      action: "approve",
+      expectedSuggestionVersion: 1,
+      expectedKeywordSetVersion: 1,
+      idempotencyKey: expect.any(String),
+    });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(panel.host.textContent).toContain(
+      "Approved “riptide” for “Rip current”. Match counts are updating.",
+    );
+    expect(
+      panel.find("[data-kw-list]").querySelectorAll("[data-kw-row]"),
+    ).toHaveLength(2);
+    expect(list()!.textContent).not.toContain("riptide");
+    expect(list()!.textContent).toContain("mar (Spanish)");
+  });
+
+  it("rejects a suggestion and leaves the keywords alone", async () => {
+    const rejected = reviewed(newPhrase, "rejected");
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(withSuggestions([newPhrase])))
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 1,
+          suggestion: rejected,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(withSuggestions([rejected])));
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="owner" />,
+    );
+    expect(list()!.textContent).toContain("Ocean");
+    await press("Reject mar");
+    expect(JSON.parse(fetch.mock.calls[1]![1].body).action).toBe("reject");
+    expect(panel.host.textContent).toContain(
+      "Rejected “mar”. Keywords are unchanged.",
+    );
+    expect(list()).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it.each(["viewer", "researcher", "editor"] as const)(
+    "offers no review to a %s, nor on an archived project",
+    async (role) => {
+      const fetch = vi.fn(async () =>
+        Response.json(withSuggestions([newKeyword])),
+      );
+      vi.stubGlobal("fetch", fetch);
+      panel = await renderPanel(
+        <ProjectKeywordsCard source={source} role={role} />,
+      );
+      expect(panel.host.textContent).toContain("Ocean");
+      expect(list()).toBeNull();
+      await panel.rerender(
+        <ProjectKeywordsCard
+          source={{ ...source, archived: true }}
+          role="owner"
+        />,
+      );
+      expect(panel.host.textContent).toContain("Ocean");
+      expect(list()).toBeNull();
+    },
+  );
+
+  it("drops the review controls when the server refuses someone without the right", async () => {
+    const denied = vi.fn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(withSuggestions([newKeyword])))
+      .mockResolvedValueOnce(
+        refused(
+          403,
+          "project_access_denied",
+          "You do not have access to this project.",
+        ),
+      );
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard
+        source={{ ...source, onKeywordPermissionDenied: denied }}
+        role="administrator"
+      />,
+    );
+    await press("Approve riptide");
+    expect(panel.find('[role="alert"]').textContent).toContain(
+      "You do not have access",
+    );
+    expect(denied).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    expect(list()).toBeNull();
+    expect(panel.host.textContent).not.toContain("Approved");
+  });
+
+  it("reads the latest list after another Producer got there first", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(withSuggestions([newKeyword])))
+      .mockResolvedValueOnce(
+        refused(
+          409,
+          "conflict",
+          "The project keyword set changed; reload before approving.",
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(withSuggestions([newKeyword], [ocean], 2)),
+      )
+      .mockResolvedValueOnce(
+        refused(
+          409,
+          "conflict",
+          "The keyword suggestion changed; reload before reviewing it.",
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          withSuggestions([reviewed(newKeyword, "rejected")], [ocean], 2),
+        ),
+      );
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="owner" />,
+    );
+    await press("Approve riptide");
+    expect(panel.find('[role="alert"]').textContent).toBe(
+      "The keyword list changed first. This is the latest list. Check the suggestion and try again.",
+    );
+    await press("Approve riptide");
+    expect(
+      JSON.parse(fetch.mock.calls[3]![1].body).expectedKeywordSetVersion,
+    ).toBe(2);
+    expect(panel.find('[role="alert"]').textContent).toBe(
+      "Someone else already answered this suggestion. This is the latest list.",
+    );
+    expect(list()).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("refuses a phrase another keyword owns before asking the server", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          withSuggestions([newKeyword], [keywordFixture(12, "Riptide")]),
+        ),
+      );
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="owner" />,
+    );
+    await press("Approve riptide");
+    expect(panel.find('[role="alert"]').textContent).toBe(
+      "“riptide” already matches under the keyword “Riptide”. A phrase can belong to only one keyword.",
+    );
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });

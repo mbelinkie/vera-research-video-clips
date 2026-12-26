@@ -11354,7 +11354,7 @@ export class SharedProjectCatalog {
       .update(canonicalJson({ suggestionId, ...command }))
       .digest("hex");
     const now = this.now().toISOString();
-    let attemptedPhrase: string | undefined;
+    const attemptedPhrases = new Set<string>();
     let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
       const membership = await this.database.query<{ role: ProjectRole }>(
@@ -11408,11 +11408,12 @@ export class SharedProjectCatalog {
             "The project keyword set changed; reload before approving.",
           );
         }
-        attemptedPhrase = String(suggestion.normalized_phrase);
+        const suggestedPhrase = String(suggestion.normalized_phrase);
+        attemptedPhrases.add(suggestedPhrase);
         attemptedKeywordId = keywordId;
         const owner = await this.findProjectKeywordPhraseOwner(
           projectId,
-          attemptedPhrase,
+          suggestedPhrase,
           keywordId,
         );
         if (owner) throw new CatalogPhraseOwnedError(owner);
@@ -11434,6 +11435,12 @@ export class SharedProjectCatalog {
               "A project keyword with that display label already exists; suggest this phrase as an alias for it.",
             );
           }
+          attemptedPhrases.add(normalizedLabel);
+          const labelOwner = await this.findProjectKeywordPhraseOwner(
+            projectId,
+            normalizedLabel,
+          );
+          if (labelOwner) throw new CatalogPhraseOwnedError(labelOwner);
           const keywordCount = await this.database.query<{ count: number }>(
             "SELECT count(*)::integer AS count FROM project_keywords WHERE project_id = $1",
             [projectId],
@@ -11457,6 +11464,27 @@ export class SharedProjectCatalog {
               now,
             ],
           );
+          // The keyword itself always matches, as in createProjectKeyword.
+          if (
+            suggestion.language !== "mul" ||
+            suggestedPhrase !== normalizedLabel
+          )
+            await this.database.query(
+              `INSERT INTO project_keyword_aliases
+                 (id, project_id, keyword_id, language, phrase,
+                  normalized_phrase, enabled, version, created_by, updated_by,
+                  created_at, updated_at)
+               VALUES ($1, $2, $3, 'mul', $4, $5, true, 1, $6, $6, $7, $7)`,
+              [
+                randomUUID(),
+                projectId,
+                keywordId,
+                label,
+                normalizedLabel,
+                actor.userId,
+                now,
+              ],
+            );
         } else {
           const target = await this.database.query(
             `SELECT id FROM project_keywords
@@ -11565,13 +11593,15 @@ export class SharedProjectCatalog {
       return response;
     }).catch(async (error: unknown) => {
       // Resolve a constraint conflict only after the transaction rolls back.
-      if (attemptedPhrase && isProjectKeywordPhraseOwnerViolation(error)) {
-        const owner = await this.findProjectKeywordPhraseOwner(
-          projectId,
-          attemptedPhrase,
-          attemptedKeywordId,
-        );
-        if (owner) throw new CatalogPhraseOwnedError(owner);
+      if (isProjectKeywordPhraseOwnerViolation(error)) {
+        for (const phrase of attemptedPhrases) {
+          const owner = await this.findProjectKeywordPhraseOwner(
+            projectId,
+            phrase,
+            attemptedKeywordId,
+          );
+          if (owner) throw new CatalogPhraseOwnedError(owner);
+        }
       }
       throw error;
     });

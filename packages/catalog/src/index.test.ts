@@ -3979,6 +3979,16 @@ describe("project local processing policy", () => {
     ).rejects.toMatchObject({ code: "idempotency_conflict" });
 
     const keywordId = approved.keyword!.id;
+    // The keyword itself always matches, as when a Producer adds it directly.
+    expect(
+      approved.keyword!.aliases.map(({ language, phrase }) => [
+        language,
+        phrase,
+      ]),
+    ).toEqual([
+      ["en", "Climate   CHANGE"],
+      ["mul", "Climate change"],
+    ]);
     const duplicateLabel = await catalog.suggestProjectKeyword(
       researcher,
       project.id,
@@ -4213,7 +4223,8 @@ describe("project local processing policy", () => {
     const proposed = await catalog.suggestProjectKeyword(owner, project.id, {
       proposedLabel: "Public health",
       proposedDescription: "Original description",
-      language: "en",
+      // One phrase only: the keyword itself, in any language.
+      language: "mul",
       phrase: "public health",
       idempotencyKey: "suggest-maintained",
     });
@@ -5261,7 +5272,52 @@ describe("project local processing policy", () => {
           [project.id],
         )
       ).rows[0],
-    ).toEqual({ keywords: 1, aliases: 1, receipts: 1 });
+      // The suggested phrase, and the keyword itself in any language.
+    ).toEqual({ keywords: 1, aliases: 2, receipts: 1 });
+  });
+
+  it("refuses a suggested keyword whose name another keyword already matches", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("suggested-name-owner");
+    await catalog.registerUser(owner, "Name Owner", "suggested_name_owner");
+    const project = await catalog.createProject(owner, { name: "Names" });
+    const { keyword } = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Rip current",
+      aliases: [{ language: "en", phrase: "riptide" }],
+      idempotencyKey: "create-rip-current",
+    });
+    const suggested = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Riptide",
+      language: "en",
+      phrase: "undertow",
+      idempotencyKey: "suggest-riptide",
+    });
+    if (suggested.resolution === "already_approved") throw new Error("pending");
+    await expect(
+      catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        suggested.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 2,
+          idempotencyKey: "approve-riptide",
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: keyword.id, phrase: "riptide" },
+    });
+    expect(
+      (
+        await database.query(
+          `SELECT (SELECT count(*)::integer FROM project_keywords WHERE project_id = $1) AS keywords,
+                  state FROM project_keyword_suggestions WHERE id = $2`,
+          [project.id, suggested.suggestion.id],
+        )
+      ).rows[0],
+    ).toEqual({ keywords: 1, state: "pending" });
   });
 
   it("rejects approval of alias 101 without partial review evidence", async () => {
@@ -5330,7 +5386,7 @@ describe("project local processing policy", () => {
           enabled, version, created_by, updated_by, created_at, updated_at)
        SELECT gen_random_uuid(), $1, $2, 'en', 'Energy alias ' || ordinal,
               'energy alias ' || ordinal, true, 1, $3, $3, $4, $4
-       FROM generate_series(1, 99) AS ordinal`,
+       FROM generate_series(1, 98) AS ordinal`,
       [project.id, approved.keyword!.id, owner.userId, createdAt],
     );
     const overflow = await catalog.suggestProjectKeyword(
