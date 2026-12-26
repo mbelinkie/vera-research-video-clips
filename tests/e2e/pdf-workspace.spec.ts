@@ -612,14 +612,24 @@ async function pdfWorkspaceScenario(
       await expect
         .poll(() => scroll.evaluate((el) => el.scrollTop))
         .toBeGreaterThan(0);
+      // The native caret can remain on a line after the reader is manually
+      // scrolled away from it. Extend it using a real keyboard event.
+      await word.evaluate((span) => {
+        window.getSelection()!.collapse(span.firstChild!, 0);
+      });
       await scroll.evaluate((element) => {
-        const first = element.querySelector(
-          ".pdf-text-layer span",
-        )!.firstChild!;
-        window.getSelection()!.collapse(first, first.textContent!.length);
         element.scrollTop = 0;
       });
-      await scroll.press("Shift+ArrowRight");
+      expect(
+        await word.evaluate((span) => {
+          const viewport = span.closest(".pdf-page-scroll")!;
+          return (
+            span.getBoundingClientRect().top >
+            viewport.getBoundingClientRect().bottom
+          );
+        }),
+      ).toBe(true);
+      await page.keyboard.press("Shift+ArrowRight");
       await expect
         .poll(() =>
           scroll.evaluate((element) => {
@@ -628,20 +638,22 @@ async function pdfWorkspaceScenario(
               ...element.querySelectorAll(".pdf-text-layer span"),
             ].at(-1)!;
             if (!last.contains(selection.focusNode) || selection.isCollapsed)
-              return false;
+              return { text: selection.toString(), visible: false };
             const range = document.createRange();
             range.setStart(selection.focusNode!, selection.focusOffset);
             range.collapse(true);
             const caret = range.getBoundingClientRect();
             const viewport = element.getBoundingClientRect();
-            return (
-              caret.height > 0 &&
-              caret.top >= viewport.top &&
-              caret.bottom <= viewport.top + element.clientHeight
-            );
+            return {
+              text: selection.toString().trim(),
+              visible:
+                caret.height > 0 &&
+                caret.top >= viewport.top &&
+                caret.bottom <= viewport.top + element.clientHeight,
+            };
           }),
         )
-        .toBe(true);
+        .toEqual({ text: "The", visible: true });
       await scroll.evaluate((element) => {
         window.getSelection()!.removeAllRanges();
         element.scrollTop = 0;
