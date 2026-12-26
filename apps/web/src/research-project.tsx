@@ -1031,7 +1031,9 @@ export function ResearchProject({
           className={
             framed || earlyPlayback
               ? "research-source-workspace research-source-workspace--video"
-              : "research-source-workspace"
+              : source?.kind === "audio"
+                ? "research-source-workspace research-source-workspace--audio"
+                : "research-source-workspace"
           }
           aria-label="Source workspace"
         >
@@ -1391,14 +1393,12 @@ export function ResearchProject({
               canWrite={canWrite}
               userId={userId}
               refreshFromProject={refresh}
-              localSpeech={localImport}
               file={
                 localAudio?.sourceId === source.id ? localAudio.file : undefined
               }
               onRelinked={(file) =>
                 setLocalAudio({ sourceId: source.id, file })
               }
-              onSourceChange={sourceChanged}
               onLogged={bump}
             />
           )}

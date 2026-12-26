@@ -3,8 +3,6 @@
  * Typed: the two-column group, its labels and fields, the segmented choice and
  * the line that says what is still needed. */
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import { AudioRoleSchema } from "@research-video/contracts";
-import { audioRoles } from "./audio-player.tsx";
 import { acceptAudio } from "./audio-workspace.tsx";
 import type { AddDetails } from "./add-source-intake.ts";
 import {
@@ -182,7 +180,7 @@ export function AddImageFields({
   onEnter,
 }: DetailProps) {
   const field = (
-    name: Exclude<keyof AddDetails, "role">,
+    name: keyof AddDetails,
     label: string,
     options: Partial<Parameters<typeof Field>[0]> = {},
   ) => (
@@ -261,36 +259,6 @@ export function AddAudioFields({
           onChange={(value) => onChange("title", value)}
           onEnter={onEnter}
         />
-        <label style={{ ...LABEL, ...WIDE }}>
-          Source role
-          <select
-            data-f="adda-role"
-            value={details.role}
-            disabled={busy}
-            onChange={(event) =>
-              onChange(
-                "role",
-                event.target.value
-                  ? AudioRoleSchema.parse(event.target.value)
-                  : "",
-              )
-            }
-            style={{
-              ...BOX,
-              outline: undefined,
-              height: 32,
-              padding: "0 6px",
-              font: "500 12.5px/1 Inter,sans-serif",
-            }}
-          >
-            <option value="">No role</option>
-            {Object.entries(audioRoles).map(([role, title]) => (
-              <option key={role} value={role}>
-                {title}
-              </option>
-            ))}
-          </select>
-        </label>
         {file && (
           <p style={{ ...NOTE, ...WIDE }}>
             Research shares a short preview and waveform. The original stays on
@@ -299,9 +267,7 @@ export function AddAudioFields({
         )}
       </Group>
       <Needs missing={missing}>
-        {missing
-          ? "Add the source name to save. The role can stay blank."
-          : "Ready to save."}
+        {missing ? "Add the source name to save." : "Ready to save."}
       </Needs>
     </>
   );
