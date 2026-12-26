@@ -337,6 +337,20 @@ describe("capture worker", () => {
       expect(await readDraft(fixture, start, 101, "another-tab")).toBeNull();
       expect(await readDraft(fixture, start, 100, "reloaded")).toEqual(draft);
       const url = fixture.chrome.windows.create.mock.calls[0][0].url;
+      const read = { type: "vera.capture.read", requestId: start.requestId };
+      expect(
+        await runtimeMessage(fixture, read, {
+          ...confirmationSender(url, 100, "reloaded"),
+          frameId: 1,
+        }),
+      ).toBeNull();
+      expect(
+        await runtimeMessage(
+          fixture,
+          read,
+          confirmationSender(url + "bad", 100, "reloaded"),
+        ),
+      ).toBeNull();
       const message = {
         type: "vera.capture.discard",
         requestId: start.requestId,

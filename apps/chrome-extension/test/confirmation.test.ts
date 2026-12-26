@@ -45,6 +45,7 @@ async function runConfirmation(
     lookupForProject?: (path: string) => Promise<unknown>;
     captureResponses?: Array<unknown | Error>;
     formStore?: Map<string, string>;
+    freshId?: string;
   } = {},
 ) {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
@@ -136,7 +137,7 @@ async function runConfirmation(
       URL,
       URLSearchParams,
       Option: class {},
-      crypto: { randomUUID: () => "fresh-request-id" },
+      crypto: { randomUUID: () => options.freshId ?? "fresh-request-id" },
       chrome: {
         runtime: {
           sendMessage,
@@ -628,7 +629,10 @@ it("restores the selected project and every quote field, including failed-save r
     type: "vera.capture.discard",
     requestId,
   });
-  const reloaded = await runConfirmation(options);
+  const reloaded = await runConfirmation({
+    ...options,
+    freshId: "different-after-reload",
+  });
   expect(reloaded.byId("project").value).toBe(projectId);
   for (const [id, value] of Object.entries({
     ...fields,
