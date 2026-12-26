@@ -7577,6 +7577,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** Stable for retries of one explicit batch submission. */
+    submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
   });

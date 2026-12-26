@@ -664,6 +664,7 @@ export interface CreateClaimedTranscriptUploadInput {
 }
 
 export interface CreateTranscriptionBatchInput {
+  submission?: { id: string; fingerprint: string };
   chromeRequestId?: string;
   youtubeDetails?: YouTubeCaptureDetails;
   submissionComment?: string;
@@ -14057,6 +14058,37 @@ export class SharedProjectCatalog {
     });
   }
 
+  private async findBatchSubmission(
+    actor: AuthenticatedActor,
+    projectId: string,
+    submission: NonNullable<CreateTranscriptionBatchInput["submission"]>,
+  ): Promise<string | undefined> {
+    const { rows } = await this.database.query<{
+      id: string;
+      submission_fingerprint: string;
+    }>(
+      "SELECT id, submission_fingerprint FROM transcription_batches WHERE project_id=$1 AND created_by=$2 AND submission_id=$3",
+      [projectId, actor.userId, submission.id],
+    );
+    const saved = rows[0];
+    if (saved && saved.submission_fingerprint !== submission.fingerprint)
+      throw new CatalogConflictError(
+        "This batch submission ID was already used for different inputs.",
+      );
+    return saved?.id;
+  }
+
+  /** Resolve a committed retry before provider calls or changing estimates. */
+  async replayTranscriptionBatch(
+    actor: AuthenticatedActor,
+    projectId: string,
+    submission: NonNullable<CreateTranscriptionBatchInput["submission"]>,
+  ): Promise<CreateTranscriptionBatchResponse | undefined> {
+    await this.authorize(actor, projectId, "write");
+    const id = await this.findBatchSubmission(actor, projectId, submission);
+    return id ? this.getTranscriptionBatch(actor, projectId, id) : undefined;
+  }
+
   async createTranscriptionBatch(
     actor: AuthenticatedActor,
     input: CreateTranscriptionBatchInput,
@@ -14267,7 +14299,25 @@ export class SharedProjectCatalog {
           await tx.query("SELECT id FROM projects WHERE id = $1 FOR UPDATE", [
             input.projectId,
           ]);
+        else if (input.submission)
+          await tx.query(
+            "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+            [input.projectId],
+          );
         await this.authorizeLocked(actor, input.projectId, "write");
+        if (input.submission) {
+          // The project lock above serializes simultaneous submissions, including
+          // across API processes. A unique index is the durable backstop.
+          const prior = await this.findBatchSubmission(
+            actor,
+            input.projectId,
+            input.submission,
+          );
+          if (prior) {
+            batchId = prior;
+            return;
+          }
+        }
         if (input.paidStart) {
           const claim = await this.paidRequests.claimStart(
             input.projectId,
@@ -14359,6 +14409,12 @@ export class SharedProjectCatalog {
         transcriptionGrantId,
         translationGrantId,
       );
+      if (input.submission) {
+        await tx.query(
+          "UPDATE transcription_batches SET submission_id=$1, submission_fingerprint=$2 WHERE id=$3",
+          [input.submission.id, input.submission.fingerprint, batchId],
+        );
+      }
       for (const item of input.items) {
         let sourceDisposition: "created" | "reused" | undefined;
         const catalogVideoId = await this.insertTranscriptionBatchItem(
