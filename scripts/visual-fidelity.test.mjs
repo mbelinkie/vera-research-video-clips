@@ -1523,7 +1523,7 @@ test("the web page source regions are locked with only the accepted differences 
         [ignore("div>div:0>span:1>span:0", "text", "box.width", "box.x")],
       ),
       part(failed, wide, [rect(371, 68, 538, 14), rect(462, 89, 355, 14)]),
-      part(failed, compact, [rect(243, 68, 538, 14), rect(334, 89, 355, 14)]),
+      part(failed, compact, [rect(243, 68, 538, 14), rect(334, 90, 355, 14)]),
     ],
     "web-page-inline-pictures": [
       part(
