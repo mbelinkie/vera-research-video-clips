@@ -68,6 +68,14 @@ it.each([
     name: "keeps a failed import retryable while its sibling finishes",
   },
   {
+    scenario: "stale-read",
+    name: "ignores a status error from before the row import started",
+  },
+  {
+    scenario: "navigation-return",
+    name: "rejects retired uploads even after restarting the same row",
+  },
+  {
     scenario: "navigation",
     name: "rejects retired upload results while switching batches",
   },
@@ -77,6 +85,7 @@ it.each([
   );
   const uploads = [deferredUpload(), deferredUpload()];
   const alternateDetail = deferredUpload();
+  const staleRead = deferredUpload();
   const started: string[] = [];
   const finalized: string[] = [];
   const grant = (index: number) => ({
@@ -236,6 +245,40 @@ it.each([
         finalized.push(items[index]!.id);
         return reply(status(index));
       }
+      if (index >= 0 && path.includes("/timed-transcript-imports?")) {
+        // A background status read can fail after the row starts importing.
+        if (scenario === "stale-read" && index === 0 && !started.length) {
+          await staleRead.promise;
+          return reply(
+            {
+              error: {
+                code: "internal_error",
+                message: "Stale status read",
+                retryable: true,
+              },
+            },
+            500,
+          );
+        }
+        // A sibling's completed import refresh must not read a busy row.
+        if (
+          scenario === "success" &&
+          index === 1 &&
+          started.includes(grant(index).importId) &&
+          !finalized.includes(siblingItemId)
+        ) {
+          return reply(
+            {
+              error: {
+                code: "internal_error",
+                message: "Busy status read",
+                retryable: true,
+              },
+            },
+            500,
+          );
+        }
+      }
       if (
         index >= 0 &&
         path.includes("/timed-transcript-imports?") &&
@@ -332,7 +375,7 @@ it.each([
       );
     });
     expect(fields()).toHaveLength(2);
-    for (const index of [0, 1]) {
+    const startRow = async (index: number, expectedUploads = 2) => {
       await act(async () => {
         for (const input of inputs(index)) {
           Object.defineProperty(input, "files", {
@@ -355,12 +398,22 @@ it.each([
         await vi.waitFor(() =>
           expect(
             started.filter((value) => value === grant(index).importId),
-          ).toHaveLength(2),
+          ).toHaveLength(expectedUploads),
         );
       });
       expect(button(index).textContent).toBe("Importing timed transcripts");
+    };
+    for (const index of [0, 1]) await startRow(index);
+    if (scenario === "stale-read") {
+      await act(async () => staleRead.resolve());
+      expect(button(0).textContent).toBe("Importing timed transcripts");
+      expect(fields()[0]!.textContent).not.toContain("Stale status read");
+      await act(async () => uploads[0]!.resolve());
+      await act(async () => uploads[1]!.resolve());
+      expect(finalized).toEqual([itemId, siblingItemId]);
+      return;
     }
-    if (scenario === "navigation") {
+    if (scenario === "navigation" || scenario === "navigation-return") {
       const select = async (name: string) => {
         const selection = [
           ...document.querySelectorAll("button.batch-list-item"),
@@ -376,6 +429,23 @@ it.each([
           path.endsWith(`/transcription-batches/${alternateBatch.batch.id}`),
         ),
       ).toBe(true);
+      if (scenario === "navigation-return") {
+        await act(async () => alternateDetail.resolve());
+        expect(fields()).toHaveLength(0);
+        await select(batch.batch.name);
+        expect(fields()).toHaveLength(2);
+        // The new operation reuses the same row key and generation number.
+        await startRow(0, 4);
+        await act(async () => {
+          uploads[0]!.resolve();
+          uploads[1]!.resolve();
+        });
+        expect(finalized).toEqual([itemId]);
+        expect(fields()[0]!.textContent).toContain(
+          "Timed bilingual candidate finalized for review.",
+        );
+        return;
+      }
       // The other detail has not arrived; neither retired upload may finalize.
       await act(async () => {
         uploads[0]!.resolve();
