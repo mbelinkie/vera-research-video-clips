@@ -1,3 +1,4 @@
+import { SourceSearchProviderError } from "@research-video/providers";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -5,8 +6,9 @@ import {
   createPostgresDatabase,
   runCloudMigrations,
 } from "@research-video/db-cloud";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
+  budgetedYouTubeSearch,
   searchQuotaDay,
   SqlYouTubeSearchBudget,
 } from "./youtube-search-budget.ts";
@@ -158,4 +160,36 @@ it("atomically reserves embedded SQL allowance across instances, persists exhaus
   } finally {
     await embedded.close();
   }
+});
+
+it("shares dispatch admission, fails closed and records upstream exhaustion on the reserved day", async () => {
+  const search = vi.fn(async () => ({ candidates: [] }));
+  expect(await budgetedYouTubeSearch(undefined, search)).toMatchObject({
+    state: "unavailable",
+  });
+  expect(search).not.toHaveBeenCalled();
+  const budget = {
+    reserve: vi.fn(async () => ({ admitted: true, day: "2026-12-25" })),
+    exhaust: vi.fn(async () => {}),
+    read: vi.fn(async () => ({ day: "2026-12-26", limit: 1, remaining: 0 })),
+  };
+  expect(await budgetedYouTubeSearch(budget, search)).toMatchObject({
+    page: { candidates: [] },
+  });
+  search.mockRejectedValueOnce(
+    new SourceSearchProviderError("quota", "quota-limited", true),
+  );
+  expect(await budgetedYouTubeSearch(budget, search)).toMatchObject({
+    state: "quota-limited",
+  });
+  expect(budget.exhaust).toHaveBeenCalledWith("2026-12-25");
+  budget.reserve.mockResolvedValueOnce({ admitted: false, day: "2026-12-26" });
+  expect(await budgetedYouTubeSearch(budget, search)).toMatchObject({
+    state: "quota-limited",
+  });
+  budget.reserve.mockRejectedValueOnce(new Error("ledger down"));
+  await expect(budgetedYouTubeSearch(budget, search)).rejects.toThrow(
+    "ledger down",
+  );
+  expect(search).toHaveBeenCalledTimes(2);
 });
