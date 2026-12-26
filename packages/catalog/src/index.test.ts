@@ -10575,7 +10575,8 @@ describe("project-video language decisions", () => {
     const beforeTakeover = (await resumeSnapshot()).rows;
     const takeoverRace = racingCatalog(database, store, {
       afterQuery: {
-        sqlFragment: "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        sqlFragment:
+          "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
         run: async () => {
           await database.query(
             "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
