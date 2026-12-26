@@ -5301,3 +5301,7 @@ h1 {
   margin-right: auto;
   color: #e8cf95;
 }
+
+.selected-quote-fields {
+  display: contents;
+}

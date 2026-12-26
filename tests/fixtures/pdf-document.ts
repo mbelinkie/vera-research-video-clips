@@ -3,6 +3,37 @@ import { deflateSync } from "node:zlib";
 export const firstPdfLine = "The record includes the first finding.";
 export const secondPdfLine = "The next finding follows on this line.";
 
+/** A real 300-page text report, with 30 blank pages. Each nonblank page
+ * contains one finding; every third nonblank page number also has a verdict.
+ * Filler lines exercise ordinary extraction rather than a one-word PDF. */
+export function longPdfFixture() {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${Array.from({ length: 300 }, (_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count 300 >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  for (let page = 1; page <= 300; page++) {
+    const contents =
+      page % 10 === 0
+        ? ""
+        : `BT /F1 12 Tf 20 TL 40 740 Td (Report page ${page}: finding${page % 3 === 0 ? " verdict" : ""}) Tj ${Array.from({ length: 29 }, (_, i) => `T* (Section ${i + 1} records the evidence and supporting details.) Tj`).join(" ")} ET`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + (page - 1) * 2} 0 R >>`,
+      `<< /Length ${contents.length} >>\nstream\n${contents}\nendstream`,
+    );
+  }
+  // All generated content is ASCII, so character and byte offsets coincide.
+  let pdf = "%PDF-1.7\n";
+  const xref = ["0000000000 65535 f "];
+  for (const [index, object] of objects.entries()) {
+    xref.push(`${String(pdf.length).padStart(10, "0")} 00000 n `);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  return Buffer.from(
+    `${pdf}xref\n0 ${xref.length}\n${xref.join("\n")}\ntrailer\n<< /Size ${xref.length} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`,
+  );
+}
+
 /** `compressed` stores page content the way real PDFs do, as bytes that are not
  * text, so page 1 only opens if every byte arrives unchanged. */
 export function pdfFixture(
@@ -11,6 +42,7 @@ export function pdfFixture(
   tallPageHeight?: 8000 | 14400,
   overflow?: "characters" | "rectangles",
   firstPageBox?: "qualified" | "letter" | "a4" | "cropped" | "nondefault-unit",
+  printedLabels = false,
 ) {
   const encoding = compressed ? "latin1" : "utf8";
   const size = (text: string) => Buffer.byteLength(text, encoding);
@@ -21,7 +53,7 @@ export function pdfFixture(
       ? wrap(deflateSync(content).toString("latin1"), "/Filter /FlateDecode ")
       : wrap(content);
   const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Catalog /Pages 2 0 R ${printedLabels ? "/PageLabels << /Nums [0 << /S /r /St 4 >>] >>" : ""} >>`,
     "<< /Type /Pages /Kids [3 0 R 4 0 R 8 0 R] /Count 3 >>",
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${overflow ? "1440 6000" : tallPageHeight ? `1440 ${tallPageHeight}` : firstPageBox === "letter" ? "612 792" : firstPageBox === "a4" ? "595.276 841.89" : firstPageBox ? "400 500" : "400 480"}] ${firstPageBox === "cropped" ? "/CropBox [0 0 320 400] " : firstPageBox === "nondefault-unit" ? "/UserUnit 2 " : ""}/Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>`,
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 360] /Rotate 90 /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",

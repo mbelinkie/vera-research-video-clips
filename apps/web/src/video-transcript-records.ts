@@ -346,6 +346,17 @@ export function useProjectKeywords(
   enabled: boolean,
   refresh: number,
 ): readonly string[] {
+  return useProjectKeywordRead(request, projectId, enabled, refresh).data ?? [];
+}
+
+/** Unlike the legacy labels-only hook, this distinguishes a pending/refused
+ * catalog from an authorized catalog that really has no enabled keywords. */
+export function useProjectKeywordRead(
+  request: ResearchRequest,
+  projectId: string,
+  enabled: boolean,
+  refresh: number,
+) {
   const loadKeywords = useCallback(
     async (signal: AbortSignal) =>
       (
@@ -360,7 +371,7 @@ export function useProjectKeywords(
         .map((keyword) => keyword.label),
     [projectId, request],
   );
-  return useResearchRead(loadKeywords, enabled, refresh).data ?? [];
+  return useResearchRead(loadKeywords, enabled, refresh);
 }
 
 /** Resolve review tracks from the same scoped publication, independently of
