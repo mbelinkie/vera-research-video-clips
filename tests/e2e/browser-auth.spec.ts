@@ -9752,7 +9752,10 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
       card.getByRole("listitem").filter({ hasText: "Rip current" }),
     ).toHaveCount(1);
     await card
-      .getByRole("button", { name: "Disable Rip current", exact: true })
+      .getByRole("button", { name: "Edit Rip current", exact: true })
+      .click();
+    await card
+      .getByRole("button", { name: "Disable keyword", exact: true })
       .click();
     await expect(card.getByText("Not marked while disabled")).toBeVisible();
     const disabled = await json<typeof created>(await api(context, path));
@@ -9764,7 +9767,7 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
       .getByRole("button", { name: "Enable Rip current", exact: true })
       .click();
     await expect(
-      card.getByRole("button", { name: "Disable Rip current", exact: true }),
+      card.getByRole("button", { name: "Edit Rip current", exact: true }),
     ).toBeEnabled();
     const enabled = await json<typeof created>(await api(context, path));
     expect(enabled.keywords[0]).toMatchObject({
@@ -9776,6 +9779,39 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await expect(card.getByRole("alert")).toContainText("already used");
     const after = await json<typeof created>(await api(context, path));
     expect(after.keywords).toHaveLength(1);
+    await card.getByRole("button", { name: "Add with details…" }).click();
+    const form = card.locator("[data-kw-form]");
+    await form
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Ocean");
+    await form
+      .getByRole("textbox", { name: "Description · optional" })
+      .fill("Water");
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await form.getByRole("textbox", { name: "Phrase 1" }).fill("Mar");
+    await form
+      .getByRole("combobox", { name: "Language for phrase 1" })
+      .selectOption("es");
+    await form
+      .getByRole("button", { name: "Add keyword", exact: true })
+      .click();
+    await expect(card.getByText("Added Ocean.")).toBeVisible();
+    await card.getByRole("searchbox", { name: "Find keywords" }).fill("Mar");
+    await expect(card.getByRole("listitem")).toHaveCount(1);
+    await card.getByRole("button", { name: "Edit Ocean" }).click();
+    await form
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Sea");
+    await form.getByRole("button", { name: "Disable phrase" }).click();
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(card.getByText("Saved Sea.")).toBeVisible();
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(card.getByText("Sea", { exact: true })).toBeVisible();
+    await expect(
+      card.getByText("Also matches: Mar (es) (disabled)"),
+    ).toBeVisible();
   } finally {
     await context.close();
   }

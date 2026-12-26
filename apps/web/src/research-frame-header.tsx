@@ -360,6 +360,14 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.auth.csrfToken,
               ])}
               {...props.settings}
+              onOpenKeywordSources={
+                props.settings.onOpenKeywordSources
+                  ? (keyword) => {
+                      props.settings?.onOpenKeywordSources?.(keyword);
+                      closeSettings();
+                    }
+                  : undefined
+              }
               onClose={closeSettings}
             />
           ) : null

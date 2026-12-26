@@ -4,6 +4,7 @@ import {
   CreateProjectKeywordResponseSchema,
   ProjectKeywordCatalogSchema,
   UpdateProjectKeywordRequestSchema,
+  UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordResponseSchema,
   normalizeProjectKeywordPhrase,
   type ProjectKeyword,
@@ -107,8 +108,123 @@ export function toggleKeyword(
   } as const;
 }
 
+export type KeywordDraft = {
+  original?: ProjectKeyword;
+  label: string;
+  description: string;
+  aliases: {
+    key: string;
+    id?: string;
+    version?: number;
+    phrase: string;
+    language: string;
+    enabled: boolean;
+    implicit?: boolean;
+  }[];
+};
+export function keywordDraft(
+  label: string,
+  original?: ProjectKeyword,
+): KeywordDraft {
+  return {
+    ...(original ? { original } : {}),
+    label: original?.label ?? label,
+    description: original?.description ?? "",
+    aliases: (original?.aliases ?? []).map((a) => ({
+      key: a.id,
+      id: a.id,
+      version: a.version,
+      phrase: a.phrase,
+      language: a.language,
+      enabled: a.enabled,
+      implicit:
+        a.language === "mul" &&
+        a.normalizedPhrase === normalizeProjectKeywordPhrase(original!.label),
+    })),
+  };
+}
+export function detailsKeyword(
+  catalog: ProjectKeywordCatalog,
+  draft: KeywordDraft,
+  key: string,
+) {
+  const label = draft.label.trim();
+  if (!label) throw new Error("Enter the keyword.");
+  const aliases = draft.aliases.filter((a) => a.id || a.phrase.trim());
+  const seen = new Set([normalizeProjectKeywordPhrase(label)]);
+  for (const phrase of [
+    label,
+    ...aliases.filter((a) => !a.implicit).map((a) => a.phrase.trim()),
+  ]) {
+    if (!phrase)
+      throw new Error("A saved phrase can’t be empty. Disable it instead.");
+    const owner = otherPhraseOwner(catalog, phrase, draft.original?.id);
+    if (owner)
+      throw new Error(
+        `“${phrase}” is already used by “${owner.label}”${owner.enabled ? "." : ", which is disabled."}`,
+      );
+  }
+  for (const alias of aliases.filter((a) => !a.implicit)) {
+    const normalized = normalizeProjectKeywordPhrase(alias.phrase);
+    const old = draft.original?.aliases.find((a) => a.id === alias.id);
+    if (seen.has(normalized) && old?.normalizedPhrase !== normalized)
+      throw new Error(`“${alias.phrase}” is listed twice.`);
+    seen.add(normalized);
+  }
+  if (!draft.original) {
+    return {
+      projectId: catalog.projectId,
+      path: "/keywords",
+      method: "POST",
+      body: CreateProjectKeywordRequestSchema.parse({
+        label,
+        ...(draft.description.trim() ? { description: draft.description } : {}),
+        aliases: aliases.map((a) => ({
+          phrase: a.phrase,
+          language: a.language,
+        })),
+        idempotencyKey: key,
+      }),
+    } as const;
+  }
+  if (draft.original.projectId !== catalog.projectId)
+    throw new Error("This keyword belongs to another project.");
+  return {
+    projectId: catalog.projectId,
+    path: "/keywords/" + encodeURIComponent(draft.original.id) + "/details",
+    method: "PATCH",
+    keywordId: draft.original.id,
+    body: UpdateProjectKeywordDetailsRequestSchema.parse({
+      label,
+      description: draft.description.trim() || null,
+      expectedKeywordVersion: draft.original.version,
+      aliases: aliases.map((a) => ({
+        phrase: a.phrase,
+        language: a.language,
+        enabled: a.implicit ? true : a.enabled,
+        ...(a.id ? { id: a.id, expectedAliasVersion: a.version } : {}),
+      })),
+      idempotencyKey: key,
+    }),
+  } as const;
+}
+export function hasKeywordCountLink(
+  k: ProjectKeyword,
+  catalog: ProjectKeywordCatalog,
+) {
+  return (
+    k.enabled &&
+    k.matchCount > 0 &&
+    k.sourceCount > 0 &&
+    !catalog.counts.updating &&
+    !catalog.counts.failedSourceCount &&
+    !catalog.counts.notCurrentSourceCount
+  );
+}
 export type KeywordCommand =
-  ReturnType<typeof quickKeyword> | ReturnType<typeof toggleKeyword>;
+  | ReturnType<typeof quickKeyword>
+  | ReturnType<typeof toggleKeyword>
+  | ReturnType<typeof detailsKeyword>;
 export type KeywordScope = {
   projectId: string;
   selfUserId: string;
@@ -198,7 +314,10 @@ export async function writeKeyword(
     !scopedKeyword(result.keyword, scope.projectId) ||
     (command.method === "PATCH" &&
       (result.keyword.id !== command.keywordId ||
-        result.keyword.enabled !== command.body.enabled ||
+        ("enabled" in command.body &&
+          result.keyword.enabled !== command.body.enabled) ||
+        ("label" in command.body &&
+          result.keyword.label !== command.body.label) ||
         result.keyword.version !== command.body.expectedKeywordVersion + 1)) ||
     (command.method === "POST" &&
       (result.keyword.label !== command.body.label || !result.keyword.enabled))

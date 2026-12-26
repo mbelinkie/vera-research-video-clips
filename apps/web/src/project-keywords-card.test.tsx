@@ -92,7 +92,8 @@ describe("mounted project keywords", () => {
       label: "Ocean",
       idempotencyKey: expect.any(String),
     });
-    await act(async () => panel!.click(panel!.button("Disable")));
+    await act(async () => panel!.click(panel!.button("Edit")));
+    await act(async () => panel!.click(panel!.button("Disable keyword")));
     expect(panel.host.textContent).toContain("Not marked while disabled");
     await act(async () => panel!.click(panel!.button("Enable")));
     expect(panel.host.textContent).toContain("No matches");
@@ -198,5 +199,105 @@ describe("mounted project keywords", () => {
     panel = undefined;
     await vi.advanceTimersByTimeAsync(9000);
     expect(fetch).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("keyword details and filtering", () => {
+  it("submits one complete versioned edit, preserves disabled phrases and navigates by keyword ID", async () => {
+    const k = keywordFixture(10, "Ocean", true, 3);
+    const saved = {
+      ...k,
+      label: "Sea",
+      description: "Water",
+      version: 2,
+      aliases: [
+        {
+          ...k.aliases[0]!,
+          phrase: "Sea",
+          normalizedPhrase: "sea",
+          version: 2,
+        },
+        {
+          ...k.aliases[0]!,
+          id: keywordId(202),
+          phrase: "Mar",
+          normalizedPhrase: "mar",
+          language: "es",
+        },
+      ],
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture([k])))
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 2,
+          keyword: saved,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(keywordCatalogFixture([saved], false, 2)),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const navigate = vi.fn();
+    panel = await renderPanel(
+      <ProjectKeywordsCard
+        source={{ ...source, onOpenKeywordSources: navigate }}
+        role="owner"
+      />,
+    );
+    await act(async () => panel!.click(panel!.button("Edit")));
+    await act(async () => panel!.type(panel!.find("[data-kw-f-label]"), "Sea"));
+    await act(async () => panel!.type(panel!.find("textarea"), "Water"));
+    await act(async () => panel!.click(panel!.button("+ Add phrase")));
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Phrase 1"]'), "Mar"),
+    );
+    // Select via a real change event.
+    const language = panel.find<HTMLSelectElement>(
+      '[aria-label="Language for phrase 1"]',
+    );
+    await act(async () => {
+      language
+        .querySelector('option[value="es"]')!
+        .setAttribute("selected", "");
+      language.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    await act(async () =>
+      panel!
+        .find("[data-kw-form]")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    );
+    expect(fetch.mock.calls[1]![0]).toContain(`/keywords/${k.id}/details`);
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
+      label: "Sea",
+      description: "Water",
+      expectedKeywordVersion: 1,
+      aliases: [
+        {
+          id: k.aliases[0]!.id,
+          expectedAliasVersion: 1,
+          phrase: "Ocean",
+          language: "mul",
+          enabled: true,
+        },
+        { phrase: "Mar", language: "es", enabled: true },
+      ],
+    });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(panel.host.textContent).toContain("Saved Sea.");
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "mar"),
+    );
+    expect(panel.host.textContent).toContain("Showing 1 of 1 keywords");
+    await act(async () => panel!.click(panel!.find("[data-kw-count]")));
+    expect(navigate).toHaveBeenCalledWith(saved);
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "no match"),
+    );
+    expect(panel.host.textContent).toContain("No keywords match this view.");
   });
 });

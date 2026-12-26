@@ -386,6 +386,12 @@ function App() {
   // answers with an error (#819).
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSources, setKeywordSources] = useState<{
+    projectId: string;
+    generation: number;
+    id: string;
+    label: string;
+  }>();
   // Why the last project closed, until another opens or this is dismissed (#286).
   const [projectLeft, setProjectLeft] = useState<ProjectLeft>();
   const [signInPaused, setSignInPaused] = useState(false);
@@ -1052,6 +1058,14 @@ function App() {
   );
   const currentSettingsProject = useRef(projectId);
   currentSettingsProject.current = projectId;
+  useEffect(() => {
+    setKeywordSources((current) =>
+      current &&
+      (current.projectId !== projectId || current.generation !== generation)
+        ? undefined
+        : current,
+    );
+  }, [projectId, generation]);
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
   const [admission, setAdmission] = useState<{
@@ -3081,6 +3095,21 @@ function App() {
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,
           onChanged: () => void refreshAccountProjects(),
+          onOpenKeywordSources: (keyword) => {
+            if (
+              !accountScope.current(generation) ||
+              currentSettingsProject.current !== activeProject.id
+            )
+              return;
+            if (sourceReceipt) closeSourceReceipt();
+            setKeywordSources({
+              projectId: activeProject.id,
+              generation,
+              id: keyword.id,
+              label: keyword.label,
+            });
+            setResearchTab("sources");
+          },
           onKeywordsChanged: () => {
             if (
               accountScope.current(generation) &&
@@ -3105,6 +3134,7 @@ function App() {
         signOutBusy={sessionBusy}
         onTab={(tab) => {
           draftRegistryRef.current?.registry.discardPending();
+          setKeywordSources(undefined);
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
           if (tab !== "sources") captureExpiry.clear();
@@ -3655,6 +3685,13 @@ function App() {
               if (accountScope.current(generation)) setProjectSync(sync);
             }}
             readAgain={readAgain}
+            keywordSources={
+              keywordSources?.projectId === projectId &&
+              keywordSources.generation === generation
+                ? keywordSources
+                : undefined
+            }
+            onClearKeywordSources={() => setKeywordSources(undefined)}
             viewer={frameRole === "viewer"}
             auth={{
               authorization,

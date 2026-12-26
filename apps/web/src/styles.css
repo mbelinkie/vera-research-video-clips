@@ -5293,3 +5293,12 @@ h1 {
   margin-right: auto;
   color: #e8cf95;
 }
+
+.research-sources-keyword-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}

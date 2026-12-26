@@ -248,11 +248,15 @@ export function ResearchCatalog({
   renderQuotePersonEditor,
   desktopExportAuthorization,
   webClipExports = false,
+  keywordSources,
+  onClearKeywordSources,
 }: CatalogProps & {
   tab: "sources" | "library";
   /** Where an empty Library sends people. */
   onOpenSources?: (() => void) | undefined;
   webClipExports?: boolean;
+  keywordSources?: { id: string; label: string } | undefined;
+  onClearKeywordSources?: (() => void) | undefined;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryItemTarget | undefined;
   onLibraryTargetHandled?: () => void;
@@ -289,6 +293,15 @@ export function ResearchCatalog({
   const [peekId, setPeekId] = useExpiryField(`catalog:${tab}:peek`, "");
   const selectedId = useRef("");
   const sources = tab === "sources";
+  const keywordId = sources ? keywordSources?.id : undefined;
+  const keywordFilterRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!sources) return;
+    setFilters((current) => (current.page ? { ...current, page: 0 } : current));
+  }, [keywordId, sources]);
+  useEffect(() => {
+    if (keywordId && active && visible) keywordFilterRef.current?.focus();
+  }, [keywordId, active, visible]);
   const arrivalScope = useMemo(
     () => ({}),
     [request, projectId, userId, sources],
@@ -533,6 +546,7 @@ export function ResearchCatalog({
     ? kindQuery(sk)
     : { kind: filters.kind, subtype: undefined };
   if (kind) params.set("kind", kind);
+  if (keywordId) params.set("keywordId", keywordId);
   if (subtype) params.set("subtype", subtype);
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
@@ -610,6 +624,7 @@ export function ResearchCatalog({
     !!data?.some((row) => "bibliography" in row && row.kind === "pdf");
   const listsAll =
     !kind &&
+    !keywordId &&
     !filters.topic &&
     !filters.query &&
     !filters.page &&
@@ -1750,6 +1765,7 @@ export function ResearchCatalog({
       counts.hidden === 0 &&
       sourceRows?.length === 0 &&
       !listingHidden &&
+      !keywordId &&
       sk === "any" &&
       !query &&
       !filters.query &&
@@ -1808,6 +1824,18 @@ export function ResearchCatalog({
             onFocus={(event) => setAddFocus(pointToAdd(event))}
             onBlur={() => setAddFocus(undefined)}
           >
+            {keywordId && (
+              <div className="research-sources-keyword-filter">
+                <span>Keyword: {keywordSources?.label}</span>
+                <button
+                  ref={keywordFilterRef}
+                  type="button"
+                  onClick={onClearKeywordSources}
+                >
+                  Clear keyword filter
+                </button>
+              </div>
+            )}
             {emptyWords ? (
               <HelpEmpty
                 words={emptyWords}
@@ -1823,7 +1851,11 @@ export function ResearchCatalog({
                   shown: sourceRows?.length ?? 0,
                   visible: counts?.visible ?? 0,
                   hidden: hiddenCount,
-                  filtered: sk !== "any" || !!filters.query || !!filters.topic,
+                  filtered:
+                    !!keywordId ||
+                    sk !== "any" ||
+                    !!filters.query ||
+                    !!filters.topic,
                   showHidden: listingHidden,
                   note,
                   canUndo: canHide && !!undoSource,

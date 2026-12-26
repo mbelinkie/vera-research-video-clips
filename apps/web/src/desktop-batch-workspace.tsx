@@ -48,8 +48,6 @@ import {
   SuggestProjectKeywordResponseSchema,
   ReviewProjectKeywordSuggestionResponseSchema,
   WithdrawProjectKeywordSuggestionResponseSchema,
-  UpdateProjectKeywordResponseSchema,
-  UpdateProjectKeywordAliasResponseSchema,
   UpdateProjectLocalProcessingResponseSchema,
   ProjectSummarySchema,
   TranscriptionBatchListResponseSchema,
@@ -70,8 +68,6 @@ import {
   type ManualTimedTranscriptUploadReceipt,
   type ProjectSummary,
   type ProjectKeywordCatalog,
-  type ProjectKeyword,
-  type ProjectKeywordAlias,
   type ProjectKeywordMatchArtifact,
   type ProjectKeywordSuggestion,
   type ProjectLocalProcessingStatus,
@@ -1191,96 +1187,6 @@ export function BatchWorkspace({
       if (!isCurrentRequest(generation, targetProjectId)) return;
       setMessage(
         "Pending keyword suggestion withdrawn; approved vocabulary is unchanged.",
-      );
-      await refreshProject(targetProjectId, selectedBatchId);
-    } catch (error) {
-      if (isCurrentRequest(generation, targetProjectId)) {
-        setMessage(errorMessage(error));
-        await refreshProject(targetProjectId, selectedBatchId);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function updateKeyword(
-    keyword: ProjectKeyword,
-    patch: { label?: string; description?: string | null; enabled?: boolean },
-  ) {
-    if (!projectId || !keywordCatalog) return;
-    const targetProjectId = projectId;
-    const generation = requestGeneration.current;
-    const command = {
-      ...patch,
-      expectedKeywordVersion: keyword.version,
-      expectedKeywordSetVersion: keywordCatalog.keywordSetVersion,
-    };
-    setBusy(true);
-    try {
-      const idempotencyKey = await payloadIdempotencyKey(
-        "workbench-keyword-update",
-        { projectId: targetProjectId, keywordId: keyword.id, ...command },
-      );
-      UpdateProjectKeywordResponseSchema.parse(
-        await request(
-          `/api/projects/${targetProjectId}/keywords/${keyword.id}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({ ...command, idempotencyKey }),
-          },
-        ),
-      );
-      if (!isCurrentRequest(generation, targetProjectId)) return;
-      setMessage(
-        "Project vocabulary changed; current scan evidence is stale and replacement scans were queued.",
-      );
-      await refreshProject(targetProjectId, selectedBatchId);
-    } catch (error) {
-      if (isCurrentRequest(generation, targetProjectId)) {
-        setMessage(errorMessage(error));
-        await refreshProject(targetProjectId, selectedBatchId);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function updateKeywordAlias(
-    keyword: ProjectKeyword,
-    alias: ProjectKeywordAlias,
-    patch: { language?: string; phrase?: string; enabled?: boolean },
-  ) {
-    if (!projectId || !keywordCatalog) return;
-    const targetProjectId = projectId;
-    const generation = requestGeneration.current;
-    const command = {
-      ...patch,
-      expectedAliasVersion: alias.version,
-      expectedKeywordSetVersion: keywordCatalog.keywordSetVersion,
-    };
-    setBusy(true);
-    try {
-      const idempotencyKey = await payloadIdempotencyKey(
-        "workbench-keyword-alias-update",
-        {
-          projectId: targetProjectId,
-          keywordId: keyword.id,
-          aliasId: alias.id,
-          ...command,
-        },
-      );
-      UpdateProjectKeywordAliasResponseSchema.parse(
-        await request(
-          `/api/projects/${targetProjectId}/keywords/${keyword.id}/aliases/${alias.id}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({ ...command, idempotencyKey }),
-          },
-        ),
-      );
-      if (!isCurrentRequest(generation, targetProjectId)) return;
-      setMessage(
-        "Project vocabulary changed; current scan evidence is stale and replacement scans were queued.",
       );
       await refreshProject(targetProjectId, selectedBatchId);
     } catch (error) {
@@ -2685,7 +2591,7 @@ export function BatchWorkspace({
               onChange={(state) => void updateLocalProcessing(state)}
             />
 
-            <ProjectKeywordControls
+            <ProjectKeywordSuggestions
               catalog={keywordCatalog}
               canManage={
                 projects.find((project) => project.id === projectId)
@@ -2713,12 +2619,6 @@ export function BatchWorkspace({
               }
               onWithdraw={(suggestion) =>
                 void withdrawKeywordSuggestion(suggestion)
-              }
-              onUpdateKeyword={(keyword, patch) =>
-                void updateKeyword(keyword, patch)
-              }
-              onUpdateAlias={(keyword, alias, patch) =>
-                void updateKeywordAlias(keyword, alias, patch)
               }
             />
           </div>
@@ -2999,7 +2899,7 @@ export function BatchWorkspace({
   );
 }
 
-function ProjectKeywordControls({
+function ProjectKeywordSuggestions({
   catalog,
   canManage,
   currentUserId,
@@ -3019,8 +2919,6 @@ function ProjectKeywordControls({
   onSuggest,
   onReview,
   onWithdraw,
-  onUpdateKeyword,
-  onUpdateAlias,
 }: {
   catalog: ProjectKeywordCatalog | undefined;
   canManage: boolean;
@@ -3044,22 +2942,7 @@ function ProjectKeywordControls({
     action: "approve" | "reject",
   ): void;
   onWithdraw(suggestion: ProjectKeywordSuggestion): void;
-  onUpdateKeyword(
-    keyword: ProjectKeyword,
-    patch: { label?: string; description?: string | null; enabled?: boolean },
-  ): void;
-  onUpdateAlias(
-    keyword: ProjectKeyword,
-    alias: ProjectKeywordAlias,
-    patch: { language?: string; phrase?: string; enabled?: boolean },
-  ): void;
 }) {
-  const [keywordDrafts, setKeywordDrafts] = useState<
-    Record<string, { label: string; description: string }>
-  >({});
-  const [aliasDrafts, setAliasDrafts] = useState<
-    Record<string, { language: string; phrase: string }>
-  >({});
   const pending =
     catalog?.suggestions.filter(
       (suggestion) => suggestion.state === "pending",
@@ -3076,9 +2959,9 @@ function ProjectKeywordControls({
     Boolean(phrase.trim()) &&
     (targetId !== "new" || Boolean(label.trim()));
   return (
-    <article className="queue-card" aria-label="Project keywords">
+    <article className="queue-card" aria-label="Project keyword suggestions">
       <h3>
-        Project keywords{" "}
+        Project keyword suggestions{" "}
         <span className="count-badge">
           v{catalog?.keywordSetVersion ?? "…"}
         </span>
@@ -3090,190 +2973,10 @@ function ProjectKeywordControls({
         replacement scans; prior evidence remains readable.
       </p>
 
-      <h4>Approved vocabulary</h4>
-      {catalog?.keywords.length ? (
-        <div className="review-list">
-          {catalog.keywords.map((keyword) => (
-            <div className="review-item" key={keyword.id}>
-              <div>
-                <strong>{keyword.label}</strong>
-                {keyword.description ? (
-                  <span>{keyword.description}</span>
-                ) : null}
-                <span>
-                  {keyword.enabled ? "Enabled" : "Disabled"} · version{" "}
-                  {keyword.version}
-                </span>
-              </div>
-              {canManage ? (
-                <div className="form-grid" aria-label={`Edit ${keyword.label}`}>
-                  <label>
-                    Display label
-                    <input
-                      aria-label={`Display label for ${keyword.label}`}
-                      maxLength={120}
-                      disabled={busy}
-                      value={keywordDrafts[keyword.id]?.label ?? keyword.label}
-                      onChange={(event) =>
-                        setKeywordDrafts((current) => ({
-                          ...current,
-                          [keyword.id]: {
-                            label: event.target.value,
-                            description:
-                              current[keyword.id]?.description ??
-                              keyword.description ??
-                              "",
-                          },
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Description
-                    <input
-                      aria-label={`Description for ${keyword.label}`}
-                      maxLength={1_000}
-                      disabled={busy}
-                      value={
-                        keywordDrafts[keyword.id]?.description ??
-                        keyword.description ??
-                        ""
-                      }
-                      onChange={(event) =>
-                        setKeywordDrafts((current) => ({
-                          ...current,
-                          [keyword.id]: {
-                            label: current[keyword.id]?.label ?? keyword.label,
-                            description: event.target.value,
-                          },
-                        }))
-                      }
-                    />
-                  </label>
-                  <div className="action-row">
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        !(
-                          keywordDrafts[keyword.id]?.label ?? keyword.label
-                        ).trim()
-                      }
-                      onClick={() =>
-                        onUpdateKeyword(keyword, {
-                          label:
-                            keywordDrafts[keyword.id]?.label ?? keyword.label,
-                          description:
-                            (
-                              keywordDrafts[keyword.id]?.description ??
-                              keyword.description ??
-                              ""
-                            ).trim() || null,
-                        })
-                      }
-                    >
-                      Save keyword
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        onUpdateKeyword(keyword, { enabled: !keyword.enabled })
-                      }
-                    >
-                      {keyword.enabled ? "Disable keyword" : "Enable keyword"}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              <div aria-label={`Aliases for ${keyword.label}`}>
-                {keyword.aliases.map((alias) => (
-                  <div className="review-item" key={alias.id}>
-                    <span className="count-badge">
-                      {formatLanguageLabel(alias.language)}: {alias.phrase} ·{" "}
-                      {alias.enabled ? "enabled" : "disabled"}
-                    </span>
-                    {canManage ? (
-                      <div className="action-row">
-                        <input
-                          aria-label={`Language for alias ${alias.phrase}`}
-                          maxLength={35}
-                          disabled={busy}
-                          value={
-                            aliasDrafts[alias.id]?.language ?? alias.language
-                          }
-                          onChange={(event) =>
-                            setAliasDrafts((current) => ({
-                              ...current,
-                              [alias.id]: {
-                                language: event.target.value,
-                                phrase:
-                                  current[alias.id]?.phrase ?? alias.phrase,
-                              },
-                            }))
-                          }
-                        />
-                        <input
-                          aria-label={`Phrase for alias ${alias.phrase}`}
-                          maxLength={160}
-                          disabled={busy}
-                          value={aliasDrafts[alias.id]?.phrase ?? alias.phrase}
-                          onChange={(event) =>
-                            setAliasDrafts((current) => ({
-                              ...current,
-                              [alias.id]: {
-                                language:
-                                  current[alias.id]?.language ?? alias.language,
-                                phrase: event.target.value,
-                              },
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          disabled={
-                            busy ||
-                            !(
-                              aliasDrafts[alias.id]?.language ?? alias.language
-                            ).trim() ||
-                            !(
-                              aliasDrafts[alias.id]?.phrase ?? alias.phrase
-                            ).trim()
-                          }
-                          onClick={() =>
-                            onUpdateAlias(keyword, alias, {
-                              language:
-                                aliasDrafts[alias.id]?.language ??
-                                alias.language,
-                              phrase:
-                                aliasDrafts[alias.id]?.phrase ?? alias.phrase,
-                            })
-                          }
-                        >
-                          Save alias
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            onUpdateAlias(keyword, alias, {
-                              enabled: !alias.enabled,
-                            })
-                          }
-                        >
-                          {alias.enabled ? "Disable alias" : "Enable alias"}
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="muted">No approved project keywords yet.</p>
-      )}
+      <p className="muted">
+        Manage approved keywords in Project settings → Research &amp; script →
+        Keywords.
+      </p>
 
       <h4>Suggest a literal keyword or alias</h4>
       <div className="form-grid">

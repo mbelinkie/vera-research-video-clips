@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canEditKeywords,
+  detailsKeyword,
+  keywordDraft,
+  hasKeywordCountLink,
   keywordCount,
   otherPhraseOwner,
   quickKeyword,
@@ -160,4 +163,38 @@ describe("project keyword model and transport", () => {
       body: JSON.stringify(command.body),
     });
   });
+});
+
+it("preserves the complete saved alias snapshot and refuses ownership by disabled keywords", () => {
+  const k = keywordFixture(10, "Ocean", true, 2);
+  const other = keywordFixture(11, "Sand", false);
+  const catalog = keywordCatalogFixture([k, other]);
+  const draft = keywordDraft("", k);
+  draft.label = "Sea";
+  draft.aliases.push({
+    key: "new",
+    phrase: "Mar",
+    language: "es",
+    enabled: true,
+  });
+  expect(detailsKeyword(catalog, draft, "key").body).toMatchObject({
+    label: "Sea",
+    description: null,
+    expectedKeywordVersion: 1,
+    aliases: [
+      {
+        id: k.aliases[0]!.id,
+        expectedAliasVersion: 1,
+        phrase: "Ocean",
+        language: "mul",
+        enabled: true,
+      },
+      { phrase: "Mar", language: "es", enabled: true },
+    ],
+  });
+  draft.aliases[1]!.phrase = "SAND";
+  expect(() => detailsKeyword(catalog, draft, "key")).toThrow("disabled");
+  expect(hasKeywordCountLink(k, catalog)).toBe(true);
+  expect(hasKeywordCountLink(k, keywordCatalogFixture([k], true))).toBe(false);
+  expect(hasKeywordCountLink(other, catalog)).toBe(false);
 });
