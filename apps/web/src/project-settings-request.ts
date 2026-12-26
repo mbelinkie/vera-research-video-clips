@@ -12,6 +12,10 @@ export async function requestProjectSettings(
   auth: ResearchAuth,
   signal: AbortSignal,
   isCurrent: () => boolean,
+  requestError: (
+    status: number,
+    payload: unknown,
+  ) => Error = memberRequestError,
 ) {
   const active = () => !signal.aborted && isCurrent();
   if (!active()) throw new Error("Settings closed.");
@@ -34,6 +38,6 @@ export async function requestProjectSettings(
   );
   const payload: unknown = await response.json().catch(() => undefined);
   if (!active()) throw new Error("Settings closed.");
-  if (!response.ok) throw memberRequestError(response.status, payload);
+  if (!response.ok) throw requestError(response.status, payload);
   return payload;
 }

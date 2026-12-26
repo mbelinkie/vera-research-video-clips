@@ -3081,6 +3081,13 @@ function App() {
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,
           onChanged: () => void refreshAccountProjects(),
+          onKeywordsChanged: () => {
+            if (
+              accountScope.current(generation) &&
+              currentSettingsProject.current === activeProject.id
+            )
+              setReadAgain((value) => value + 1);
+          },
           ...(!explicitFixture && {
             onClosed: (left: ProjectLeft) =>
               leaveProject(activeProject.id, left),

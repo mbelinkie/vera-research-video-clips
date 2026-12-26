@@ -2,6 +2,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRole } from "@research-video/contracts";
 import { R7_SECTIONS, ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { keywordCatalogFixture } from "./test-support/keyword-fixtures.ts";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -45,7 +46,13 @@ const toggle = async (value: boolean) => {
 
 describe("mounted r7 settings first slice", () => {
   it("shows all six approved sections, retains Members, and refuses unconnected settings", async () => {
-    const fetch = vi.fn();
+    const fetch = vi.fn(async (_path: string) =>
+      Response.json({
+        ...keywordCatalogFixture([]),
+        projectId,
+        currentUserId: source().selfUserId,
+      }),
+    );
     vi.stubGlobal("fetch", fetch);
     panel = await renderPanel(render("owner"));
     expect(panel.host.textContent).toContain("Verified Members");
@@ -56,6 +63,12 @@ describe("mounted r7 settings first slice", () => {
     ).toEqual(["members", "general", "paid", "script", "video", "delivery"]);
     for (const id of ["general", "script", "video", "delivery"]) {
       await select(id);
+      if (id === "script") {
+        expect(panel.find<HTMLInputElement>("[data-kw-quick]").disabled).toBe(
+          false,
+        );
+        expect(panel.button("Add").disabled).toBe(false);
+      }
       expect(panel.host.querySelectorAll("[data-sub]").length).toBeGreaterThan(
         1,
       );
@@ -69,12 +82,17 @@ describe("mounted r7 settings first slice", () => {
           ...panel.host.querySelectorAll<HTMLInputElement>(
             "[data-set-body] input, [data-set-body] button, [data-set-body] select, [data-set-body] textarea",
           ),
-        ].every((el) => el.disabled),
+        ]
+          .filter((el) => !el.closest('[data-sub="keywords"]'))
+          .every((el) => el.disabled),
       ).toBe(true);
     }
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toBe(
+      `/cloud-api/api/projects/${projectId}/keywords`,
+    );
   });
 
   it.each([
@@ -86,7 +104,17 @@ describe("mounted r7 settings first slice", () => {
   ] as const)("speaks plainly to a %s in every section", async (role) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json({ preferred: true, version: 1 })),
+      vi.fn(async (path: string) =>
+        Response.json(
+          path.endsWith("/keywords")
+            ? {
+                ...keywordCatalogFixture([]),
+                projectId,
+                currentUserId: source().selfUserId,
+              }
+            : { preferred: true, version: 1 },
+        ),
+      ),
     );
     panel = await renderPanel(render(role));
     for (const { id, cards } of R7_SECTIONS) {

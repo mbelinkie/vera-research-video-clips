@@ -50,6 +50,7 @@ export type ProjectSettingsSource = Readonly<{
   archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
+  onKeywordsChanged?: (() => void) | undefined;
   /** Leaves for the project list once this person has archived or deleted the
    * project. Without it neither can be done here yet (#286). */
   onClosed?: ((left: ProjectLeft) => void) | undefined;

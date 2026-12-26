@@ -740,6 +740,11 @@ function App() {
           openToJoin: activeProject.visibility === "open_to_join",
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
+          archived: activeProject.state === "archived",
+          onKeywordsChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setReadAgain((value) => value + 1);
+          },
           onChanged: () => {
             if (currentSourceScope.current === sourceScope)
               setProjectsRefresh((value) => value + 1);

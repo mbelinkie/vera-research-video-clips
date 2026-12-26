@@ -7781,7 +7781,7 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name, Archive and Delete are connected so far (#286).
+        // Name, Archive, Delete and the keyword quick-add controls are connected.
         const connected =
           section === "general"
             ? [
@@ -7790,7 +7790,15 @@ for (const { width, height } of [
                   body.locator(`[data-closure-open="${kind}"]`),
                 ),
               ]
-            : [];
+            : section === "script"
+              ? [
+                  body.getByRole("textbox", {
+                    name: "New keyword",
+                    exact: true,
+                  }),
+                  body.getByRole("button", { name: "Add", exact: true }),
+                ]
+              : [];
         for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
@@ -9694,5 +9702,81 @@ test("611 late real Home roster and create responses cannot cross an account cha
   } finally {
     await oldContext.close();
     await newContext.close();
+  }
+});
+
+test("RS-1008 Producer adds and toggles a project keyword through settings", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const name = "RS-1008 Quick keyword " + crypto.randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const openKeywords = async () => {
+      await page.locator("[data-gear]").click();
+      const panel = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await panel.locator('[data-set-sub="keywords"]').click();
+      return panel.locator('[data-sub="keywords"]');
+    };
+    let card = await openKeywords();
+    const quick = card.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await expect(quick).toBeEnabled();
+    await quick.fill("Rip current");
+    await quick.press("Enter");
+    const row = card.getByRole("listitem").filter({ hasText: "Rip current" });
+    await expect(row).toHaveCount(1);
+    const path = `/cloud-api/api/projects/${project.id}/keywords`;
+    const created = await json<{
+      keywords: Array<{ label: string; enabled: boolean; id: string }>;
+    }>(await api(context, path));
+    expect(created.keywords).toHaveLength(1);
+    expect(created.keywords[0]).toMatchObject({
+      label: "Rip current",
+      enabled: true,
+    });
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(
+      card.getByRole("listitem").filter({ hasText: "Rip current" }),
+    ).toHaveCount(1);
+    await card
+      .getByRole("button", { name: "Disable Rip current", exact: true })
+      .click();
+    await expect(card.getByText("Not marked while disabled")).toBeVisible();
+    const disabled = await json<typeof created>(await api(context, path));
+    expect(disabled.keywords[0]).toMatchObject({
+      id: created.keywords[0]!.id,
+      enabled: false,
+    });
+    await card
+      .getByRole("button", { name: "Enable Rip current", exact: true })
+      .click();
+    await expect(
+      card.getByRole("button", { name: "Disable Rip current", exact: true }),
+    ).toBeEnabled();
+    const enabled = await json<typeof created>(await api(context, path));
+    expect(enabled.keywords[0]).toMatchObject({
+      id: created.keywords[0]!.id,
+      enabled: true,
+    });
+    await quick.fill("RIP CURRENT");
+    await quick.press("Enter");
+    await expect(card.getByRole("alert")).toContainText("already used");
+    const after = await json<typeof created>(await api(context, path));
+    expect(after.keywords).toHaveLength(1);
+  } finally {
+    await context.close();
   }
 });
