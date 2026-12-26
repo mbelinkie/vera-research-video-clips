@@ -617,6 +617,42 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
       });
     }, 60_000);
 
+    it("leaves a call alone that showed it is alive while being settled (#1021)", async () => {
+      await withTwoServers(async ({ db, servers, at, jobFor }) => {
+        at("2026-12-10T12:00:00.000Z");
+        const { operation, usage } = await jobFor("translation");
+        await servers[1]!.beginProviderOperation(operation);
+        at("2026-12-10T12:06:00.000Z");
+        let settling: Promise<void> | undefined;
+        await db.transaction(async () => {
+          await db.query("SELECT id FROM projects WHERE id=$1 FOR UPDATE", [
+            operation.projectId,
+          ]);
+          settling = servers[1]!.settleAbandonedOperations();
+          // It has chosen the operation once it waits for the project.
+          await expect
+            .poll(async () =>
+              Number(
+                (
+                  await db.query(
+                    "SELECT count(*) AS waiting FROM pg_locks WHERE NOT granted",
+                  )
+                ).rows[0]!.waiting,
+              ),
+            )
+            .toBeGreaterThan(0);
+          await db.query(
+            "UPDATE cloud_provider_operations SET call_expires_at='2026-12-10T12:11:00Z'",
+          );
+        });
+        await settling;
+        expect(await usage()).toEqual([]);
+        await expect(
+          servers[0]!.isProviderCallRunning(operation.operationId),
+        ).resolves.toBe(true);
+      });
+    }, 60_000);
+
     it("gives a translation to one of two servers and settles it once", async () => {
       await withTwoServers(async ({ db, servers, at, jobFor }) => {
         // Ten rounds: one round can pass by luck of timing.
