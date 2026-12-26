@@ -20110,6 +20110,7 @@ describe("clip range revisions", () => {
     const calls = [
       () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
       () => reader.listClipCandidates(f.owner, f.project.id),
+      () => reader.exportClipCandidatesCsv(f.owner, f.project.id),
       () =>
         reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
       () =>
