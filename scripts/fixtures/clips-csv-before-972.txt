@@ -1,0 +1,103 @@
+  async exportClipCandidatesCsv(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<string> {
+    const [project, clips] = await Promise.all([
+      this.getProject(actor, projectId),
+      this.listClipCandidates(actor, projectId),
+    ]);
+    const columns = [
+      "project_id",
+      "project_name",
+      "clip_id",
+      "research_status",
+      "export_status",
+      "youtube_video_id",
+      "video_title",
+      "canonical_url",
+      "source_language",
+      "selection_type",
+      "speech_status",
+      "source_start_ms",
+      "source_end_ms",
+      "transcript_track_id",
+      "transcript_version",
+      "transcript_start_ms",
+      "transcript_end_ms",
+      "export_start_ms",
+      "export_end_ms",
+      "timing_precision",
+      "end_timing",
+      "english_text",
+      "original_text",
+      "preferred_language",
+      "preferred_text",
+      "notes",
+      "tags",
+      "comment_count",
+      "latest_comment_at",
+      "created_at",
+      "updated_at",
+    ];
+    const commentActivity = await this.database.query<DbRow>(
+      `SELECT clip_id, count(*)::text AS comment_count,
+              max(updated_at) AS latest_comment_at
+       FROM clip_comments WHERE project_id = $1
+       GROUP BY clip_id`,
+      [projectId],
+    );
+    const commentActivityByClip = new Map(
+      commentActivity.rows.map((row) => [String(row.clip_id), row]),
+    );
+    const rows = clips.map((clip) => {
+      const activity = commentActivityByClip.get(clip.id);
+      const transcriptSelection =
+        clip.selection.selectionType === "player_time_range"
+          ? clip.selection.transcriptAttachment
+          : clip.selection;
+      return [
+        project.id,
+        project.name,
+        clip.id,
+        clip.researchStatus,
+        clip.exportStatus,
+        clip.video.youtubeVideoId,
+        clip.video.title,
+        clip.video.canonicalUrl,
+        clip.video.sourceLanguage ?? "",
+        clip.selection.selectionType ?? "transcript_range",
+        clip.selection.selectionType === "player_time_range"
+          ? clip.selection.speechStatus
+          : "speech",
+        clip.selection.selectionType === "player_time_range"
+          ? clip.selection.sourceStartMs
+          : clip.selection.transcriptStartMs,
+        clip.selection.selectionType === "player_time_range"
+          ? clip.selection.sourceEndMs
+          : clip.selection.transcriptEndMs,
+        transcriptSelection?.trackId ?? "",
+        transcriptSelection?.transcriptVersion ?? "",
+        transcriptSelection?.transcriptStartMs ?? "",
+        transcriptSelection?.transcriptEndMs ?? "",
+        clip.selection.exportStartMs,
+        clip.selection.exportEndMs,
+        transcriptSelection?.timingPrecision ?? "",
+        transcriptSelection?.endTiming ?? "",
+        clip.englishText ?? "",
+        clip.originalText ?? "",
+        clip.languageEvidence?.schemaVersion === 2
+          ? (clip.languageEvidence.preferred?.language ?? "")
+          : "",
+        clip.languageEvidence?.schemaVersion === 2
+          ? (clip.languageEvidence.preferred?.text ?? "")
+          : "",
+        clip.notes,
+        clip.tags.join(" | "),
+        Number(activity?.comment_count ?? 0),
+        activity?.latest_comment_at ? iso(activity.latest_comment_at) : "",
+        clip.createdAt,
+        clip.updatedAt,
+      ];
+    });
+    return [columns, ...rows].map(csvRow).join("\r\n").concat("\r\n");
+  }
