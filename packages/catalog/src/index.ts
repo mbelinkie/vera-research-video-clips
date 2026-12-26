@@ -615,6 +615,13 @@ class ManualTimedTranscriptImportError extends Error {
   }
 }
 
+class TimedTranscriptImportExpiredError extends CatalogConflictError {
+  override readonly code = "timed_transcript_import_expired";
+  constructor() {
+    super("Timed transcript import grant has expired.");
+  }
+}
+
 export class CatalogIdempotencyConflictError extends Error {
   readonly statusCode = 409;
   readonly code = "idempotency_conflict";
@@ -16578,6 +16585,9 @@ export class SharedProjectCatalog {
       }
       return this.loadManualTimedTranscriptImportStatus(importId);
     }
+    if (String(importRow.state) === "expired") {
+      throw new TimedTranscriptImportExpiredError();
+    }
     let finalizationToken: string | undefined;
     let resuming = false;
     if (String(importRow.state) === "finalizing") {
@@ -16618,8 +16628,13 @@ export class SharedProjectCatalog {
     }
     if (new Date(iso(importRow.expires_at)).getTime() <= this.now().getTime()) {
       await this.expireManualTimedTranscriptImport(importRow);
+      // Expiry uses a version check; another finalizer may have won the race.
+      const current = await this.loadManualTimedTranscriptImport(importId);
+      if (String(current.state) === "expired") {
+        throw new TimedTranscriptImportExpiredError();
+      }
       throw new CatalogConflictError(
-        "Timed transcript import grant has expired.",
+        "Timed transcript import changed; retry confirmation.",
       );
     }
     const targets = await this.loadManualTimedTranscriptImportTargets(importId);
@@ -20093,15 +20108,16 @@ export class SharedProjectCatalog {
     importRow: DbRow,
     sourceLanguage: string,
   ): Promise<ManualTimedTranscriptImportUploadGrant> {
+    if (String(importRow.state) === "expired") {
+      throw new TimedTranscriptImportExpiredError();
+    }
     if (String(importRow.state) !== "staged") {
       throw new CatalogConflictError(
         "Timed transcript import is already finalized.",
       );
     }
     if (new Date(iso(importRow.expires_at)).getTime() <= this.now().getTime()) {
-      throw new CatalogConflictError(
-        "Timed transcript import grant has expired.",
-      );
+      throw new TimedTranscriptImportExpiredError();
     }
     const targets = await this.loadManualTimedTranscriptImportTargets(
       String(importRow.id),
