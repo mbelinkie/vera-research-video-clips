@@ -169,6 +169,12 @@ import {
   JobSchema,
   ProjectSchema,
   ProjectSummarySchema,
+  ProjectReleaseCommandSchema,
+  ProjectReleaseReceiptSchema,
+  ReleaseVideoSchema,
+  type ProjectReleaseCommand,
+  type ProjectReleaseReceipt,
+  type ReleaseVideo,
   ProjectInvitationSchema,
   CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberSummarySchema,
@@ -671,6 +677,43 @@ export type ProjectVideoTranscriptState = {
   sourceLanguage?: string;
   activeTranscriptVersionId?: string;
 };
+
+const RELEASE_SUMMARY_COLUMNS = `
+  COALESCE(r.revision, 0) AS release_revision, r.released AS release_released,
+  r.mark_id AS release_mark_id, r.marked_by AS release_marked_by,
+  r.marked_at AS release_marked_at,
+  CASE WHEN r.metadata_fetched_at <= $4::timestamptz AND
+    r.metadata_fetched_at > $4::timestamptz - interval '720 hours'
+    THEN r.video_id END AS release_video_id,
+  CASE WHEN r.metadata_fetched_at <= $4::timestamptz AND
+    r.metadata_fetched_at > $4::timestamptz - interval '720 hours'
+    THEN r.video_title END AS release_video_title,
+  CASE WHEN r.metadata_fetched_at <= $4::timestamptz AND
+    r.metadata_fetched_at > $4::timestamptz - interval '720 hours'
+    THEN r.video_published_at END AS release_video_published_at,
+  CASE WHEN r.metadata_fetched_at <= $4::timestamptz AND
+    r.metadata_fetched_at > $4::timestamptz - interval '720 hours'
+    THEN r.metadata_fetched_at END AS release_metadata_fetched_at,
+  owner_user.display_name AS owner_display_name,
+  archive_user.display_name AS archived_by_display_name`;
+const RELEASE_SUMMARY_JOINS = `
+  LEFT JOIN project_releases r ON r.project_id = p.id
+  LEFT JOIN LATERAL (
+    SELECT u.display_name FROM project_members m JOIN users u ON u.id=m.user_id
+    WHERE m.project_id=p.id AND m.role='owner' LIMIT 1
+  ) owner_user ON true
+  LEFT JOIN LATERAL (
+    SELECT u.display_name FROM project_governance_audit_events e
+    JOIN users u ON u.id=e.actor_user_id
+    WHERE e.project_id=p.id AND e.event_type='project_archived' AND p.state='archived'
+    ORDER BY e.created_at DESC, e.id DESC LIMIT 1
+  ) archive_user ON true`;
+
+export const RELEASE_METADATA_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export function releaseMetadataFresh(fetchedAt: string, now: Date): boolean {
+  const age = now.getTime() - Date.parse(fetchedAt);
+  return Number.isFinite(age) && age >= 0 && age < RELEASE_METADATA_TTL_MS;
+}
 
 type DbRow = Record<string, unknown>;
 
@@ -3550,16 +3593,18 @@ export class SharedProjectCatalog {
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
               p.state, p.created_at, p.updated_at, pm.role AS current_user_role,
               (SELECT count(*)::integer FROM project_members members
-               WHERE members.project_id = p.id) AS member_count
+               WHERE members.project_id = p.id) AS member_count,
+              ${RELEASE_SUMMARY_COLUMNS}
        FROM projects p
        JOIN project_members pm ON pm.project_id = p.id
+       ${RELEASE_SUMMARY_JOINS}
        WHERE pm.user_id = $1 AND p.state = $3
          AND (NOT $2::boolean
               OR pm.role IN ('owner','administrator','editor','researcher'))
        ORDER BY p.updated_at DESC`,
-      [actor.userId, writableOnly, state],
+      [actor.userId, writableOnly, state, this.now().toISOString()],
     );
-    return result.rows.map(mapProjectSummary);
+    return result.rows.map((row) => mapProjectSummary(row));
   }
 
   async requirePaidServiceAllowed(
@@ -3802,20 +3847,23 @@ export class SharedProjectCatalog {
   async getProjectSummary(
     actor: AuthenticatedActor,
     projectId: string,
+    includeRelease = true,
   ): Promise<ProjectSummary> {
     await this.authorize(actor, projectId, "read");
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
               p.state, p.created_at, p.updated_at, pm.role AS current_user_role,
               (SELECT count(*)::integer FROM project_members members
-               WHERE members.project_id = p.id) AS member_count
+               WHERE members.project_id = p.id) AS member_count,
+              ${RELEASE_SUMMARY_COLUMNS.replaceAll("$4", "$3")}
        FROM projects p
        JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-       WHERE p.id = $1`,
-      [projectId, actor.userId],
+       ${RELEASE_SUMMARY_JOINS}
+       WHERE p.id = $1 AND p.state <> 'closed'`,
+      [projectId, actor.userId, this.now().toISOString()],
     );
     if (!result.rows[0]) throw new CatalogNotFoundError();
-    return mapProjectSummary(result.rows[0]);
+    return mapProjectSummary(result.rows[0], includeRelease);
   }
 
   async requestDerivedTranslation(
@@ -8427,7 +8475,7 @@ export class SharedProjectCatalog {
           actor.userId,
           now,
         );
-        const summary = await this.getProjectSummary(actor, projectId);
+        const summary = await this.getProjectSummary(actor, projectId, false);
         await this.storeGovernanceCommand(
           actor,
           projectId,
@@ -8553,7 +8601,11 @@ export class SharedProjectCatalog {
         } else {
           targetId = action.userId;
           if (action.type === "remove_member" && selfChange)
-            selfRemovalReceipt = await this.getProjectSummary(actor, projectId);
+            selfRemovalReceipt = await this.getProjectSummary(
+              actor,
+              projectId,
+              false,
+            );
           if (action.type === "remove_member") {
             await this.mutateMember(
               tx,
@@ -8596,7 +8648,7 @@ export class SharedProjectCatalog {
         // do not query the project as a former member.
         const summary =
           selfRemovalReceipt ??
-          (await this.getProjectSummary(actor, projectId));
+          (await this.getProjectSummary(actor, projectId, false));
         await this.storeGovernanceCommand(
           actor,
           projectId,
@@ -8609,6 +8661,179 @@ export class SharedProjectCatalog {
         return summary;
       },
       "userId" in input.action ? [input.action.userId] : [],
+    );
+  }
+
+  /** Producer-only preflight for lookup/search. The mutation separately checks
+   * the same authority under the project lock; no lock spans provider I/O. */
+  async authorizeProjectRelease(actor: AuthenticatedActor, projectId: string) {
+    await this.authorize(actor, projectId, "manage_project");
+  }
+
+  /** Read the current undo association or exact replay before a provider call.
+   * This is not a permission token; the command repeats all checks. */
+  async prepareProjectRelease(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: ProjectReleaseCommand,
+  ): Promise<{ receipt: ProjectReleaseReceipt } | { videoId: string | null }> {
+    input = ProjectReleaseCommandSchema.parse(input);
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, project) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        requireActiveState(project);
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          `project.release.${input.command}`,
+          input,
+        );
+        if (replay)
+          return { receipt: ProjectReleaseReceiptSchema.parse(replay) };
+        const row = (
+          await tx.query<DbRow>(
+            "SELECT * FROM project_releases WHERE project_id=$1 FOR UPDATE",
+            [projectId],
+          )
+        ).rows[0];
+        checkReleaseCommand(row, actor.userId, input);
+        return { videoId: releaseCommandVideoId(row, input, this.now()) };
+      },
+    );
+  }
+
+  /** The caller resolves metadata before entering this transaction. Null is an
+   * explicit confirmed-missing result for put-back, never an outage fallback. */
+  async changeProjectRelease(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: ProjectReleaseCommand,
+    resolvedVideo?: ReleaseVideo | null,
+  ): Promise<ProjectReleaseReceipt> {
+    input = ProjectReleaseCommandSchema.parse(input);
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, project) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        requireActiveState(project);
+        const commandType = `project.release.${input.command}`;
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          commandType,
+          input,
+        );
+        if (replay) return ProjectReleaseReceiptSchema.parse(replay);
+        const row = (
+          await tx.query<DbRow>(
+            "SELECT * FROM project_releases WHERE project_id=$1 FOR UPDATE",
+            [projectId],
+          )
+        ).rows[0];
+        checkReleaseCommand(row, actor.userId, input);
+        const now = this.now();
+        const videoId = releaseCommandVideoId(row, input, now);
+        const video =
+          resolvedVideo == null
+            ? null
+            : ReleaseVideoSchema.parse(resolvedVideo);
+        if (
+          video &&
+          (video.videoId !== videoId ||
+            !releaseMetadataFresh(video.metadataFetchedAt, now))
+        )
+          throw new CatalogConflictError(
+            "The selected video details are stale or do not match.",
+          );
+        if (
+          videoId &&
+          !video &&
+          !(input.command === "put-back" && resolvedVideo === null)
+        )
+          throw new CatalogConflictError(
+            "The selected video must be resolved first.",
+          );
+        const released = input.command !== "undo";
+        const revision = input.expectedRevision + 1;
+        const markId =
+          input.command === "mark" ? randomUUID() : String(row!.mark_id);
+        const markedBy =
+          input.command === "mark" ? actor.userId : String(row!.marked_by);
+        const markedAt =
+          input.command === "mark" ? now.toISOString() : iso(row!.marked_at);
+        const undo =
+          !released &&
+          row?.video_id &&
+          row.metadata_fetched_at &&
+          releaseMetadataFresh(iso(row.metadata_fetched_at), now);
+        await tx.query(
+          `
+        INSERT INTO project_releases
+          (project_id,revision,released,mark_id,marked_by,marked_at,
+           video_id,video_title,video_published_at,metadata_fetched_at,
+           undo_actor,undo_key,undo_video_id,undo_metadata_fetched_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        ON CONFLICT (project_id) DO UPDATE SET
+          revision=EXCLUDED.revision,released=EXCLUDED.released,mark_id=EXCLUDED.mark_id,
+          marked_by=EXCLUDED.marked_by,marked_at=EXCLUDED.marked_at,
+          video_id=EXCLUDED.video_id,video_title=EXCLUDED.video_title,
+          video_published_at=EXCLUDED.video_published_at,metadata_fetched_at=EXCLUDED.metadata_fetched_at,
+          undo_actor=EXCLUDED.undo_actor,undo_key=EXCLUDED.undo_key,
+          undo_video_id=EXCLUDED.undo_video_id,undo_metadata_fetched_at=EXCLUDED.undo_metadata_fetched_at
+      `,
+          [
+            projectId,
+            revision,
+            released,
+            markId,
+            markedBy,
+            markedAt,
+            video?.videoId ?? null,
+            video?.title ?? null,
+            video?.publishedAt ?? null,
+            video?.metadataFetchedAt ?? null,
+            released ? null : actor.userId,
+            released ? null : input.idempotencyKey,
+            undo ? row!.video_id : null,
+            undo ? row!.metadata_fetched_at : null,
+          ],
+        );
+        await insertGovernanceEvent(
+          tx,
+          projectId,
+          (
+            {
+              mark: "project_released",
+              "change-video": "project_release_video_changed",
+              undo: "project_release_undone",
+              "put-back": "project_release_restored",
+            } as const
+          )[input.command],
+          actor.userId,
+          undefined,
+          now.toISOString(),
+        );
+        const receipt = ProjectReleaseReceiptSchema.parse({
+          projectId,
+          revision,
+          ...(released && { markId }),
+        });
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          commandType,
+          input,
+          receipt,
+          now.toISOString(),
+        );
+        return receipt;
+      },
     );
   }
 
@@ -8651,7 +8876,7 @@ export class SharedProjectCatalog {
             [projectId, input.name, now],
           );
         }
-        const summary = await this.getProjectSummary(actor, projectId);
+        const summary = await this.getProjectSummary(actor, projectId, false);
         // Kept for an unchanged name too: a lost reply must replay exactly.
         await this.storeGovernanceCommand(
           actor,
@@ -8825,6 +9050,9 @@ export class SharedProjectCatalog {
             priorRole: member.role,
           })),
         );
+        await tx.query("DELETE FROM project_releases WHERE project_id = $1", [
+          projectId,
+        ]);
         await tx.query(
           `UPDATE projects SET state = 'closed', version = version + 1, updated_at = $2,
              visibility = CASE kind WHEN 'shared' THEN 'invitation_only' ELSE visibility END
@@ -23936,12 +24164,75 @@ function requireActiveState(project: DbRow) {
   if (project.state !== "active") throw new CatalogProjectArchivedError();
 }
 
-function mapProjectSummary(row: DbRow): ProjectSummary {
+function checkReleaseCommand(
+  row: DbRow | undefined,
+  actorId: string,
+  input: ProjectReleaseCommand,
+) {
+  if (Number(row?.revision ?? 0) !== input.expectedRevision)
+    throw new CatalogConflictError("The release revision is stale.");
+  if (
+    input.command === "mark"
+      ? row?.released
+      : input.command === "put-back"
+        ? !row ||
+          row.released ||
+          String(row.undo_actor).toLowerCase() !== actorId.toLowerCase() ||
+          row.undo_key !== input.undoKey
+        : !row?.released
+  )
+    throw new CatalogConflictError("The release has changed.");
+}
+
+function releaseCommandVideoId(
+  row: DbRow | undefined,
+  input: ProjectReleaseCommand,
+  now: Date,
+): string | null {
+  if (input.command === "mark" || input.command === "change-video")
+    return input.videoId;
+  if (
+    input.command === "put-back" &&
+    row?.undo_video_id &&
+    row.undo_metadata_fetched_at &&
+    releaseMetadataFresh(iso(row.undo_metadata_fetched_at), now)
+  )
+    return String(row.undo_video_id);
+  return null;
+}
+
+function mapProjectSummary(row: DbRow, includeRelease = true): ProjectSummary {
   return ProjectSummarySchema.parse({
     ...mapProject(row),
     ...(row.state !== "active" && { state: row.state }),
     currentUserRole: row.current_user_role,
     memberCount: Number(row.member_count),
+    ...(includeRelease &&
+      row.release_revision != null && {
+        releaseRevision: Number(row.release_revision),
+        ...(row.owner_display_name && {
+          ownerDisplayName: row.owner_display_name,
+        }),
+        ...(row.archived_by_display_name && {
+          archivedByDisplayName: row.archived_by_display_name,
+        }),
+        ...(row.release_released && {
+          release: {
+            markId: row.release_mark_id,
+            revision: Number(row.release_revision),
+            markedBy: row.release_marked_by,
+            markedAt: iso(row.release_marked_at),
+            ...(row.release_video_id && {
+              video: {
+                videoId: row.release_video_id,
+                title: row.release_video_title,
+                publishedAt: iso(row.release_video_published_at),
+                metadataFetchedAt: iso(row.release_metadata_fetched_at),
+              },
+            }),
+          },
+        }),
+      }),
   });
 }
 

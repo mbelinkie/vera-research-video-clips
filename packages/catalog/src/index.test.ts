@@ -20718,3 +20718,136 @@ describe("clip range revision transcript evidence", () => {
     expect(saved.selection).toMatchObject({ trackId: french.track.id });
   });
 });
+
+describe("#980 project release", () => {
+  it("keeps marks separate from project versions and suppresses stale video metadata and receipts", async () => {
+    let now = new Date("2026-12-01T12:00:00Z");
+    const { catalog, database } = await authorityCatalog(() => now);
+    const owner = authorityActor("release-owner");
+    const producer = authorityActor("release-producer");
+    const reader = authorityActor("release-reader");
+    for (const [actor, name] of [
+      [owner, "Owner"],
+      [producer, "Producer"],
+      [reader, "Reader"],
+    ] as const)
+      await catalog.registerUser(actor, name);
+    const project = await catalog.createProject(owner, {
+      name: "Release fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      reader.userId,
+      "viewer",
+    );
+    const before = await catalog.getProjectSummary(owner, project.id);
+    const video = {
+      videoId: "M7lc1UVf-VE",
+      title: "Synthetic release title",
+      publishedAt: "2026-11-01T00:00:00Z",
+      metadataFetchedAt: now.toISOString(),
+    };
+    const mark = {
+      command: "mark",
+      expectedRevision: 0,
+      idempotencyKey: "mark",
+      videoId: video.videoId,
+    } as const;
+    expect(before).toMatchObject({
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+    await expect(
+      catalog.changeProjectRelease(reader, project.id, mark, video),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, mark),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const receipt = await catalog.changeProjectRelease(
+      producer,
+      project.id,
+      mark,
+      video,
+    );
+    expect(
+      await catalog.changeProjectRelease(producer, project.id, mark),
+    ).toEqual(receipt);
+    const released = await catalog.getProjectSummary(reader, project.id);
+    expect(released).toMatchObject({
+      version: before.version,
+      updatedAt: before.updatedAt,
+      releaseRevision: 1,
+      release: {
+        markId: receipt.markId,
+        markedBy: producer.userId,
+        markedAt: now.toISOString(),
+        video,
+      },
+    });
+    const rename = await catalog.renameProject(owner, project.id, {
+      name: "Renamed",
+      expectedVersion: before.version,
+      idempotencyKey: "rename-after-release",
+    });
+    expect(rename).not.toHaveProperty("release");
+    const records = await database.query(
+      "SELECT result_json FROM project_governance_commands WHERE project_id=$1",
+      [project.id],
+    );
+    expect(JSON.stringify(records.rows)).not.toContain(video.title);
+    expect(JSON.stringify(records.rows)).not.toContain(video.videoId);
+    expect(JSON.stringify(records.rows)).not.toContain(video.publishedAt);
+    now = new Date("2026-12-31T11:59:59.999Z");
+    expect((await catalog.listProjects(reader))[0]?.release?.video).toEqual(
+      video,
+    );
+    now = new Date("2026-12-31T12:00:00Z");
+    expect((await catalog.listProjects(reader))[0]?.release).not.toHaveProperty(
+      "video",
+    );
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release?.markedAt,
+    ).toBe(released.release?.markedAt);
+    const undo = {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: "undo",
+    } as const;
+    await catalog.changeProjectRelease(producer, project.id, undo);
+    expect(await catalog.getProjectSummary(reader, project.id)).toMatchObject({
+      releaseRevision: 2,
+    });
+    const putBack = {
+      command: "put-back",
+      expectedRevision: 2,
+      idempotencyKey: "put-back",
+      undoKey: "undo",
+    } as const;
+    await expect(
+      catalog.changeProjectRelease(owner, project.id, putBack),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await catalog.changeProjectRelease(producer, project.id, putBack);
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release,
+    ).toMatchObject({
+      markedAt: released.release?.markedAt,
+      markId: receipt.markId,
+      revision: 3,
+    });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, {
+        ...undo,
+        idempotencyKey: "stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+});
