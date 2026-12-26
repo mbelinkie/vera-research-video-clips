@@ -234,6 +234,26 @@ const app = createCloudApi({
       ...(videoId === "VERA275fake" && { sourceLanguage: "en" }),
     }),
   },
+  // Synthetic release lookup, never a real YouTube call. A missing video and
+  // an upstream failure are deliberately distinct from a valid association.
+  releaseVideoProvider: {
+    async resolveMany(ids) {
+      if (ids.includes("VERA980down")) throw new Error("Fixture outage");
+      return new Map(
+        ids
+          .filter((id) => id === "VERA980fake")
+          .map((videoId) => [
+            videoId,
+            {
+              videoId,
+              title: "Synthetic release video",
+              publishedAt: "2020-06-15T00:00:00.000Z",
+              metadataFetchedAt: new Date().toISOString(),
+            },
+          ]),
+      );
+    },
+  },
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },
 });

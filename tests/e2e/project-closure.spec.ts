@@ -1033,3 +1033,101 @@ test("#980 archive preserves release and Bring back preserves the original date"
   await expect(row).toContainText(label);
   await page.close();
 });
+
+for (const size of sizes) {
+  test(`#980 release, change video, undo and put back by keyboard at ${size.width}x${size.height}`, async () => {
+    const id = await create("Release window " + size.width, [
+      "producer",
+      "editor",
+      "viewer",
+    ]);
+    const before = await access("owner", id);
+    const page = await home("owner", size);
+    const reducedMotion = size.width === 1024;
+    await page.emulateMedia({
+      reducedMotion: reducedMotion ? "reduce" : "no-preference",
+    });
+    const trigger = menuTrigger(page, id);
+    const row = page.locator(`[data-prow="${id}"]`);
+    const modal = page.locator(".release-dialog");
+    const query = modal.getByRole("textbox");
+    const theater = modal.locator(".release-theater");
+    const open = async (name: string) => {
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      const item = page.getByRole("menuitem", { name, exact: true });
+      await item.focus();
+      await page.keyboard.press("Enter");
+    };
+    await trigger.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      page.getByRole("menuitem", { name: "Mark as released" }),
+    ).toBeFocused();
+    await fits(page, ".release-row-menu");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await open("Mark as released");
+    await expect(query).toBeFocused();
+    await fits(page, ".release-dialog");
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await open("Mark as released");
+    await expect(modal.locator(".release-bulb").first()).toHaveCSS(
+      "animation-name",
+      reducedMotion ? "none" : "release-chase",
+    );
+    for (const [link, message] of [
+      ["https://example.com/video", /valid YouTube video link/],
+      ["https://youtu.be/VERA980miss", /No video found/],
+      ["https://youtu.be/VERA980down", /YouTube could not be reached/],
+    ] as const) {
+      await query.fill(link);
+      await expect(modal.getByRole("status")).toHaveCount(0);
+      await query.press("Enter");
+      await expect(modal.getByRole("status")).toHaveText(message);
+      await expect(theater).toBeEnabled();
+    }
+    await query.fill("https://youtu.be/VERA980fake");
+    await query.press("Enter");
+    await expect(modal.locator(".release-selected")).toContainText(
+      "Synthetic release video",
+    );
+    await expect(modal).toContainText("June 15, 2020");
+    await keep(page, "release-video-selected");
+    await theater.focus();
+    await page.keyboard.press("Enter");
+    if (!reducedMotion) {
+      await expect(theater).toHaveClass(/release-success/);
+    }
+    await expect(modal).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(row).toContainText("✓ Released June 15, 2020");
+    expect(await access("owner", id)).toEqual(before);
+    const viewer = await home("viewer", size);
+    await menuTrigger(viewer, id).click();
+    await expect(viewer.getByRole("menuitem")).toHaveCount(1);
+    await expect(
+      viewer.getByRole("menuitem", { name: "Open on YouTube" }),
+    ).toHaveAttribute("href", "https://www.youtube.com/watch?v=VERA980fake");
+    await expect(viewer.getByRole("menu")).toContainText("Only its Producers");
+    await viewer.close();
+    await open("Change video…");
+    await modal.getByRole("button", { name: "Remove" }).click();
+    await modal.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(modal).toHaveCount(0);
+    await expect(row).toContainText("✓ Released");
+    await expect(row).not.toContainText("June 15, 2020");
+    const fallback = await row.locator(".release-row-label").innerText();
+    await open("Undo release");
+    await expect(row.locator(".release-row-label")).toHaveCount(0);
+    await toast(page).getByRole("button", { name: "Put it back" }).click();
+    await expect(row).toContainText(fallback);
+    expect(await access("owner", id)).toEqual(before);
+    await page.reload();
+    await expect(row).toContainText(fallback);
+    await expect(page.locator(".release-theater")).toHaveCount(0);
+    await page.close();
+  });
+}
