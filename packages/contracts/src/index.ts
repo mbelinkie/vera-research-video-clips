@@ -10106,6 +10106,9 @@ export const LoggedExportCanceledSchema = z
     }
   });
 
+/** The refusal code for an export whose project this person can no longer reach. */
+export const LoggedExportAccessEndedCode = "logged_export_access_ended";
+
 export const ProcessAcceptedLoggedExportRequestSchema = z
   .object({
     requestId: IdSchema,

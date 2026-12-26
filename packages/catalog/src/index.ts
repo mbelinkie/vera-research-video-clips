@@ -557,6 +557,7 @@ import {
   CatalogConflictError,
   CatalogProjectNameTakenError,
   editorialConflict,
+  CatalogExportAccessEndedError,
   CatalogProjectArchivedError,
   CatalogProjectBusyError,
   CatalogStaleChangeError,
@@ -595,6 +596,7 @@ export {
   CatalogConflictError,
   CatalogProjectNameTakenError,
   CatalogProjectArchivedError,
+  CatalogExportAccessEndedError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
@@ -790,6 +792,17 @@ const sameFinalizedObject = (
   left.objectVersionId === right.objectVersionId &&
   left.byteSize === right.byteSize &&
   left.sha256 === right.sha256;
+
+/** The same content at the same address. A retry uploads its source again, which
+ * makes a new stored version of identical bytes (#1022). */
+const sameStoredContent = (
+  left: Parameters<typeof sameFinalizedObject>[0],
+  right: Parameters<typeof sameFinalizedObject>[1],
+) =>
+  sameFinalizedObject(left, {
+    ...right,
+    objectVersionId: left.objectVersionId,
+  });
 
 type ClipLibraryCursor = {
   projectId: string;
@@ -2462,7 +2475,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery)
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale or unauthorized.",
         );
       const cancelIntent = await this.database.query<{ requested_at: unknown }>(
@@ -2611,7 +2626,9 @@ export class SharedProjectCatalog {
           nowDate.getTime() ||
         new Date(iso(execution.expires_at)).getTime() <= nowDate.getTime()
       ) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The logged export execution lease is stale or unauthorized.",
         );
       }
@@ -2731,7 +2748,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery)
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale or unauthorized.",
         );
       assertLoggedExportCanceledMatchesRequest(delivery, parsed.result);
@@ -2957,7 +2976,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale, mismatched, or unauthorized.",
         );
       }
@@ -3165,7 +3186,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale, mismatched, or unauthorized.",
         );
       }
@@ -17913,7 +17936,7 @@ export class SharedProjectCatalog {
     if (!receipt) return undefined;
     if (
       receipt.uploadId !== input.uploadId ||
-      !sameFinalizedObject(
+      !sameStoredContent(
         FinalizedObjectSchema.parse(receipt.sourceArtifact),
         input.sourceArtifact,
       ) ||
@@ -18220,7 +18243,7 @@ export class SharedProjectCatalog {
           !sourceManifest ||
           !normalizedManifest ||
           !subtitleManifest ||
-          !sameFinalizedObject(sourceReceipt.data, sourceManifest) ||
+          !sameStoredContent(sourceReceipt.data, sourceManifest) ||
           !sameFinalizedObject(normalizedReceipt.data, normalizedManifest) ||
           !sameFinalizedObject(subtitleReceipt.data, subtitleManifest)
         ) {
@@ -22407,9 +22430,12 @@ export class SharedProjectCatalog {
       [earlier.rows.flatMap(operationIds)],
     );
     const mayStillCharge = new Set(charging.rows.map((row) => String(row.id)));
-    // Retry recovers what these may still be charged for.
-    const recoverable = earlier.rows.find((job) =>
-      operationIds(job).some((id) => mayStillCharge.has(id)),
+    // Retry recovers what these may still be charged for. A canceled job has no
+    // Retry; its cost is settled without it (#1023).
+    const recoverable = earlier.rows.find(
+      (job) =>
+        job.state !== "canceled" &&
+        operationIds(job).some((id) => mayStillCharge.has(id)),
     );
     if (recoverable) return String(recoverable.idempotency_key);
     const newestKey = String(newest.idempotency_key);
@@ -23301,6 +23327,44 @@ export class SharedProjectCatalog {
 
   /** #286: an accepted export is never handed out twice, so it may finish while
    * its project is archived. The guard still refuses a deleted project. */
+  /** Only the worker that holds this exact accepted delivery is told that its
+   * access ended. Every other mismatch stays the ordinary conflict. */
+  private async acceptedExportRefusal(
+    actor: AuthenticatedActor,
+    held: {
+      deliveryId: string;
+      workerId: string;
+      workerEpoch: number;
+      generation: number;
+      reservationToken: string;
+    },
+    message: string,
+  ): Promise<CatalogConflictError> {
+    const { rows } = await this.database.query(
+      `SELECT 1 FROM logged_export_deliveries d
+       JOIN registered_export_workers w ON w.id = d.worker_id
+       JOIN export_requests er ON er.id = d.export_request_id
+       WHERE d.id = $2 AND d.worker_id = $3 AND d.worker_epoch = $4
+         AND d.generation = $5 AND d.reservation_token = $6
+         AND d.accepted_at IS NOT NULL AND w.owner_user_id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM project_members m
+           WHERE m.project_id = er.project_id AND m.user_id = $1
+         )`,
+      [
+        actor.userId,
+        held.deliveryId,
+        held.workerId,
+        held.workerEpoch,
+        held.generation,
+        held.reservationToken,
+      ],
+    );
+    return rows[0]
+      ? new CatalogExportAccessEndedError()
+      : new CatalogConflictError(message);
+  }
+
   private async finishAcceptedExport() {
     await this.database.query(
       "SELECT pg_catalog.set_config('vera.finish_export', 'on', true)",
