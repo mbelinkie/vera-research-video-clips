@@ -34,6 +34,7 @@ import {
   maskRectangles,
   regionAt,
   selectPairs,
+  validateMembersRosterPreset,
   validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -249,6 +250,7 @@ export async function startAppHost(pageFixtureMode) {
   child.removeAllListeners("exit");
   return {
     ...ready,
+    fixtureMode: pageFixtureMode,
     stop: () =>
       new Promise((resolve) => {
         if (child.exitCode !== null) return resolve();
@@ -1012,6 +1014,53 @@ export async function applyPageWorkspacePreset(page, region) {
   }, preset);
 }
 
+/**
+ * Call the locked r7 design's own apply(name) for one of its populated rosters
+ * (#918). The design draws the roster from its own data; nothing in it is
+ * edited. The region's setup steps then use the design's real controls.
+ */
+export async function applyMembersRosterPreset(page, region) {
+  const preset = region.design.membersRosterPreset;
+  if (preset === undefined) return;
+  validateMembersRosterPreset(region.id, region);
+  await page
+    .locator("[data-hstate]")
+    .waitFor({ state: "visible", timeout: 30_000 });
+  const applied = await page.evaluate((name) => {
+    const element = document.querySelector("[data-hstate]");
+    const key = Object.keys(element).find((k) => k.startsWith("__reactFiber$"));
+    for (let fiber = element[key]; fiber; fiber = fiber.return) {
+      const design = fiber.stateNode?.logic;
+      if (typeof design?.apply === "function") {
+        design.apply(name);
+        return true;
+      }
+    }
+    return false;
+  }, preset);
+  invariant(applied, `${region.id}: the design has no roster preset control`);
+}
+
+/** Fail rather than compare with the default roster if the preset was lost. */
+export async function assertMembersRosterPreset(page, region) {
+  const preset = region.design.membersRosterPreset;
+  if (preset === undefined) return;
+  const summary =
+    preset === "members-pending"
+      ? /^5 members .* 1 invitation pending$/
+      : preset === "members-long"
+        ? /^20 members .* 1 invitation pending$/
+        : /^20 members (?!.*invitation)/;
+  const panel = page.locator('[data-pop="settings"]');
+  const visible = { state: "visible", timeout: 30_000 };
+  await panel.getByText(summary).first().waitFor(visible);
+  if (preset === "members-long" || preset === "members-owner-long")
+    await panel
+      .getByText("Alexandra Rivera-Montgomery Castellanos")
+      .first()
+      .waitFor(visible);
+}
+
 // The preview's ResizeObserver and measured article height are not controlled
 // by the paused clock. Before a preset click, require the actual fitted
 // picture dimensions to agree with the pane and article, not merely a visible
@@ -1182,6 +1231,7 @@ export async function openDesign(
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
+    "tl1104-shell-r2-research-848",
     "tl1106-settings-r7",
   ].includes(design.id);
   if (shell) {
@@ -1201,6 +1251,7 @@ export async function openDesign(
     });
   }
   await configureSigninBrowserFrame(page, region);
+  await applyMembersRosterPreset(page, region);
   if (region.design.waitFor)
     await page
       .locator(region.design.waitFor)
@@ -1233,6 +1284,7 @@ export async function openDesign(
     region.design.pageWorkspacePreset,
     groupedSpotlightScrollLimit,
   );
+  await assertMembersRosterPreset(page, region);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   await assertSigninBrowserFrame(page, region, viewportName);
@@ -1241,9 +1293,13 @@ export async function openDesign(
 }
 
 /** A ready YouTube player that paints nothing, so the design's box shows. */
-const EMPTY_PLAYER_STUB = `
+export const emptyPlayerStub = (unavailableVideoId = null) => `
   window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
-    constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
+    constructor(_element, options) {
+      queueMicrotask(() => options.videoId === ${JSON.stringify(unavailableVideoId)}
+        ? options.events.onError({ data: 100 })
+        : options.events.onReady());
+    }
     cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
     seekTo() {} setVolume() {} mute() {} unMute() {}
     getCurrentTime() { return 0; } getDuration() { return 0; }
@@ -1264,10 +1320,16 @@ export async function newAppContext(browser, app, code = app.code) {
   if (code === null) return context;
   // The designs draw the player's box with no video in it, and YouTube is never
   // contacted here. Without a stand-in the app would rightly
-  // cover the box with its failure message, a state that no accepted design
-  // draws (#716). It is placed in the page because the page's security policy
-  // refuses scripts from elsewhere.
-  await context.addInitScript(EMPTY_PLAYER_STUB);
+  // cover the box with its failure message in ordinary playback captures.
+  // It is placed in the page because the page's security policy refuses
+  // scripts from elsewhere.
+  // Only the supplemental Library fixture models the historical private video.
+  // Keep all existing capture states on their original player stand-in.
+  await context.addInitScript(
+    emptyPlayerStub(
+      app.fixtureMode === "library-extra-details" ? "Fx3kW9qLm2A" : null,
+    ),
+  );
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -1347,6 +1409,8 @@ export function pageFixtureModeForState(state) {
 
 export function appFixtureModeForState(state) {
   if (state === "library-export") return state;
+  if (state === "library-audio" || state === "library-unavailable")
+    return "library-extra-details";
   if (["home-many", "home-long-name", "home-members-popup"].includes(state))
     return state;
   if (state !== "new-project" && /^(home-|new-)/.test(state)) return "home-few";
@@ -1579,6 +1643,7 @@ const SHELL_CODES = {
   "home-first-run": "shell-home-empty",
   "home-rollout-gated": "shell-editor",
   "home-members-popup": "shell-long-owner",
+  "not-member": "shell-sam",
 };
 export function shellCode(state) {
   if (state.startsWith("signin-"))
@@ -1616,14 +1681,15 @@ async function openShellMembers(page, app, state) {
   switch (state) {
     case "members-long":
       // The real app collapses the researcher group after six rows and
-      // appends pending invitations. Wait for the group count, not the
-      // hidden invitation row; leave the approved collapsed state intact.
+      // puts pending invitations first, as in the approved design.
+      // Wait for both the group count and the visible pending row.
       await panel
         .getByRole("list", {
-          name: "Researchers · 11 · 1 pending",
+          name: "Researchers · 11 + 1 invited",
           exact: true,
         })
         .waitFor(APP_WAIT);
+      await pendingBadge.waitFor(APP_WAIT);
       break;
     case "members-pending":
       await pendingBadge.waitFor(APP_WAIT);
@@ -2066,6 +2132,8 @@ export const APP_STATE_OPENERS = {
         { exact: true },
       )
       .waitFor(APP_WAIT);
+    // In the docked detail the sheet opens below the visible scrollport.
+    await library.locator('[data-f="export-sheet"]').scrollIntoViewIfNeeded();
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {
@@ -2101,6 +2169,34 @@ export const APP_STATE_OPENERS = {
     await library
       .locator('section[aria-label="Library item detail"]')
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
+      .waitFor(APP_WAIT);
+  },
+  "library-audio": async (page, app) => {
+    await APP_STATE_OPENERS.library(page, app);
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("listbox")
+      .getByRole("option", { name: /Heat doesn’t land evenly/ })
+      .click();
+    await library
+      .locator('section[aria-label="Library item detail"]')
+      .getByRole("button", { name: "Play selection", exact: true })
+      .waitFor(APP_WAIT);
+  },
+  "library-unavailable": async (page, app) => {
+    await APP_STATE_OPENERS.library(page, app);
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("listbox")
+      .getByRole("option", { name: /el asfalto guarda el calor/ })
+      .click();
+    const detail = library.locator('section[aria-label="Library item detail"]');
+    await detail
+      .locator('.library-detail-embed[data-player-state="error"]')
+      .waitFor({ ...APP_WAIT, state: "attached" });
+    await detail.getByRole("button", { name: /^Play this clip/ }).click();
+    await detail
+      .getByText("Playback unavailable", { exact: true })
       .waitFor(APP_WAIT);
   },
   "source-page-workspace": (page, app) => openPageWorkspace(page, app),
@@ -2193,7 +2289,7 @@ export const APP_STATE_OPENERS = {
 export async function openApp(appContext, app, region, viewportName) {
   const shell =
     region.app.state !== "new-project" &&
-    /^(members-|signin-|onb-|home-|new-)/.test(region.app.state);
+    /^(members-|signin-|onb-|home-|new-|not-member$)/.test(region.app.state);
   const context = shell
     ? await newAppContext(
         appContext.browser(),

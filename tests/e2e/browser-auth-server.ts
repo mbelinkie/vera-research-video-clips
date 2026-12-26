@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type { TranscriptManifest } from "@research-video/contracts";
 import {
+  asCloudDatabase,
   createPostgresDatabase,
   runCloudMigrations,
 } from "@research-video/db-cloud";
@@ -25,6 +26,7 @@ import {
 } from "@research-video/storage";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import { SqlYouTubeSearchBudget } from "../../apps/cloud-api/src/youtube-search-budget.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import {
@@ -140,6 +142,12 @@ const codes = [
   "signin850other",
   "faults836viewer",
   "faults836guest",
+  "closure286owner",
+  "closure286producer",
+  "closure286editor",
+  "closure286researcher",
+  "closure286viewer",
+  "closure286newcomer",
   "producer280",
   "guest280",
   "other280",
@@ -227,6 +235,56 @@ const app = createCloudApi({
       title: "Synthetic video",
       ...(videoId === "VERA275fake" && { sourceLanguage: "en" }),
     }),
+  },
+  // Synthetic release lookup, never a real YouTube call. A missing video and
+  // an upstream failure are deliberately distinct from a valid association.
+  releaseVideoProvider: {
+    async resolveMany(ids) {
+      if (ids.includes("VERA980down")) throw new Error("Fixture outage");
+      return new Map(
+        ids
+          .filter((id) => id === "VERA980fake")
+          .map((videoId) => [
+            videoId,
+            {
+              videoId,
+              title: "Synthetic release video",
+              publishedAt: "2020-06-15T00:00:00.000Z",
+              metadataFetchedAt: new Date().toISOString(),
+            },
+          ]),
+      );
+    },
+  },
+  youtubeSearchBudget: new SqlYouTubeSearchBudget(
+    asCloudDatabase(database),
+    "synthetic-browser-release-search",
+    100,
+  ),
+  sourceSearchProviders: {
+    youtube: {
+      provider: "youtube",
+      async search({ query, releaseSearch }) {
+        if (!releaseSearch || query !== "synthetic release video")
+          return { candidates: [] };
+        return {
+          candidates: [
+            {
+              sourceIdentity: {
+                schemaVersion: 1,
+                provider: "youtube",
+                providerMediaId: "VERA980fake",
+                canonicalUrl: "https://www.youtube.com/watch?v=VERA980fake",
+              },
+              title: "Synthetic release video",
+              publishedAt: "2020-06-15T00:00:00.000Z",
+              availability: "available",
+              provenance: { provider: "youtube", resultPosition: 0 },
+            },
+          ],
+        };
+      },
+    },
   },
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },

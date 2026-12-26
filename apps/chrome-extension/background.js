@@ -20,6 +20,8 @@ const lastScreenshotAt = new Map();
 const MEDIA_PATH =
   /\.(?:aac|aiff?|flac|m4a|m4v|mp3|mp4|mpeg|oga|ogg|opus|wav|webm)(?:$|[?#])/i;
 const SCREENSHOT_INTERVAL_MS = 550;
+// Off until the Producer approves the new progress words (#905). See README.md.
+const LONG_PAGE_DEFAULT = false;
 const YOUTUBE_SESSION_PREFIX = "veraYoutubeCapture:";
 
 class CaptureSafetyError extends Error {
@@ -624,6 +626,45 @@ async function captureStill(context, sourceUrl) {
   };
 }
 
+/** A whole page still being saved gives the page back before a new save. */
+async function releaseLongPage(tabId) {
+  if (!(await longPageOn())) return;
+  await Promise.race([
+    Promise.resolve(
+      chromeApi().runtime.sendMessage?.({
+        type: "vera.long-page.release",
+        tabId,
+      }),
+    ).catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 1_500)),
+  ]);
+}
+
+async function longPageOn() {
+  try {
+    const stored = await chromeApi().storage?.local?.get?.("longPageCapture");
+    return typeof stored?.longPageCapture === "boolean"
+      ? stored.longPageCapture
+      : LONG_PAGE_DEFAULT;
+  } catch {
+    return false;
+  }
+}
+
+/** Tells the save window to go on and save the whole page. */
+async function longPageTarget(context, kind) {
+  return (await longPageOn())
+    ? {
+        longPage: {
+          tabId: context.tabId,
+          windowId: context.windowId,
+          navigationKey: context.navigationKey,
+          quote: kind === "quote",
+        },
+      }
+    : {};
+}
+
 function captureAudio(context, sourceUrl, title) {
   const url = isHttpUrl(sourceUrl);
   if (!url || !MEDIA_PATH.test(url))
@@ -673,12 +714,15 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   );
   context.requestId = requestId();
   let payload;
+  if (kind === "quote" || kind === "page") await releaseLongPage(context.tabId);
   if (kind === "quote") payload = await captureQuote(context);
   else if (kind === "page") payload = await capturePage(context);
   else if (kind === "still") payload = await captureStill(context, sourceUrl);
   else if (kind === "audio") payload = captureAudio(context, sourceUrl, title);
   else if (kind === "youtube") payload = await captureYouTube(context);
   else throw new Error("Unknown capture action");
+  if (kind === "quote" || kind === "page")
+    payload = { ...payload, ...(await longPageTarget(context, kind)) };
   await openConfirmation(
     payload,
     kind === "youtube" && context.youtubeIdentity ? context : undefined,
@@ -774,24 +818,29 @@ chromeApi().commands.onCommand.addListener((command) => {
   );
 });
 
-function confirmationRecord(id, sender) {
+function confirmationRecord(id, sender, reload = false) {
   const record = pendingKey(id) ? pending.get(id) : undefined;
   const tabId = sender?.tab?.id;
   if (
     !record ||
-    Date.now() > record.expiresAt ||
+    Date.now() >= record.expiresAt ||
     sender?.frameId !== 0 ||
     tabId === undefined ||
     (record.confirmTabId !== null && tabId !== record.confirmTabId) ||
     sender.url !== record.expectedUrl
   )
     return undefined;
-  if (record.documentId && sender.documentId !== record.documentId)
+  // A reload replaces the document, not the confirmation tab. Keep the
+  // stricter document binding for YouTube's deferred source sampling.
+  const reloaded = reload && record.payload.kind !== "youtube";
+  if (record.documentId && sender.documentId !== record.documentId && !reloaded)
     return undefined;
   if (record.confirmTabId === null) record.confirmTabId = tabId;
-  if (record.documentId === null && typeof sender.documentId === "string")
+  if (
+    (record.documentId === null || reloaded) &&
+    typeof sender.documentId === "string"
+  )
     record.documentId = sender.documentId;
-  if (record.sampleContext) void persistYouTubeRecord(record);
   return record;
 }
 
@@ -813,6 +862,7 @@ async function sampleYouTube(requestIdValue, sender) {
   const record = confirmationRecord(requestIdValue, sender);
   if (!record || record.payload.kind !== "youtube" || !record.sampleContext)
     return { ok: false, error: YOUTUBE_TIME_UNAVAILABLE };
+  void persistYouTubeRecord(record);
   if (record.sampleResult) return record.sampleResult;
   if (!record.documentId || !record.sampleContext.documentId)
     return { ok: false, error: YOUTUBE_TIME_UNAVAILABLE };
@@ -905,20 +955,34 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     void sampleYouTube(message.requestId, sender).then(sendResponse);
     return true;
   }
+  if (message.type === "vera.capture.keepalive") {
+    sendResponse(Boolean(confirmationRecord(message.requestId, sender)));
+    return false;
+  }
+  if (message.type === "vera.capture.discard") {
+    void (async () => {
+      const id = message.requestId;
+      await restoreYouTubeRecord(id);
+      const record = confirmationRecord(id, sender);
+      if (!record) return sendResponse(false);
+      clearTimeout(record.timer);
+      pending.delete(id);
+      if (record.sampleContext) await forgetYouTubeRecord(id);
+      sendResponse(true);
+    })();
+    return true;
+  }
   if (message.type !== "vera.capture.read") return undefined;
 
   const id = message.requestId;
   void (async () => {
     await restoreYouTubeRecord(id);
-    const record = confirmationRecord(id, sender);
+    const record = confirmationRecord(id, sender, true);
     if (!record) {
       sendResponse(null);
       return;
     }
-    if (record.payload.kind !== "youtube") {
-      pending.delete(id);
-      clearTimeout(record.timer);
-    }
+    if (record.sampleContext) void persistYouTubeRecord(record);
     sendResponse(record.payload);
   })();
   return true;

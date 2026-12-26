@@ -36,8 +36,106 @@ let reviewedWhy;
 const intentRequestIds = new Map();
 const noteDrafts = new Map();
 let prefillGeneration = 0;
+// The whole page, saved after the quick picture when it is switched on (#905).
+let wholePage;
+const formFields = [
+  "speaker",
+  "speaker-title",
+  "topics",
+  "notes",
+  "repair-code",
+];
+const formKey = "vera.capture.form:" + requestId;
+let keepalive;
+let released = false;
+let restoredProjectId = "";
 
-byId("cancel").onclick = () => window.close();
+// Session storage belongs to this confirmation tab, not the browser profile.
+// Keep only form text and retry IDs here; never copy captured pictures or keys.
+function persistForm() {
+  if (!draft || draft.kind === "youtube" || released) return;
+  try {
+    sessionStorage.setItem(
+      formKey,
+      JSON.stringify({
+        projectId: projects.value,
+        fields: Object.fromEntries(
+          formFields.map((id) => [id, byId(id).value]),
+        ),
+        attemptedIntent,
+        intentRequestIds: [...intentRequestIds],
+      }),
+    );
+  } catch {
+    // A storage failure must not prevent saving the capture in this window.
+  }
+}
+
+function restoreForm() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(formKey) || "null");
+    if (!saved) return "";
+    for (const id of formFields) {
+      if (typeof saved.fields?.[id] === "string")
+        byId(id).value = saved.fields[id];
+    }
+    if (typeof saved.attemptedIntent === "string")
+      attemptedIntent = saved.attemptedIntent;
+    for (const [intent, id] of saved.intentRequestIds ?? []) {
+      if (typeof intent === "string" && typeof id === "string")
+        intentRequestIds.set(intent, id);
+    }
+    return typeof saved.projectId === "string" ? saved.projectId : "";
+  } catch {
+    return "";
+  }
+}
+
+function clearForm() {
+  released = true;
+  clearInterval(keepalive);
+  try {
+    sessionStorage.removeItem(formKey);
+  } catch {
+    /* Best effort. */
+  }
+}
+
+// MV3 workers can suspend after 30 seconds. While the short-lived capture is
+// open, keep its in-memory record alive without extending its original expiry.
+function keepCaptureAlive() {
+  keepalive = setInterval(async () => {
+    try {
+      if (
+        (await chrome.runtime.sendMessage({
+          type: "vera.capture.keepalive",
+          requestId,
+        })) === false
+      )
+        clearForm();
+    } catch {
+      // A transient messaging failure should not discard the form.
+    }
+  }, 15_000);
+}
+
+async function releaseCapture() {
+  clearForm();
+  try {
+    await chrome.runtime.sendMessage({
+      type: "vera.capture.discard",
+      requestId,
+    });
+  } catch {
+    // The worker also clears the record on tab close or expiry.
+  }
+}
+
+for (const id of formFields) byId(id).oninput = persistForm;
+byId("cancel").onclick = async () => {
+  await releaseCapture();
+  window.close();
+};
 byId("settings").onclick = () => chrome.runtime.openOptionsPage();
 
 function picture(title, src) {
@@ -237,6 +335,10 @@ note.oninput = () => {
   if (activeProjectId) noteDrafts.set(activeProjectId, note.value);
 };
 projects.onchange = () => {
+  if (draft?.kind !== "youtube") {
+    persistForm();
+    return;
+  }
   rememberProjectDraft();
   setProjectDraft(projects.value);
   syncYouTubeSubmit();
@@ -246,7 +348,7 @@ projects.onchange = () => {
 async function load() {
   prefillGeneration++;
   byId("fields").disabled = true;
-  const previousProject = projects.value || activeProjectId;
+  let previousProject = projects.value || activeProjectId || restoredProjectId;
   const previousReason = reason.value;
   const previousNote = note.value;
   try {
@@ -259,11 +361,25 @@ async function load() {
         !draft ||
         draft.requestId !== requestId ||
         !Object.hasOwn(names, draft.kind)
-      )
+      ) {
+        draft = undefined;
+        clearForm();
         throw new Error(
           "This capture expired. Return to the source and capture it again.",
         );
+      }
+      if (draft.kind !== "youtube") {
+        previousProject = restoredProjectId = restoreForm();
+        keepCaptureAlive();
+      }
       delete draft.captureWarnings;
+      const { longPage } = draft;
+      delete draft.longPage;
+      if (longPage) {
+        const { WholePage } = await import("./src/whole-page.mjs");
+        wholePage = new WholePage(document, longPage);
+        wholePage.capture();
+      }
       writeRequestId = draft.requestId;
       byId("heading").textContent = byId("submit").textContent =
         names[draft.kind];
@@ -326,9 +442,10 @@ async function load() {
     if (!list.length) throw new Error("Your account has no writable projects.");
     const preferred = list.some((project) => project.id === previousProject)
       ? previousProject
-      : list.length === 1
+      : list.length === 1 && !restoredProjectId
         ? list[0].id
         : "";
+    restoredProjectId = "";
     projects.value = preferred;
     if (draft.kind === "youtube") {
       setProjectDraft(preferred);
@@ -337,6 +454,7 @@ async function load() {
       if (previousProject === preferred && previousNote)
         note.value = previousNote;
     }
+    persistForm();
     byId("fields").disabled = false;
     byId("retry").hidden = true;
     status.textContent = "Connected to " + paired.origin;
@@ -493,8 +611,16 @@ byId("save").onsubmit = async (event) => {
       }
     }
     if (draft.kind !== "youtube") {
-      const { requestId: _original, ...payload } = body;
-      const intent = JSON.stringify({ projectId, payload });
+      // All other capture data is immutable for this confirmation request.
+      // Use only the editable values so retry IDs fit in tab session storage.
+      const intent = JSON.stringify({
+        projectId,
+        speaker: body.quote?.speaker,
+        speakerTitle: body.quote?.speakerTitle,
+        topics: body.topics,
+        notes: body.notes,
+        repairCaptureId: body.repairCaptureId,
+      });
       if (!intentRequestIds.has(intent))
         intentRequestIds.set(
           intent,
@@ -502,6 +628,7 @@ byId("save").onsubmit = async (event) => {
         );
       attemptedIntent = intent;
       body = { ...body, requestId: intentRequestIds.get(intent) };
+      persistForm();
     }
     const receipt = await gateway(
       paired.origin,
@@ -509,6 +636,7 @@ byId("save").onsubmit = async (event) => {
       body,
       paired.key,
     );
+    await releaseCapture();
     const reused = receipt.sourceDisposition === "reused";
     const link = byId("open-source");
     const href = verifiedSourceLink(receipt, projectId, paired.origin);
@@ -562,13 +690,17 @@ byId("save").onsubmit = async (event) => {
       status.textContent =
         "Already in this project — existing source citation retained. " +
         status.textContent;
+    wholePage?.attach({ ...paired, projectId, captureId: receipt.captureId });
     complete = true;
     draft = undefined;
     byId("cancel").textContent = "Close";
     byId("settings").hidden = true;
     byId("cancel").focus();
-    if (body.kind === "quote" && !reused && !receipt.missingPictures?.length)
-      setTimeout(() => window.close(), 900);
+    if (body.kind === "quote" && !reused && !receipt.missingPictures?.length) {
+      // Closing now would lose the rest of the page.
+      if (wholePage) wholePage.whenSaved(() => window.close());
+      else setTimeout(() => window.close(), 900);
+    }
   } catch (error) {
     status.textContent = error.message;
     if (

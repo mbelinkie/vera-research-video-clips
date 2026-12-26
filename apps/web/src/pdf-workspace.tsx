@@ -28,8 +28,11 @@ import {
   type LibrarySource,
   type PdfQuoteRequest,
 } from "@research-video/contracts";
+import { maxPdfImagePixels } from "@research-video/contracts/pdf-picture-sizing";
 import { isDesktopRuntime } from "./api-client.ts";
-import { PdfHighlights, PdfPage } from "./pdf-page.tsx";
+import { PdfHighlights } from "./pdf-highlights.tsx";
+import { PdfPage } from "./pdf-page.tsx";
+import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 import { initialPdfSelection, updatePdfSelection } from "./pdf-selection.ts";
 import {
   researchError,
@@ -46,6 +49,7 @@ import {
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 const assetPaths = import.meta.glob<string>(
   [
@@ -204,7 +208,7 @@ export function PdfWorkspace({
         useWorkerFetch: false,
         disableWorkerRendering: true,
         useSystemFonts: false,
-        maxImageSize: 16_000_000,
+        maxImageSize: maxPdfImagePixels,
         canvasMaxAreaInBytes: 64_000_000,
         stopAtErrors: true,
         verbosity: VerbosityLevel.ERRORS,
@@ -326,6 +330,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page <= 1 || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page <= 1
+                      ? "Already on the first page."
+                      : undefined
+                }
                 onClick={() => openPage(page - 1)}
               >
                 Previous page
@@ -349,6 +360,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page >= pdf.numPages || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page >= pdf.numPages
+                      ? "Already on the last page."
+                      : undefined
+                }
                 onClick={() => openPage(page + 1)}
               >
                 Next page
@@ -374,6 +392,13 @@ export function PdfWorkspace({
                 <button
                   type="button"
                   disabled={!selected || Boolean(pending)}
+                  aria-description={
+                    pending
+                      ? "Finish logging the current quote first."
+                      : !selected
+                        ? "Select text within a PDF page first."
+                        : undefined
+                  }
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => setPending(selected)}
                 >
@@ -405,12 +430,25 @@ export function PdfWorkspace({
         )
       )}
       {pending && canWrite && sha256 && !view?.error && (
-        <PdfQuoteForm
+        <SelectedQuoteForm
+          name="PDF quote"
           request={request}
           path={`${base}/quotes`}
           source={source}
-          selection={pending}
-          documentSha256={sha256}
+          fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}:${JSON.stringify(pending.highlight)}`}
+          text={pending.text}
+          place={`Page ${pending.highlight.page}`}
+          read={({ speaker, speakerTitle, ...rest }) =>
+            PdfQuoteRequestSchema.safeParse({
+              ...rest,
+              documentSha256: sha256,
+              content: {
+                ...pending,
+                ...(speaker ? { speaker } : {}),
+                ...(speakerTitle ? { speakerTitle } : {}),
+              },
+            })
+          }
           onClose={() => {
             document.getSelection()?.removeAllRanges();
             setPending(undefined);
@@ -528,7 +566,7 @@ function SavedPdfPage({
     };
   }, [path, request]);
   if (error) return <p role="alert">{error}</p>;
-  if (!url) return <p role="status">Loading the saved page…</p>;
+  if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
 
   return (
     <div className="pdf-page pdf-saved-page">
@@ -538,168 +576,5 @@ function SavedPdfPage({
       />
       <PdfHighlights highlight={quote.content.highlight} />
     </div>
-  );
-}
-
-function PdfQuoteForm({
-  request,
-  path,
-  source,
-  selection,
-  documentSha256,
-  onClose,
-  onSaved,
-}: {
-  request: ResearchRequest;
-  path: string;
-  source: LibrarySource;
-  selection: PdfQuoteRequest["content"];
-  documentSha256: string;
-  onClose(): void;
-  onSaved(quote: Quote): void;
-}) {
-  const fieldKey = `pdf-quote:${source.id}:${source.version}:${documentSha256}:${JSON.stringify(selection.highlight)}`;
-  const [key, setKey] = useExpiryField(
-    fieldKey + ":intent",
-    () => crypto.randomUUID(),
-    true,
-    undefined,
-    true,
-  );
-  const [speaker, setSpeaker] = useExpiryField(
-    fieldKey + ":speaker",
-    "",
-    true,
-    "PDF quote speaker",
-  );
-  const [speakerTitle, setSpeakerTitle] = useExpiryField(
-    fieldKey + ":speaker-title",
-    "",
-    true,
-    "PDF quote speaker",
-  );
-  const [topics, setTopics] = useExpiryField(
-    fieldKey + ":topics",
-    "",
-    true,
-    "PDF quote Topics",
-  );
-  const [notes, setNotes] = useExpiryField(
-    fieldKey + ":notes",
-    "",
-    true,
-    "PDF quote note",
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const write = useResearchMutation();
-  const speakerInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    speakerInput.current?.focus();
-  }, []);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (write.current) return;
-    const fields = new FormData(event.currentTarget);
-    const speaker = String(fields.get("speaker")).trim();
-    const speakerTitle = String(fields.get("speakerTitle")).trim();
-    const body = PdfQuoteRequestSchema.safeParse({
-      idempotencyKey: key,
-      documentSha256,
-      content: {
-        ...selection,
-        ...(speaker ? { speaker } : {}),
-        ...(speakerTitle ? { speakerTitle } : {}),
-      },
-      notes: fields.get("notes"),
-      topics: String(fields.get("topics"))
-        .split(",")
-        .map((topic) => topic.trim())
-        .filter(Boolean),
-    });
-    if (!body.success) {
-      setError(body.error.issues[0]?.message ?? "Check the quote fields.");
-      return;
-    }
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const item = verifyItem(
-        await readResearch(request, path, LibraryItemSchema, {
-          ...jsonWrite("POST", body.data),
-          signal: controller.signal,
-        }),
-        source.projectId,
-        source.id,
-      );
-      if (item.kind !== "quote")
-        throw new Error("The server did not return a quote.");
-      if (!controller.signal.aborted) onSaved(item);
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(researchError(caught, "The PDF quote could not be saved."));
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-      write.current = null;
-    }
-  }
-  return (
-    <form
-      className="research-quote-form pdf-quote-form"
-      aria-label="Log PDF quote"
-      onChange={() => setKey(crypto.randomUUID())}
-      onSubmit={(event) => void save(event)}
-    >
-      <blockquote>{selection.text}</blockquote>
-      <p>Page {selection.highlight.page}</p>
-      <fieldset disabled={busy}>
-        <label>
-          Speaker name{" "}
-          <input
-            ref={speakerInput}
-            name="speaker"
-            maxLength={300}
-            value={speaker}
-            onChange={(event) => setSpeaker(event.target.value)}
-          />
-        </label>
-        <label>
-          Speaker title{" "}
-          <input
-            name="speakerTitle"
-            maxLength={300}
-            value={speakerTitle}
-            onChange={(event) => setSpeakerTitle(event.target.value)}
-          />
-        </label>
-        <label>
-          Topics{" "}
-          <input
-            name="topics"
-            placeholder="Comma-separated Topics"
-            value={topics}
-            onChange={(event) => setTopics(event.target.value)}
-          />
-        </label>
-        <label>
-          Note{" "}
-          <textarea
-            name="notes"
-            maxLength={20_000}
-            value={notes}
-            onChange={(event) => setNotes(event.target.value)}
-          />
-        </label>
-        <div className="research-toolbar">
-          <button type="submit">{busy ? "Saving…" : "Save quote"}</button>
-          <button type="button" onClick={onClose}>
-            Cancel
-          </button>
-        </div>
-      </fieldset>
-      {error && <p role="alert">{error}</p>}
-    </form>
   );
 }

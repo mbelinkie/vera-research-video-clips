@@ -1,3 +1,4 @@
+import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { readFileSync } from "node:fs";
@@ -47,6 +48,7 @@ import {
 import {
   YouTubeDataApiDurationMetadataProvider,
   YouTubeDataApiSearchProvider,
+  YouTubeReleaseVideoProvider,
   YouTubeOEmbedMetadataProvider,
 } from "@research-video/providers";
 import { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -400,7 +402,11 @@ async function startCloudApiRuntime(
   const peopleProducerSubject = pilot
     ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
     : undefined;
+  const releaseVideoProvider = config.youtubeApiKey
+    ? new YouTubeReleaseVideoProvider(config.youtubeApiKey)
+    : undefined;
   const apiDependencies: CloudApiDependencies = {
+    ...(releaseVideoProvider ? { releaseVideoProvider } : {}),
     ...(peopleProducerSubject &&
     config.cognitoIssuer &&
     scopedSubject(config.cognitoIssuer, peopleProducerSubject)
@@ -450,6 +456,7 @@ async function startCloudApiRuntime(
         const issued = await uploadUrlIssuer.issueGetUrl({
           objectKey: stored.key,
           objectVersionId: stored.versionId,
+          projectId: null,
           expiresInSeconds,
         });
         const apiOrigin = (
@@ -667,14 +674,42 @@ async function startCloudApiRuntime(
     : undefined;
   void pumpJobQueue();
 
+  const releaseMaintenance = new ReleaseMetadataMaintenance(
+    database,
+    releaseVideoProvider,
+  );
+  let releaseMaintenanceRunning: Promise<void> | undefined;
+  const pumpReleaseMetadata = () => {
+    if (releaseMaintenanceRunning) return;
+    const work = async () => {
+      if (await awaitingPilotUpdate()) return;
+      await releaseMaintenance.sweep();
+    };
+    releaseMaintenanceRunning = (
+      shared ? shared.lifetime.run("materializer", work) : work()
+    )
+      .catch(() => {
+        app.log.warn(
+          "Release metadata maintenance failed; expired details remain hidden.",
+        );
+      })
+      .finally(() => {
+        releaseMaintenanceRunning = undefined;
+      });
+  };
+  const releaseMaintenanceTimer = setInterval(pumpReleaseMetadata, 60_000);
+  pumpReleaseMetadata();
+
   const stopPumps = () => {
     clearInterval(localModelPumpTimer);
+    clearInterval(releaseMaintenanceTimer);
     if (queuePumpTimer) clearInterval(queuePumpTimer);
   };
   app.addHook("onClose", async () => {
     shared?.lifetime.beginDrain();
     stopPumps();
     try {
+      await releaseMaintenanceRunning;
       await shared?.lifetime.waitForIdle();
     } finally {
       jobQueue?.destroy();

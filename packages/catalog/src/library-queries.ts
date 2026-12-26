@@ -9,6 +9,8 @@ import {
   SourceCountsSchema,
   type CatalogKnownRows,
   type ItemListQuery,
+  ResearchSearchPageSchema,
+  type ResearchSearchQuery,
   type ItemSnapshotQuery,
   type LibraryEntryQuery,
   SourceSnapshotRowSchema,
@@ -63,6 +65,9 @@ function itemFields(row: DbRow) {
     version: row.version,
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
+    ...(row.import_provenance == null
+      ? {}
+      : { importProvenance: row.import_provenance }),
     hidden: row.hidden === true,
     hiddenAt:
       row.hidden_at === null || row.hidden_at === undefined
@@ -309,7 +314,21 @@ const itemIsHidden = `EXISTS (
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
+const itemImportProvenance = `(
+  SELECT jsonb_build_object(
+    'originProjectId', p.origin_project_id,
+    'originProjectName', p.origin_project_name,
+    'originItemId', p.origin_item_id,
+    'originVersion', p.origin_version,
+    'importedBy', p.imported_by,
+    'importedAt', p.imported_at,
+    'operationId', p.operation_id
+  ) FROM library_import_provenance p
+  WHERE p.project_id = i.project_id AND p.target_item_id = i.id
+)`;
+
 const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
+  ${itemImportProvenance} AS import_provenance,
   ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at`;
 const itemWithTopics = `${itemProjection} FROM project_library_items i`;
 
@@ -353,6 +372,17 @@ const pageGroupMatches = `(i.kind = 'page' AND EXISTS (
          WHERE head.project_id = i.project_id AND head.page_id = i.id
            AND strpos(lower(groups.entry ->> 'name'), lower($4)) > 0
        ))`;
+const itemTextMatches = `EXISTS (
+         SELECT 1 FROM unnest(ARRAY[
+           i.content ->> 'title',
+           i.content ->> 'text',
+           i.content ->> 'originalText',
+           i.content ->> 'speaker',
+           i.content ->> 'speakerTitle',
+           i.content ->> 'credit',
+           i.notes
+         ]) AS field(value) WHERE strpos(lower(field.value), lower($4)) > 0
+       )`;
 const itemListPredicates = (
   includePages: boolean,
 ) => `JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
@@ -365,17 +395,7 @@ const itemListPredicates = (
          JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
          WHERE it.item_id = i.id AND t.normalized_name = $3
        ))
-       AND ($4::text IS NULL OR EXISTS (
-         SELECT 1 FROM unnest(ARRAY[
-           i.content ->> 'title',
-           i.content ->> 'text',
-           i.content ->> 'originalText',
-           i.content ->> 'speaker',
-           i.content ->> 'speakerTitle',
-           i.content ->> 'credit',
-           i.notes
-         ]) AS field(value) WHERE strpos(lower(field.value), lower($4)) > 0
-       ) OR ${sourceTextMatches}${includePages ? ` OR ${pageGroupMatches}` : ""})
+       AND ($4::text IS NULL OR ${itemTextMatches} OR ${sourceTextMatches}${includePages ? ` OR ${pageGroupMatches}` : ""})
        AND ($5::uuid IS NULL OR i.created_by = $5)
        AND ($6::uuid IS NULL OR i.source_id = $6)
        AND ($7::text IS NULL OR (${itemIsHidden} = ($7 = 'only')))
@@ -470,6 +490,62 @@ export async function listLibraryItems(
   return rows.map(mapItem);
 }
 
+/** Search and page over memberships in the same statement that reads items.
+ * Use the legacy-aware projections, and only hydrate source/card data for the
+ * bounded result page. Archived projects are left out, as on the home page
+ * (#286). An absent project filter match is simply an empty page. */
+export async function searchMemberResearch(
+  db: LibraryQueryDatabase,
+  userId: string,
+  query: ResearchSearchQuery,
+) {
+  const { rows } = await db.query(
+    `WITH page AS MATERIALIZED (
+       SELECT i.*, p.name AS project_name
+       FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id
+       JOIN project_library_items i ON i.project_id = p.id
+       JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+       WHERE pm.user_id = $1 AND p.state = 'active'
+         AND ($2::uuid IS NULL OR p.id = $2)
+         AND i.kind IN ('clip', 'quote', 'still', 'audio')
+         AND ($3::text IS NULL OR i.kind = $3)
+         AND ($4::text IS NULL OR ${itemTextMatches} OR ${sourceTextMatches})
+       ORDER BY i.created_at DESC, i.project_id, i.id
+       LIMIT $5 OFFSET $6
+     )
+     ${itemProjection}, to_jsonb(s) AS source_row,
+       record.recent_sort_at AS source_added_at,
+       record.added_by AS source_added_by,
+       record.hidden_at IS NOT NULL AS source_hidden
+     FROM page i
+     JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+     JOIN library_sources record ON record.project_id = s.project_id AND record.id = s.id
+     ORDER BY i.created_at DESC, i.project_id, i.id`,
+    [
+      userId,
+      query.projectId ?? null,
+      query.kind ?? null,
+      query.q ?? null,
+      query.limit + 1,
+      query.offset,
+    ],
+  );
+  return ResearchSearchPageSchema.parse({
+    results: rows.slice(0, query.limit).map((row) => ({
+      project: { id: row.project_id, name: row.project_name },
+      item: mapItem(row),
+      source: mapSource({
+        ...(row.source_row as DbRow),
+        added_at: row.source_added_at,
+        added_by: row.source_added_by,
+        hidden: row.source_hidden,
+      }),
+    })),
+    hasMore: rows.length > query.limit,
+  });
+}
+
 /** Observe the target body, hide partition and ordinal in one SQL snapshot.
  * Rank all logged kinds (not just quotes), without aggregating other item bodies.
  */
@@ -525,6 +601,7 @@ export async function readLibraryItemChanges(
     `WITH page AS (
        SELECT i.id, i.project_id, i.version, i.created_at, i.updated_at,
          ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at,
+         ${itemImportProvenance} AS import_provenance,
          row_number() OVER (ORDER BY ${itemListOrder(query)}) AS ordinal
        FROM project_library_items i
        ${predicates} AND ($${params.length + 4}::uuid IS NULL OR i.id = $${params.length + 4})

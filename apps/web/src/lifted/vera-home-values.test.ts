@@ -117,17 +117,45 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
       },
     ],
   ]);
-  const wide = veraHomeValues(input({ rosters, tooltip: "own" })).rows[1]!;
+  const wide = veraHomeValues(input({ rosters, tooltip: "own", userId: "1" }))
+    .rows[1]!;
   expect(wide.writers).toEqual([{ i: "AO" }, { i: "EE" }]);
   expect(wide.readers).toBe("+1 · 1 Viewer");
   expect(wide.tipGroups).toEqual([
-    { k: "Producer · 1", names: "Alice Owner (owner)" },
-    { k: "Editor · 1", names: "Ed Editor" },
-    { k: "Viewer · 1", names: "Zoe Viewer" },
+    { k: "Producers · 1", names: "Alice Owner (owner) (you)" },
+    { k: "Editors · 1", names: "Ed Editor" },
+    { k: "Viewers · 1", names: "Zoe Viewer" },
   ]);
   expect(wide.tipId).toBe("memtip-own");
   expect(
     veraHomeValues(input({ rosters, compact: true })).rows[1]!.readers,
   ).toBe("+1");
   expect(veraHomeValues(input({ rosters })).rows[0]!.writers).toEqual([]);
+});
+
+test("980 retains the release marker and menu slot without changing open order", () => {
+  const release = {
+    markId: "m",
+    revision: 1,
+    markedBy: "owner",
+    markedAt: "2026-12-25T09:00:00Z",
+  };
+  const menu = vi.fn(() => "row menu");
+  const values = veraHomeValues(
+    input({
+      projects: [
+        { ...projects[0]!, release, releaseRevision: 1 },
+        projects[1]!,
+      ],
+      renderMenu: menu,
+    }),
+  );
+  expect(values.rows.map((r) => r.id)).toEqual(["view", "own"]);
+  expect(values.rows[0]).toMatchObject({
+    released: true,
+    releaseLabel: "Released December 25, 2026",
+    menu: "row menu",
+  });
+  expect(values.rows[1]?.released).toBe(false);
+  expect(menu).toHaveBeenCalledTimes(2);
 });

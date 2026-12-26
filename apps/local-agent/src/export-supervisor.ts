@@ -1,3 +1,10 @@
+import {
+  LoggedExportAccessEndedCode,
+  ProcessAcceptedLoggedExportResponseSchema,
+  type ProcessAcceptedLoggedExportResponse,
+} from "@research-video/contracts";
+import type { LocalExportQueue } from "@research-video/db-local";
+
 const RegistrationRefreshMs = 45_000;
 const HeartbeatIntervalMs = 20_000;
 const IdleDelayMs = 5_000;
@@ -30,7 +37,8 @@ export interface LocalExportSupervisorDependencies {
   isDraining(): boolean;
   register(): Promise<void>;
   heartbeat(): Promise<void>;
-  nextAcceptedLoggedRequestId(): string | undefined;
+  /** The oldest accepted export still to be reported, passing over `skipped`. */
+  nextAcceptedLoggedRequestId(skipped: ReadonlySet<string>): string | undefined;
   claimLoggedRequestId(): Promise<string | undefined>;
   processLogged(requestId: string): Promise<void>;
   nextExportOnlyRequestId(): string | undefined;
@@ -62,6 +70,9 @@ export class LocalExportSupervisor {
   #state: LocalExportSupervisorState = "paused";
   #issue: LocalExportSupervisorIssue | undefined;
   #failures = 0;
+  /** Exports whose last turn failed. Each waits by itself, so one that cannot
+   * finish never holds up the others (#1020). */
+  readonly #deferred = new Map<string, { failures: number; retryAt: number }>();
   #cycle: Promise<void> | undefined;
   #registration: Promise<void> | undefined;
   #loopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -154,16 +165,35 @@ export class LocalExportSupervisor {
     try {
       await this.#ensureRegistered();
       if (!this.#canStartWork()) return;
-      let loggedRequestId = this.dependencies.nextAcceptedLoggedRequestId();
+      let failure: { error: unknown } | undefined;
+      let succeeded = false;
+      const process = async (requestId: string) => {
+        this.#processedWork = true;
+        this.#state = "processing_logged";
+        try {
+          await this.dependencies.processLogged(requestId);
+          this.#deferred.delete(requestId);
+          succeeded = true;
+        } catch (error) {
+          failure = { error };
+          this.#defer(requestId);
+        }
+      };
+      let loggedRequestId = this.dependencies.nextAcceptedLoggedRequestId(
+        new Set(this.#deferred.keys()),
+      );
       if (!loggedRequestId) {
         if (!this.#canStartWork()) return;
         loggedRequestId = await this.dependencies.claimLoggedRequestId();
       }
       if (!this.#canStartWork()) return;
-      if (loggedRequestId) {
-        this.#processedWork = true;
-        this.#state = "processing_logged";
-        await this.dependencies.processLogged(loggedRequestId);
+      if (loggedRequestId) await process(loggedRequestId);
+
+      if (!this.#canStartWork()) return;
+      const waiting = this.#waiting();
+      if (waiting.size < this.#deferred.size) {
+        const retryId = this.dependencies.nextAcceptedLoggedRequestId(waiting);
+        if (retryId) await process(retryId);
       }
 
       if (!this.#canStartWork()) return;
@@ -173,6 +203,13 @@ export class LocalExportSupervisor {
         this.#processedWork = true;
         this.#state = "processing_export_only";
         await this.dependencies.processExportOnly(exportOnlyRequestId);
+        succeeded = true;
+      }
+      if (failure) {
+        // Registration may be what failed, so it is renewed before more work.
+        this.#registeredAt = undefined;
+        this.#heartbeatAt = undefined;
+        if (!succeeded) throw failure.error;
       }
       this.#failures = 0;
       this.#issue = undefined;
@@ -185,6 +222,23 @@ export class LocalExportSupervisor {
       this.#state = "backing_off";
       throw error;
     }
+  }
+
+  #defer(requestId: string): void {
+    const failures = (this.#deferred.get(requestId)?.failures ?? 0) + 1;
+    this.#deferred.set(requestId, {
+      failures,
+      retryAt: this.#now() + errorDelay(failures),
+    });
+  }
+
+  #waiting(): Set<string> {
+    const now = this.#now();
+    return new Set(
+      [...this.#deferred]
+        .filter(([, { retryAt }]) => retryAt > now)
+        .map(([requestId]) => requestId),
+    );
   }
 
   async #ensureRegistered(): Promise<void> {
@@ -250,10 +304,7 @@ export class LocalExportSupervisor {
           if (!this.#enabled || this.#stopped) return;
           const delay =
             this.#state === "backing_off"
-              ? Math.min(
-                  ErrorDelayMs * 2 ** Math.max(0, this.#failures - 1),
-                  MaxErrorDelayMs,
-                )
+              ? errorDelay(this.#failures)
               : IdleDelayMs;
           const nextDelay =
             this.#state === "backing_off"
@@ -287,6 +338,51 @@ export class LocalExportSupervisor {
     this.#loopTimer = undefined;
     this.#heartbeatTimer = undefined;
   }
+}
+
+function errorDelay(failures: number): number {
+  return Math.min(
+    ErrorDelayMs * 2 ** Math.max(0, failures - 1),
+    MaxErrorDelayMs,
+  );
+}
+
+/** The project server's one refusal that repeating can never change. */
+export function isLoggedExportAccessEnded(error: unknown): boolean {
+  return (
+    (error as { code?: unknown } | undefined)?.code ===
+    LoggedExportAccessEndedCode
+  );
+}
+
+/** Runs one accepted export and records how its report to the server ended. */
+export async function processAndSettleLoggedExport(
+  requestId: string,
+  process: (requestId: string) => Promise<unknown>,
+  queue: Pick<
+    LocalExportQueue,
+    "markLoggedExportReconciled" | "settleLoggedExportRefused"
+  >,
+): Promise<void> {
+  let response: ProcessAcceptedLoggedExportResponse;
+  try {
+    response = ProcessAcceptedLoggedExportResponseSchema.parse(
+      await process(requestId),
+    );
+  } catch (error) {
+    if (!isLoggedExportAccessEnded(error)) throw error;
+    queue.settleLoggedExportRefused(requestId);
+    return;
+  }
+  queue.markLoggedExportReconciled(
+    requestId,
+    response.execution === "complete" ||
+      response.execution === "already_complete"
+      ? "success"
+      : response.execution === "failed"
+        ? "failure"
+        : "canceled",
+  );
 }
 
 function classifySupervisorIssue(error: unknown): LocalExportSupervisorIssue {

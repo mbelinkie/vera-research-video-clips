@@ -10,9 +10,11 @@ import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
+export * from "./library-import.js";
 export * from "./pdf.js";
 export * from "./page-capture.js";
 export * from "./saved-page.js";
+export * from "./saved-page-quote.js";
 export type { PdfPageRepresentationV1 } from "./pdf-page-representation.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
@@ -908,10 +910,14 @@ export const RegisterUserRequestSchema = z.strictObject({
   handle: UserHandleSchema.optional(),
 });
 
+/** One rule for a project's name, whether it is being created or renamed. */
+export const ProjectNameSchema = z.string().trim().min(1).max(160);
+const ProjectDescriptionSchema = z.string().trim().max(2_000);
+
 export const CreateProjectRequestSchema = z
   .object({
-    name: z.string().trim().min(1).max(160),
-    description: z.string().trim().max(2_000).default(""),
+    name: ProjectNameSchema,
+    description: ProjectDescriptionSchema.default(""),
     kind: ProjectKindSchema.default("shared"),
     visibility: ProjectVisibilitySchema.optional(),
   })
@@ -985,7 +991,7 @@ export const TransferProjectOwnershipRequestSchema = z.object({
 
 const ProjectShape = {
   id: IdSchema,
-  name: z.string().trim().min(1).max(160),
+  name: ProjectNameSchema,
   description: z.string().trim().max(2_000).default(""),
   kind: ProjectKindSchema,
   visibility: ProjectVisibilitySchema,
@@ -1015,9 +1021,73 @@ export const ProjectSchema = z
   .object(ProjectShape)
   .superRefine(validateProjectKindVisibility);
 
+/** Catalog-owned release metadata, never accepted from the browser. */
+export const ReleaseVideoIdSchema = z.string().regex(/^[A-Za-z0-9_-]{11}$/u);
+export const ReleaseVideoSchema = z
+  .object({
+    videoId: ReleaseVideoIdSchema,
+    title: z.string().trim().min(1).max(1000),
+    publishedAt: UtcTimestampSchema,
+    metadataFetchedAt: UtcTimestampSchema,
+  })
+  .strict();
+export const ProjectReleaseSchema = z
+  .object({
+    markId: IdSchema,
+    revision: z.number().int().positive(),
+    markedBy: IdSchema,
+    markedAt: UtcTimestampSchema,
+    video: ReleaseVideoSchema.optional(),
+  })
+  .strict();
+const releaseCommandBase = z.object({
+  expectedRevision: z.number().int().nonnegative().max(2147483647),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+export const ProjectReleaseCommandSchema = z.discriminatedUnion("command", [
+  releaseCommandBase
+    .extend({
+      command: z.literal("mark"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("change-video"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase.extend({ command: z.literal("undo") }).strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("put-back"),
+      undoKey: releaseCommandBase.shape.idempotencyKey,
+    })
+    .strict(),
+]);
+export const ProjectReleaseReceiptSchema = z
+  .object({
+    projectId: IdSchema,
+    revision: z.number().int().positive(),
+    markId: IdSchema.optional(),
+  })
+  .strict();
+export type ReleaseVideo = z.infer<typeof ReleaseVideoSchema>;
+export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
+export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
+export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
+    /** Present only when the project is not active. "closed" appears only in
+     * the receipt of its deletion: nobody can read a deleted project. */
+    state: z.enum(["archived", "closed"]).optional(),
+    releaseRevision: z.number().int().nonnegative().optional(),
+    release: ProjectReleaseSchema.optional(),
+    ownerDisplayName: UserSchema.shape.displayName.optional(),
+    archivedByDisplayName: UserSchema.shape.displayName.optional(),
+    archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
     memberCount: z.number().int().positive().max(100_000),
   })
@@ -1035,6 +1105,18 @@ export const ProjectMemberSchema = z.object({
 /** Own-membership only: stable across role edits, increasing across admissions. */
 export const OwnProjectMembershipSchema = ProjectMemberSchema.extend({
   admissionEpoch: z.number().int().positive(),
+});
+
+/** What a member's page needs to act on the project itself: its current name,
+ * version and whether it is archived (#286). Nobody can read a deleted one. */
+export const OwnProjectAccessSchema = z.object({
+  membership: OwnProjectMembershipSchema,
+  project: z.object({
+    id: IdSchema,
+    name: ProjectNameSchema,
+    version: z.number().int().positive(),
+    state: z.enum(["active", "archived"]),
+  }),
 });
 
 /** Scoped current membership for an authorized stale role-change conflict. */
@@ -1185,6 +1267,33 @@ export const UpdateProjectGovernanceRequestSchema = z
     ]),
   })
   .strict();
+export const RenameProjectRequestSchema = z
+  .object({
+    name: ProjectNameSchema,
+    expectedVersion: z.number().int().positive(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
+export const UpdateProjectDescriptionRequestSchema = z.strictObject({
+  description: ProjectDescriptionSchema,
+  expectedVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
+/** #286: archive, restore and delete all carry the same request. */
+export const ChangeProjectStateRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+export const ProjectStateCommandSchema = z.enum([
+  "archive",
+  "restore",
+  "delete",
+]);
+
 export const ProjectGovernanceEventSchema = z
   .object({
     id: IdSchema,
@@ -1200,6 +1309,14 @@ export const ProjectGovernanceEventSchema = z
       "member_role_changed",
       "member_removed",
       "ownership_transferred",
+      "project_renamed",
+      "project_archived",
+      "project_restored",
+      "project_closed",
+      "project_released",
+      "project_release_video_changed",
+      "project_release_undone",
+      "project_release_restored",
     ]),
     actorId: IdSchema,
     targetUserId: IdSchema.optional(),
@@ -5575,14 +5692,39 @@ export const AddEnglishSubtitlesRequestSchema = z.strictObject({
     .max(20 * 1024 * 1024),
 });
 
-export const ActiveTranscriptBundleSchema = z.object({
-  transcriptVersionId: IdSchema,
-  manifest: TranscriptManifestSchema,
-  manifestObject: FinalizedObjectSchema.extend({
-    type: z.literal("manifest"),
-  }),
-  downloads: z.array(TranscriptDownloadTargetSchema).min(2),
-});
+export const ActiveTranscriptBundleSchema = z
+  .object({
+    transcriptVersionId: IdSchema,
+    // Only a target-owned imported catalog version carries publication identity.
+    // The immutable manifest still names the original publication.
+    publication: z
+      .object({
+        projectId: IdSchema,
+        transcriptVersionId: IdSchema,
+        catalogProjectId: IdSchema,
+      })
+      .strict()
+      .optional(),
+    manifest: TranscriptManifestSchema,
+    manifestObject: FinalizedObjectSchema.extend({
+      type: z.literal("manifest"),
+    }),
+    downloads: z.array(TranscriptDownloadTargetSchema).min(2),
+  })
+  .superRefine((bundle, context) => {
+    if (
+      bundle.publication &&
+      (bundle.publication.projectId !== bundle.manifest.projectId ||
+        bundle.publication.transcriptVersionId !== bundle.manifest.id ||
+        bundle.publication.transcriptVersionId === bundle.transcriptVersionId)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Imported transcript publication identity does not match its manifest.",
+      });
+    }
+  });
 
 export const ProjectKeywordScanInputSnapshotSchema = z
   .object({
@@ -5599,8 +5741,11 @@ export const ProjectKeywordScanInputSnapshotSchema = z
       snapshot.job.attempt !== snapshot.attempt ||
       snapshot.transcript.transcriptVersionId !==
         snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.id !== snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.projectId !== snapshot.job.projectId ||
+      snapshot.transcript.manifest.id !==
+        (snapshot.transcript.publication?.transcriptVersionId ??
+          snapshot.job.transcriptVersionId) ||
+      (snapshot.transcript.publication?.catalogProjectId ??
+        snapshot.transcript.manifest.projectId) !== snapshot.job.projectId ||
       snapshot.transcript.manifest.catalogVideoId !==
         snapshot.job.projectVideoId
     ) {
@@ -6220,6 +6365,10 @@ export const StartPaidServiceRequestSchema =
   PaidServiceRequestCommandSchema.extend({
     /** The estimate shown beside Start. */
     estimateMicros: PaidMicrosSchema,
+    /** Older clients may replay an already started request, but new work
+     * requires explicit consent to the disclosure shown beside Start. */
+    disclosureVersion: z.number().int().positive().optional(),
+    consentAccepted: z.literal(true).optional(),
   }).strict();
 const PaidRequestPersonSchema = z
   .object({ userId: IdSchema, displayName: z.string() })
@@ -6516,6 +6665,52 @@ export const CloudProviderLaunchGrantSchema = z
     issuedAt: UtcTimestampSchema,
   })
   .strict();
+
+/** Explicit consent for a selected provider at a project Start boundary. */
+export const ProjectProviderConsentSchema = z
+  .object({
+    providerId: ProviderIdSchema,
+    service: LanguageServiceKindSchema,
+    disclosureVersion: z.number().int().positive(),
+    consentAccepted: z.literal(true),
+  })
+  .strict();
+
+/** Server-side evidence, not a renderer-facing grant or permission token. */
+export const ProjectProviderConsentEvidenceSchema = z
+  .object({
+    projectId: IdSchema,
+    accountId: IdSchema,
+    providerId: ProviderIdSchema,
+    service: LanguageServiceKindSchema,
+    disclosureVersion: z.number().int().positive(),
+    consentAcceptedAt: UtcTimestampSchema,
+  })
+  .strict();
+
+export const ProjectProviderLaunchAuthoritySchema =
+  ProjectProviderConsentEvidenceSchema.extend({
+    id: IdSchema,
+    issuedAt: UtcTimestampSchema,
+    expiresAt: UtcTimestampSchema,
+    version: z.number().int().positive(),
+  })
+    .strict()
+    .refine(
+      (grant) =>
+        Date.parse(grant.consentAcceptedAt) <= Date.parse(grant.issuedAt) &&
+        Date.parse(grant.issuedAt) < Date.parse(grant.expiresAt),
+      { message: "Project provider authority timestamps are inconsistent." },
+    );
+
+/** A saved provider choice conveys neither consent nor spending authority. */
+export const CloudProviderSelectionPreferenceSchema =
+  CloudProviderPreferenceSchema.omit({ accessRequestId: true }).strict();
+
+export const UpdateCloudProviderSelectionPreferenceRequestSchema =
+  UpdateCloudProviderPreferenceRequestSchema.omit({
+    accessRequestId: true,
+  }).strict();
 
 export const CloudProviderUsageSchema = z
   .object({
@@ -7162,6 +7357,7 @@ export const BatchOptionsSchema = z.object({
   priority: BatchPrioritySchema.default("normal"),
   /** Absence is compatibility-only and is interpreted as local Whisper. */
   transcriptionExecutionPolicy: TranscriptionExecutionPolicySchema.optional(),
+  transcriptionConsent: ProjectProviderConsentSchema.optional(),
   translationConsent: CloudTranslationConsentSchema.optional(),
 });
 
@@ -9862,6 +10058,9 @@ export const LoggedExportCanceledSchema = z
     }
   });
 
+/** The refusal code for an export whose project this person can no longer reach. */
+export const LoggedExportAccessEndedCode = "logged_export_access_ended";
+
 export const ProcessAcceptedLoggedExportRequestSchema = z
   .object({
     requestId: IdSchema,
@@ -10064,9 +10263,20 @@ export const WorkerUploadTranscriptArtifactRequestSchema = z
   })
   .strict();
 
+/** Why the free translator made this English although paid translation was
+ * chosen. */
+export const PaidTranslationMissedSchema = z.enum([
+  "monthly_limit_reached",
+  "paid_estimate_unavailable",
+  "paid_terms_changed",
+  "paid_approval_used",
+  "paid_translation_failed",
+]);
+
 export const WorkerFinalizeTranscriptRequestSchema =
   FinalizeTranscriptRequestSchema.extend({
     attempt: z.number().int().positive(),
+    paidTranslationMissed: PaidTranslationMissedSchema.optional(),
   });
 
 export const WorkerTranslateTranscriptRequestSchema = z
@@ -10215,6 +10425,7 @@ export type UpdateSessionProfileRequest = z.infer<
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
+export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
@@ -10238,6 +10449,14 @@ export type JoinOpenProjectRequest = z.infer<
 >;
 export type UpdateProjectGovernanceRequest = z.infer<
   typeof UpdateProjectGovernanceRequestSchema
+>;
+export type ChangeProjectStateRequest = z.infer<
+  typeof ChangeProjectStateRequestSchema
+>;
+export type ProjectStateCommand = z.infer<typeof ProjectStateCommandSchema>;
+export type RenameProjectRequest = z.infer<typeof RenameProjectRequestSchema>;
+export type UpdateProjectDescriptionRequest = z.infer<
+  typeof UpdateProjectDescriptionRequestSchema
 >;
 export type ProjectGovernanceEvent = z.infer<
   typeof ProjectGovernanceEventSchema
@@ -11133,6 +11352,21 @@ export type UpdateCloudProviderConfigurationRequest = z.infer<
 export type CloudProviderLaunchGrant = z.infer<
   typeof CloudProviderLaunchGrantSchema
 >;
+export type ProjectProviderConsent = z.infer<
+  typeof ProjectProviderConsentSchema
+>;
+export type ProjectProviderConsentEvidence = z.infer<
+  typeof ProjectProviderConsentEvidenceSchema
+>;
+export type ProjectProviderLaunchAuthority = z.infer<
+  typeof ProjectProviderLaunchAuthoritySchema
+>;
+export type CloudProviderSelectionPreference = z.infer<
+  typeof CloudProviderSelectionPreferenceSchema
+>;
+export type UpdateCloudProviderSelectionPreferenceRequest = z.infer<
+  typeof UpdateCloudProviderSelectionPreferenceRequestSchema
+>;
 export type CloudProviderUsage = z.infer<typeof CloudProviderUsageSchema>;
 export type CloudProviderOperation = z.infer<
   typeof CloudProviderOperationSchema
@@ -11245,6 +11479,7 @@ export type WorkerCreateTranscriptUploadRequest = z.infer<
 export type WorkerUploadTranscriptArtifactRequest = z.infer<
   typeof WorkerUploadTranscriptArtifactRequestSchema
 >;
+export type PaidTranslationMissed = z.infer<typeof PaidTranslationMissedSchema>;
 export type WorkerFinalizeTranscriptRequest = z.infer<
   typeof WorkerFinalizeTranscriptRequestSchema
 >;

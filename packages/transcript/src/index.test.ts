@@ -23,6 +23,7 @@ import {
   normalizeSelectionText,
   normalizeGeneratedTranscript,
   normalizeManualTimedBilingualImport,
+  normalizeEnglishSubtitles,
   normalizeTranslatedTranscript,
   normalizeWebVttCaption,
   normalizeSrtCaption,
@@ -1986,11 +1987,11 @@ describe("manual timed bilingual import", () => {
       "manual_import_cue_order_invalid",
     ],
     [
-      "overlap",
+      "zero-length cue",
       new TextEncoder().encode(
-        "1\n00:00:00,000 --> 00:00:01,500\nFirst\n\n2\n00:00:01,000 --> 00:00:02,000\nSecond\n",
+        "1\n00:00:01,000 --> 00:00:01,000\nEmpty duration\n",
       ),
-      "manual_import_cue_overlap",
+      "manual_import_invalid_format",
     ],
     [
       "duration overflow",
@@ -2009,6 +2010,267 @@ describe("manual timed bilingual import", () => {
       }),
     ).rejects.toMatchObject({ code, retryable: false });
   });
+
+  it("preserves nested overlapping cues through both import paths, selection and SRT export", async () => {
+    const cues = [
+      { startMs: 0, endMs: 2400, text: "First speaker" },
+      { startMs: 600, endMs: 1200, text: "Second speaker" },
+      { startMs: 1500, endMs: 1800, text: "Third speaker" },
+    ];
+    const bytes = new TextEncoder().encode(
+      "WEBVTT\n\n00:00.000 --> 00:02.400\nFirst speaker\n\n00:00.600 --> 00:01.200\nSecond speaker\n\n00:01.500 --> 00:01.800\nThird speaker\n",
+    );
+    const imported = await normalizeManualTimedBilingualImport({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee61",
+      videoId: "fixture-dzongkha",
+      sourceLanguage: "dz",
+      durationMs: 2500,
+      original: {
+        format: "srt",
+        bytes: new TextEncoder().encode(
+          "1\n00:00:00,000 --> 00:00:02,400\nFirst speaker\n\n2\n00:00:00,600 --> 00:00:01,200\nSecond speaker\n\n3\n00:00:01,500 --> 00:00:01,800\nThird speaker\n",
+        ),
+      },
+      english: { format: "vtt", bytes },
+    });
+    const uploaded = await normalizeEnglishSubtitles({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee62",
+      original: imported.original,
+      format: "vtt",
+      bytes,
+      durationMs: 2500,
+    });
+    expect(uploaded.track.sourceTrackId).toBe(imported.original.track.id);
+    for (const transcript of [imported.original, imported.english, uploaded]) {
+      expect(
+        transcript.segments.map(({ startMs, endMs, text }) => ({
+          startMs,
+          endMs,
+          text,
+        })),
+      ).toEqual(cues);
+      const [first, second] = transcript.segments;
+      const selection = deriveTranscriptSelection({
+        transcript,
+        anchor: { segmentId: second!.id },
+        focus: { segmentId: first!.id },
+      });
+      expect(selection).toMatchObject({
+        transcriptStartMs: 0,
+        transcriptEndMs: 2400,
+        exportStartMs: 0,
+        exportEndMs: 2400,
+        text: "First speaker Second speaker",
+        timingPrecision: "cue",
+      });
+      const firstToken = transcript.tokens.find(
+        (token) => token.segmentId === first!.id,
+      )!;
+      const lastToken = transcript.tokens.findLast(
+        (token) => token.segmentId === second!.id,
+      )!;
+      expect(
+        deriveTranscriptSelection({
+          transcript,
+          anchor: { segmentId: first!.id, tokenId: firstToken.id },
+          focus: { segmentId: second!.id, tokenId: lastToken.id },
+        }),
+      ).toMatchObject({
+        transcriptStartMs: 0,
+        transcriptEndMs: 2400,
+        exportStartMs: 0,
+        exportEndMs: 2400,
+        firstTokenId: firstToken.id,
+        lastTokenId: lastToken.id,
+        timingPrecision: "cue",
+      });
+      expect(segmentAtTime(transcript.segments, 2000, true)?.id).toBe(
+        first!.id,
+      );
+      expect(segmentAtTime(transcript.segments, 2400, true)).toBeUndefined();
+      expect(parseSrt(transcriptToSrt(transcript))).toEqual(cues);
+      expect(
+        parseSrt(clipRelativeSrt({ transcript, startMs: 500, endMs: 1400 })),
+      ).toEqual([
+        { startMs: 0, endMs: 900, text: "First speaker" },
+        { startMs: 100, endMs: 700, text: "Second speaker" },
+      ]);
+    }
+    expect(parseSrt(imported.originalSrt)).toEqual(cues);
+    expect(parseSrt(imported.englishSrt)).toEqual(cues);
+  });
+
+  it("keeps nested player attachments and preferred translated clip evidence complete", async () => {
+    const { original, english } = await normalizeManualTimedBilingualImport({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee61",
+      videoId: "fixture-dzongkha",
+      sourceLanguage: "dz",
+      durationMs: 5000,
+      original: {
+        format: "vtt",
+        bytes: new TextEncoder().encode(
+          "WEBVTT\n\n00:00.000 --> 00:04.000\nNative first\n\n00:00.500 --> 00:01.000\nNative second\n\n00:02.000 --> 00:03.000\nNative later\n",
+        ),
+      },
+      english: {
+        format: "vtt",
+        bytes: new TextEncoder().encode(
+          "WEBVTT\n\n00:00.000 --> 00:04.000\nEnglish first\n\n00:00.500 --> 00:01.000\nEnglish second\n",
+        ),
+      },
+    });
+    for (const endMs of [3500, 4000, 4500]) {
+      const attachment = derivePlayerRangeTranscriptAttachment({
+        transcript: english,
+        sourceStartMs: 0,
+        sourceEndMs: endMs,
+        exportStartMs: 0,
+        exportEndMs: endMs,
+      })!;
+      expect(attachment).toMatchObject({
+        transcriptStartMs: 0,
+        transcriptEndMs: Math.min(4000, endMs),
+        exportEndMs: endMs,
+        text: "English first English second",
+        timingPrecision: "cue",
+      });
+      expect(
+        buildClipLanguageEvidence({
+          original,
+          english,
+          startMs: attachment.transcriptStartMs,
+          endMs: attachment.transcriptEndMs,
+        }),
+      ).toMatchObject({
+        native: { text: "Native first Native second Native later" },
+        english: { text: "English first English second" },
+      });
+    }
+    const french = await normalizeTranslatedTranscript({
+      sourceTranscript: original,
+      targetLanguage: "fr",
+      provider: "fixture",
+      translations: original.segments.map((segment, index) => ({
+        sourceSegmentId: segment.id,
+        text: ["Premier", "Deuxieme", "Plus tard"][index]!,
+      })),
+    });
+    const preferred = await resolvePreferredTranscript({
+      preferredLanguage: "fr",
+      original,
+      english,
+      findLocal: async () => french,
+    });
+    expect(preferred).toMatchObject({ state: "ready", transcript: french });
+    if (preferred.state !== "ready") throw new Error("Missing preferred track");
+    const selection = deriveTranscriptSelection({
+      transcript: preferred.transcript,
+      anchor: { segmentId: french.segments[0]!.id },
+      focus: { segmentId: french.segments[1]!.id },
+    });
+    expect(selection).toMatchObject({
+      transcriptEndMs: 4000,
+      exportEndMs: 4000,
+      text: "Premier Deuxieme",
+    });
+    expect(
+      buildClipLanguageEvidence({
+        original,
+        english,
+        preferred: french,
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      }),
+    ).toMatchObject({
+      native: { text: "Native first Native second Native later" },
+      english: { text: "English first English second" },
+      preferred: { text: "Premier Deuxieme Plus tard" },
+    });
+    expect(
+      parseSrt(
+        clipRelativeSrt({
+          transcript: french,
+          startMs: selection.exportStartMs,
+          endMs: selection.exportEndMs,
+        }),
+      ),
+    ).toEqual([
+      { startMs: 0, endMs: 4000, text: "Premier" },
+      { startMs: 500, endMs: 1000, text: "Deuxieme" },
+      { startMs: 2000, endMs: 3000, text: "Plus tard" },
+    ]);
+  });
+
+  it("accepts cues with the same start through both upload paths", async () => {
+    const bytes = new TextEncoder().encode(
+      "WEBVTT\n\n00:00.000 --> 00:01.000\nFirst\n\n00:00.000 --> 00:00.500\nSame start\n",
+    );
+    const imported = await normalizeManualTimedBilingualImport({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee61",
+      videoId: "fixture-dzongkha",
+      sourceLanguage: "dz",
+      durationMs: 2500,
+      original: { format: "vtt", bytes },
+      english: { format: "vtt", bytes },
+    });
+    const uploaded = await normalizeEnglishSubtitles({
+      importId: "019fbb95-cd76-7920-93fa-e23ba755ee62",
+      original: imported.original,
+      format: "vtt",
+      bytes,
+      durationMs: 2500,
+    });
+    for (const transcript of [imported.original, imported.english, uploaded]) {
+      expect(
+        transcript.segments.map(({ startMs, endMs, text }) => ({
+          startMs,
+          endMs,
+          text,
+        })),
+      ).toEqual([
+        { startMs: 0, endMs: 1000, text: "First" },
+        { startMs: 0, endMs: 500, text: "Same start" },
+      ]);
+    }
+  });
+
+  it.each([
+    [
+      "00:01.000 --> 00:01.500\nLater\n\n00:00.000 --> 00:00.500\nEarlier",
+      "manual_import_cue_order_invalid",
+    ],
+    ["00:01.000 --> 00:01.000\nNo duration", "manual_import_invalid_format"],
+    ["00:00.000 --> 00:03.000\nToo long", "manual_import_cue_out_of_bounds"],
+  ])(
+    "still rejects invalid VTT timing through both upload paths (%s)",
+    async (body, code) => {
+      const input = {
+        importId: "019fbb95-cd76-7920-93fa-e23ba755ee61",
+        videoId: "fixture-dzongkha",
+        sourceLanguage: "dz",
+        durationMs: 2500,
+        original: { format: "srt" as const, bytes: originalSrt },
+        english: { format: "vtt" as const, bytes: englishVtt },
+      };
+      const { original } = await normalizeManualTimedBilingualImport(input);
+      const bytes = new TextEncoder().encode(`WEBVTT\n\n${body}\n`);
+      await expect(
+        normalizeManualTimedBilingualImport({
+          ...input,
+          english: { format: "vtt", bytes },
+        }),
+      ).rejects.toMatchObject({ code, retryable: false });
+      await expect(
+        normalizeEnglishSubtitles({
+          importId: input.importId,
+          original,
+          durationMs: input.durationMs,
+          format: "vtt",
+          bytes,
+        }),
+      ).rejects.toMatchObject({ code, retryable: false });
+    },
+  );
 
   it("rejects English and unresolved source languages", async () => {
     await expect(

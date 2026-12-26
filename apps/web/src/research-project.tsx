@@ -105,6 +105,7 @@ import {
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const PdfWorkspace = lazy(() =>
@@ -725,6 +726,20 @@ export function ResearchProject({
       sourceHeading.current?.focus();
   }, [framedId]);
 
+  // The quote editor closes back to the button that opened it (#914).
+  const manualQuoteOpener = useRef<Element | null>(null);
+  function openManualQuote(value: NonNullable<typeof manualQuote>) {
+    manualQuoteOpener.current = document.activeElement;
+    setManualQuote(value);
+  }
+  function closeManualQuote() {
+    const opener = manualQuoteOpener.current;
+    manualQuoteOpener.current = null;
+    setManualQuote(undefined);
+    queueMicrotask(() => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    });
+  }
   function closeTypedQuotes() {
     setTypedQuotes(false);
     focusAddPending.current = true;
@@ -834,7 +849,7 @@ export function ResearchProject({
               setManualQuote(undefined);
             }
           }}
-          onClose={() => setManualQuote(undefined)}
+          onClose={closeManualQuote}
         />
       )}
     </>
@@ -1194,7 +1209,7 @@ export function ResearchProject({
                       quote.sourceId !== source.id))
                 )
                   return;
-                setManualQuote({
+                openManualQuote({
                   sourceId: source.id,
                   ...(quote ? { quote } : {}),
                 });
@@ -1402,7 +1417,7 @@ export function ResearchProject({
               />
             )}
           {source?.kind === "pdf" && (
-            <Suspense fallback={<p role="status">Loading PDF…</p>}>
+            <Suspense fallback={<VeraLoading>Loading PDF…</VeraLoading>}>
               <PdfWorkspace
                 key={JSON.stringify([projectId, source.id, userId, canWrite])}
                 request={request}
@@ -1417,7 +1432,7 @@ export function ResearchProject({
                 }
                 onLogged={bump}
                 onEdit={(quote) =>
-                  setManualQuote({ sourceId: source.id, quote })
+                  openManualQuote({ sourceId: source.id, quote })
                 }
               />
             </Suspense>
@@ -1454,7 +1469,7 @@ export function ResearchProject({
                 // quote editor.
                 if (quote) {
                   setTypeQuote(undefined);
-                  setManualQuote({ sourceId: source.id, quote });
+                  openManualQuote({ sourceId: source.id, quote });
                 } else {
                   setManualQuote(undefined);
                   setTypeQuote({

@@ -300,6 +300,43 @@
       }
     },
     {
+      "id": "tl1104-shell-r2-research-848",
+      "title": "TL1104 shell r2 — Research #848 VERA logo and two-color mode switch",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-25",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/848#issuecomment-8069767298",
+        "note": "The Producer approved mark A in gold and blue, the login page and the switch colors, as recorded in the issue text and relayed in the linked claim comment, not written there by the Producer. This file copies them from the approved mockup; the Producer has not looked at it separately"
+      },
+      "authority": [
+        "Header row 1: the VERA logo that replaces the badge, and the Research | Authoring switch",
+        "Sign-in pages: the logo and full name that replace the badge"
+      ],
+      "background": [
+        "The #802 file (r2 with the #631 and #802 copy); nothing else is changed",
+        "All other TL1104 shell regions retain the original r2 authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 848 logo.dc.html": {
+            "size": 155452,
+            "sha256": "c0c4b4e772e6b74c21444682a4be4f43069b71bb7a4b8f2ea5bb289aa8999556"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 848 logo.dc.html"
+      }
+    },
+    {
       "id": "tl1106-settings-r7",
       "title": "TL1106 approved Project settings r7 — Research gear",
       "role": "feature",
@@ -313,7 +350,8 @@
         "Shared r7 Project settings dialog mounted from Research gear"
       ],
       "background": [
-        "Other header, account and new project regions retain TL1104 r2 authority; only the pending project-settings region moves to r7."
+        "Other header, account and new project regions retain TL1104 r2 authority; only the pending project-settings region moves to r7.",
+        "Research #980 (approved with Timeline #2000, December 25, 2026) takes Archive and Delete out of Project settings, so the default file says 'Name, description, rights'. The original r7 file stays locked."
       ],
       "source": {
         "kind": "repo-files",
@@ -322,6 +360,10 @@
           "TL1106 Project settings r7.dc.html": {
             "size": 530068,
             "sha256": "9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c"
+          },
+          "TL1106 Project settings r7 - Research 980 nav.dc.html": {
+            "size": 530059,
+            "sha256": "1ffce7f05fcd80d8b038f0fe166a1c35fe161c174cd8772968bac28d4c0aeb94"
           },
           "support.js": {
             "size": 69150,
@@ -334,7 +376,7 @@
         }
       },
       "entries": {
-        "default": "TL1106 Project settings r7.dc.html"
+        "default": "TL1106 Project settings r7 - Research 980 nav.dc.html"
       }
     }
   ]

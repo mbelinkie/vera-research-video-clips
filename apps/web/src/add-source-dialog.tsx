@@ -1,3 +1,10 @@
+import {
+  describeOff,
+  offReason,
+  viewerReason,
+  waitReason,
+} from "./off-reason.ts";
+import { wrapDialogTab } from "./dialog-focus.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useEffect,
@@ -10,7 +17,7 @@ import {
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
-import { normalizeYouTubeUrl } from "@research-video/providers";
+import { isTypedWord, normalizeYouTubeUrl } from "@research-video/providers";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -114,10 +121,6 @@ const CLEAR_WHY_FIRST =
 export type LinkAction = Exclude<AddAction, "file" | "quote"> | "search";
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const AUDIO = /\.(?:mp3|m4a|wav|aac|ogg|oga|flac|opus)$/i;
-/** A typed word, not a random video ID: "immigration", "real-estate",
- * "10-year-old", "McCarthyism". IDs mix capitals mid-word or mix in digits. */
-const TYPED_WORD =
-  /^(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+)(?:-(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+))*$/;
 const LINK_SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 
 function linkCandidate(value: string): string {
@@ -127,7 +130,7 @@ function linkCandidate(value: string): string {
 /** r14's Link field takes any link: route it to the add for its kind. Plain words are not a link; they search YouTube instead. */
 export function linkAction(text: string): LinkAction {
   const value = text.trim();
-  if (!value || /\s/.test(value) || TYPED_WORD.test(value)) return "search";
+  if (!value || /\s/.test(value) || isTypedWord(value)) return "search";
   try {
     normalizeYouTubeUrl(value);
     return "youtube";
@@ -294,6 +297,10 @@ export function AddSourceActions({
     <button
       type="button"
       disabled={!canWrite || busy}
+      aria-description={offReason(
+        [!canWrite, viewerReason],
+        [busy, waitReason],
+      )}
       onClick={() => dispatchAddAction(canWrite, busy, action, launch)}
     >
       {label}
@@ -1353,6 +1360,25 @@ export function AddSourceDialog({
       "Open VERA Desktop directly to add local files.",
     );
   });
+  // The lifted Add and Save buttons have no slot for why they are off.
+  const addOffReason = offReason(
+    [!values.addOff, ""],
+    [!canWrite, viewerReason],
+    [busy || (kind === "file" && fileBusy), waitReason],
+    [kind === "link" && !url.trim(), "Enter a link first."],
+    [kind === "link", "Give the file a title first."],
+    [kind === "typed", String(values.addTReq)],
+    [kind === "pdf" && pdfMode === "file", "Choose a PDF first."],
+    [kind === "pdf", "Enter the PDF’s link first."],
+    [kind === "file" && copy, "Give the file a title first."],
+    [true, "Choose a file first."],
+  );
+  useLayoutEffect(() => {
+    for (const button of root.current?.querySelectorAll(
+      '[data-f="addgo"], [data-f="addgo-more"]',
+    ) ?? [])
+      describeOff(button, addOffReason);
+  });
   // There is no registered browser-to-desktop launch workflow in this view.
   const pointTo = (event: SyntheticEvent) => {
     const why = (event.target as Element).closest?.(
@@ -1403,30 +1429,7 @@ export function AddSourceDialog({
       }
       return;
     }
-    if (event.key !== "Tab") return;
-    const controls = Array.from(
-      root.current?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]',
-      ) ?? [],
-    ).filter(
-      (el) =>
-        !el.closest("fieldset:disabled") &&
-        el.tabIndex >= 0 &&
-        el.getClientRects().length > 0,
-    );
-    const first = controls[0],
-      last = controls.at(-1);
-    if (
-      event.shiftKey &&
-      (document.activeElement === first ||
-        document.activeElement === root.current)
-    ) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    if (root.current) wrapDialogTab(root.current, event);
   }
   return (
     <div
@@ -1577,6 +1580,14 @@ export function AddSourceDialog({
                   <button
                     type="button"
                     disabled={!canWrite || busy || !!singleAdmission.current}
+                    aria-description={offReason(
+                      [!canWrite, viewerReason],
+                      [busy, waitReason],
+                      [
+                        singleAdmission.current,
+                        "Finish adding this source first.",
+                      ],
+                    )}
                     onClick={() => {
                       if (
                         !operation.current &&

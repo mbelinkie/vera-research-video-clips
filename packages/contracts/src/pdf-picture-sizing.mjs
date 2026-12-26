@@ -2,6 +2,9 @@
 // tall portrait pages (such as a captured web page) fit by width.
 export const isTallPdfPage = (width, height) => height > 2 * width;
 
+// Shared embedded-image decode limit (independent of the page canvas).
+export const maxPdfImagePixels = 16_000_000;
+
 export const maxPdfPictureWidth = 2560;
 export const maxPdfPictureHeight = 8192;
 export const maxPdfPicturePixels = 5_010_000;
@@ -29,6 +32,23 @@ export function pdfPictureSize(width, height) {
     isPdfPictureSize(picture.width, picture.height)
     ? picture
     : undefined;
+}
+
+// Rounding both edges separately gives nearly every real page, US Letter
+// included, a picture whose shape is very slightly off, and Timeline refuses a
+// PDF page whose picture does not register exactly. Use the largest picture at
+// most 2% smaller whose edges are both whole pixels at one scale. A page with
+// no such size keeps the ordinary picture.
+export function registeredPdfPictureSize(width, height) {
+  const picture = pdfPictureSize(width, height);
+  if (!picture) return undefined;
+  for (let w = picture.width; w >= picture.width * 0.98; w--) {
+    const scale = w / width;
+    const h = Math.round(height * scale);
+    if (Math.abs(scale * height - h) <= 1e-7 && isPdfPictureSize(w, h))
+      return { scale, width: w, height: h };
+  }
+  return picture;
 }
 
 export function isPdfPictureSize(width, height) {

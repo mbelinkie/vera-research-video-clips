@@ -107,8 +107,10 @@ export async function readLocalFileAsset(
     sha256: string;
     object_version_id: string;
     byte_size: number;
+    published_project_id: string | null;
+    published_owner_id: string | null;
   }>(
-    `SELECT sha256, object_version_id, byte_size FROM library_local_file_assets
+    `SELECT sha256, object_version_id, byte_size, published_project_id, published_owner_id FROM library_local_file_assets
      WHERE project_id=$1 AND source_id=$2 AND role=$3`,
     [projectId, sourceId, role],
   );
@@ -116,7 +118,12 @@ export async function readLocalFileAsset(
     throw new CatalogNotFoundError("This source has no shared derivative.");
   return verifiedObject(
     store,
-    libraryLocalFileObjectKey(projectId, sourceId, role, row.sha256),
+    libraryLocalFileObjectKey(
+      row.published_project_id ?? projectId,
+      row.published_owner_id ?? sourceId,
+      role,
+      row.sha256,
+    ),
     row.object_version_id,
     role,
     row.sha256,

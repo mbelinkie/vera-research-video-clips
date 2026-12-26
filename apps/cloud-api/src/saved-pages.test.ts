@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -588,6 +590,78 @@ describe("saving a long web page", () => {
       finish();
       await app.close();
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("frees an upload whose client left before the save ended", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    const at = await savedCapture();
+    const key = randomBytes(32);
+    const origin = "chrome-extension://" + "d".repeat(32);
+    const client = { origin, "x-vera-capture-key": key.toString("hex") };
+    // Watches only the request that carries the page, without holding it.
+    let upload: WeakRef<object> | undefined;
+    app.addHook("preHandler", async (request) => {
+      if (request.url.endsWith("/saved-page"))
+        upload = new WeakRef(request.body as object);
+    });
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    try {
+      const pair = await app.inject({
+        method: "POST",
+        url: "/extension/v1/pair",
+        headers: { origin },
+        payload: { digest: createHash("sha256").update(key).digest("hex") },
+      });
+      await app.inject({
+        method: "POST",
+        url: "/api/extension-connections",
+        headers: auth(at.owner),
+        payload: pair.json(),
+      });
+      const address = await app.listen({ port: 0, host: "127.0.0.1" });
+      const put = store.put.bind(store);
+      let started!: () => void;
+      const saving = new Promise<void>((resolve) => (started = resolve));
+      vi.spyOn(store, "put").mockImplementation(async (input) => {
+        started();
+        await held;
+        return put(input);
+      });
+      const leaving = new AbortController();
+      const left = fetch(
+        `${address}/extension/v1/projects/${at.project}/captures/${at.captureId}/saved-page`,
+        {
+          method: "POST",
+          headers: { ...client, "content-type": "application/json" },
+          body: JSON.stringify(await savedPageRequest()),
+          signal: leaving.signal,
+        },
+      ).catch(() => "left");
+      await saving;
+      leaving.abort();
+      expect(await left).toBe("left");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const kept = () => upload!.deref() !== undefined;
+      expect(kept()).toBe(true);
+      finish();
+      vi.restoreAllMocks();
+      await vi.waitFor(
+        () => {
+          collect();
+          expect(kept()).toBe(false);
+        },
+        { timeout: 5_000, interval: 100 },
+      );
+    } finally {
+      finish();
+      await app.close();
     }
   });
 });

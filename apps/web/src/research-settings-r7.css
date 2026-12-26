@@ -48,7 +48,8 @@
   padding: 12px 14px;
   border-bottom: 1px solid #262b33;
 }
-.ps-dialog-heading {
+.ps-dialog-heading,
+.project-left-text {
   display: grid;
   gap: 3px;
   flex: 1 1 auto;
@@ -320,7 +321,9 @@
 .ps-dialog input.ps-flush {
   margin: 0;
 }
-.ps-dialog .ps-btn {
+/* The Archived list's buttons are the same (#286). */
+.ps-dialog .ps-btn,
+.research-frame-page .archived-button {
   height: 28px;
   margin: 0;
   padding: 0 10px;

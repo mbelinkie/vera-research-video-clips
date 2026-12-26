@@ -2,6 +2,7 @@
  * Only the Research-owned first slice is writable. No sample project data.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { dialogTabStops, moveMenuFocus } from "./dialog-focus.ts";
 import { useHelpWidth } from "./help/help-state.ts";
 import type {
   ProjectRole,
@@ -15,9 +16,9 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { ProjectNameCard } from "./project-name-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
-import "./research-settings-r7.css";
 
 type CardSpec = readonly [
   id: string,
@@ -47,21 +48,15 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
   {
     id: "general",
     label: "General",
-    access: "Name, description, rights, archive",
-    about: "Name, description, rights basis, archiving and deleting.",
+    access: "Name, description, rights",
+    about: "Name, description, rights basis.",
     cards: [
-      ["name", "Project name", "You can’t change the project name here yet."],
+      ["name", "Project name", ""],
       ["desc", "Description", "You can’t change the description here yet."],
       [
         "rights",
         "Rights basis",
         "You can’t confirm the rights basis here yet.",
-      ],
-      ["archive", "Archive", "You can’t archive a project here yet."],
-      [
-        "delete",
-        "Delete project",
-        "Only the owner can delete a project. You can’t do that here yet.",
       ],
     ],
   },
@@ -312,6 +307,17 @@ function SourceCaptionsCard({
               !!pending ||
               conflict !== undefined
             }
+            aria-description={
+              !writable
+                ? "Only Producers can change project settings."
+                : busy
+                  ? "Wait for the current operation to finish."
+                  : pending
+                    ? "Retry or resolve the pending save first."
+                    : conflict !== undefined
+                      ? "Resolve the conflicting change first."
+                      : undefined
+            }
             onChange={(event) => apply(event.currentTarget.checked)}
           />
           Prefer captions that come with the source
@@ -349,6 +355,11 @@ function SourceCaptionsCard({
                 <button
                   className="ps-btn ps-start"
                   disabled={busy}
+                  aria-description={
+                    busy
+                      ? "Wait for the current operation to finish."
+                      : undefined
+                  }
                   onClick={() => void save(pending)}
                 >
                   Retry save
@@ -359,6 +370,9 @@ function SourceCaptionsCard({
             <button
               className="ps-btn ps-start"
               disabled={busy}
+              aria-description={
+                busy ? "Wait for the current operation to finish." : undefined
+              }
               onClick={() => {
                 if (active.current) void load(active.current);
               }}
@@ -398,16 +412,21 @@ function SourceCaptionsCard({
  * Labels/actions are from the merged r7 sections, not new Research operations. */
 function UnavailableControls({
   id,
-  source,
   role,
+  reason,
 }: {
   id: string;
-  source: ProjectSettingsSource;
   role: ProjectRole | undefined;
+  reason: string;
 }) {
   const writable = canEditSourceCaptions(role);
   const button = (label: string) => (
-    <button type="button" className="ps-btn ps-start" disabled>
+    <button
+      type="button"
+      className="ps-btn ps-start"
+      disabled
+      aria-description={reason}
+    >
       {label}
     </button>
   );
@@ -418,6 +437,7 @@ function UnavailableControls({
         className={type === "number" ? "ps-number" : "ps-text"}
         type={type}
         disabled
+        aria-description={reason}
         aria-label={label}
       />
     </label>
@@ -425,43 +445,36 @@ function UnavailableControls({
   const select = (label: string) => (
     <label className="ps-field">
       <span className="ps-label">{label}</span>
-      <select className="ps-select" disabled aria-label={label}>
+      <select
+        className="ps-select"
+        disabled
+        aria-description={reason}
+        aria-label={label}
+      >
         <option>Unavailable</option>
       </select>
     </label>
   );
   const check = (label: string) => (
     <label className="ps-choice">
-      <input type="checkbox" disabled />
+      <input type="checkbox" disabled aria-description={reason} />
       {label}
     </label>
   );
   const radio = (label: string) => (
     <label className="ps-choice">
-      <input type="radio" disabled />
+      <input type="radio" disabled aria-description={reason} />
       {label}
     </label>
   );
   switch (id) {
-    case "name":
-      return (
-        <>
-          <input
-            className="ps-text"
-            disabled
-            aria-label="Project name"
-            value={source.projectName}
-            readOnly
-          />
-          {writable && button("Save name")}
-        </>
-      );
     case "desc":
       return (
         <textarea
           className="ps-textarea"
           aria-label="Description"
           disabled
+          aria-description={reason}
           rows={3}
         />
       );
@@ -476,10 +489,6 @@ function UnavailableControls({
           </div>
         )
       );
-    case "archive":
-      return writable && button("Archive project…");
-    case "delete":
-      return role === "owner" && button("Delete project…");
     case "svc-asr":
     case "svc-mt":
     case "svc-tts":
@@ -489,6 +498,7 @@ function UnavailableControls({
           <select
             className="ps-select"
             disabled
+            aria-description={reason}
             aria-label="Who can start a job"
           >
             <option>Unavailable</option>
@@ -669,19 +679,20 @@ export function ResearchSettingsR7({
         if (!onEscape?.()) onClose();
         return;
       }
-      if (event.key !== "Tab" || !dialog.current) return;
-      const nodes = [dialog.current, help]
-        .flatMap((area) => [
-          ...(area?.querySelectorAll<HTMLElement>(
-            'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]',
-          ) ?? []),
-        ])
-        .filter((el) => el.getClientRects().length);
+      if (!dialog.current || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && dialog.current.contains(target)) {
+        const menu = target.closest<HTMLElement>("[data-mem-menu]");
+        if (menu) moveMenuFocus(menu, event);
+      }
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const areas = [dialog.current, help];
+      const nodes = areas.flatMap((area) => (area ? dialogTabStops(area) : []));
       const focus = document.activeElement;
       const from =
-        focus && (dialog.current.contains(focus) || help?.contains(focus))
+        focus && areas.some((area) => area?.contains(focus))
           ? focus
-          : dialog.current;
+          : areas[0]!;
       const next = event.shiftKey
         ? nodes.findLast((node) =>
             Boolean(from.compareDocumentPosition(node) & 2),
@@ -788,6 +799,12 @@ export function ResearchSettingsR7({
                     source={source}
                     role={role}
                   />
+                ) : id === "name" ? (
+                  <ProjectNameCard
+                    key={source.projectId}
+                    source={source}
+                    role={role}
+                  />
                 ) : (
                   <section
                     key={id}
@@ -799,7 +816,14 @@ export function ResearchSettingsR7({
                       <span className="ps-title">{label}</span>
                       {deferred && <span className="ps-later">Later</span>}
                     </div>
-                    <UnavailableControls id={id} source={source} role={role} />
+                    <UnavailableControls
+                      id={id}
+                      role={role}
+                      reason={
+                        reason ||
+                        "Unavailable until project membership is verified."
+                      }
+                    />
                     <span className="ps-note">
                       {reason ||
                         "Unavailable until project membership is verified."}

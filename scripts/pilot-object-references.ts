@@ -92,6 +92,9 @@ function contentAddressedObjects(
 }
 
 // Keep the original reference order for complete backups written before #294.
+// JSONB field access also supports restoring catalogs predating publication IDs.
+// Keep every logical reference for restore comparison; backup writers deduplicate
+// physical versions by (key, version), checking every descriptor for conflicts.
 const objectSources = [
   directObjects("transcript_artifacts"),
   manifestLinks(
@@ -107,9 +110,11 @@ const objectSources = [
     columns: ["object_version_id"],
     read: async (db: Database) => {
       const { rows } = await db.query<LibraryReference>(`
-        SELECT project_id, source_id, object_version_id,
+        SELECT COALESCE(to_jsonb(a)->>'published_project_id', a.project_id::text) AS project_id,
+               COALESCE(to_jsonb(a)->>'published_owner_id', a.source_id::text) AS source_id,
+               object_version_id,
                playback_sha256 AS sha256, byte_size::text, mime_type
-        FROM library_audio_assets ORDER BY project_id, source_id`);
+        FROM library_audio_assets a ORDER BY a.project_id, a.source_id`);
       return rows.map(({ project_id, source_id, ...ref }) => ({
         object_key: libraryAudioObjectKey(project_id, source_id, ref.sha256),
         ...ref,
@@ -123,8 +128,10 @@ const objectSources = [
       const { rows } = await db.query<
         LibraryReference & { role: LocalFileAssetRole }
       >(`
-        SELECT project_id, source_id, role, sha256, object_version_id, byte_size::text
-        FROM library_local_file_assets ORDER BY project_id, source_id, role`);
+        SELECT COALESCE(to_jsonb(a)->>'published_project_id', a.project_id::text) AS project_id,
+               COALESCE(to_jsonb(a)->>'published_owner_id', a.source_id::text) AS source_id,
+               role, sha256, object_version_id, byte_size::text
+        FROM library_local_file_assets a ORDER BY a.project_id, a.source_id, role`);
       return rows.map(({ project_id, source_id, role, ...ref }) => ({
         object_key: libraryLocalFileObjectKey(
           project_id,
@@ -203,6 +210,30 @@ const objectSources = [
   },
   directObjects("library_pdf_documents"),
   directObjects("library_pdf_pages"),
+  {
+    table: "library_pdf_page_representations",
+    columns: ["pdf_artifact_id", "raster_artifact_id"],
+    read: async (db: Database) => {
+      const missing = await db.query(`
+        SELECT 1 FROM library_pdf_page_representations AS representation
+        WHERE NOT EXISTS (
+          SELECT 1 FROM library_pdf_documents AS document
+          JOIN library_pdf_pages AS picture USING (project_id, source_id)
+          WHERE document.project_id = representation.project_id
+            AND document.source_id = representation.source_id
+            AND picture.page_number = representation.page_number
+            AND document.object_version_id = representation.document_version_id
+            AND document.sha256 = representation.document_sha256
+            AND picture.object_version_id = representation.picture_version_id
+            AND picture.sha256 = representation.picture_sha256
+        ) LIMIT 1`);
+      if (missing.rows.length)
+        throw new Error("Catalog PDF page representation reference is missing");
+      // Artifact UUIDs are aliases, not object keys. Both exact versions are
+      // already backed up by library_pdf_documents and library_pdf_pages.
+      return [];
+    },
+  },
   directObjects("library_saved_pages"),
   directObjects("library_saved_page_strips"),
 ];

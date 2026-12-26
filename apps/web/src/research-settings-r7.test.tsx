@@ -59,6 +59,11 @@ describe("mounted r7 settings first slice", () => {
       expect(panel.host.querySelectorAll("[data-sub]").length).toBeGreaterThan(
         1,
       );
+      for (const control of panel.host.querySelectorAll(
+        "[data-set-body] button[disabled], [data-set-body] input[disabled], [data-set-body] textarea[disabled], [data-set-body] select[disabled]",
+      )) {
+        expect(control.getAttribute("aria-description"), id).toMatch(/\S/);
+      }
       expect(
         [
           ...panel.host.querySelectorAll<HTMLInputElement>(
@@ -67,6 +72,12 @@ describe("mounted r7 settings first slice", () => {
         ].every((el) => el.disabled),
       ).toBe(true);
     }
+    await select("general");
+    expect(
+      panel.host.querySelectorAll(
+        '[data-sub="archive"], [data-sub="delete"], [data-closure-open]',
+      ),
+    ).toHaveLength(0);
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
     expect(fetch).not.toHaveBeenCalled();

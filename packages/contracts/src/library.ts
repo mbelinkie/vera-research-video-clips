@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LibraryImportProvenanceSchema } from "./library-import.ts";
 import { LocalFileDetailsSchema } from "./local-file-identity.ts";
 
 const IdSchema = z.uuid();
@@ -228,6 +229,8 @@ const SourceDetailsByKind = {
   offline: z.strictObject({
     subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
+    /** Explicit entry method for a newly typed source; absent is unknown. */
+    entry: z.literal("typed").optional(),
   }),
   image: z.strictObject({
     ...LicenceFields,
@@ -650,6 +653,7 @@ export const DeleteQuoteRequestSchema = z.strictObject({
 });
 
 const ItemReadFields = {
+  importProvenance: LibraryImportProvenanceSchema.optional(),
   ...ItemFields,
   notes: NotesSchema,
   topics: TopicsSchema,
@@ -781,6 +785,27 @@ export const ItemListQuerySchema = z.strictObject({
   /** Leave hidden items out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
 });
+
+/** Cross-project Library search is scoped to the signed-in person's memberships. */
+export const ResearchSearchQuerySchema = z.strictObject({
+  q: ListQueryFields.q,
+  projectId: IdSchema.optional(),
+  kind: ItemKindSchema.optional(),
+  limit: ListQueryFields.limit,
+  offset: ListQueryFields.offset,
+});
+export type ResearchSearchQuery = z.infer<typeof ResearchSearchQuerySchema>;
+
+export const ResearchSearchResultSchema = z.strictObject({
+  project: z.strictObject({ id: IdSchema, name: z.string().min(1).max(160) }),
+  item: LibraryItemSchema,
+  source: LibrarySourceSchema,
+});
+export const ResearchSearchPageSchema = z.strictObject({
+  results: z.array(ResearchSearchResultSchema).max(100),
+  hasMore: z.boolean(),
+});
+export type ResearchSearchPage = z.infer<typeof ResearchSearchPageSchema>;
 
 /** The Library's own list, which can include saved Pages (#808). */
 export const LibraryEntryQuerySchema = ItemListQuerySchema.extend({

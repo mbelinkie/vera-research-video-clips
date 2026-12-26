@@ -318,8 +318,18 @@ async function readSnapshot(
         ? ["youtube_source_moments"]
         : []),
       ...(hasReferencePictures ? ["library_reference_pictures"] : []),
+      ...(schemaVersions.includes("0105_library_saved_page_quotes")
+        ? ["library_saved_page_quotes"]
+        : []),
+      ...(schemaVersions.includes("0106_pdf_page_representations")
+        ? ["library_pdf_quote_revisions"]
+        : []),
     ];
     const snapshotTables = new Set(legacyTables);
+    if (schemaVersions.includes("0113_library_import")) {
+      snapshotTables.add("library_import_receipts");
+      snapshotTables.add("library_import_provenance");
+    }
     if (format === currentFormat) {
       for (const table of inventory.tables) snapshotTables.add(table);
     }

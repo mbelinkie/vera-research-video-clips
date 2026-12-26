@@ -19,6 +19,7 @@ import {
   readExtensionCaptureReceipt,
 } from "../../packages/catalog/src/extension-assets.ts";
 import {
+  listSavedPageQuotes,
   listSavedPages,
   readSavedPageStrip,
   readSavedPageWords,
@@ -304,8 +305,10 @@ export async function copyProjectPictures(
       source_id: string;
       item_id: string | null;
       object_key: string;
+      published_project_id: string | null;
+      published_owner_id: string | null;
     }>(
-      "SELECT role,source_id,item_id,object_key FROM extension_capture_assets WHERE project_id=$1 AND capture_id=$2",
+      "SELECT role,source_id,item_id,object_key,published_project_id,published_owner_id FROM extension_capture_assets WHERE project_id=$1 AND capture_id=$2",
       [projectId, id],
     );
     if (
@@ -319,9 +322,10 @@ export async function copyProjectPictures(
               asset.role === row.role &&
               (asset.role === "top" || asset.role === "passage") &&
               row.object_key ===
+                // An imported picture keeps its original publication's address.
                 extensionCaptureObjectKey(
-                  projectId,
-                  id,
+                  row.published_project_id ?? projectId,
+                  row.published_owner_id ?? id,
                   asset.role,
                   asset.sha256,
                 ),
@@ -346,7 +350,8 @@ export async function copyProjectPictures(
       );
       if (
         object.key !==
-          extensionCaptureObjectKey(projectId, id, asset.role, asset.sha256) ||
+          associations.rows.find((row) => row.role === asset.role)
+            ?.object_key ||
         pinned.versionId !== asset.versionId ||
         pinned.revisionId !== asset.revisionId ||
         pinned.sha256 !== asset.sha256 ||
@@ -437,6 +442,13 @@ export async function copySavedPages(
         throw new Error("Invalid saved page words");
       const wordsFile = `pages/${page.id}-words.json`;
       await write(wordsFile, words.object.bytes);
+      // Which words each quote made on this page covers.
+      const quotes = await listSavedPageQuotes(db, projectId, page.id);
+      if (quotes.length)
+        await write(
+          `pages/${page.id}-quotes.json`,
+          JSON.stringify(quotes, null, 2) + "\n",
+        );
       await write(
         `pages/${page.id}.json`,
         JSON.stringify(
@@ -578,7 +590,7 @@ export async function exportProject(
             "kept = saved original copied; no-kept-copy = no retained still manifest. Optional capture pictures may be absent.",
             ...(saved.count
               ? [
-                  `Saved web pages: ${saved.count}. pages/ holds each page's details and its words with their positions. Its picture strips are in pictures/, top to bottom.`,
+                  `Saved web pages: ${saved.count}. pages/ holds each page's details, its words with their positions, and which words each quote made on it covers. Its picture strips are in pictures/, top to bottom.`,
                 ]
               : []),
             "No video or audio files. This is not a restorable backup. Treat private notes and screenshots accordingly.",

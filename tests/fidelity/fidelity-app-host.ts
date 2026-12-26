@@ -57,7 +57,9 @@ if (
   mode !== undefined &&
   !homeMode &&
   mode !== "library-export" &&
+  mode !== "library-extra-details" &&
   mode !== "local-video" &&
+  mode !== "transcript-pending" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
   throw new Error("Unknown isolated app fixture mode: " + mode);
@@ -163,9 +165,15 @@ const { project, pageSourceId } = await seedSampleProject(
   actor,
   pinClock,
   database,
+  mode === "library-extra-details",
 );
-await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
-  createHash("sha256").update(bytes).digest("hex"),
+const releaseTranscript = await seedSampleTranscript(
+  catalog,
+  actor,
+  project.id,
+  store,
+  (bytes) => createHash("sha256").update(bytes).digest("hex"),
+  mode === "transcript-pending",
 );
 
 if (mode === "local-video") await seedLocalVideo(catalog, actor, project.id);
@@ -260,7 +268,9 @@ const pageFixture =
   mode === undefined ||
   homeMode ||
   mode === "library-export" ||
-  mode === "local-video"
+  mode === "library-extra-details" ||
+  mode === "local-video" ||
+  mode === "transcript-pending"
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -272,7 +282,7 @@ const pageFixture =
       );
 const shellFixture = homeMode
   ? {}
-  : await seedShellFixture(catalog, catalogNow);
+  : await seedShellFixture(catalog, catalogNow, pinClock);
 const homeProjects = homeMode
   ? await seedHomeFixture(catalog, catalogNow, homeMode)
   : undefined;
@@ -311,6 +321,13 @@ const app = createCloudApi({
   accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
 });
+if (releaseTranscript)
+  app.post("/api/fixture/release-transcript", async (request, reply) => {
+    if ((await auth.authenticate(request)).userId !== actor.userId)
+      return reply.code(403).send();
+    await releaseTranscript();
+    return reply.code(204).send();
+  });
 await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
 const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
 

@@ -93,6 +93,7 @@ const extra = [
 export async function seedShellFixture(
   catalog: SharedProjectCatalog,
   catalogNow: () => Date,
+  pinClock: (time: string | null) => void,
 ) {
   const accounts = new Map<PersonCode, AuthenticatedActor>();
   async function account(code: PersonCode): Promise<AuthenticatedActor> {
@@ -105,16 +106,15 @@ export async function seedShellFixture(
       { email: identity.email, observedAt: catalogNow() },
     );
     const actor = { userId: user.id, externalSubject: user.externalSubject };
-    // The real pending UI displays the account handle, not its email. Pin
-    // these two handles using the normal catalog registration path so repeated
-    // captures don't show a new random handle each time.
-    if (code === "shell-theo" || code === "shell-invitee") {
-      await catalog.registerUser(
-        actor,
-        people[code][0],
-        code === "shell-theo" ? "theo_osei" : "noor_haddad",
-      );
-    }
+    // The real pending UI and the no-access page display the account handle,
+    // not its email. Pin these handles using the normal catalog registration
+    // path so repeated captures don't show a new random handle each time.
+    const handle = {
+      "shell-theo": "theo_osei",
+      "shell-invitee": "noor_haddad",
+      "shell-sam": "sam_ortiz",
+    }[code as string];
+    if (handle) await catalog.registerUser(actor, people[code][0], handle);
     accounts.set(code, actor);
     return actor;
   }
@@ -140,8 +140,11 @@ export async function seedShellFixture(
     }
     if (pending) {
       await account("shell-theo");
+      const producer = await account("shell-producer");
+      // The design's invitation is a day old: "Invited by Mira Chen · 3 Dec".
+      pinClock("2026-12-03T15:00:00.000Z");
       await catalog.createProjectInvitationByEmail(
-        await account("shell-producer"),
+        producer,
         project.id,
         {
           email: fixtureIdentity("shell-theo").email,
@@ -151,6 +154,7 @@ export async function seedShellFixture(
         },
         () => {},
       );
+      pinClock(null);
     }
     return project.id;
   }

@@ -1,3 +1,8 @@
+import { css } from "./lifted/lift-runtime.generated.tsx";
+import {
+  confirmsPendingSignOut,
+  requestHostedSignOut,
+} from "./hosted-sign-out.ts";
 import {
   AccountScope,
   BrowserSessionSchema,
@@ -7,6 +12,7 @@ import {
   type AccountScreen,
   type AccountFailure,
   type UnavailableCheck,
+  unavailableStatus,
 } from "./account-state.ts";
 import {
   membershipAdmission,
@@ -31,6 +37,11 @@ import {
   retainProjectPresentation,
   type RetainedPresentation,
 } from "./project-expiry-notice.tsx";
+import {
+  ProjectUnavailableStrip,
+  retainOutagePresentation,
+  type RetainedOutagePresentation,
+} from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
@@ -44,7 +55,16 @@ import {
   ProjectCreationError,
 } from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
-import { keepReloadPlace, reloadedPlace } from "./reload-place.ts";
+import { keepReloadPlace, placeInTab, reloadedPlace } from "./reload-place.ts";
+import {
+  accessDenied,
+  archivedIn,
+  withArchived,
+  takeHandedOver,
+  useProjectWatch,
+  type ProjectLeft,
+} from "./project-closure.ts";
+import { ProjectLeftNotice } from "./archived-projects.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
@@ -87,6 +107,7 @@ import {
   ProjectRoleSchema,
   OwnProjectMembershipSchema,
   ProjectSchema,
+  OwnProjectAccessSchema,
   ProjectSummarySchema,
   LibrarySourceSchema,
   PublishedClipEvidenceTracksSchema,
@@ -102,6 +123,7 @@ import {
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
+  allowsOverlappingCueTiming,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
   searchTranscript,
@@ -231,6 +253,12 @@ function App() {
         : undefined,
     )[0],
   );
+  // What this tab last had open, for whoever signs in next (#810).
+  const leftInTab = useRef(
+    useState(() =>
+      browserMode && !explicitFixture ? placeInTab() : undefined,
+    )[0],
+  );
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
   const [videoId, setVideoId] = useState<string>();
   const [loadRequest, setLoadRequest] = useState<{
@@ -281,6 +309,8 @@ function App() {
   const knownSession = useRef(false);
   const previousSession = useRef<BrowserSession | undefined>(undefined);
   const accountOperation = useRef(false);
+  // A lost logout response is not proof the server ended the session.
+  const signOutUnconfirmed = useRef(false);
   // Quarantined in this tab only, never written to browser storage or sent
   // during sign-in. Reopen only after fresh account and project admission.
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
@@ -306,8 +336,11 @@ function App() {
         displayName: string;
         drafts: ProjectDraftSnapshot | undefined;
         presentation: RetainedPresentation | undefined;
+        outagePresentation: RetainedOutagePresentation | undefined;
         /** Covered while the tab is out of view, until a fresh session read. */
         covered: boolean;
+        /** It was open here to be read, already archived (#286). */
+        archived: boolean;
         signInStarted: boolean;
         url: string;
         query: string;
@@ -354,6 +387,8 @@ function App() {
   // answers with an error (#819).
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  // Why the last project closed, until another opens or this is dismissed (#286).
+  const [projectLeft, setProjectLeft] = useState<ProjectLeft>();
   const [signInPaused, setSignInPaused] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
@@ -495,6 +530,7 @@ function App() {
       setDisplayName("");
       setProfileInvalid(false);
       setProjectLoad(undefined);
+      setProjectLeft(undefined);
       projectRead.current++;
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
@@ -540,14 +576,23 @@ function App() {
         ) {
           const registry = draftRegistryRef.current;
           let presentation: RetainedPresentation | undefined;
+          let outagePresentation: RetainedOutagePresentation | undefined;
           try {
-            presentation = retainProjectPresentation(projectView.current);
+            if (reason === "expired") {
+              presentation = retainProjectPresentation(projectView.current);
+            } else {
+              outagePresentation = retainOutagePresentation(
+                projectView.current,
+              );
+            }
           } catch {
             // A presentation failure must never prevent credential retirement.
           }
           pendingProjectExpiry.current = {
-            presentation: reason === "expired" ? presentation : undefined,
+            presentation,
+            outagePresentation,
             covered: document.visibilityState === "hidden",
+            archived: listed?.state === "archived",
             signInStarted: false,
             drafts:
               registry?.generation === accountScope.capture() &&
@@ -573,8 +618,11 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
-        if (reason !== "expired" && pendingProjectExpiry.current)
-          pendingProjectExpiry.current.presentation = undefined;
+        if (pendingProjectExpiry.current) {
+          if (reason !== "expired")
+            pendingProjectExpiry.current.presentation = undefined;
+          else pendingProjectExpiry.current.outagePresentation = undefined;
+        }
       } else {
         discardDrafts();
       }
@@ -701,15 +749,26 @@ function App() {
           attemptedCredential.current = undefined;
         const previouslyKnown = knownSession.current;
         const previous = previousSession.current;
+        const confirmedSignOut = confirmsPendingSignOut(
+          signOutUnconfirmed.current,
+          loaded,
+        );
+        signOutUnconfirmed.current = false;
+        if (confirmedSignOut) {
+          discardDrafts();
+          keepReloadPlace(undefined);
+        }
         if (!loaded.authenticated && previous?.authenticated) {
-          failAccount("expired");
+          failAccount("expired", undefined, !confirmedSignOut);
           return;
         }
         const retained = pendingProjectExpiry.current;
         // Once a session is resolved, never display the previous project
         // while the fresh account and admission are being checked.
-        if (retained && loaded.authenticated) retained.presentation = undefined;
-        else uncoverExpired();
+        if (retained && loaded.authenticated) {
+          retained.presentation = undefined;
+          retained.outagePresentation = undefined;
+        } else uncoverExpired();
         if (
           retained &&
           recoveryDisposition(retained.scope, loaded, undefined, undefined) ===
@@ -774,20 +833,20 @@ function App() {
         if (loaded.authenticated) {
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
+          const left = leftInTab.current;
+          leftInTab.current = undefined;
           // Someone else's place is dropped at once, not once Projects loads.
-          if (
-            place &&
-            !(loaded.registered && loaded.user.id === place.userId)
-          ) {
+          // The address names the project too (#287). Left by someone else, it is
+          // not a link this person opened: they get their own Projects, and
+          // nothing asks about that one.
+          if (left && !(loaded.registered && loaded.user.id === left.userId)) {
             keepReloadPlace(undefined);
-            // The address names the project too (#287). Left by someone else, it
-            // is not a link this person opened: they get their own Projects.
-            if (projectInAddress(window.location) === place.projectId) {
-              currentSettingsProject.current = "";
-              latestLinkedScope.current = undefined;
-              setLinkedProjectId(undefined);
-              setLinkedBootstrapOwned(false);
-              setProjectId("");
+            if (
+              currentSettingsProject.current === left.projectId ||
+              projectInAddress(window.location) === left.projectId
+            ) {
+              clearPrivateState();
+              window.history.replaceState({}, "", "/");
             }
           }
           if (
@@ -804,7 +863,15 @@ function App() {
             setLinkedBootstrapOwned(true);
             setProjectId(place.projectId);
             setResearchTab(place.tab);
-          }
+          } else if (
+            place &&
+            loaded.registered &&
+            loaded.user.id === place.userId &&
+            currentSettingsProject.current === place.projectId &&
+            !latestCaptureReceipt.current
+          )
+            // The address already names the project, but not its tab.
+            setResearchTab(place.tab);
           knownSession.current = true;
           const next = new URL(window.location.href);
           if (next.searchParams.has("signin")) {
@@ -827,7 +894,13 @@ function App() {
         if (active()) failAccount("unavailable", Date.now(), unanswered);
       }
     },
-    [accountScope, captureExpiry, clearPrivateState, failAccount],
+    [
+      accountScope,
+      captureExpiry,
+      clearPrivateState,
+      discardDrafts,
+      failAccount,
+    ],
   );
   // Someone else may have signed in from another tab. Coming back to this one
   // shows the retained project only once the server says nobody has.
@@ -929,40 +1002,37 @@ function App() {
       return;
     const active = () => accountScope.current(generation);
     accountOperation.current = true;
+    signOutUnconfirmed.current = true;
     sessionRead.current++;
     setSessionBusy(true);
     try {
-      const response = await cloudFetch(
-        "/cloud-api/auth/logout",
-        { method: "POST" },
-        {
-          authorization,
-          csrfToken,
-          onUnavailable: (reason) => {
-            loseSession(reason);
-            // They asked to leave, so nothing waits here for them.
-            if (reason !== "expired") discardDrafts();
-          },
+      await requestHostedSignOut({
+        request: (onUnavailable) =>
+          cloudFetch(
+            "/cloud-api/auth/logout",
+            { method: "POST" },
+            { authorization, csrfToken, onUnavailable },
+          ),
+        isCurrent: active,
+        loseSession,
+        failAccount,
+        discardDrafts,
+        confirmed: (logoutUrl) => {
+          signOutUnconfirmed.current = false;
+          knownSession.current = false;
+          keepReloadPlace(undefined);
+          accountScope.invalidate();
+          previousSession.current = undefined;
+          sessionRead.current++;
+          clearPrivateState();
+          setSession({ authenticated: false, registered: false });
+          setUnavailableCheck(undefined);
+          setAccountScreen("welcome");
+          accountOperation.current = false;
+          setSessionBusy(false);
+          window.location.assign(logoutUrl);
         },
-      );
-      const result = (await response.json()) as { logoutUrl?: string };
-      if (!active()) return;
-      if (!response.ok || !result.logoutUrl) throw new Error();
-      knownSession.current = false;
-      keepReloadPlace(undefined);
-      discardDrafts();
-      accountScope.invalidate();
-      previousSession.current = undefined;
-      sessionRead.current++;
-      clearPrivateState();
-      setSession({ authenticated: false, registered: false });
-      setUnavailableCheck(undefined);
-      setAccountScreen("welcome");
-      accountOperation.current = false;
-      setSessionBusy(false);
-      window.location.assign(result.logoutUrl);
-    } catch {
-      if (active()) failAccount("unavailable", undefined, false);
+      });
     } finally {
       if (active()) {
         accountOperation.current = false;
@@ -972,7 +1042,12 @@ function App() {
   }
   const [projects, setProjects] = useState<
     (Project &
-      Partial<Pick<ProjectSummary, "currentUserRole" | "memberCount">>)[]
+      Partial<
+        Pick<
+          ProjectSummary,
+          "currentUserRole" | "memberCount" | "state" | "archivedByDisplayName"
+        >
+      >)[]
   >([]);
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
@@ -1063,7 +1138,11 @@ function App() {
             ? OwnProjectMembershipSchema.safeParse(payload.membership)
             : undefined;
         return membership && row?.success
-          ? { status: "admitted", membership, role: row.data.role }
+          ? {
+              status: "admitted",
+              membership,
+              role: archivedIn(payload) ? "viewer" : row.data.role,
+            }
           : { status: "unavailable" };
       } catch (error) {
         return admissionReadFailure(error);
@@ -1071,6 +1150,42 @@ function App() {
     },
     [accountRequest],
   );
+  // Counts what was opened or left, so that a late reason is not shown after it.
+  const leftRead = useRef(0);
+  /** Says why a project is not open here, once the server has confirmed it. */
+  const explainLeaving = useCallback(
+    async (id: string, name?: string, interrupted?: boolean) => {
+      const own = ++leftRead.current;
+      let left: ProjectLeft | undefined;
+      try {
+        const payload = await accountRequest(
+          `/api/projects/${encodeURIComponent(id)}/my-membership`,
+          {},
+          true,
+        );
+        const project = OwnProjectAccessSchema.safeParse(payload).data?.project;
+        if (project?.state === "archived")
+          left = { kind: "archived", name: project.name, interrupted };
+      } catch (error) {
+        if (name && accessDenied(error))
+          left = { kind: "gone", name, interrupted };
+      }
+      if (
+        left &&
+        leftRead.current === own &&
+        accountScope.current(generation) &&
+        !currentSettingsProject.current
+      )
+        setProjectLeft(left);
+    },
+    [accountRequest, accountScope, generation],
+  );
+  // Authoring sends people here when the project they had open there closes.
+  useEffect(() => {
+    if (!browserMode || !sessionUserId) return;
+    const left = takeHandedOver(sessionUserId);
+    if (left) setProjectLeft(left);
+  }, [sessionUserId]);
   const refreshAccountProjects = useCallback(async () => {
     if (!browserMode || !sessionUserId || !accountScope.current(generation))
       return;
@@ -1078,10 +1193,24 @@ function App() {
     const active = () =>
       accountScope.current(generation) && projectRead.current === read;
     try {
-      const loaded = ProjectSummarySchema.array().parse(
-        await accountRequest("/api/projects"),
+      const open = latestProjects.current.find(
+        (project) => project.id === currentSettingsProject.current,
+      );
+      // An archived project someone is reading stays open. One archived while
+      // they had it open does not: they are told, on the project list.
+      const loaded = await withArchived(
+        ProjectSummarySchema.array().parse(
+          await accountRequest("/api/projects"),
+        ),
+        open?.state === "archived"
+          ? open.id
+          : pendingProjectExpiry.current?.archived
+            ? pendingProjectExpiry.current.scope.projectId
+            : undefined,
+        () => accountRequest("/api/projects?state=archived"),
       );
       if (!active()) return;
+      const leaving = open?.name;
       latestProjects.current = loaded;
       setProjects(loaded);
       const retained = pendingProjectExpiry.current;
@@ -1167,6 +1296,8 @@ function App() {
           setProjectId("");
           setAdmission(undefined);
           setAdmissionFailure(undefined);
+          // It may have been archived while nobody was signed in here (#286).
+          void explainLeaving(retained.scope.projectId, undefined, true);
         }
         if (disposition !== "restore") {
           // Denial, a new grant, or demotion retires every writable draft.
@@ -1398,6 +1529,7 @@ function App() {
           bulkDraft.current = undefined;
         if (modalBulkDraft.current?.projectId === retired)
           modalBulkDraft.current = undefined;
+        void explainLeaving(retired, leaving, true);
       }
       setProjectLoad({ generation, status: "loaded" });
     } catch {
@@ -1410,6 +1542,7 @@ function App() {
     accountRequest,
     readOwnAdmission,
     captureExpiry,
+    explainLeaving,
   ]);
   // The address always names the open project, so a bookmark, a reload or the
   // other mode's address opens the same one. Signed out, it keeps the way back.
@@ -1457,23 +1590,28 @@ function App() {
       !controller.signal.aborted && latestLinkedScope.current === linkedScope;
     void (async () => {
       try {
-        const response = await cloudFetch(
-          "/cloud-api/api/projects",
-          {
-            signal: controller.signal,
-            headers: { accept: "application/json" },
-          },
-          {
-            authorization,
-            csrfToken,
-            onUnavailable: (reason?: AccountFailure) => {
-              if (active()) loseSession(reason);
+        const read = async (path: string): Promise<unknown> => {
+          const response = await cloudFetch(
+            "/cloud-api" + path,
+            {
+              signal: controller.signal,
+              headers: { accept: "application/json" },
             },
-          },
-        );
-        if (!response.ok) throw new Error("Unable to load projects.");
-        const loaded = ProjectSummarySchema.array().parse(
-          await response.json(),
+            {
+              authorization,
+              csrfToken,
+              onUnavailable: (reason?: AccountFailure) => {
+                if (active()) loseSession(reason);
+              },
+            },
+          );
+          if (!response.ok) throw new Error("Unable to load projects.");
+          return response.json();
+        };
+        const loaded = await withArchived(
+          ProjectSummarySchema.array().parse(await read("/api/projects")),
+          linkedScope.projectId,
+          () => read("/api/projects?state=archived"),
         );
         if (!active()) return;
         latestProjects.current = loaded;
@@ -1510,6 +1648,8 @@ function App() {
     const recovered = wasPaused.current && !signInPaused;
     wasPaused.current = signInPaused;
     if (!recovered) return;
+    // What failed meanwhile is read again now, not at its next turn.
+    setReadAgain((value) => value + 1);
     if (linkedScope && projectAccess === "unknown")
       setLinkedRetry((value) => value + 1);
     else if (
@@ -2051,7 +2191,11 @@ function App() {
     [query, transcript],
   );
   const activeSegment = transcript
-    ? segmentAtTime(transcript.segments, currentMs)
+    ? segmentAtTime(
+        transcript.segments,
+        currentMs,
+        allowsOverlappingCueTiming(transcript.track),
+      )
     : undefined;
   const timedTokens = useMemo(
     () => timedTranscriptTokens(transcript?.tokens ?? []),
@@ -2748,13 +2892,64 @@ function App() {
     setError(undefined);
     setConfirmedSourceRights(undefined);
     setExportOnlyRequestId(undefined);
+    leftRead.current++;
+    setProjectLeft(undefined);
     setProjectId(nextProjectId);
   }
+  /** The open project was archived or closed: back to the project list, with
+   * the reason and without anything that was being typed for it (#286). */
+  function leaveProject(id: string, left: ProjectLeft) {
+    if (
+      !accountScope.current(generation) ||
+      currentSettingsProject.current !== id
+    )
+      return;
+    setResearchTab("sources");
+    openFreshProject("");
+    for (const ref of [bulkDraft, modalBulkDraft])
+      if (ref.current?.projectId === id) ref.current = undefined;
+    const others = latestProjects.current.filter(
+      (project) => project.id !== id,
+    );
+    latestProjects.current = others;
+    setProjects(others);
+    setProjectLeft(left);
+    void refreshAccountProjects();
+  }
+  useProjectWatch({
+    projectId:
+      browserMode &&
+      !explicitFixture &&
+      sessionUserId &&
+      !unresolvedLinkedProject
+        ? projectId
+        : "",
+    archived: activeProject?.state === "archived",
+    read: async (id, signal) => {
+      const answer = await accountRequest(
+        `/api/projects/${encodeURIComponent(id)}/my-membership`,
+        { signal },
+        true,
+      );
+      // Answered as this person, so the sign-in can be confirmed again now.
+      if (signInPaused && !signal.aborted) void loadSession();
+      return answer;
+    },
+    onLeft: (id, kind) =>
+      leaveProject(id, {
+        kind,
+        name:
+          latestProjects.current.find((project) => project.id === id)?.name ??
+          "This project",
+        interrupted: true,
+      }),
+    onRestored: () => void refreshAccountProjects(),
+  });
   const homeProjects = useMemo(
     () =>
       projects.flatMap((project) => {
         const summary = ProjectSummarySchema.safeParse(project);
-        return summary.success ? [summary.data] : [];
+        return summary.success && !summary.data.state ? [summary.data] : [];
       }),
     [projects],
   );
@@ -2813,6 +3008,12 @@ function App() {
       const listed = latestProjects.current.find(
         (project) => project.id === id,
       );
+      if (archivedIn(payload)) {
+        // The row was from before it was archived.
+        void explainLeaving(id);
+        await refreshAccountProjects();
+        return;
+      }
       if (
         !homeMemberAdmitted(payload, id, sessionUserId, listed?.currentUserRole)
       )
@@ -2827,8 +3028,13 @@ function App() {
         membership: admitted,
         role: listed.currentUserRole,
       });
-    } catch {
-      if (active()) await refreshAccountProjects();
+    } catch (error) {
+      if (!active()) return;
+      const name = latestProjects.current.find(
+        (project) => project.id === id,
+      )?.name;
+      if (name && accessDenied(error)) setProjectLeft({ kind: "gone", name });
+      await refreshAccountProjects();
     }
   }
   const projectActionScope = useMemo(
@@ -2874,6 +3080,7 @@ function App() {
           selfUserId: session.user.id,
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
+          archived: activeProject.state === "archived",
           isCurrent: () =>
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,
@@ -3071,6 +3278,20 @@ function App() {
 
   if (browserMode && !session?.authenticated) {
     const retained = pendingProjectExpiry.current;
+    if (retained && accountScreen === "unavailable" && !ownerEntry) {
+      return (
+        <ProjectUnavailableStrip
+          // Its boxes hold no words, so unlike the expiry backdrop it can stay
+          // when the person switches tabs, and the strip keeps its place.
+          presentation={retained.outagePresentation}
+          hasClipDraft={Boolean(
+            expiredDraft.current || captureExpiry.hasPending,
+          )}
+          status={unavailableStatus(unavailableCheck)}
+          onRetry={() => void loadSession()}
+        />
+      );
+    }
     if (retained && accountScreen === "expired" && !ownerEntry) {
       const drafts = projectDraftLabels(retained.drafts);
       if (captureExpiry.hasPending || expiredDraft.current)
@@ -3190,6 +3411,7 @@ function App() {
       <FirstProjectPage
         key={generation}
         name={session.user.displayName}
+        userId={sessionUserId}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
         onCreate={(command) =>
@@ -3207,7 +3429,24 @@ function App() {
         onBeginCreate={() => {
           homeOpen.current++;
         }}
-        accountNotice={plannedDowntimeBanner}
+        accountNotice={
+          <>
+            {plannedDowntimeBanner}
+            {projectLeft && homeStatus === "ready" && (
+              <ProjectLeftNotice
+                left={projectLeft}
+                onDismiss={() => {
+                  setProjectLeft(undefined);
+                  requestAnimationFrame(() =>
+                    document
+                      .querySelector<HTMLElement>("[data-newp-btn]")
+                      ?.focus(),
+                  );
+                }}
+              />
+            )}
+          </>
+        }
         accountControls={
           session.plannedDowntime?.canManage || sessionIssue ? (
             <div className="session-panel" role="status">
@@ -3338,6 +3577,21 @@ function App() {
         </header>
       )}
       {browserMode && plannedDowntimeBanner}
+      {activeProject?.state === "archived" && (
+        <p
+          style={css(
+            "margin:8px 28px 0;padding:8px 12px;border:1px solid #303640;border-radius:6px;color:#c3c8d0;background:#171a20;font:400 12px/1.45 Inter,sans-serif",
+          )}
+          role="status"
+          data-archived-project-note
+        >
+          {activeProject.archivedByDisplayName
+            ? `Archived by ${activeProject.archivedByDisplayName}.`
+            : "This project is archived."}{" "}
+          Everyone has read access only. A Producer can bring it back from the
+          projects list.
+        </p>
+      )}
 
       {managedResearch && managedIssue && (
         <div className="session-panel" role="alert">

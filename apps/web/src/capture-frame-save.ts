@@ -20,6 +20,7 @@ import {
   hostedClipLanguageEvidence,
   hostedLoggingTracks,
   hostedNativeEnglishTrack,
+  hostedSelectionTrack,
 } from "./clip-request.ts";
 import {
   captureTopics,
@@ -129,13 +130,21 @@ export function captureSaveCommand(
   const native = input.published
     ? tracks?.original
     : hostedNativeEnglishTrack(input.transcript);
-  const display = input.published ? tracks?.display : native;
+  const loaded = input.transcript;
+  const display = input.published
+    ? loaded &&
+      hostedSelectionTrack(tracks, {
+        trackId: loaded.track.id,
+        transcriptVersion: loaded.track.version,
+      })
+    : native;
   if (
-    display &&
-    (display.track.videoId !== video.videoId ||
-      display.track.id !== input.transcript?.track.id ||
-      display.track.version !== input.transcript.track.version ||
-      display.track.contentSha256 !== input.transcript.track.contentSha256)
+    (tracks && !display) ||
+    (display &&
+      (display.track.videoId !== video.videoId ||
+        display.track.id !== input.transcript?.track.id ||
+        display.track.version !== input.transcript.track.version ||
+        display.track.contentSha256 !== input.transcript.track.contentSha256))
   )
     throw new Error(
       "The published transcript changed. Select the passage again.",
@@ -143,13 +152,18 @@ export function captureSaveCommand(
   let evidence: TranscriptSelection | undefined;
   let selection: TranscriptSelection | PlayerTimeRangeSelection;
   if (input.selection) {
-    if (!display)
+    const selected = input.published
+      ? hostedSelectionTrack(tracks, input.selection)
+      : display;
+    if (!selected)
       throw new Error(
-        "Logging requires verified native and required preferred-language tracks.",
+        tracks
+          ? "The transcript selection changed. Select the passage again."
+          : "Logging requires verified native and required preferred-language tracks.",
       );
     const draft = input.selection;
     evidence = deriveTranscriptSelection({
-      transcript: display,
+      transcript: selected,
       anchor: {
         segmentId: draft.firstSegmentId,
         ...(draft.firstTokenId ? { tokenId: draft.firstTokenId } : {}),

@@ -11,6 +11,7 @@ import {
   SavedPageVersion,
   type SavedPage,
   type SavedPageLayout,
+  type SavedPageQuote,
   type SavedPageRefusal,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
@@ -70,6 +71,8 @@ type Pinned = {
   object_version_id: string;
   sha256: string;
   byte_size: number;
+  published_project_id?: string | null;
+  published_owner_id?: string | null;
 };
 
 async function readPinned(
@@ -400,7 +403,12 @@ export async function readSavedPageWords(
   const page = mapPage(row);
   const object = await readPinned(
     store,
-    savedPageObjectKey(projectId, savedPageId, "words", row.sha256),
+    savedPageObjectKey(
+      row.published_project_id ?? projectId,
+      row.published_owner_id ?? savedPageId,
+      "words",
+      row.sha256,
+    ),
     row,
     wordsType,
   );
@@ -424,7 +432,7 @@ export async function readSavedPageStrip(
   index: number,
 ) {
   const { rows } = await db.query<Pinned & { mime_type: StripMimeType }>(
-    `SELECT object_key,object_version_id,sha256,byte_size,mime_type
+    `SELECT object_key,object_version_id,sha256,byte_size,mime_type,published_project_id,published_owner_id
      FROM library_saved_page_strips
      WHERE project_id=$1 AND saved_page_id=$2 AND strip_index=$3`,
     [projectId, savedPageId, index],
@@ -433,8 +441,68 @@ export async function readSavedPageStrip(
   if (!row) throw new CatalogNotFoundError("Saved page not found.");
   return readPinned(
     store,
-    savedPageObjectKey(projectId, savedPageId, index, row.sha256),
+    savedPageObjectKey(
+      row.published_project_id ?? projectId,
+      row.published_owner_id ?? savedPageId,
+      index,
+      row.sha256,
+    ),
     row,
     row.mime_type,
+  );
+}
+
+type QuoteRow = {
+  item_id: string;
+  saved_page_id: string;
+  word_start: number;
+  word_end: number;
+};
+const mapQuote = (row: QuoteRow): SavedPageQuote => ({
+  itemId: row.item_id,
+  savedPageId: row.saved_page_id,
+  words: { start: row.word_start, end: row.word_end },
+});
+
+/** Where a quote's words are, or nothing for a quote made any other way. */
+export async function findSavedPageQuote(
+  db: Session,
+  projectId: string,
+  itemId: string,
+) {
+  const { rows } = await db.query<QuoteRow>(
+    `SELECT item_id,saved_page_id,word_start,word_end
+     FROM library_saved_page_quotes WHERE project_id=$1 AND item_id=$2`,
+    [projectId, itemId],
+  );
+  return rows[0] && mapQuote(rows[0]);
+}
+
+export async function listSavedPageQuotes(
+  db: Session,
+  projectId: string,
+  savedPageId: string,
+) {
+  const { rows } = await db.query<QuoteRow>(
+    `SELECT item_id,saved_page_id,word_start,word_end
+     FROM library_saved_page_quotes WHERE project_id=$1 AND saved_page_id=$2
+     ORDER BY word_start,word_end,item_id`,
+    [projectId, savedPageId],
+  );
+  return rows.map(mapQuote);
+}
+
+export async function putSavedPageQuote(
+  tx: Session,
+  projectId: string,
+  { itemId, savedPageId, words }: SavedPageQuote,
+) {
+  await tx.query(
+    `INSERT INTO library_saved_page_quotes(
+       project_id,item_id,saved_page_id,word_start,word_end
+     ) VALUES($1,$2,$3,$4,$5)
+     ON CONFLICT(project_id,item_id)
+     DO UPDATE SET word_start=EXCLUDED.word_start,word_end=EXCLUDED.word_end`,
+    [projectId, itemId, savedPageId, words.start, words.end],
   );
 }

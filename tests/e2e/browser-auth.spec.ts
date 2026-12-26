@@ -30,6 +30,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
   | "alice"
@@ -267,7 +268,7 @@ for (const { width, height, code } of [
       await cycleDialogKeys(page, [projectName, description, cancel, create]);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(header).toBeFocused();
+      await expect(cardAction).toBeFocused();
       await header.press("Enter");
       await expect(projectName).toBeFocused();
       await create.click();
@@ -1330,6 +1331,10 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
   });
 }
 
+// Uploaded by CI, so the outage states can be compared with the design (#308).
+const picture = (page: Page, name: string) =>
+  page.screenshot({ path: `out/unavailable/${name}.png`, fullPage: true });
+
 for (const outage of ["renewal", "connection"] as const) {
   // "renewal": the real API answers 503 because the identity provider is gone.
   // "connection": nothing reaches the API, as when the Mac restarts it.
@@ -1385,6 +1390,10 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(note).toHaveValue("Unsaved private note");
         await expect(retry).toBeVisible();
       } else {
+        const header = page.locator(".research-frame-header");
+        await expect(header).toBeVisible();
+        const headerBounds = await header.boundingBox();
+        expect(headerBounds).not.toBeNull();
         await page.route(everything, (route) =>
           route.fulfill({
             status: 502,
@@ -1396,9 +1405,32 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(
           page.getByRole("heading", { name: "VERA is unavailable" }),
         ).toBeVisible();
-        await expect(page.locator("main[data-signin]")).toContainText(
+        const strip = page.locator("[data-unavail]");
+        await expect(strip).toContainText(
           "Your unsaved clip edits are kept in this tab.",
         );
+        const stripBounds = await strip.boundingBox();
+        expect(stripBounds).not.toBeNull();
+        expect(
+          Math.abs(stripBounds!.y - headerBounds!.y - headerBounds!.height),
+        ).toBeLessThanOrEqual(1);
+        const frame = page.locator("[data-unavailable-project-presentation]");
+        await expect(frame).toBeVisible();
+        await expect(frame).toHaveAttribute("inert", "");
+        await expect(frame).toHaveAttribute("aria-hidden", "true");
+        await expect(frame).not.toContainText("Unsaved private note");
+        await expect(
+          frame.locator("button,input,textarea,video,iframe"),
+        ).toHaveCount(0);
+        await expect(frame).toHaveText("");
+        // The header's sync dot is held red, never the green of "Synced".
+        const colors = await frame
+          .locator("div")
+          .evaluateAll((boxes) =>
+            boxes.map((box) => getComputedStyle(box).backgroundColor),
+          );
+        expect(colors).toContain("rgb(224, 122, 122)");
+        expect(colors).not.toContain("rgb(111, 191, 138)");
         await expect(note).toHaveCount(0);
       }
     };
@@ -1432,6 +1464,98 @@ for (const outage of ["renewal", "connection"] as const) {
     };
   };
 
+  if (outage === "connection") {
+    for (const failure of ["offline", "server error"] as const) {
+      test(`967 failed sign-out (${failure}) restores the capture draft only after fresh project admission`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          const tools = await f.draft();
+          const range = await tools.getByLabel("Selected text").textContent();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            failure === "offline"
+              ? route.abort("internetdisconnected")
+              : route.fulfill({ status: 503, json: { error: "unavailable" } }),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await expect(f.page.locator("[data-unavail]")).toContainText(
+            "Your unsaved clip edits are kept in this tab.",
+          );
+          await f.expectNothingPrivate();
+          const membership = f.page.waitForResponse(
+            (response) =>
+              response
+                .url()
+                .endsWith(`/projects/${f.projectId}/my-membership`) &&
+              response.status() === 200,
+          );
+          await f.page.unroute("**/cloud-api/auth/logout");
+          await f.focus();
+          await membership;
+          await expect(f.note).toHaveValue("Unsaved private note");
+          await expect(f.topics).toHaveValue("kept");
+          await expect(tools.getByLabel("Selected text")).toHaveText(range!);
+        } finally {
+          await f.close();
+        }
+      });
+    }
+
+    for (const ending of ["confirmed sign-out", "different account"] as const) {
+      test(`967 failed sign-out never restores a draft after ${ending}`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          await f.draft();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            route.abort("internetdisconnected"),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await f.expectNothingPrivate();
+          await f.page.unroute("**/cloud-api/auth/logout");
+          if (ending === "confirmed sign-out") {
+            // The logout completed elsewhere after this tab lost its response.
+            expect(
+              (await api(f.context, "/cloud-api/auth/logout", "POST")).ok(),
+            ).toBe(true);
+            await f.focus();
+            await expect(
+              f.page.getByRole("heading", { name: "Your session has ended" }),
+            ).toBeVisible();
+          } else {
+            await f.context.clearCookies();
+            await (await signIn(f.context, "signin850other")).close();
+            await f.focus();
+            await expect(signedInAs(f.page, "signin850other")).toBeVisible();
+          }
+          await f.expectNothingPrivate();
+          // Return to the original account and source in the same tab. The
+          // old draft must actually be gone, not just temporarily hidden.
+          await f.context.clearCookies();
+          await (await signIn(f.context, "signin850")).close();
+          await f.focus();
+          await expect(signedInAs(f.page, "signin850")).toBeVisible();
+          await openCaptureSource(f.page, f.projectId, f.sourceId, false);
+          await selectCaptureRange(f.page);
+          await expect(f.note).toHaveValue("");
+          await expect(f.topics).toHaveValue("");
+        } finally {
+          await f.close();
+        }
+      });
+    }
+  }
+
   test(`850 a brief ${outage} failure keeps the range and note, and the page recovers by itself`, async ({
     browser,
   }) => {
@@ -1447,8 +1571,57 @@ for (const outage of ["renewal", "connection"] as const) {
           .inputValue(),
       };
       let typed = "Unsaved private note";
+      if (outage === "connection") {
+        // The held frame is drawn for the window the connection was lost in, so
+        // each size gets its own outage. The last one is the outage under test.
+        await f.page.setViewportSize({ width: 1280, height: 800 });
+        await f.down();
+        await picture(f.page, "strip-1280x800");
+        await f.up();
+        await f.focus();
+        await expect(f.note).toHaveValue(typed);
+        await f.page.setViewportSize({ width: 1024, height: 768 });
+      }
       await f.note.focus();
       await f.down();
+      if (outage === "connection") {
+        await picture(f.page, "strip-1024x768");
+        // Switching tabs keeps the wordless frame, and the strip stays put.
+        const strip = f.page.locator("[data-unavail]");
+        const place = await strip.boundingBox();
+        for (const state of ["hidden", "visible"]) {
+          const read =
+            state === "visible"
+              ? f.page.waitForResponse("**/cloud-api/api/session")
+              : undefined;
+          await f.page.evaluate((value) => {
+            Object.defineProperty(document, "visibilityState", {
+              configurable: true,
+              get: () => value,
+            });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }, state);
+          await read;
+        }
+        await expect(strip).toContainText("Still unavailable");
+        await expect(
+          f.page.locator("[data-unavailable-project-presentation]"),
+        ).toBeVisible();
+        expect((await strip.boundingBox())!.y).toBe(place!.y);
+        const edge = await f.context.newPage();
+        for (const [width, height] of [
+          [1280, 800],
+          [1024, 768],
+        ] as const) {
+          await edge.setViewportSize({ width, height });
+          await edge.setContent(unavailablePage);
+          await expect(
+            edge.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await picture(edge, `page-${width}x${height}`);
+        }
+        await edge.close();
+      }
       if (outage === "renewal") {
         // The page never went away, so the person can carry on typing.
         await expect(f.note).toBeFocused();
@@ -1471,6 +1644,11 @@ for (const outage of ["renewal", "connection"] as const) {
       // it asks again whether this person still belongs to the project.
       await access;
       await expect(f.retry).toHaveCount(0);
+      await expect(
+        f.page.locator(
+          "[data-unavail], [data-unavailable-project-presentation]",
+        ),
+      ).toHaveCount(0);
       await expect(f.note).toHaveValue(typed);
       await expect(f.topics).toHaveValue("kept");
       await expect(tools.getByLabel("Selected text")).toHaveText(range.text!);
@@ -3008,6 +3186,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "inv-err",
     );
     await expect(bobRole).toHaveValue("V");
+    await expect(bobRole).toHaveAttribute("aria-describedby", "mem-conflict");
+    await expect(
+      membersPanel.locator('select[aria-describedby="mem-conflict"]'),
+    ).toHaveCount(1);
     const [retry] = await Promise.all([
       owner.waitForResponse(
         (response) =>
@@ -3028,6 +3210,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "Membership updated.",
     );
     await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+    await expect(bobRole).not.toHaveAttribute(
+      "aria-describedby",
+      "mem-conflict",
+    );
     await expect(bobRole).toHaveValue("E");
     await membersPanel.locator("[data-set-close]").click();
 
@@ -3183,7 +3369,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .getByRole("menuitem", { name: /Remove from project/ })
       .click();
     await expect(carolRow.locator("[data-mem-confirm]")).toContainText(
-      "Members acceptance",
+      "Remove carol from this project? They lose access at once. Their work in the project stays.",
     );
     await carolRow.locator("[data-mem-confirm-ok]").click();
     await expect(carolRow).toHaveCount(0);
@@ -7515,6 +7701,24 @@ for (const { width, height } of [
         panel.locator("[data-otj-box]"),
       ];
       await cycleDialogKeys(owner, membersControls);
+      const memberMenuOpener = panel.getByRole("button", {
+        name: "More actions for bob",
+      });
+      await memberMenuOpener.focus();
+      await owner.keyboard.press("Enter");
+      const memberMenu = panel.getByRole("menu", {
+        name: "More actions for bob",
+      });
+      const menuItems = memberMenu.getByRole("menuitem");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("End");
+      await expect(menuItems.last()).toBeFocused();
+      await owner.keyboard.press("Home");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(memberMenu).toHaveCount(0);
+      await expect(memberMenuOpener).toBeFocused();
+      await expect(panel).toBeVisible();
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
       // Every card's text is for users: no ticket numbers. A card's button
@@ -7530,6 +7734,12 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
+        const deferredControls = cards.locator(
+          "button:disabled, input:disabled, textarea:disabled, select:disabled",
+        );
+        for (const control of await deferredControls.all()) {
+          await expect(control).toHaveAttribute("aria-description", /\S/);
+        }
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );
@@ -7545,6 +7755,8 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
+                // The design's plain button has 10px each side, its red one 12px.
+                padding: button.matches(".ps-btn-danger") ? 12 : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7553,8 +7765,10 @@ for (const { width, height } of [
         );
         for (const button of buttons) {
           expect(button.width, button.name!).toBeLessThan(button.card / 2);
-          // The text, 10px each side and the border.
-          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The text, its padding and the border.
+          expect(button.width, button.name!).toBeLessThan(
+            button.text + 2 * button.padding + 4,
+          );
           // The card's own 12px padding and border.
           if (button.alone)
             expect(button.left, button.name!).toBeCloseTo(13, 0);
@@ -7575,14 +7789,25 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
+        // Only the name is connected so far. Archive and Delete are on the
+        // projects list alone (#980).
+        const connected =
+          section === "general" ? [body.getByLabel("Project name")] : [];
+        await expect(
+          panel.locator("[data-closure-open], [data-closure-note]"),
+        ).toHaveCount(0);
+        await expect(
+          body.getByText(/Archive project|Delete project/),
+        ).toHaveCount(0);
+        for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(0);
+        ).toHaveCount(connected.length);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav]);
+        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
@@ -7877,6 +8102,52 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   }
 });
 
+test("286 a Producer renames the project in Research, and the page and list follow", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const before = `Before ${crypto.randomUUID()}`;
+    const after = `After ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name: before }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    const panel = page.locator("#tl-settings");
+    await panel.locator('[data-set-nav="general"]').click();
+    const name = panel.getByLabel("Project name");
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await name.press("Enter");
+    await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${after}”`);
+    // The panel and the page behind it, then the project list after a reload.
+    await expect(panel).toHaveAccessibleName(`Project settings · ${after}`);
+    await panel.locator("[data-set-close]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(after);
+    await page.goto("/");
+    await expect(
+      page.locator(`[data-popen="${project.id}"]`),
+    ).toHaveAccessibleName(new RegExp(after));
+    // Renaming twice needs no reload: the page keeps the newest version.
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    await panel.locator('[data-set-nav="general"]').click();
+    for (const again of [before, after]) {
+      await name.fill(again);
+      await panel.getByRole("button", { name: "Save name" }).click();
+      await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${again}”`);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("810 a different person signing in never gets the last person's project", async ({
   browser,
 }) => {
@@ -7931,6 +8202,56 @@ test("810 a different person signing in never gets the last person's project", a
       .not.toContain("reload-place");
   } finally {
     await context.close();
+  }
+});
+
+test("810 signing in on someone else's ended page opens the new person's own list", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Ended here ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const address = `/p/${project.id}/research`;
+    await expect.poll(() => new URL(page.url()).pathname).toBe(address);
+
+    // Their sign-in ended, and someone else signs in from that page. Sign-in
+    // brings the browser back to the address the page had.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/projects/${project.id}`))
+        asked.push(request.url());
+    });
+    await page.goto(address);
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(asked).toEqual([]);
+
+    // A link someone was sent still says that they have no access.
+    const linked = await signIn(guest, "reload810other");
+    await linked.goto(address);
+    await expect(
+      linked.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(linked.locator("html")).not.toContainText(name);
+  } finally {
+    await context.close();
+    await guest.close();
   }
 });
 
@@ -8890,6 +9211,23 @@ for (const [width, height] of [
       await query.fill(prefix);
       const rows = table.locator("[data-prow]");
       await expect(rows).toHaveCount(25);
+      // #916: the list scrolls inside Home, under a header that stays put.
+      await rows.last().scrollIntoViewIfNeeded();
+      await expect(rows.last()).toBeInViewport();
+      await expect(owner.locator("[data-newp-btn]")).toBeInViewport();
+      expect(await home.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await owner.evaluate(() => window.scrollY)).toBe(0);
+      if (width === 1024) {
+        // The design's 1024 window holds 1022 of content, on one-line rows.
+        await owner.setViewportSize({ width: 1022, height: 736 });
+        const cells = rows.last().locator('[role="cell"]');
+        const tops = await Promise.all(
+          [0, 1, 4].map(async (i) => (await cells.nth(i).boundingBox())!),
+        );
+        for (const box of tops.slice(1))
+          expect(box.x).toBeGreaterThanOrEqual(tops[0]!.x + tops[0]!.width);
+        await owner.setViewportSize({ width, height });
+      }
       await home.locator("[data-home-sort]").selectOption("name");
       await expect(rows.first()).toHaveAttribute("data-prow", projects[24]!.id);
       await expect(rows.last()).toHaveAttribute("data-prow", target.id);
@@ -8945,7 +9283,8 @@ for (const [width, height] of [
       await members.focus();
       const tooltip = viewerRow.getByRole("tooltip");
       await expect(tooltip).toContainText(ownerCode);
-      await expect(tooltip).toContainText(viewerCode);
+      await expect(tooltip).toContainText(viewerCode + " (you)");
+      await expect(tooltip).toContainText("Producers · 1");
       await expect(tooltip).not.toContainText("@example.test");
       await viewer.keyboard.press("Escape");
       await expect(tooltip).toHaveCount(0);

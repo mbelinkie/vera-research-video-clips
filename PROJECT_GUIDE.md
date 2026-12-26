@@ -172,6 +172,13 @@ track/version provenance. Those preferred fields are an optional all-or-none
 group and are absent in every other case. Changing the user's preference never
 rewrites an existing logged clip.
 
+A clip may be selected from the published original, canonical English, or
+required preferred track. Resolve the exact selection against that track's
+published identity and derive the original and English evidence by source-time
+range, independently of the reading preference. The required evidence roles
+still must be available; a foreign original without published English cannot
+supply a logged transcript selection.
+
 ## 4. MVP definition
 
 ### 4.1 Included in the first usable release
@@ -997,8 +1004,8 @@ authority.
 - FFmpeg/FFprobe for media inspection and export.
 - A configurable media acquisition adapter and provider-neutral transcription
   and translation registries. Local Whisper and Argos are defaults; registered
-  cloud adapters are separately disclosed, approved, granted, configured, and
-  metered by opaque provider ID.
+  cloud adapters are separately disclosed, configured, and metered by opaque
+  provider ID; paid use follows the current project policy and explicit Start.
 - `yt-dlp` for opt-in authorized audio acquisition and `whisper.cpp` for the
   first local multilingual speech-recognition implementation. Amazon Transcribe
   is the first optional cloud transcription adapter; it receives locally
@@ -1011,9 +1018,11 @@ authority.
   SHA-256, archive containment, and runtime compatibility before atomic local
   activation. Adding a compatible enabled pack does not require an app rebuild.
 - Amazon Translate as the first optional cloud translation adapter. Users
-  receive no vendor credentials; provider-specific consent and platform
-  approval never transfer to another adapter. Cloud failure may retry only the
-  corresponding local provider and cannot silently hop to another cloud vendor.
+  receive no vendor credentials; provider-specific consent and project-issued
+  authority never transfer to another adapter. A saved account provider
+  preference is not consent or permission to spend. Cloud failure may retry
+  only the corresponding local provider and cannot silently hop to another
+  cloud vendor.
 - Paid work starts only from an estimate the person was shown and an explicit
   Start. Under "Approval required" one approval covers one source, service and
   provider up to a maximum, once, until the month ends (UTC). `readSpending`
@@ -1021,6 +1030,18 @@ authority.
   is no stored total to repair. A failure releases an operation's hold only when
   the provider reports it, or nothing is left running there; other failures stay
   open for Retry failed. Only Producers receive spent, held or remaining.
+- The authority to run paid work lasts as long as its batch, however long the
+  job waits. The project setting, provider disclosure and monthly limit are
+  checked again right before the paid step. A new Start after an unpaid end gets
+  its own job and takes Retry away from the old one; it joins the old job
+  instead while that one may still be charged. A saved transcript that an
+  unfinished job paid for is reused, never bought again. When the free
+  translator replaces a paid one, the item says so (#963).
+- A paid translation is one provider call per operation, ever. A second attempt
+  waits for it and uses the result stored with its settlement. Work cut off with
+  an unknown outcome is settled as spent, never as free and never bought again
+  without a new Start (#1021, #1022). A canceled job's open operation is settled
+  by the server when its worker does not report within five minutes (#1023).
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
@@ -1110,6 +1131,7 @@ POST   /api/transcription-jobs/:id/uploads
 POST   /api/transcription-jobs/:id/finalize
 POST   /api/projects/:projectId/videos/:videoId/transcripts/:versionId/activate
 GET    /api/search
+GET    /api/research/search
 POST   /api/projects/:projectId/clips
 GET    /api/projects/:projectId/clips
 PATCH  /api/projects/:projectId/clips/:id
@@ -1171,6 +1193,15 @@ An item identifies its project source by `sourceId` and its kind by `clip`, `quo
 
 Quote `content.text` is the exact original text. Optional content fields include `speaker`, `speakerTitle`, `location`, `surroundingWords` (`before` and/or `after`), `highlight` (normalized `rectangles` and a one-based PDF `page` when applicable), and `citationOverride` (text). A library edit replaces the supplied quote content and preserves the most recently used display text. To record display text, PATCH with just `expectedVersion` and `latestDisplayText`. Read it from `content.latestDisplayText`, falling back to `content.text` when absent. The editor owns the display text of each individual placement.
 
+For a newly qualified native PDF page picture, explicit selection of its
+captured quote can discover a separate immutable representation through
+`GET /api/projects/:projectId/pdfs/:sourceId/quotes/:quoteId/pdf-representation`.
+The selected quote UUID names the exact read-only Page revision, original PDF,
+and registered PNG; legacy pictures and editable web Page history are
+unchanged. The negotiated exact-read contract, qualification limits and
+private authorization are documented in
+[Native Research PDF exact-page producer](docs/plans/research-pdf-exact-page-exporter-v1.md).
+
 Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
 
 Saved Pages are not items, and no list returns them unless asked, so older clients keep working. The Library asks with `includePages=true` on `GET .../items` (with `known`), `.../items/snapshot`, `.../items/:itemId` (with `known` or `locate`) and `.../item-count`. Pages then share one order, paging, search and count with the items. `kind=page` lists only them, and search also matches the group names of the current revision. A Page row carries its current revision, that revision's hash and what each group holds; the Page itself is read at `.../pages/:pageId`. Pages can be hidden like items. A source's logged counts leave them out.
@@ -1181,6 +1212,8 @@ For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `
 
 Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.
 
+`GET /api/research/search` searches items across every project the signed-in person currently belongs to, except archived ones. It accepts `q`, `projectId`, `kind`, `limit` and `offset`, with the same text matching and page sizes as the item list, newest first. Each result holds the project's ID and name, the item and its source, so a card needs no second request. Membership is checked in the same query that reads the items. A project the person does not belong to is never named or counted, and asking for its ID returns the same empty page as an unknown ID. The response gives `hasMore` instead of a total. Hidden items are included and carry `hidden`; saved Pages are not.
+
 ### Long saved web pages
 
 A long page saved from Chrome is a picture in strips with every visible word in place (#904). It attaches to a capture its author already saved, so the quick picture never depends on it. The rules and limits live in `packages/contracts/src/saved-page.ts`.
@@ -1190,7 +1223,15 @@ A long page saved from Chrome is a picture in strips with every visible word in 
 - POST `/api/projects/:projectId/extension-captures/:captureId/saved-page` saves one. The paired extension uses `/extension/v1/projects/:projectId/captures/:captureId/saved-page`. Every limit and every picture is checked before anything is stored. A refusal has a `saved_page_*` code and never repeats the page's text or address.
 - GET `/api/projects/:projectId/saved-pages/:savedPageId`, then `/words` or `/strips/:index`, reads one exact version. GET `/api/projects/:projectId/sources/:sourceId/saved-pages` lists a source's pages, newest first. A capture with a page also has a `savedPage` field.
 
+The extension makes it from the save window, after the quick picture and attached to it (#905). It checks every photograph against the words read from the page, never saves words over a picture that doesn't match them, and never removes or scrolls past a box that covers the page. It is off by default; see [its README](apps/chrome-extension/README.md#whole-pages-switched-off).
+
 One transaction makes all of a page readable, and it never changes. A failed save removes the files it wrote, unless the server itself stops; those leftovers are private and nothing refers to them. A page belongs to its source: deleting the quote it was saved for keeps it, because other highlights can use its words. Backups and project exports include it.
+
+**Quotes made from its words (#865).** Page picture shows the strips with every word, invisible, in its place. A quote made there names one saved page and its first and last word (both included). It is stored in `library_saved_page_quotes`, beside the quote and not in its content, so older clients still read the item. The server takes the quote's text from the page's own words. Highlights are drawn from the word boxes and are never stored, so a quote returns to the same words at any size.
+
+- POST `/api/projects/:projectId/saved-pages/:savedPageId/quotes` with `idempotencyKey`, `words: { start, end }` and optional `speaker`, `speakerTitle`, `notes` and `topics` logs one and returns the item.
+- GET `/api/projects/:projectId/saved-page-quotes/:itemId` returns `{ itemId, savedPageId, words }`, or `null` for a quote made any other way. PATCH with `expectedVersion` and `words` moves the quote to other words on the same page.
+- The ordinary item PATCH refuses to change such a quote's text. Everything else about it can be edited as usual.
 
 ### Kept stills
 
@@ -1787,6 +1828,12 @@ start/lease/heartbeat state, cancel intent, cooperative local abort and child
 process termination, verified scratch cleanup, and immutable canceled-result
 reconciliation mutually exclusive with success and failure.
 
+A computer sets an accepted export aside only when the server answers
+`logged_export_access_ended`: its project was deleted or the person left it. The
+finished files stay and the reason is recorded apart from the terminal outcome.
+Every other failure is retried on that export's own schedule while others run
+(#1020).
+
 M5-21 completed 2026-08-21. Accepted logged work now starts only after the
 cloud creates or exactly replays one durable execution identity bound to its
 accepted delivery generation, pinned worker epoch, positive attempt, opaque
@@ -2309,6 +2356,12 @@ and keyword summaries remain later work.
 PUNCH-003 slice 2 and PUNCH-004 slice 6 completed on 2026-08-24. Cloud
 migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
+`projects.name` is the project's one name in Research and in Authoring; only the
+catalog's rename command changes it (`docs/design/286-one-project.md`).
+A project is active, archived or closed. Any Producer archives and restores:
+archived is read-only in both modes. Only the owner deletes, which closes it for
+good and erases nothing. A trigger enforces this on every table that hangs off a
+project, so a new table needs that trigger or a named exemption in its test.
 Invitation acceptance creates membership transactionally; rejection,
 revocation, expiration, or a conflicting existing membership grants nothing.
 Authenticated nonmembers see only bounded open-project discovery and become

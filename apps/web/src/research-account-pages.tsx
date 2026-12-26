@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
@@ -10,10 +10,28 @@ import {
   type HomeSort,
   type HomeStatus,
 } from "./lifted/vera-home-values.ts";
+import { VeraLogo } from "./vera-logo.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
+import { ArchivedProjects, useHasArchived } from "./archived-projects.tsx";
+import type { ClosureKind } from "./project-closure-dialog.tsx";
+import { changeProjectState, type ProjectLeft } from "./project-closure.ts";
+import { ProjectReleaseMenu } from "./project-release-menu.tsx";
+import { css } from "./lifted/lift-runtime.generated.tsx";
+import {
+  readRelease,
+  releaseProblem,
+  releaseRetryable,
+  RowProblem,
+  sendRelease,
+  type ReleaseMenuAction,
+} from "./project-release.ts";
+import type {
+  ProjectReleaseCommand,
+  ProjectSummary,
+} from "@research-video/contracts";
 
 export function ProfileSetup({
   name,
@@ -36,6 +54,9 @@ export function ProfileSetup({
   return (
     <div className="research-frame-page">
       <LiftedVeraOnboarding
+        // In place of the design’s old badge (#848). The full name stays on
+        // the login page.
+        onbLogo={<VeraLogo size={26} />}
         onbLead="Your VERA account is ready. Choose the name others will see."
         onbName={name}
         setOnbName={(event) => onName(event.currentTarget.value)}
@@ -74,14 +95,34 @@ export function ProfileSetup({
   );
 }
 
+type ToastAction =
+  | {
+      label: string;
+      project: ReleasedProject;
+      command: ProjectReleaseCommand;
+    }
+  | {
+      label: string;
+      project: ReleasedProject;
+      archiveVersion: number;
+      key: string;
+    };
+type ReleasedProject = Pick<HomeProject, "id" | "name" | "release">;
+
+type RowDialogs = typeof import("./project-row-dialogs.ts");
+let rowDialogs: RowDialogs | undefined;
+
+const noProjects: readonly HomeProject[] = [];
+
 export function FirstProjectPage({
   name,
+  userId,
   busy,
   onSignOut,
   onCreate,
   request,
   onRefresh,
-  projects = [],
+  projects = noProjects,
   status = "ready",
   rosters,
   onOpen = () => {},
@@ -90,6 +131,7 @@ export function FirstProjectPage({
   accountControls,
 }: {
   name: string;
+  userId?: string | undefined;
   busy: boolean;
   onSignOut(): void;
   onCreate(command: { name: string; description: string }): Promise<void>;
@@ -109,20 +151,327 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
+    null,
+  );
+  const [closure, setClosure] = useState<{
+    kind: ClosureKind;
+    project: HomeProject;
+  } | null>(null);
+  const [archivedRevision, setArchivedRevision] = useState(0);
+  const closureBusy = useRef(false);
+  const [toast, setToast] = useState<{
+    text: string;
+    failed?: boolean;
+    action?: ToastAction;
+  } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const toastRoot = useRef<HTMLDivElement>(null);
+  const releaseOpener = useRef<HTMLButtonElement | null>(null);
+  const releaseAlive = useRef(true);
+  const releaseBusy = useRef(false);
+  const pendingCommand = useRef<ProjectReleaseCommand | null>(null);
+  useEffect(() => {
+    releaseAlive.current = true;
+    return () => {
+      releaseAlive.current = false;
+      clearTimeout(toastTimer.current);
+    };
+  }, []);
+  const warn = (text: string, action?: ToastAction) =>
+    notify(text, action, true);
+  const notify = (text: string, action?: ToastAction, failed = false) => {
+    if (!releaseAlive.current) return;
+    clearTimeout(toastTimer.current);
+    setToast({ text, failed, ...(action && { action }) });
+    // It waits while someone points at it or is about to press its button.
+    const expire = () => {
+      const shown = toastRoot.current;
+      if (
+        shown?.matches(":hover") ||
+        shown?.contains(shown.ownerDocument.activeElement)
+      )
+        toastTimer.current = setTimeout(expire, 6000);
+      else setToast(null);
+    };
+    toastTimer.current = setTimeout(expire, 6000);
+  };
+  const closeRelease = () => {
+    setReleaseDialog(null);
+    pendingCommand.current = null;
+    const opener = releaseOpener.current;
+    if (opener?.isConnected) opener.focus();
+    else
+      root.current
+        ?.querySelector<HTMLElement>(
+          "[data-release-menu-trigger], [data-popen], [data-newp-btn]",
+        )
+        ?.focus();
+  };
+  const refreshLists = async () => {
+    await onRefresh();
+    if (releaseAlive.current) setArchivedRevision((n) => n + 1);
+  };
+  const closeClosure = () => {
+    setClosure(null);
+    requestAnimationFrame(() => {
+      if (!releaseAlive.current) return;
+      const opener = releaseOpener.current;
+      (opener?.isConnected
+        ? opener
+        : (root.current?.querySelector<HTMLElement>("[data-archived-link]") ??
+          root.current?.querySelector<HTMLElement>(
+            "[data-release-menu-trigger], [data-newp-btn]",
+          ))
+      )?.focus();
+    });
+  };
+  const closureDone = async (left: ProjectLeft, version?: number) => {
+    if (!closure || !releaseAlive.current) return;
+    const { project } = closure;
+    closureBusy.current = true;
+    try {
+      await refreshLists();
+      if (!releaseAlive.current) return;
+      if (left.kind === "archived" && version !== undefined)
+        notify(`${left.name} is archived.`, {
+          label: "Undo",
+          project,
+          archiveVersion: version,
+          key: crypto.randomUUID(),
+        });
+      else
+        notify(
+          left.kind === "archived"
+            ? `${left.name} is archived.`
+            : `${left.name} was deleted for everyone.`,
+        );
+    } catch {
+      if (releaseAlive.current) {
+        setArchivedRevision((n) => n + 1);
+        warn(
+          "The change was confirmed, but the project list couldn’t be refreshed.",
+        );
+      }
+    } finally {
+      closureBusy.current = false;
+      if (releaseAlive.current) closeClosure();
+    }
+  };
+  const undoArchive = async (
+    action: Extract<ToastAction, { archiveVersion: number }>,
+  ) => {
+    if (closureBusy.current || closure || releaseBusy.current || releaseDialog)
+      return;
+    closureBusy.current = true;
+    try {
+      const result = await changeProjectState(
+        (path, init) =>
+          request(`/api/projects/${action.project.id}${path}`, init),
+        action.project.id,
+        "restore",
+        action.archiveVersion,
+        action.key,
+      );
+      if (!releaseAlive.current) return;
+      if (["unknown", "busy", "limited"].includes(result.status)) {
+        warn("VERA didn’t confirm the undo. Try again to find out.", {
+          ...action,
+          label: "Try again",
+        });
+        return;
+      }
+      await refreshLists();
+      (result.status === "done" ? notify : warn)(
+        result.status === "done"
+          ? `${action.project.name} is back.`
+          : "The project changed or is no longer available. Nothing was undone here.",
+      );
+      requestAnimationFrame(() => {
+        if (releaseAlive.current && document.activeElement === document.body)
+          (
+            root.current?.querySelector<HTMLElement>(
+              `[data-release-menu-trigger="${action.project.id}"]`,
+            ) ??
+            root.current?.querySelector<HTMLElement>("[data-archived-link]")
+          )?.focus();
+      });
+    } catch {
+      warn("The projects couldn’t be read again. Reload the page.");
+    } finally {
+      closureBusy.current = false;
+    }
+  };
+  const perform = async (
+    project: ReleasedProject,
+    command: ProjectReleaseCommand,
+    undoing = false,
+  ) => {
+    if (releaseBusy.current)
+      throw new Error("A release change is already in progress.");
+    releaseBusy.current = true;
+    try {
+      const result = await sendRelease(request, project.id, command);
+      if (!releaseAlive.current) return;
+      await onRefresh();
+      if (!releaseAlive.current) return;
+      const next = {
+        expectedRevision: result.receipt.revision,
+        idempotencyKey: crypto.randomUUID(),
+      };
+      const before = project.release?.video;
+      if (command.command === "mark")
+        notify(`${project.name} is released.`, {
+          label: "Undo",
+          project,
+          command: { command: "undo", ...next },
+        });
+      else if (command.command === "undo")
+        notify("Release undone.", {
+          label: "Put it back",
+          project,
+          command: {
+            command: "put-back",
+            undoKey: command.idempotencyKey,
+            ...next,
+          },
+        });
+      else if (command.command === "put-back")
+        notify(`${project.name} is released.`);
+      else
+        notify(
+          undoing
+            ? command.videoId
+              ? "Video put back."
+              : "Video removed."
+            : !command.videoId
+              ? "Video removed."
+              : before
+                ? "Video changed."
+                : "Video added.",
+          undoing
+            ? undefined
+            : {
+                label: "Undo",
+                project,
+                command: {
+                  command: "change-video",
+                  videoId: before?.videoId ?? null,
+                  ...next,
+                },
+              },
+        );
+    } catch (error) {
+      if (releaseAlive.current) await onRefresh().catch(() => {});
+      throw error;
+    } finally {
+      releaseBusy.current = false;
+    }
+  };
+  const handleReleaseAction = async (
+    project: HomeProject,
+    action: ReleaseMenuAction,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (
+      releaseBusy.current ||
+      releaseDialog ||
+      closureBusy.current ||
+      closure ||
+      open
+    )
+      return;
+    releaseOpener.current = trigger;
+    releaseBusy.current = true;
+    try {
+      if (action !== "undo" && !rowDialogs) {
+        try {
+          rowDialogs = await import("./project-row-dialogs.ts");
+        } catch {
+          throw new RowProblem(
+            "That window didn’t load. Reload the page, then open it again.",
+          );
+        }
+        if (!releaseAlive.current) return;
+      }
+      if (action === "archive" || action === "delete") {
+        setClosure({ kind: action, project });
+        return;
+      }
+      const fresh = await readRelease(request, project.id);
+      if (!releaseAlive.current) return;
+      if (
+        fresh.state ||
+        !["owner", "administrator"].includes(fresh.currentUserRole)
+      )
+        throw Object.assign(new Error("Refused."), { status: 403 });
+      if (action === "undo" && fresh.release) {
+        // Respect the displayed revision: do not undo a teammate's newer mark.
+        if (project.releaseRevision !== fresh.releaseRevision)
+          throw Object.assign(new Error("Changed."), { status: 409 });
+        releaseBusy.current = false;
+        await perform(fresh, {
+          command: "undo",
+          expectedRevision: fresh.releaseRevision!,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      } else if (
+        action === "mark" ||
+        action === "change-video" ||
+        action === "add-video"
+      ) {
+        if (
+          (action === "mark") !== !fresh.release ||
+          (project.releaseRevision !== undefined &&
+            project.releaseRevision !== fresh.releaseRevision)
+        )
+          throw Object.assign(new Error("Changed."), { status: 409 });
+        pendingCommand.current = null;
+        setReleaseDialog(fresh);
+      }
+    } catch (e) {
+      if (releaseAlive.current) {
+        warn(releaseProblem(e));
+        void onRefresh();
+      }
+    } finally {
+      releaseBusy.current = false;
+    }
+  };
+  const hasArchived = useHasArchived(
+    request,
+    status === "ready" && !projects.length,
+    projects,
+  );
+  const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
     if (status === "ready") {
+      // Home has several New project buttons; close() goes back to this one.
+      const active = root.current?.ownerDocument.activeElement;
+      newProjectOpener.current =
+        active?.tagName === "BUTTON" && root.current?.contains(active)
+          ? (active as HTMLElement)
+          : null;
       onBeginCreate?.();
       setOpen(true);
     }
   };
   const close = () => {
     setOpen(false);
-    requestAnimationFrame(() =>
-      root.current?.querySelector<HTMLElement>("[data-newp-btn]")?.focus(),
-    );
+    requestAnimationFrame(() => {
+      const opener = newProjectOpener.current;
+      newProjectOpener.current = null;
+      (opener?.isConnected
+        ? opener
+        : root.current?.querySelector<HTMLElement>("[data-newp-btn]")
+      )?.focus();
+    });
   };
   return (
-    <div ref={root} className="research-frame-page">
+    <div ref={root} className="research-frame-page research-home-page">
       <ResearchFrameHeader
         projectName=""
         role="viewer"
@@ -146,7 +495,23 @@ export function FirstProjectPage({
           query,
           sort,
           ...(rosters ? { rosters } : {}),
+          userId,
           tooltip,
+          renderMenu: (project) => (
+            <ProjectReleaseMenu
+              project={project}
+              open={menuId === project.id}
+              onToggle={(next) => {
+                setTooltip(null);
+                setMenuId((current) =>
+                  next ? project.id : current === project.id ? null : current,
+                );
+              }}
+              onAction={(action, trigger) =>
+                void handleReleaseAction(project, action, trigger)
+              }
+            />
+          ),
           onOpen,
           onQuery: setQuery,
           onSort: setSort,
@@ -154,11 +519,21 @@ export function FirstProjectPage({
           onRetry: () => void onRefresh(),
         })}
         firstProject={
-          <LiftedVeraFirstProject
-            emptyTitle="You haven’t been added to a project yet"
-            emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
-            openNew={openNew}
-          />
+          hasArchived === undefined ? (
+            <div role="status">Loading your projects</div>
+          ) : (
+            // The one exception to the approved title: all of this person's
+            // projects are archived (design rules, "Exceptions"; #286).
+            <LiftedVeraFirstProject
+              emptyTitle={
+                hasArchived
+                  ? "You have no open projects"
+                  : "You haven’t been added to a project yet"
+              }
+              emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
+              openNew={openNew}
+            />
+          )
         }
         seenLegend={
           <span
@@ -171,15 +546,142 @@ export function FirstProjectPage({
         }
         accessPanel={
           status === "ready" ? (
-            <CollaborationAccessPanel
-              request={request}
-              onProjectsChanged={onRefresh}
-            />
+            <>
+              <ArchivedProjects
+                request={request}
+                onRestored={onRefresh}
+                revision={archivedRevision}
+                menuId={menuId}
+                onMenuToggle={(id, next) => {
+                  setTooltip(null);
+                  setMenuId((current) =>
+                    next ? id : current === id ? null : current,
+                  );
+                }}
+                onMenuAction={(project, action, trigger) =>
+                  void handleReleaseAction(project, action, trigger)
+                }
+              />
+              <CollaborationAccessPanel
+                request={request}
+                onProjectsChanged={onRefresh}
+              />
+            </>
           ) : status === "loading" ? (
             <div role="status">Loading your projects</div>
           ) : null
         }
       />
+      {closure && rowDialogs && status === "ready" && (
+        <rowDialogs.ProjectClosureDialog
+          key={closure.project.id + closure.kind}
+          kind={closure.kind}
+          projectId={closure.project.id}
+          projectName={closure.project.name}
+          hasVideo={Boolean(closure.project.release?.video)}
+          ask={(path, init) =>
+            request(`/api/projects/${closure.project.id}${path}`, init)
+          }
+          onCancel={closeClosure}
+          onDone={(left, version) => void closureDone(left, version)}
+        />
+      )}
+      {releaseDialog && rowDialogs && status === "ready" && (
+        <rowDialogs.ProjectReleaseDialog
+          project={releaseDialog}
+          request={request}
+          onClose={closeRelease}
+          onSave={async (videoId) => {
+            const command = releaseDialog.release ? "change-video" : "mark";
+            const existing = pendingCommand.current;
+            if (
+              existing &&
+              "videoId" in existing &&
+              existing.videoId !== videoId
+            )
+              throw new RowProblem(
+                "VERA is still unsure about your last choice. Choose it again and save, or cancel and check the list.",
+              );
+            const next = existing ?? {
+              command,
+              expectedRevision: releaseDialog.releaseRevision!,
+              idempotencyKey: crypto.randomUUID(),
+              videoId,
+            };
+            pendingCommand.current = next;
+            try {
+              await perform(releaseDialog, next);
+              pendingCommand.current = null;
+            } catch (error) {
+              // A definitive refusal permits correcting the selection; unknown
+              // delivery must reuse the original key and body.
+              if (
+                error instanceof Error &&
+                "status" in error &&
+                typeof error.status === "number" &&
+                [400, 403, 404, 409, 503].includes(error.status)
+              )
+                pendingCommand.current = null;
+              throw error;
+            }
+          }}
+        />
+      )}
+      {toast && status === "ready" && (
+        <div
+          ref={toastRoot}
+          className="release-toast"
+          role="status"
+          style={css(
+            "position:fixed;left:16px;bottom:16px;z-index:120;box-sizing:border-box;display:flex;align-items:center;gap:12px;max-width:min(430px,calc(100vw - 32px));padding:9px 12px;border:1px solid #3a4048;border-radius:8px;background:#171a20;color:#f2efe8;font:500 12.5px/1.4 Inter,sans-serif;box-shadow:0 18px 44px rgb(0 0 0 / 55%)",
+          )}
+        >
+          {!toast.failed && (
+            <span aria-hidden="true" style={css("color:#6fbf8a")}>
+              ✓
+            </span>
+          )}
+          <span style={css("min-width:0;overflow-wrap:anywhere")}>
+            {toast.text}
+          </span>
+          {toast.action && (
+            <button
+              type="button"
+              className="archived-button"
+              style={css(
+                "flex:0 0 auto;height:26px;padding:0 9px;color:#f4e1b9",
+              )}
+              onClick={() => {
+                const action = toast.action!;
+                if (
+                  closureBusy.current ||
+                  closure ||
+                  releaseBusy.current ||
+                  releaseDialog
+                )
+                  return;
+                setToast(null);
+                clearTimeout(toastTimer.current);
+                if ("archiveVersion" in action) {
+                  void undoArchive(action);
+                  return;
+                }
+                void perform(action.project, action.command, true).catch((e) =>
+                  // The same command again: it can never happen twice.
+                  warn(
+                    releaseProblem(e),
+                    releaseRetryable(e)
+                      ? { ...action, label: "Try again" }
+                      : undefined,
+                  ),
+                );
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
+        </div>
+      )}
       {open && status === "ready" && (
         <NewProjectDialog
           onCreate={onCreate}

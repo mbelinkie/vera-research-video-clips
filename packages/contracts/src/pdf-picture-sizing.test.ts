@@ -4,6 +4,7 @@ import {
   pdfPictureSize,
   pdfViewerRasterSize,
   pdfViewerScale,
+  registeredPdfPictureSize,
 } from "./pdf-picture-sizing.mjs";
 
 it.each([8000, 14400])(
@@ -72,4 +73,39 @@ it("accepts legacy images, caps extreme aspect ratios and rejects oversized rast
   expect(extreme.height).toBe(8192);
   expect(isPdfPictureSize(extreme.width, extreme.height)).toBe(true);
   expect(pdfPictureSize(1000, 2000.001)).toBeDefined();
+});
+
+it.each([
+  ["Letter", 612, 792, 1955, 2530],
+  ["Letter, sideways", 792, 612, 2530, 1955],
+  ["Legal", 612, 1008, 1547, 2548],
+  ["Tabloid", 792, 1224, 1650, 2550],
+  ["A4 in whole points", 595, 842, 1785, 2526],
+])(
+  "gives %s a picture of exactly its own shape, at most 2%% smaller",
+  (_, width, height, rasterWidth, rasterHeight) => {
+    const picture = registeredPdfPictureSize(width, height)!;
+    expect(picture).toEqual({
+      scale: rasterWidth / width,
+      width: rasterWidth,
+      height: rasterHeight,
+    });
+    expect(Math.abs(picture.scale * height - rasterHeight)).toBeLessThanOrEqual(
+      1e-7,
+    );
+    expect(rasterWidth).toBeGreaterThanOrEqual(
+      pdfPictureSize(width, height)!.width * 0.98,
+    );
+  },
+);
+
+it("keeps the ordinary picture when no whole-pixel size has the page's shape", () => {
+  for (const [width, height] of [
+    [595.276, 841.89],
+    [595.32, 841.92],
+  ] as const)
+    expect(registeredPdfPictureSize(width, height)).toEqual(
+      pdfPictureSize(width, height),
+    );
+  expect(registeredPdfPictureSize(Infinity, 100)).toBeUndefined();
 });

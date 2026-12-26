@@ -1,11 +1,12 @@
-import { useEffect, type FormEvent, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import {
   formatLanguageLabel,
   type ProjectSummary,
   type User,
 } from "@research-video/contracts";
-import { suggestedSpokenLanguages } from "./spoken-language-choice.ts";
+
+import { VeraLogo } from "./vera-logo.tsx";
 
 export type ProjectDestination = "videos" | "clips" | "project_settings";
 
@@ -65,8 +66,8 @@ export function WorkspaceShell({
         <header className="vera-header">
           <div className="vera-project-control">
             <div className="vera-brand">
+              <VeraLogo size={26} />
               <strong>VERA</strong>
-              <span>Video Essay Research and Authoring</span>
             </div>
             <label>
               <span>Active project</span>
@@ -209,104 +210,4 @@ function roleLabel(role: ProjectSummary["currentUserRole"]) {
   if (role === "researcher") return "Researcher";
   if (role === "editor") return "Editor";
   return "Viewer";
-}
-
-type VideoIngestPanelProps = Readonly<{
-  url: string;
-  error?: string;
-  onUrlChange: (url: string) => void;
-  onSubmit: () => void;
-  onBulkAdd: () => void;
-}>;
-
-export function VideoIngestPanel({
-  url,
-  error,
-  onUrlChange,
-  onSubmit,
-  onBulkAdd,
-}: VideoIngestPanelProps) {
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    onSubmit();
-  }
-
-  return (
-    <form className="loader compact-ingest" onSubmit={submit}>
-      <label htmlFor="video-url">YouTube URL or video ID</label>
-      <div className="loader-row">
-        <input
-          id="video-url"
-          value={url}
-          onChange={(event) => onUrlChange(event.target.value)}
-          aria-invalid={Boolean(error)}
-        />
-        <button type="submit">Load video</button>
-        <button type="button" onClick={onBulkAdd}>
-          Bulk add
-        </button>
-      </div>
-      <p className={error ? "form-message error" : "form-message"}>
-        {error ??
-          "Paste a YouTube URL, search for a source, or add several videos as a batch."}
-      </p>
-    </form>
-  );
-}
-
-type AccountLanguagePanelProps = Readonly<{
-  preferredLanguage: string;
-  disabled: boolean;
-  message: string;
-  onPreferredLanguageChange: (language: string) => void;
-  onSave: () => void;
-}>;
-
-export function AccountLanguagePanel({
-  preferredLanguage,
-  disabled,
-  message,
-  onPreferredLanguageChange,
-  onSave,
-}: AccountLanguagePanelProps) {
-  let readableLanguage = preferredLanguage;
-  try {
-    readableLanguage = formatLanguageLabel(preferredLanguage);
-  } catch {
-    // Keep an existing legacy value visible until the user replaces it.
-  }
-  const hasSuggestedLanguage = suggestedSpokenLanguages.some(
-    (language) => language.value === preferredLanguage,
-  );
-  return (
-    <section className="account-settings" aria-label="Account settings">
-      <label htmlFor="preferred-language">Preferred transcript language</label>
-      <div className="loader-row">
-        <select
-          id="preferred-language"
-          value={preferredLanguage}
-          disabled={disabled}
-          onChange={(event) => onPreferredLanguageChange(event.target.value)}
-        >
-          {!hasSuggestedLanguage && preferredLanguage ? (
-            <option value={preferredLanguage}>
-              {readableLanguage} ({preferredLanguage}) — saved preference
-            </option>
-          ) : null}
-          {suggestedSpokenLanguages.map((language) => (
-            <option key={language.value} value={language.value}>
-              {language.label}
-            </option>
-          ))}
-        </select>
-        <button type="button" disabled={disabled} onClick={onSave}>
-          Save preference
-        </button>
-      </div>
-      <p className="language-preview">{readableLanguage}</p>
-      <p className="form-message" role="status">
-        {message}
-      </p>
-    </section>
-  );
 }

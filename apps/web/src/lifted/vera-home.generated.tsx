@@ -29,6 +29,8 @@ export type LiftedVeraHomeProps = {
     aria: ComponentProps<"a">["aria-label"];
     open: ComponentProps<"a">["onClick"];
     name: ReactNode & ComponentProps<"span">["title"];
+    released: unknown;
+    releaseLabel: ReactNode;
     opensLabel: ReactNode;
     desc: ReactNode & ComponentProps<"span">["title"];
     role: ReactNode;
@@ -61,6 +63,7 @@ export type LiftedVeraHomeProps = {
     tipOn: unknown;
     tipGroups: readonly { k: ReactNode; names: ReactNode }[];
     memCellStyle: string;
+    menu: ReactNode;
     rowStyle: string;
   }[];
   noMatch: unknown;
@@ -69,7 +72,6 @@ export type LiftedVeraHomeProps = {
   homeFailed: unknown;
   retryHome: ComponentProps<"button">["onClick"];
   homeOffline: unknown;
-  homeStyle: string;
   firstProject: ReactNode;
   accessPanel: ReactNode;
   seenLegend: ReactNode;
@@ -95,13 +97,18 @@ export function LiftedVeraHome({
   homeFailed,
   retryHome,
   homeOffline,
-  homeStyle,
   firstProject,
   accessPanel,
   seenLegend,
 }: LiftedVeraHomeProps) {
   return (
-    <main data-scroll="1" aria-label="Your projects" style={css(homeStyle)}>
+    <main
+      data-scroll="1"
+      aria-label="Your projects"
+      style={css(
+        "flex:1 1 auto;min-height:0;overflow:auto;display:grid;align-content:start;gap:14px;padding:22px 28px 28px",
+      )}
+    >
       {addedOn ? (
         <>
           <div
@@ -198,6 +205,7 @@ export function LiftedVeraHome({
               <span role="columnheader">{"Research · last update"}</span>
               <span role="columnheader">{"Authoring · last update"}</span>
               <span role="columnheader">{"Members · writers first"}</span>
+              <span role="columnheader" aria-label="Actions"></span>
             </div>
             {list(rows).map((p) => (
               <Fragment key={p.id}>
@@ -229,6 +237,19 @@ export function LiftedVeraHome({
                     >
                       {fill(p.name)}
                     </span>
+                    {p.released ? (
+                      <>
+                        <span
+                          data-release-label="1"
+                          style={css(
+                            "display:inline-flex;align-items:center;gap:6px;font:600 12px/1.35 Inter,sans-serif;color:#9ed6b4;white-space:nowrap",
+                          )}
+                        >
+                          <span aria-hidden="true">{"✓"}</span>
+                          {fill(p.releaseLabel)}
+                        </span>
+                      </>
+                    ) : null}
                     <span
                       style={css(
                         "display:flex;min-width:0;font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap",
@@ -522,6 +543,15 @@ export function LiftedVeraHome({
                         </div>
                       </>
                     ) : null}
+                  </div>
+                  <div
+                    role="cell"
+                    className="release-row-cell"
+                    style={css(
+                      "position:relative;display:flex;justify-content:flex-end",
+                    )}
+                  >
+                    {fill(p.menu)}
                   </div>
                 </div>
               </Fragment>
