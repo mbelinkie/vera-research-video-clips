@@ -93,6 +93,11 @@ describe("mounted r7 settings first slice", () => {
           .filter((el) => !el.closest('[data-sub="rights"]'))
           .every((el) => el.disabled),
       ).toBe(true);
+      expect(
+        panel.host.querySelectorAll(
+          '[data-sub="archive"], [data-sub="delete"], [data-closure-open]',
+        ),
+      ).toHaveLength(0);
     }
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");

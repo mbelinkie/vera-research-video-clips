@@ -1,9 +1,8 @@
-/**
- * "Archive this project?" and "Delete this project?" (#286), worded by the
- * Producer on December 23, 2026. They open over Project settings, which keeps
- * the keyboard: it sends Escape here and keeps Tab inside `[data-closure]`.
- */
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { wrapDialogTab } from "./dialog-focus.ts";
+import { css } from "./lifted/lift-runtime.generated.tsx";
+import { windowButton } from "./project-release-dialog.tsx";
 import {
   accessDenied,
   changeProjectState,
@@ -17,17 +16,15 @@ export type ClosureKind = "archive" | "delete";
 
 const WORDS = {
   archive: {
-    title: "Archive this project?",
-    body: "It leaves everyone’s project list. You can restore it at any time.",
+    body: "Everyone keeps read access, and nobody can change it until a Producer brings it back. It moves to Archived, below your projects.",
     confirm: "Archive",
     busy: "Archiving…",
     not: "It wasn’t archived.",
     refused: "Only Producers can archive a project.",
   },
   delete: {
-    title: "Delete this project?",
-    body: "Everyone loses access, including you. This can’t be undone.",
-    confirm: "Delete project",
+    body: "Deleting is permanent. It closes the project for everyone and can’t be undone.",
+    confirm: "Delete permanently",
     busy: "Deleting…",
     not: "It wasn’t deleted.",
     refused: "Only the owner can delete a project.",
@@ -38,21 +35,45 @@ const closed = "You no longer have access to this project.";
 const mayDo = (kind: ClosureKind, { role }: ProjectNow) =>
   role === "owner" || (kind === "archive" && role === "administrator");
 
+function Consequences({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div>
+      <h3
+        style={css(
+          "margin:0;font:700 11px/1.2 Inter,sans-serif;letter-spacing:.05em;text-transform:uppercase;color:#c3c8d0",
+        )}
+      >
+        {title}
+      </h3>
+      <ul
+        style={css(
+          "margin:6px 0 0;padding-left:16px;display:grid;gap:3px;font:400 12.5px/1.45 Inter,sans-serif;color:#f2efe8",
+        )}
+      >
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function ProjectClosureDialog({
   kind,
   projectId,
   ask,
-  onBusy,
+  projectName,
+  hasVideo,
   onCancel,
   onDone,
 }: {
   kind: ClosureKind;
   projectId: string;
   ask: ProjectAsk;
-  /** While true the request is on its way, so nothing may close the dialog. */
-  onBusy(busy: boolean): void;
+  projectName: string;
+  hasVideo: boolean;
   onCancel(): void;
-  onDone(left: ProjectLeft): void;
+  onDone(left: ProjectLeft, version?: number): void;
 }) {
   const words = WORDS[kind];
   const id = useId();
@@ -74,6 +95,7 @@ export function ProjectClosureDialog({
     try {
       const next = await readProjectNow(ask, projectId);
       if (!mounted.current) return;
+      // What was typed meanwhile stays: only the exact name counts anyway.
       setNow(next);
       if (!mayDo(kind, next)) setProblem(words.refused);
       else if (kind === "archive" && next.state === "archived")
@@ -93,7 +115,7 @@ export function ProjectClosureDialog({
     return () => {
       mounted.current = false;
     };
-    // Settings mounts one dialog for one project and one decision.
+    // Home mounts one dialog for one project and one decision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -106,25 +128,22 @@ export function ProjectClosureDialog({
     if (!ready || working.current) return;
     working.current = true;
     setBusy(true);
-    onBusy(true);
     setProblem(undefined);
     request.current ??= { key: crypto.randomUUID(), version: now.version };
     const { key, version } = request.current;
-    const { status } = await changeProjectState(
-      ask,
-      projectId,
-      kind,
-      version,
-      key,
-    );
+    const result = await changeProjectState(ask, projectId, kind, version, key);
+    const { status } = result;
     working.current = false;
     if (!mounted.current) return;
-    onBusy(false);
     if (status === "done") {
-      onDone({
-        kind: kind === "archive" ? "archived" : "deleted",
-        name: now.name,
-      });
+      working.current = true;
+      onDone(
+        {
+          kind: kind === "archive" ? "archived" : "deleted",
+          name: now.name,
+        },
+        result.version,
+      );
       return;
     }
     setBusy(false);
@@ -155,20 +174,39 @@ export function ProjectClosureDialog({
       return;
     }
     if (status === "refused") {
+      setNow(undefined);
       setProblem(`${words.not} ${words.refused}`);
       return;
     }
     setProblem(
       `${words.not} The project was in use or had just changed. Check it and try again.`,
     );
+    setNow(undefined);
+    setTyped("");
     await read(`${words.not} The project couldn’t be read again.`);
   }
 
-  return (
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (!root.current) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!working.current) onCancel();
+      } else wrapDialogTab(root.current, event);
+    };
+    document.addEventListener("keydown", keys, true);
+    return () => document.removeEventListener("keydown", keys, true);
+  }, [onCancel]);
+
+  return createPortal(
     <div className="ps-scrim">
       <div
         ref={root}
-        className="ps-dialog ps-closure"
+        className="ps-dialog"
+        style={css(
+          `width:min(${kind === "delete" ? 560 : 460}px,100%);height:auto;max-height:100%;overflow:auto;grid-template-rows:none;gap:12px;padding:14px 16px 16px`,
+        )}
         data-closure={kind}
         role="dialog"
         aria-modal="true"
@@ -177,18 +215,62 @@ export function ProjectClosureDialog({
         aria-busy={busy || undefined}
         tabIndex={-1}
       >
-        <h2 id={id + "title"} className="ps-closure-title">
-          {words.title}
+        <h2
+          id={id + "title"}
+          style={css(
+            "margin:0;font:700 14px/1.3 Inter,sans-serif;overflow-wrap:anywhere",
+          )}
+        >
+          {kind === "archive" ? "Archive “" : "Delete “"}
+          {/* Every space shows, because the name has to be typed exactly. */}
+          <span
+            data-closure-target="1"
+            style={css("white-space:pre-wrap;user-select:text")}
+          >
+            {now?.name ?? projectName}
+          </span>
+          {kind === "archive" ? "”?" : "” permanently?"}
         </h2>
-        <p id={id + "body"} className="ps-closure-body">
+        <p
+          id={id + "body"}
+          style={css(
+            "margin:0;font:400 13px/1.5 Inter,sans-serif;color:#d9dce2",
+          )}
+        >
           {words.body}
         </p>
         {kind === "delete" && (
+          <div
+            style={css(
+              "display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:11px 12px;border:1px solid #2f353e;border-radius:8px;background:#12151a",
+            )}
+          >
+            <Consequences
+              title="Deleted for everyone"
+              items={[
+                "The script, its comments and Stash",
+                "Everything logged in the Library: clips, quotes, stills and audio",
+                "Project settings, keywords and members",
+                "Build history in VERA",
+                ...(hasVideo
+                  ? ["YouTube comments popping up from its video"]
+                  : []),
+              ]}
+            />
+            <Consequences
+              title="Stays"
+              items={[
+                "Timelines already built in DaVinci Resolve",
+                "MP4s already rendered, and uploads in Drive",
+                "Research that other projects imported from this one",
+                ...(hasVideo ? ["The video on YouTube"] : []),
+              ]}
+            />
+          </div>
+        )}
+        {kind === "delete" && (
           <label className="ps-field">
-            <span className="ps-label">
-              Type the project’s name to delete it:{" "}
-              <strong className="ps-closure-name">{now?.name}</strong>
-            </span>
+            <span className="ps-label">Type the project name to confirm</span>
             <input
               className="ps-text"
               type="text"
@@ -196,8 +278,9 @@ export function ProjectClosureDialog({
               autoComplete="off"
               autoCapitalize="off"
               spellCheck={false}
-              readOnly={busy}
+              readOnly={busy || unclear.current}
               value={typed}
+              style={css("height:34px;padding:0 10px;font-size:13px")}
               onInput={(event) => setTyped(event.currentTarget.value)}
             />
           </label>
@@ -207,10 +290,11 @@ export function ProjectClosureDialog({
             <span>{problem}</span>
           </div>
         )}
-        <div className="ps-actions ps-closure-actions">
+        <div style={css("display:flex;justify-content:flex-end;gap:8px")}>
           <button
             type="button"
-            className="ps-btn ps-btn-tall"
+            className="ps-btn"
+            style={css(windowButton)}
             data-closure-cancel="1"
             aria-disabled={busy || undefined}
             onClick={() => {
@@ -221,10 +305,15 @@ export function ProjectClosureDialog({
           </button>
           <button
             type="button"
-            className={
-              "ps-btn ps-btn-tall " +
-              (kind === "delete" ? "ps-btn-danger" : "ps-btn-gold")
-            }
+            className={"ps-btn" + (kind === "delete" ? "" : " ps-btn-gold")}
+            style={css(
+              windowButton +
+                (kind === "delete"
+                  ? ready && !busy
+                    ? ";border-color:#c98a8a;background:#2a1a1c;color:#f6d4d4"
+                    : ";border-color:#4a3a3d;color:#9aa1ab"
+                  : ""),
+            )}
             data-closure-confirm="1"
             disabled={!ready || busy}
             onClick={() => void confirm()}
@@ -233,6 +322,7 @@ export function ProjectClosureDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

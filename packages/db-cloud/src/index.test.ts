@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(111);
+    expect(applied).toHaveLength(112);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -269,7 +269,8 @@ describe("cloud migrations", () => {
           "0108_project_state",
           "0109_project_provider_authority",
           "0110_browser_session_revocations",
-          "0111_project_rights_basis",
+          "0112_project_release",
+          "0113_project_rights_basis",
         ]);
         expect(
           (
@@ -307,7 +308,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(111);
+        expect(results.flat()).toHaveLength(112);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -317,6 +318,59 @@ describe("cloud migrations", () => {
       }
     },
   );
+
+  it("adds release storage without changing pre-existing projects and rejects partial metadata", async () => {
+    const database = new PGlite();
+    databases.add(database);
+    const directory = mkdtempSync(join(tmpdir(), "vera-release-migration-"));
+    temporaryDirectories.add(directory);
+    const migration = "0112_project_release.sql";
+    for (const filename of readdirSync(cloudMigrationDirectory)) {
+      if (filename < migration)
+        copyFileSync(
+          join(cloudMigrationDirectory, filename),
+          join(directory, filename),
+        );
+    }
+    await runCloudMigrations(database, directory);
+    const [user, project, mark] = Array.from({ length: 3 }, () => randomUUID());
+    await database.query(
+      "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle) VALUES ($1,'fixture:release','Fixture','fixture_release','fixture_release')",
+      [user],
+    );
+    await database.query(
+      "INSERT INTO projects(id,name,created_by) VALUES($1,'Fixture',$2)",
+      [project, user],
+    );
+    const before = await database.query("SELECT * FROM projects WHERE id=$1", [
+      project,
+    ]);
+    copyFileSync(
+      join(cloudMigrationDirectory, migration),
+      join(directory, migration),
+    );
+    expect(await runCloudMigrations(database, directory)).toEqual([
+      "0112_project_release",
+    ]);
+    expect(
+      (await database.query("SELECT * FROM project_releases")).rows,
+    ).toEqual([]);
+    expect(
+      (await database.query("SELECT * FROM projects WHERE id=$1", [project]))
+        .rows,
+    ).toEqual(before.rows);
+    await expect(
+      database.query(
+        "INSERT INTO project_releases(project_id,revision,released,mark_id,marked_by,marked_at,video_id) VALUES ($1,1,true,$2,$3,now(),'M7lc1UVf-VE')",
+        [project, mark, user],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await database.query(
+      "INSERT INTO project_releases(project_id,revision,released,mark_id,marked_by,marked_at) VALUES ($1,1,true,$2,$3,now())",
+      [project, mark, user],
+    );
+    expect(await runCloudMigrations(database, directory)).toEqual([]);
+  });
 
   it("preserves legacy provider grants and receipts when adding project authority", async () => {
     const database = new PGlite();
@@ -579,7 +633,8 @@ describe("cloud migrations", () => {
       "0108_project_state",
       "0109_project_provider_authority",
       "0110_browser_session_revocations",
-      "0111_project_rights_basis",
+      "0112_project_release",
+      "0113_project_rights_basis",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

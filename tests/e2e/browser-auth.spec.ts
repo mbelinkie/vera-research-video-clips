@@ -3186,6 +3186,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "inv-err",
     );
     await expect(bobRole).toHaveValue("V");
+    await expect(bobRole).toHaveAttribute("aria-describedby", "mem-conflict");
+    await expect(
+      membersPanel.locator('select[aria-describedby="mem-conflict"]'),
+    ).toHaveCount(1);
     const [retry] = await Promise.all([
       owner.waitForResponse(
         (response) =>
@@ -3206,6 +3210,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "Membership updated.",
     );
     await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+    await expect(bobRole).not.toHaveAttribute(
+      "aria-describedby",
+      "mem-conflict",
+    );
     await expect(bobRole).toHaveValue("E");
     await membersPanel.locator("[data-set-close]").click();
 
@@ -7788,6 +7796,8 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
+        // Only the name and the rights basis are connected so far. Archive and
+        // Delete are on the projects list alone (#980).
         const tabStops: Locator[] = [];
         let otherRadios = 0;
         if (section === "general") {
@@ -7806,16 +7816,15 @@ for (const { width, height } of [
           await expect(selected).toBeChecked();
           // Only the selected radio participates in sequential focus.
           otherRadios = 2;
-          tabStops.push(
-            body.getByLabel("Project name"),
-            selected,
-            confirm,
-            ...["archive", "delete"].map((kind) =>
-              body.locator(`[data-closure-open="${kind}"]`),
-            ),
-          );
+          tabStops.push(body.getByLabel("Project name"), selected, confirm);
         }
         for (const control of tabStops) await expect(control).toBeEnabled();
+        await expect(
+          panel.locator("[data-closure-open], [data-closure-note]"),
+        ).toHaveCount(0);
+        await expect(
+          body.getByText(/Archive project|Delete project/),
+        ).toHaveCount(0);
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",

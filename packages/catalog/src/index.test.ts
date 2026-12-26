@@ -1451,6 +1451,130 @@ describe("unified membership transitions", () => {
       f.catalog.renameProject(people.administrator, f.project.id, request),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
+  it("735 checks the live project role and state for description commands", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Producer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const denied = [await f.register("Outsider")];
+    for (const role of ["editor", "researcher", "viewer"] as const) {
+      const actor = await f.register(role);
+      await inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        actor.userId,
+        role,
+      );
+      denied.push(actor);
+    }
+    const before = await f.catalog.getProject(f.owner, f.project.id);
+    const request = {
+      description: "New description",
+      expectedVersion: before.version,
+      idempotencyKey: "description-permissions",
+    };
+    const save = (actor: AuthenticatedActor, input = request) =>
+      f.catalog.updateProjectDescription(actor, f.project.id, input);
+    for (const actor of denied) {
+      await expect(save(actor)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(await f.catalog.getProject(f.owner, f.project.id)).toEqual(before);
+    const saved = await save(producer);
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "viewer",
+      await f.version(producer.userId),
+    );
+    await expect(save(producer)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+
+    const current = await f.catalog.getProject(f.owner, f.project.id);
+    const archived = await f.catalog.changeProjectState(
+      f.owner,
+      f.project.id,
+      "archive",
+      {
+        expectedVersion: current.version,
+        idempotencyKey: "archive-description",
+      },
+    );
+    await expect(
+      save(f.owner, {
+        ...request,
+        expectedVersion: archived.version,
+        description: "",
+      }),
+    ).rejects.toMatchObject({
+      code: "project_archived",
+      statusCode: 409,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual({
+      ...archived,
+      // Never in a saved receipt (#980): read fresh every time.
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+      archivedByDisplayName: "Owner",
+      archivedAt: archived.updatedAt,
+    });
+    expect(archived.description).toBe(saved.description);
+  });
+
+  it.each(["rename", "description"] as const)(
+    "735 detects concurrent changes to the shared project version (%s)",
+    async (otherChange) => {
+      const f = await membershipFixture();
+      const request = {
+        description: "Description A",
+        expectedVersion: f.project.version,
+        idempotencyKey: "description-a",
+      };
+      const save = () =>
+        f.catalog.updateProjectDescription(f.owner, f.project.id, request);
+      const compete = () =>
+        otherChange === "rename"
+          ? f.catalog.renameProject(f.owner, f.project.id, {
+              name: "Renamed",
+              expectedVersion: f.project.version,
+              idempotencyKey: "rename-b",
+            })
+          : f.catalog.updateProjectDescription(f.owner, f.project.id, {
+              ...request,
+              description: "Description B",
+              idempotencyKey: "description-b",
+            });
+      const outcomes = await Promise.allSettled([save(), compete()]);
+      const successes = outcomes.filter(
+        (result) => result.status === "fulfilled",
+      );
+      const failures = outcomes.filter(
+        (result) => result.status === "rejected",
+      );
+      expect(successes).toHaveLength(1);
+      expect(failures).toMatchObject([
+        {
+          reason: { statusCode: 409, message: "The project version is stale." },
+        },
+      ]);
+      const current = await f.catalog.getProjectSummary(f.owner, f.project.id);
+      expect(current).toEqual({
+        ...successes[0]!.value,
+        // Never in a saved receipt (#980): read fresh every time.
+        releaseRevision: 0,
+        ownerDisplayName: "Owner",
+      });
+      expect(current.version).toBe(f.project.version + 1);
+    },
+  );
+
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");
@@ -10250,17 +10374,18 @@ describe("project-video language decisions", () => {
          WHERE pv.project_id = $1 AND pv.video_id = $2`,
         [project.id, item.catalogVideoId!],
       );
+      const pendingCommand = {
+        ...command,
+        idempotencyKey,
+        languageDecisionId: decisionSnapshot.rows[0]!.id,
+        expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
+        expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
+      };
       const pendingGrant = await catalog.createManualTimedTranscriptImport(
         actor,
         project.id,
         item.catalogVideoId!,
-        {
-          ...command,
-          idempotencyKey,
-          languageDecisionId: decisionSnapshot.rows[0]!.id,
-          expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
-          expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
-        },
+        pendingCommand,
       );
       const pendingOriginal = pendingGrant.targets.find(
         (target) => target.role === "original",
@@ -10282,6 +10407,7 @@ describe("project-video language decisions", () => {
       });
       return {
         grant: pendingGrant,
+        command: pendingCommand,
         originalTarget: pendingOriginal,
         englishTarget: pendingEnglish,
         storedOriginal: pendingStoredOriginal,
@@ -10550,6 +10676,17 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
       ],
     );
+    const replayCreate = () =>
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        expiring.command,
+      );
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -10558,7 +10695,10 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
         expiring.finalize,
       ),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     expect(
       (
         await database.query<{ state: string }>(
@@ -10579,6 +10719,35 @@ describe("project-video language decisions", () => {
         expiring.storedEnglish.versionId,
       ),
     ).toBeUndefined();
+
+    // Both a clock-expired staged grant and a persisted expired grant must
+    // provide the same terminal signal. A new key creates a different grant.
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
+    const retryCommand = {
+      ...expiring.command,
+      idempotencyKey: "timed-import-expiring-fresh",
+    };
+    const freshGrant = await catalog.createManualTimedTranscriptImport(
+      actor,
+      project.id,
+      item.catalogVideoId!,
+      retryCommand,
+    );
+    expect(freshGrant.importId).not.toBe(expiring.grant.importId);
+    expect(freshGrant.targets.map((target) => target.objectKey)).not.toEqual(
+      expiring.grant.targets.map((target) => target.objectKey),
+    );
+    await expect(
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        retryCommand,
+      ),
+    ).resolves.toMatchObject({ importId: freshGrant.importId });
 
     const expiringFinalization = await preparePendingImport(
       "timed-import-expiring-finalization",
@@ -21401,5 +21570,138 @@ describe("project rights basis", () => {
       { version: 1, basis: "fair_use" },
       { version: 2, basis: "permission_on_file" },
     ]);
+  });
+});
+
+describe("#980 project release", () => {
+  it("keeps marks separate from project versions and suppresses stale video metadata and receipts", async () => {
+    let now = new Date("2026-12-01T12:00:00Z");
+    const { catalog, database } = await authorityCatalog(() => now);
+    const owner = authorityActor("release-owner");
+    const producer = authorityActor("release-producer");
+    const reader = authorityActor("release-reader");
+    for (const [actor, name] of [
+      [owner, "Owner"],
+      [producer, "Producer"],
+      [reader, "Reader"],
+    ] as const)
+      await catalog.registerUser(actor, name);
+    const project = await catalog.createProject(owner, {
+      name: "Release fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      reader.userId,
+      "viewer",
+    );
+    const before = await catalog.getProjectSummary(owner, project.id);
+    const video = {
+      videoId: "M7lc1UVf-VE",
+      title: "Synthetic release title",
+      publishedAt: "2026-11-01T00:00:00.000Z",
+      metadataFetchedAt: now.toISOString(),
+    };
+    const mark = {
+      command: "mark",
+      expectedRevision: 0,
+      idempotencyKey: "mark",
+      videoId: video.videoId,
+    } as const;
+    expect(before).toMatchObject({
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+    await expect(
+      catalog.changeProjectRelease(reader, project.id, mark, video),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, mark),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const receipt = await catalog.changeProjectRelease(
+      producer,
+      project.id,
+      mark,
+      video,
+    );
+    expect(
+      await catalog.changeProjectRelease(producer, project.id, mark),
+    ).toEqual(receipt);
+    const released = await catalog.getProjectSummary(reader, project.id);
+    expect(released).toMatchObject({
+      version: before.version,
+      updatedAt: before.updatedAt,
+      releaseRevision: 1,
+      release: {
+        markId: receipt.markId,
+        markedBy: producer.userId,
+        markedAt: now.toISOString(),
+        video,
+      },
+    });
+    const rename = await catalog.renameProject(owner, project.id, {
+      name: "Renamed",
+      expectedVersion: before.version,
+      idempotencyKey: "rename-after-release",
+    });
+    expect(rename).not.toHaveProperty("release");
+    const records = await database.query(
+      "SELECT result_json FROM project_governance_commands WHERE project_id=$1",
+      [project.id],
+    );
+    expect(JSON.stringify(records.rows)).not.toContain(video.title);
+    expect(JSON.stringify(records.rows)).not.toContain(video.videoId);
+    expect(JSON.stringify(records.rows)).not.toContain(video.publishedAt);
+    now = new Date("2026-12-31T11:59:59.999Z");
+    expect((await catalog.listProjects(reader))[0]?.release?.video).toEqual(
+      video,
+    );
+    now = new Date("2026-12-31T12:00:00Z");
+    expect((await catalog.listProjects(reader))[0]?.release).not.toHaveProperty(
+      "video",
+    );
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release?.markedAt,
+    ).toBe(released.release?.markedAt);
+    const undo = {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: "undo",
+    } as const;
+    await catalog.changeProjectRelease(producer, project.id, undo);
+    expect(await catalog.getProjectSummary(reader, project.id)).toMatchObject({
+      releaseRevision: 2,
+    });
+    const putBack = {
+      command: "put-back",
+      expectedRevision: 2,
+      idempotencyKey: "put-back",
+      undoKey: "undo",
+    } as const;
+    await expect(
+      catalog.changeProjectRelease(owner, project.id, putBack),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await catalog.changeProjectRelease(producer, project.id, putBack);
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release,
+    ).toMatchObject({
+      markedAt: released.release?.markedAt,
+      markId: receipt.markId,
+      revision: 3,
+    });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, {
+        ...undo,
+        idempotencyKey: "stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 });

@@ -1,4 +1,7 @@
-import type { SearchBudget } from "./youtube-search-budget.ts";
+import {
+  budgetedYouTubeSearch,
+  type SearchBudget,
+} from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
 import { registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
@@ -82,8 +85,11 @@ import {
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
   RenameProjectRequestSchema,
+  UpdateProjectDescriptionRequestSchema,
   ChangeProjectStateRequestSchema,
   ProjectStateCommandSchema,
+  ProjectReleaseCommandSchema,
+  ReleaseVideoSchema,
   UpdateProjectGovernanceRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -221,6 +227,9 @@ import {
 } from "@research-video/contracts";
 import {
   normalizeYouTubeUrl,
+  normalizeReleaseYouTubeLink,
+  looksLikeReleaseLink,
+  type ReleaseVideoProvider,
   SourceSearchProviderError,
   translateCanonicalTranscript,
   youtubeSourceIdentity,
@@ -312,6 +321,7 @@ export interface CloudApiDependencies {
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
   youtubeSearchBudget?: SearchBudget;
+  releaseVideoProvider?: ReleaseVideoProvider;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -1443,7 +1453,8 @@ export function createCloudApi(
     );
   });
 
-  app.get("/api/projects", async (request) => {
+  app.get("/api/projects", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const { state } = z
       .object({ state: z.enum(["active", "archived"]).default("active") })
       .parse(request.query);
@@ -1461,6 +1472,137 @@ export function createCloudApi(
       ChangeProjectStateRequestSchema.parse(request.body),
     );
   });
+
+  const resolveReleaseVideo = async (videoId: string) => {
+    try {
+      if (!dependencies.releaseVideoProvider) throw new Error();
+      const raw = (
+        await dependencies.releaseVideoProvider.resolveMany([videoId])
+      ).get(videoId);
+      if (!raw) return null;
+      const video = ReleaseVideoSchema.parse(raw);
+      if (video.videoId !== videoId) throw new Error();
+      return video;
+    } catch {
+      throw Object.assign(
+        new Error("YouTube video details are temporarily unavailable."),
+        {
+          statusCode: 503,
+          code: "release_video_unavailable",
+        },
+      );
+    }
+  };
+
+  app.get("/api/projects/:projectId/release", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectSummary(await authenticate(request), projectId);
+  });
+
+  app.post(
+    "/api/projects/:projectId/release/lookup",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      await catalog.authorizeProjectRelease(actor, projectId);
+      const { link } = z
+        .object({ link: z.string().trim().min(1).max(2048) })
+        .strict()
+        .parse(request.body);
+      const { videoId } = normalizeReleaseYouTubeLink(link);
+      const video = await resolveReleaseVideo(videoId);
+      await catalog.authorizeProjectRelease(actor, projectId);
+      return { video };
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/release/search",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      await catalog.authorizeProjectRelease(actor, projectId);
+      const { query } = z
+        .object({ query: z.string().trim().min(1).max(500) })
+        .strict()
+        .parse(request.body);
+      if (looksLikeReleaseLink(query)) {
+        throw Object.assign(
+          new Error("Use the video link lookup for URLs or video IDs."),
+          {
+            statusCode: 400,
+            code: "invalid_release_search",
+          },
+        );
+      }
+      const adapter = dependencies.sourceSearchProviders?.youtube;
+      const budget = dependencies.youtubeSearchBudget;
+      const outcome = adapter
+        ? await budgetedYouTubeSearch(budget, () =>
+            adapter.search({ query, pageSize: 12, releaseSearch: true }),
+          )
+        : {
+            state: "unavailable" as const,
+            explanation:
+              "YouTube search is not configured for this deployment.",
+          };
+      await catalog.authorizeProjectRelease(actor, projectId);
+      return SourceSearchResponseSchema.parse({
+        outcomes: [
+          "page" in outcome
+            ? {
+                provider: "youtube",
+                state: "success",
+                candidates: outcome.page.candidates.filter(
+                  (candidate) => candidate.publishedAt,
+                ),
+              }
+            : { provider: "youtube", candidates: [], ...outcome },
+        ],
+        ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+      });
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/release/:command",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, command } = IdParamsSchema.extend({
+        command: z.enum(["mark", "change-video", "undo", "put-back"]),
+      }).parse(request.params);
+      const actor = await authenticate(request);
+      const body = z.record(z.string(), z.unknown()).parse(request.body);
+      if ("command" in body)
+        throw Object.assign(new Error("Release command belongs in the URL."), {
+          statusCode: 400,
+          code: "invalid_request",
+        });
+      const input = ProjectReleaseCommandSchema.parse({ ...body, command });
+      const prepared = await catalog.prepareProjectRelease(
+        actor,
+        projectId,
+        input,
+      );
+      if ("receipt" in prepared) return prepared.receipt;
+      const video = prepared.videoId
+        ? await resolveReleaseVideo(prepared.videoId)
+        : undefined;
+      if (video === null && command !== "put-back") {
+        throw Object.assign(
+          new Error("This YouTube video is no longer available."),
+          {
+            statusCode: 409,
+            code: "release_video_missing",
+          },
+        );
+      }
+      return catalog.changeProjectRelease(actor, projectId, input, video);
+    },
+  );
 
   app.get("/api/account/paid-services", async (request) =>
     catalog.getAccountPaidServices(await authenticate(request)),
@@ -1697,6 +1839,15 @@ export function createCloudApi(
       await authenticate(request),
       projectId,
       RenameProjectRequestSchema.parse(request.body),
+    );
+  });
+
+  app.patch("/api/projects/:projectId/description", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectDescription(
+      await authenticate(request),
+      projectId,
+      UpdateProjectDescriptionRequestSchema.parse(request.body),
     );
   });
 
@@ -2004,28 +2155,8 @@ export function createCloudApi(
                   : `${providerDisplayName(provider)} official search is not available for this deployment.`,
             };
           }
-          // Keep ledger failures outside the provider failure mapper: fail
-          // closed rather than dispatching or reporting a fictitious count.
-          const reservation =
-            provider === "youtube" ? await budget?.reserve() : undefined;
-          if (provider === "youtube" && !reservation)
-            return {
-              provider,
-              state: "unavailable",
-              candidates: [],
-              explanation: "YouTube search budget is unavailable.",
-            };
-          if (reservation && !reservation.admitted)
-            return {
-              provider,
-              state: "quota-limited",
-              candidates: [],
-              explanation:
-                "The team daily YouTube search limit has been reached.",
-            };
-          let page;
-          try {
-            page = await adapter.search({
+          const search = () =>
+            adapter.search({
               query: body.query,
               pageSize: body.pageSize,
               ...(body.cursors?.[provider]
@@ -2035,26 +2166,30 @@ export function createCloudApi(
                 ? { youtubeFilters: body.youtubeFilters }
                 : {}),
             });
-          } catch (error) {
-            if (error instanceof SourceSearchProviderError) {
-              if (reservation && error.dailyQuotaExhausted)
-                await budget!.exhaust(reservation.day);
+          let page;
+          if (provider === "youtube") {
+            const outcome = await budgetedYouTubeSearch(budget, search);
+            if (!("page" in outcome))
+              return { provider, candidates: [], ...outcome };
+            page = outcome.page;
+          } else {
+            try {
+              page = await search();
+            } catch (error) {
               return {
                 provider,
-                state: error.state,
+                state:
+                  error instanceof SourceSearchProviderError
+                    ? error.state
+                    : "failed",
                 candidates: [],
-                explanation: error.message,
+                explanation:
+                  error instanceof SourceSearchProviderError
+                    ? error.message
+                    : `${providerDisplayName(provider)} search failed. Try again.`,
               };
             }
-            return {
-              provider,
-              state: "failed",
-              candidates: [],
-              explanation: `${providerDisplayName(provider)} search failed. Try again.`,
-            };
           }
-          if (reservation && page.dailyQuotaExhausted)
-            await budget!.exhaust(reservation.day);
           const present =
             provider === "youtube" && page.candidates.length
               ? await catalog.findProjectYouTubeMediaIds(
