@@ -60,7 +60,7 @@ the row says otherwise.
 | Keyword chips                                   | Canopy stepped through 3 of 3 and back to the first                                                                          | PASS                                    |
 | Select words by mouse and by keyboard           | In and Out followed the words. Escape cleared them                                                                           | PASS                                    |
 | Transcript loading and unavailable              | Each says so. A clip can still be marked with no transcript (Web, Producer)                                                  | PASS                                    |
-| Transcript pending                              | Not reached: the sample has no video being transcribed                                                                       | BLOCKED on a sample video in that state |
+| Transcript pending                              | Queued captions appeared in the open source and supported search and seek. [Evidence](#transcript-pending-recheck)           | PASS (Web, Producer, 1280×800 viewport) |
 | Play, Pause, Seek                               | By key and by pointer                                                                                                        | PASS                                    |
 | Mute, Volume                                    | The player received both                                                                                                     | PASS                                    |
 | Moments: jump, cue, Start clip here             | Cued to 1:43.0, paused. In was set and Out was empty                                                                         | PASS                                    |
@@ -84,6 +84,30 @@ the row says otherwise.
 | Viewer: every write control                     | In, Out, Start clip here, Log clip and the Why note's Edit are off. No local form. The server answered 403 (Web and Desktop) | PASS                                    |
 | Viewer: read                                    | Can select and copy words and play a logged clip                                                                             | PASS                                    |
 | Desktop: the mouse wheel                        | Reaches Comments, and the local video's form, at all five sizes. This answers the question #793 left                         | PASS                                    |
+
+### Transcript pending recheck
+
+Web, Producer, 1280×800. Captured from clean commit
+`9f0474fe5f43f178ffa19c186912476d329c93df` with Chrome for Testing
+159.0.8154.112.
+
+- Opened Cooling cities with a queued local transcription and no active
+  version in the synthetic catalog. The workspace showed **Transcript pending**
+  and said captions would appear when ready. [Pending window](r-794-transcript-pending.png)
+- In the comparison checks, holding the publication HTTP request showed
+  **Transcript loading**. Opening the city council video with no publication
+  or queued work showed **Transcript unavailable**.
+- Released the fixture's generated English transcript through catalog
+  finalization. The open workspace picked it up automatically. Searching for
+  “instruments” returned one match, and clicking the word started the stand-in
+  player at 22.6 seconds. The page URL and document time origin stayed the
+  same. [Search and playback window](r-794-transcript-pending-ready.png)
+
+All six checks passed after `npm run build:web` and
+`node scripts/capture-video-recheck.mjs states --all`. The local capture used
+`VERA_VIDEO_RECHECK_CHROMIUM=/usr/bin/google-chrome`. This row covers the
+synthetic Web fixture. Packaged Desktop, real transcription and independent
+visual acceptance remain open.
 
 ## Seen and left to its owner
 

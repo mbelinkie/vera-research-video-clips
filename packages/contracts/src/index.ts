@@ -911,11 +911,12 @@ export const RegisterUserRequestSchema = z.strictObject({
 
 /** One rule for a project's name, whether it is being created or renamed. */
 export const ProjectNameSchema = z.string().trim().min(1).max(160);
+const ProjectDescriptionSchema = z.string().trim().max(2_000);
 
 export const CreateProjectRequestSchema = z
   .object({
     name: ProjectNameSchema,
-    description: z.string().trim().max(2_000).default(""),
+    description: ProjectDescriptionSchema.default(""),
     kind: ProjectKindSchema.default("shared"),
     visibility: ProjectVisibilitySchema.optional(),
   })
@@ -1272,6 +1273,12 @@ export const RenameProjectRequestSchema = z
     idempotencyKey: z.string().trim().min(1).max(512),
   })
   .strict();
+
+export const UpdateProjectDescriptionRequestSchema = z.strictObject({
+  description: ProjectDescriptionSchema,
+  expectedVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
 
 /** #286: archive, restore and delete all carry the same request. */
 export const ChangeProjectStateRequestSchema = z
@@ -10416,6 +10423,9 @@ export type ChangeProjectStateRequest = z.infer<
 >;
 export type ProjectStateCommand = z.infer<typeof ProjectStateCommandSchema>;
 export type RenameProjectRequest = z.infer<typeof RenameProjectRequestSchema>;
+export type UpdateProjectDescriptionRequest = z.infer<
+  typeof UpdateProjectDescriptionRequestSchema
+>;
 export type ProjectGovernanceEvent = z.infer<
   typeof ProjectGovernanceEventSchema
 >;

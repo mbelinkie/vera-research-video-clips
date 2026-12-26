@@ -85,6 +85,7 @@ import {
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
   RenameProjectRequestSchema,
+  UpdateProjectDescriptionRequestSchema,
   ChangeProjectStateRequestSchema,
   ProjectStateCommandSchema,
   ProjectReleaseCommandSchema,
@@ -1837,6 +1838,15 @@ export function createCloudApi(
       await authenticate(request),
       projectId,
       RenameProjectRequestSchema.parse(request.body),
+    );
+  });
+
+  app.patch("/api/projects/:projectId/description", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectDescription(
+      await authenticate(request),
+      projectId,
+      UpdateProjectDescriptionRequestSchema.parse(request.body),
     );
   });
 

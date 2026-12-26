@@ -398,6 +398,7 @@ import {
   type RevokeProjectInvitationRequest,
   type JoinOpenProjectRequest,
   type RenameProjectRequest,
+  type UpdateProjectDescriptionRequest,
   type ChangeProjectStateRequest,
   type ProjectStateCommand,
   type UpdateProjectGovernanceRequest,
@@ -8916,11 +8917,40 @@ export class SharedProjectCatalog {
     projectId: string,
     input: RenameProjectRequest,
   ): Promise<ProjectSummary> {
+    return this.updateProjectDetails(actor, projectId, {
+      kind: "rename",
+      input,
+    });
+  }
+
+  async updateProjectDescription(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: UpdateProjectDescriptionRequest,
+  ): Promise<ProjectSummary> {
+    return this.updateProjectDetails(actor, projectId, {
+      kind: "description",
+      input,
+    });
+  }
+
+  private async updateProjectDetails(
+    actor: AuthenticatedActor,
+    projectId: string,
+    change:
+      | { kind: "rename"; input: RenameProjectRequest }
+      | { kind: "description"; input: UpdateProjectDescriptionRequest },
+  ): Promise<ProjectSummary> {
+    const { kind, input } = change;
+    const command = `project.${kind}`;
+    const [column, value] =
+      kind === "rename"
+        ? (["name", input.name] as const)
+        : (["description", input.description] as const);
     return this.memberWrite(
       actor,
       projectId,
       async (tx, actorRole, project) => {
-        const command = "project.rename";
         requireProjectDecision({ operation: "manage_project", actorRole });
         const replay = await this.readGovernanceReplay(
           actor,
@@ -8934,22 +8964,24 @@ export class SharedProjectCatalog {
         if (Number(project.version) !== input.expectedVersion)
           throw new CatalogConflictError("The project version is stale.");
         const now = this.now().toISOString();
-        if (project.name !== input.name) {
-          await insertGovernanceEvent(
-            tx,
-            projectId,
-            "project_renamed",
-            actor.userId,
-            undefined,
-            now,
-          );
+        if (project[column] !== value) {
+          if (kind === "rename") {
+            await insertGovernanceEvent(
+              tx,
+              projectId,
+              "project_renamed",
+              actor.userId,
+              undefined,
+              now,
+            );
+          }
           await tx.query(
-            "UPDATE projects SET name = $2, version = version + 1, updated_at = $3 WHERE id = $1",
-            [projectId, input.name, now],
+            `UPDATE projects SET ${column} = $2, version = version + 1, updated_at = $3 WHERE id = $1`,
+            [projectId, value, now],
           );
         }
         const summary = await this.getProjectSummary(actor, projectId, false);
-        // Kept for an unchanged name too: a lost reply must replay exactly.
+        // Keep a receipt for unchanged values so lost replies replay exactly.
         await this.storeGovernanceCommand(
           actor,
           projectId,
