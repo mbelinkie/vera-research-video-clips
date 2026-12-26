@@ -1,13 +1,7 @@
 /** Research mount of the r7 shell, matching Timeline #1993 (0670d5e4).
  * Only the Research-owned first slice is writable. No sample project data.
  */
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { dialogTabStops, moveMenuFocus } from "./dialog-focus.ts";
 import { useHelpWidth } from "./help/help-state.ts";
 import type {
@@ -26,11 +20,6 @@ import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
-import {
-  ProjectClosureDialog,
-  type ClosureKind,
-} from "./project-closure-dialog.tsx";
-import type { ProjectAsk } from "./project-closure.ts";
 
 type CardSpec = readonly [
   id: string,
@@ -60,8 +49,8 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
   {
     id: "general",
     label: "General",
-    access: "Name, description, rights, archive",
-    about: "Name, description, rights basis, archiving and deleting.",
+    access: "Name, description, rights",
+    about: "Name, description, rights basis.",
     cards: [
       ["name", "Project name", ""],
       ["desc", "Description", "You can’t change the description here yet."],
@@ -69,12 +58,6 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
         "rights",
         "Rights basis",
         "You can’t confirm the rights basis here yet.",
-      ],
-      ["archive", "Archive", "You can’t archive a project here yet."],
-      [
-        "delete",
-        "Delete project",
-        "Only the owner can delete a project. You can’t do that here yet.",
       ],
     ],
   },
@@ -426,54 +409,6 @@ function SourceCaptionsCard({
   );
 }
 
-/** Archive and Delete (#286), in the design's own words. Each person sees only
- * the buttons they may use; the server refuses the rest either way. */
-function ClosureCard({
-  kind,
-  role,
-  archived,
-  onOpen,
-}: {
-  kind: ClosureKind;
-  role: ProjectRole | undefined;
-  archived: boolean | undefined;
-  onOpen(kind: ClosureKind): void;
-}) {
-  const archive = kind === "archive";
-  const may = archive ? canEditSourceCaptions(role) : role === "owner";
-  return (
-    <section className="ps-card" data-sub={kind} tabIndex={-1}>
-      <span className="ps-title">{archive ? "Archive" : "Delete project"}</span>
-      <span className="ps-note">
-        {archive
-          ? "Archiving makes the project read-only in Research and Authoring for everyone and takes it off the main list on the home page. Any Producer can bring it back."
-          : "Deleting is permanent. It closes the project for everyone and can’t be undone."}
-      </span>
-      {may ? (
-        <button
-          type="button"
-          className={"ps-btn ps-start" + (archive ? "" : " ps-btn-danger")}
-          data-closure-open={kind}
-          aria-haspopup="dialog"
-          onClick={() => onOpen(kind)}
-        >
-          {archive ? "Archive project…" : "Delete project…"}
-        </button>
-      ) : (
-        <span className="ps-note" data-closure-note={kind}>
-          {archived
-            ? archive
-              ? "This project is archived. Any Producer can restore it from the project list."
-              : "Restore this project before you delete it. Only the owner can delete a project."
-            : archive
-              ? "Only Producers can archive a project."
-              : "Only the owner can delete a project."}
-        </span>
-      )}
-    </section>
-  );
-}
-
 /** Unconnected cards never present invented current values, nor permit writes.
  * Labels/actions are from the merged r7 sections, not new Research operations. */
 function UnavailableControls({
@@ -555,10 +490,6 @@ function UnavailableControls({
           </div>
         )
       );
-    case "archive":
-      return writable && button("Archive project…");
-    case "delete":
-      return role === "owner" && button("Delete project…");
     case "svc-asr":
     case "svc-mt":
     case "svc-tts":
@@ -689,7 +620,6 @@ export function ResearchSettingsR7({
   members,
   onClose,
   onEscape,
-  ask,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
@@ -697,27 +627,11 @@ export function ResearchSettingsR7({
   onClose: () => void;
   /** Returns true when Escape closed something inside the panel instead. */
   onEscape?: (() => boolean) | undefined;
-  /** Requests under this project's address, for Archive and Delete. */
-  ask?: ProjectAsk | undefined;
 }) {
   const [sectionId, setSection] = useState("members");
   const [sub, setSub] = useState<{ id: string }>();
   const dialog = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const [closing, setClosing] = useState<ClosureKind>();
-  const closingBusy = useRef(false);
-  const cancelClosing = useCallback(() => {
-    setClosing((kind) => {
-      // Back to the button that opened it, once the panel can be used again.
-      if (kind)
-        requestAnimationFrame(() =>
-          dialog.current
-            ?.querySelector<HTMLElement>(`[data-closure-open="${kind}"]`)
-            ?.focus(),
-        );
-      return undefined;
-    });
-  }, []);
   const section =
     R7_SECTIONS.find((item) => item.id === sectionId) ?? R7_SECTIONS[0]!;
   useEffect(() => {
@@ -753,18 +667,14 @@ export function ResearchSettingsR7({
         if (help?.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (closing) {
-          if (!closingBusy.current) cancelClosing();
-        } else {
-          const form = (event.target as Element | null)?.closest?.(
-            "[data-kw-form]",
-          );
-          if (form) {
-            const cancel =
-              form.querySelector<HTMLButtonElement>("[data-kw-f-cancel]");
-            if (cancel && !cancel.disabled) cancel.click();
-          } else if (!onEscape?.()) onClose();
-        }
+        const form = (event.target as Element | null)?.closest?.(
+          "[data-kw-form]",
+        );
+        if (form) {
+          const cancel =
+            form.querySelector<HTMLButtonElement>("[data-kw-f-cancel]");
+          if (cancel && !cancel.disabled) cancel.click();
+        } else if (!onEscape?.()) onClose();
         return;
       }
       if (!dialog.current || event.defaultPrevented) return;
@@ -774,10 +684,7 @@ export function ResearchSettingsR7({
         if (menu) moveMenuFocus(menu, event);
       }
       if (event.key !== "Tab" || event.defaultPrevented) return;
-      // An open question keeps the keyboard until it is answered.
-      const question =
-        dialog.current.querySelector<HTMLElement>("[data-closure]");
-      const areas = question ? [question] : [dialog.current, help];
+      const areas = [dialog.current, help];
       const nodes = areas.flatMap((area) => (area ? dialogTabStops(area) : []));
       const focus = document.activeElement;
       const from =
@@ -795,7 +702,7 @@ export function ResearchSettingsR7({
     }
     document.addEventListener("keydown", keys, true);
     return () => document.removeEventListener("keydown", keys, true);
-  }, [onClose, onEscape, closing, cancelClosing]);
+  }, [onClose, onEscape]);
   const besideHelp = useHelpWidth() > 0;
   return (
     <div className="ps-scrim">
@@ -809,7 +716,7 @@ export function ResearchSettingsR7({
         aria-label={`Project settings · ${source.projectName}`}
         tabIndex={-1}
       >
-        <div className="ps-dialog-head" inert={closing !== undefined}>
+        <div className="ps-dialog-head">
           <div className="ps-dialog-heading">
             <span className="ps-dialog-title" title={source.projectName}>
               {"Project settings · "}
@@ -837,7 +744,7 @@ export function ResearchSettingsR7({
             Close
           </button>
         </div>
-        <div className="ps-columns" inert={closing !== undefined}>
+        <div className="ps-columns">
           <nav className="ps-nav" aria-label="Settings">
             {R7_SECTIONS.map((item) => (
               <div className="ps-nav-group" key={item.id}>
@@ -902,16 +809,6 @@ export function ResearchSettingsR7({
                     source={source}
                     role={role}
                   />
-                ) : (id === "archive" || id === "delete") &&
-                  source.onClosed &&
-                  ask ? (
-                  <ClosureCard
-                    key={id}
-                    kind={id}
-                    role={role}
-                    archived={source.archived}
-                    onOpen={setClosing}
-                  />
                 ) : (
                   <section
                     key={id}
@@ -941,19 +838,6 @@ export function ResearchSettingsR7({
             </div>
           )}
         </div>
-        {closing && ask && source.onClosed && (
-          <ProjectClosureDialog
-            key={closing}
-            kind={closing}
-            projectId={source.projectId}
-            ask={ask}
-            onBusy={(busy) => {
-              closingBusy.current = busy;
-            }}
-            onCancel={cancelClosing}
-            onDone={source.onClosed}
-          />
-        )}
       </div>
     </div>
   );

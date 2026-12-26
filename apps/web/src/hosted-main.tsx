@@ -1,3 +1,4 @@
+import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
   requestHostedSignOut,
@@ -1048,7 +1049,10 @@ function App() {
   const [projects, setProjects] = useState<
     (Project &
       Partial<
-        Pick<ProjectSummary, "currentUserRole" | "memberCount" | "state">
+        Pick<
+          ProjectSummary,
+          "currentUserRole" | "memberCount" | "state" | "archivedByDisplayName"
+        >
       >)[]
   >([]);
   const latestProjects = useRef(projects);
@@ -3117,10 +3121,6 @@ function App() {
             )
               setReadAgain((value) => value + 1);
           },
-          ...(!explicitFixture && {
-            onClosed: (left: ProjectLeft) =>
-              leaveProject(activeProject.id, left),
-          }),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         account={{
@@ -3614,6 +3614,21 @@ function App() {
         </header>
       )}
       {browserMode && plannedDowntimeBanner}
+      {activeProject?.state === "archived" && (
+        <p
+          style={css(
+            "margin:8px 28px 0;padding:8px 12px;border:1px solid #303640;border-radius:6px;color:#c3c8d0;background:#171a20;font:400 12px/1.45 Inter,sans-serif",
+          )}
+          role="status"
+          data-archived-project-note
+        >
+          {activeProject.archivedByDisplayName
+            ? `Archived by ${activeProject.archivedByDisplayName}.`
+            : "This project is archived."}{" "}
+          Everyone has read access only. A Producer can bring it back from the
+          projects list.
+        </p>
+      )}
 
       {managedResearch && managedIssue && (
         <div className="session-panel" role="alert">
