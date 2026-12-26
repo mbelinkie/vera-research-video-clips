@@ -207,6 +207,11 @@ export function ProjectRightsBasisCard({
     ? `${producerNames.join(" or ")} (Producer${producerNames.length > 1 ? "s" : ""})`
     : "A Producer";
   const selected = choice && choice !== basis ? choice : undefined;
+  const lockedReason = busy
+    ? "Saving the rights basis."
+    : pending
+      ? "Try again to check the last save."
+      : undefined;
   const focus = (selector: string) =>
     requestAnimationFrame(() =>
       card.current?.querySelector<HTMLElement>(selector)?.focus(),
@@ -265,6 +270,12 @@ export function ProjectRightsBasisCard({
                       name="ps-rights"
                       checked={choice === option}
                       disabled={busy || !!pending || option === basis}
+                      aria-description={
+                        lockedReason ??
+                        (option === basis
+                          ? "This is the current basis."
+                          : undefined)
+                      }
                       onChange={() => setChoice(option)}
                     />
                     <strong>
@@ -288,6 +299,10 @@ export function ProjectRightsBasisCard({
                   className="ps-btn ps-btn-gold"
                   data-rt-go="1"
                   disabled={!selected || busy || !!pending}
+                  aria-description={
+                    lockedReason ??
+                    (!selected ? "Choose a rights basis first." : undefined)
+                  }
                   onClick={() => {
                     if (selected)
                       void save({
@@ -305,6 +320,7 @@ export function ProjectRightsBasisCard({
                     className="ps-btn"
                     data-rt-cancel="1"
                     disabled={busy || !!pending}
+                    aria-description={lockedReason}
                     onClick={() => {
                       setChanging(false);
                       setChoice(undefined);
@@ -324,6 +340,7 @@ export function ProjectRightsBasisCard({
               className="ps-btn ps-start"
               data-rt-change="1"
               disabled={busy || !!pending}
+              aria-description={lockedReason}
               onClick={() => {
                 setChanging(true);
                 setSaved(undefined);

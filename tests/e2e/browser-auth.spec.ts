@@ -7634,10 +7634,15 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
-        const deferredControls = cards.locator(
+        if (section === "general") {
+          await expect(
+            cards.getByRole("button", { name: "Confirm for this project" }),
+          ).toBeDisabled();
+        }
+        const disabledControls = cards.locator(
           "button:disabled, input:disabled, textarea:disabled, select:disabled",
         );
-        for (const control of await deferredControls.all()) {
+        for (const control of await disabledControls.all()) {
           await expect(control).toHaveAttribute("aria-description", /\S/);
         }
         expect(await panel.innerText(), section).not.toMatch(
@@ -7655,8 +7660,10 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
-                // The design's plain button has 10px each side, its red one 12px.
-                padding: button.matches(".ps-btn-danger") ? 12 : 10,
+                // Plain buttons have 10px on each side, red and gold have 12px.
+                padding: button.matches(".ps-btn-danger, .ps-btn-gold")
+                  ? 12
+                  : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7689,25 +7696,42 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name, Archive and Delete are connected so far (#286).
-        const connected =
-          section === "general"
-            ? [
-                body.getByLabel("Project name"),
-                ...["archive", "delete"].map((kind) =>
-                  body.locator(`[data-closure-open="${kind}"]`),
-                ),
-              ]
-            : [];
-        for (const control of connected) await expect(control).toBeEnabled();
+        const tabStops: Locator[] = [];
+        let otherRadios = 0;
+        if (section === "general") {
+          const radios = body
+            .getByRole("radiogroup", { name: "Rights basis" })
+            .getByRole("radio");
+          const confirm = body.getByRole("button", {
+            name: "Confirm for this project",
+          });
+          await expect(radios).toHaveCount(3);
+          for (const radio of await radios.all())
+            await expect(radio).toBeEnabled();
+          const selected = radios.first();
+          await selected.focus();
+          await owner.keyboard.press("Space");
+          await expect(selected).toBeChecked();
+          // Only the selected radio participates in sequential focus.
+          otherRadios = 2;
+          tabStops.push(
+            body.getByLabel("Project name"),
+            selected,
+            confirm,
+            ...["archive", "delete"].map((kind) =>
+              body.locator(`[data-closure-open="${kind}"]`),
+            ),
+          );
+        }
+        for (const control of tabStops) await expect(control).toBeEnabled();
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(connected.length);
+        ).toHaveCount(tabStops.length + otherRadios);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
+        await cycleDialogKeys(owner, [close, ...nav, ...tabStops]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
