@@ -680,7 +680,7 @@ describe("versioned Members commands", () => {
       confirmOn: true,
       confirmLabel: "Make Producer",
       confirmText:
-        "Make Jonah Lee a Producer? They can manage project settings and members. Only the owner can delete the project.",
+        "Make Jonah Lee a Producer? Producers have full control, including settings and members. Only the owner can delete the project.",
     });
     expect(promotion.confirmStyle).toContain(
       "background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif",

@@ -230,7 +230,7 @@ export function projectSettingsValues(
             command,
             self
               ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.`
-              : `Make ${n} a Producer? They can manage project settings and members. Only the owner can delete the project.`,
+              : `Make ${n} a Producer? Producers have full control, including settings and members. Only the owner can delete the project.`,
             self ? "Change my role" : "Make Producer",
           );
         else action(command);
