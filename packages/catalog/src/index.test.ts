@@ -6947,6 +6947,78 @@ describe("project governance lifecycle", () => {
   });
 });
 
+describe("project clips CSV", () => {
+  it("#972 exports all 501 authorized clips in recent-list order without lifting the screen cap", async () => {
+    const { catalog, database } = await authorityCatalog();
+    const owner = authorityActor("csv-owner");
+    const outsider = authorityActor("csv-outsider");
+    await catalog.registerUser(owner, "CSV Owner");
+    await catalog.registerUser(outsider, "CSV Outsider");
+    const project = await catalog.createProject(owner, { name: "CSV project" });
+    const other = await catalog.createProject(outsider, {
+      name: "Other project",
+    });
+    const original = await catalog.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("csv-original", { body: "A comment" }),
+    );
+    const unrelated = await catalog.createClipCandidate(
+      outsider,
+      other.id,
+      clipCandidateFixtureInput("csv-unrelated"),
+    );
+    await database.query(
+      `UPDATE clip_candidates SET created_at = '2026-08-21T12:00:00.000001Z'
+       WHERE id = $1`,
+      [original.id],
+    );
+    await database.query(
+      `INSERT INTO clip_candidates
+       SELECT (jsonb_populate_record(NULL::clip_candidates,
+         to_jsonb(c) || jsonb_build_object(
+           'id', ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+           'idempotency_key', 'csv-generated-' || i,
+           'created_at', '2026-08-21T12:00:00.000001Z'::timestamptz +
+             (CASE WHEN i <= 3 THEN 0 ELSE 1 END) * interval '1 microsecond'
+         ))).*
+       FROM clip_candidates c CROSS JOIN generate_series(1, 500) i
+       WHERE c.id = $1`,
+      [original.id],
+    );
+    const generated = Array.from(
+      { length: 500 },
+      (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const expected = generated
+      .slice(3)
+      .concat([...generated.slice(0, 3), original.id].sort());
+
+    const csv = await catalog.exportClipCandidatesCsv(owner, project.id);
+    const [header, ...rows] = csv.trimEnd().split("\r\n");
+    expect(header).toContain('"project_id","project_name","clip_id"');
+    expect(rows).toHaveLength(501);
+    expect(rows.map((row) => row.split(",")[2])).toEqual(
+      expected.map((id) => `"${id}"`),
+    );
+    expect(csv).not.toContain(unrelated.id);
+    expect(rows.find((row) => row.includes(original.id))).toContain(
+      '"Context","1",',
+    );
+    expect(csv.endsWith("\r\n")).toBe(true);
+
+    const recent = await catalog.listClipCandidates(owner, project.id);
+    expect(recent.map((clip) => clip.id)).toEqual(expected.slice(0, 500));
+    await expect(
+      catalog.exportClipCandidatesCsv(outsider, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const empty = await catalog.createProject(owner, { name: "Empty project" });
+    expect(await catalog.exportClipCandidatesCsv(owner, empty.id)).toBe(
+      header + "\r\n",
+    );
+  });
+});
+
 describe("clip comment authority and atomic first comment", () => {
   it("preserves historical author and mention snapshots across a profile rename and handle reuse", async () => {
     const { catalog } = await authorityCatalog();
