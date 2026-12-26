@@ -143,30 +143,32 @@ export function PdfReaderControls({
       aria-label="PDF page controls"
     >
       <div className="pdf-reader-control-group pdf-find-controls">
-        <input
-          aria-label="Find in this PDF"
-          placeholder="Find"
-          value={query}
-          disabled={blocked}
-          aria-description={reason}
-          onChange={(event) => onQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (findCount && !blocked) onFind(event.shiftKey ? -1 : 1);
-            }
-          }}
-        />
-        <span className="pdf-find-count" role="status">
-          {findStatus ||
-            (query.trim() && findCount !== undefined
-              ? findCount
-                ? findPosition
-                  ? `${findPosition} of ${findCount}`
-                  : `${findCount} matches`
-                : "None"
-              : "")}
-        </span>
+        <div className="pdf-find-box">
+          <input
+            aria-label="Find in this PDF"
+            placeholder="Find"
+            value={query}
+            disabled={blocked}
+            aria-description={reason}
+            onChange={(event) => onQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (findCount && !blocked) onFind(event.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          <span className="pdf-find-count" role="status">
+            {findStatus ||
+              (query.trim() && findCount !== undefined
+                ? findCount
+                  ? findPosition
+                    ? `${findPosition} of ${findCount}`
+                    : `${findCount} matches`
+                  : "None"
+                : "")}
+          </span>
+        </div>
         <button
           type="button"
           aria-label="Previous match"

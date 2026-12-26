@@ -34,6 +34,26 @@
   flex: 1 1 0;
   min-width: 44px;
   width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+}
+.pdf-find-box {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #131519;
+  padding-right: 6px;
+}
+.pdf-find-box:focus-within {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+.pdf-reader-controls .pdf-find-box input:focus-visible {
+  outline: none;
 }
 .pdf-find-count {
   white-space: nowrap;
@@ -102,7 +122,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pdf-keyword-row button.pdf-keyword-chip[aria-pressed="true"] {
+.pdf-keyword-row
+  button.pdf-keyword-chip:is([aria-pressed="true"], [aria-expanded="true"]) {
   border-color: #c49b50;
   background: #262117;
 }
@@ -145,7 +166,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 6px;
-  max-height: 260px;
+  max-height: 244px;
   overflow-y: auto;
   min-width: min(220px, 55vw);
   max-width: min(340px, 55vw);
@@ -179,13 +200,8 @@
   pointer-events: none;
   user-select: none;
 }
-.pdf-search-ink .pdf-keyword-ink,
-.pdf-search-ink .pdf-keyword-ink :is(span, br) {
-  user-select: none;
-  pointer-events: none;
-}
-.pdf-keyword-ink span:not(.markedContent) {
-  -webkit-text-stroke: calc(0.85px * var(--min-font-size, 1)) #181818;
+.pdf-search-ink {
+  mix-blend-mode: multiply;
 }
 .pdf-search-flash {
   position: absolute;
@@ -210,6 +226,8 @@
 
 .pdf-keyword-menu .pdf-keyword-chip {
   white-space: normal;
+  justify-content: space-between;
+  flex: 0 0 auto;
   height: auto;
   min-height: 24px;
   text-align: start;
@@ -349,7 +367,37 @@
   gap: 6px;
 }
 .pdf-quote-rail .research-quotes li button {
-  font-size: 13px;
+  font:
+    14px/1.5 Georgia,
+    serif;
+}
+.pdf-quote-rail .research-quotes li small {
+  font:
+    11px/1.5 Inter,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.pdf-logged-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 8px;
+}
+.pdf-logged-actions {
+  justify-content: flex-start;
+}
+.pdf-quote-rail .pdf-logged-heading button {
+  border: 0;
+  background: transparent;
+  color: #d1ad67;
+  text-decoration: underline;
+  font-size: 11px;
+  min-height: 0;
+  padding: 0;
+}
+.pdf-quote-rail .pdf-logged-heading button:disabled {
+  opacity: 0.5;
 }
 .pdf-quote-rail :focus-visible {
   outline: 2px solid #c49b50;

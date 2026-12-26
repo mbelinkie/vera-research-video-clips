@@ -223,11 +223,17 @@ export function PdfPage({
     if (!geometry) return;
     const rects = keywordMatches.flatMap((match) => geometry(match) ?? []);
     if (!rects.length) return;
-    // The canvas remains the visible original. A separate clipped stroke
-    // layer uses the identical PDF.js transforms without changing any
-    // text metrics or the original selectable layer.
-    const copy = original.cloneNode(true) as HTMLElement;
-    copy.classList.replace("pdf-text-layer", "pdf-keyword-ink");
+    const source = canvas.current;
+    if (!source || !source.width || !source.height) return;
+    const copy = original.ownerDocument.createElement("canvas");
+    copy.width = source.width;
+    copy.height = source.height;
+    const context = copy.getContext("2d");
+    if (!context) return;
+    // Reinforce the original raster's ink horizontally, not the approximate
+    // PDF.js text-layer glyphs. White paper is neutral under multiply.
+    const scale = source.width / pageElement.getBoundingClientRect().width;
+    context.drawImage(source, 0.5 * scale, 0);
     ink.style.clipPath = `path("${pdfInkClip(rects)}")`;
     ink.append(copy);
     return () => {

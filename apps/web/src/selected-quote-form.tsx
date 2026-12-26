@@ -55,7 +55,7 @@ export function SelectedQuoteForm<Body>({
   }): z.ZodSafeParseResult<Body>;
   onClose(): void;
   onSaved(quote: Quote): void;
-  pdfRail?: { onStage(): void; copyAction: ReactNode };
+  pdfRail?: { hasSelection: boolean; onStage(): void; copyAction: ReactNode };
 }) {
   const title = name[0]!.toUpperCase() + name.slice(1);
   const [key, setKey] = useExpiryField(
@@ -100,7 +100,7 @@ export function SelectedQuoteForm<Body>({
   const [more, setMore] = useState(false);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (write.current) return;
+    if (write.current || (pdfRail && !pdfRail.hasSelection)) return;
     pdfRail?.onStage();
     const fields = new FormData(event.currentTarget);
     const body = read({
@@ -169,7 +169,15 @@ export function SelectedQuoteForm<Body>({
           <h3>Quote</h3>
           <button
             type="button"
-            disabled={busy}
+            disabled={
+              busy ||
+              (!pdfRail.hasSelection &&
+                !speaker &&
+                !speakerTitle &&
+                !topics &&
+                !notes &&
+                !more)
+            }
             onPointerDown={(event) => event.preventDefault()}
             onClick={onClose}
           >
@@ -177,7 +185,14 @@ export function SelectedQuoteForm<Body>({
           </button>
         </div>
       )}
-      <blockquote>{text}</blockquote>
+      {pdfRail && !pdfRail.hasSelection ? (
+        <p className="pdf-rail-hint">
+          Select text on a page to quote it. With the pages focused, Shift and
+          the arrow keys select by word.
+        </p>
+      ) : (
+        <blockquote>{text}</blockquote>
+      )}
       {place && <p>{place}</p>}
       <fieldset disabled={busy}>
         {pdfRail && (
@@ -256,6 +271,7 @@ export function SelectedQuoteForm<Body>({
         <div className="research-toolbar">
           <button
             type="submit"
+            disabled={Boolean(pdfRail && !pdfRail.hasSelection)}
             aria-keyshortcuts={pdfRail ? "Q" : undefined}
             onPointerDown={
               pdfRail ? (event) => event.preventDefault() : undefined

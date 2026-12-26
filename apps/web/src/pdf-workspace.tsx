@@ -33,6 +33,7 @@ import { isDesktopRuntime } from "./api-client.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import {
   PdfReaderControls,
+  pdfFitZoom,
   PdfKeywordRow,
   wrapPdfMatch,
   type PdfZoom,
@@ -68,6 +69,8 @@ import {
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { useMemberNames } from "./video-rail-records.ts";
+import { addedDay } from "./source-row-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
 import "./pdf-reader.css";
 
@@ -164,6 +167,7 @@ export function PdfWorkspace({
     notRetained?: boolean;
   }>();
   const [retry, setRetry] = useState(0);
+  const [formEpoch, setFormEpoch] = useState(0);
   const registry = useContext(ProjectDraftContext);
   const pdfKey = `pdf:${sourceId}:${source.version}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
@@ -347,6 +351,12 @@ export function PdfWorkspace({
     [request, projectId, sourceId, quotePage],
   );
   const quotes = useResearchRead(loadQuotes, true, refresh);
+  const { memberName } = useMemberNames(
+    request,
+    projectId,
+    Boolean(view?.pdf),
+    refresh,
+  );
   const previewPage = saved?.content.highlight?.page;
   const pdf = view?.pdf;
   const sha256 = view?.sha256;
@@ -592,6 +602,7 @@ export function PdfWorkspace({
     </button>
   );
   function clearQuote() {
+    setFormEpoch((value) => value + 1);
     setPending(undefined);
     clearTransientSelection();
   }
@@ -650,7 +661,7 @@ export function PdfWorkspace({
               page={controlPage}
               total={pdf.numPages}
               printed={printed}
-              zoom={zoom}
+              zoom={saved && previewPage && !pending ? "fit" : zoom}
               fitZoom={
                 fit?.pdf === pdf && fit.page === controlPage
                   ? fit.zoom
@@ -766,6 +777,8 @@ export function PdfWorkspace({
             request={request}
             path={`${base}/pages/${previewPage}/picture`}
             quote={saved}
+            pdf={pdf}
+            onFitZoom={reportFit}
           />
         ) : (
           pdf && (
@@ -794,7 +807,7 @@ export function PdfWorkspace({
         <aside className="pdf-quote-rail" aria-label="PDF quote rail">
           {pdf && !view?.error && (
             <section className="pdf-rail-quote" aria-label="Quote">
-              {!(selection && canWrite && sha256) && (
+              {!(canWrite && sha256) && (
                 <div className="pdf-rail-heading">
                   <h3>Quote</h3>
                   <button
@@ -807,7 +820,7 @@ export function PdfWorkspace({
                   </button>
                 </div>
               )}
-              {!selection && (
+              {!selection && !canWrite && (
                 <p className="pdf-rail-hint">
                   Select text on a page to quote it. With the pages focused,
                   Shift and the arrow keys select by word.
@@ -823,31 +836,41 @@ export function PdfWorkspace({
                     "This selection has too many text fragments (maximum 200). Select a smaller passage to log a quote."}
                 </div>
               )}
-              {selection && canWrite && sha256 ? (
+              {canWrite && sha256 ? (
                 <SelectedQuoteForm
-                  key={JSON.stringify([
-                    sha256,
-                    selection.highlight,
-                    selection.text,
-                  ])}
-                  pdfRail={{ onStage: () => setPending(selection), copyAction }}
+                  key={`${source.version}:${sha256}:${formEpoch}`}
+                  pdfRail={{
+                    hasSelection: Boolean(selection),
+                    onStage: () => {
+                      if (selection) setPending(selection);
+                    },
+                    copyAction,
+                  }}
                   name="PDF quote"
                   request={request}
                   path={`${base}/quotes`}
                   source={source}
-                  fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}:${JSON.stringify(selection.highlight)}`}
-                  text={selection.text}
-                  place={`Page ${selectedLabel && selectedLabel !== String(selection.highlight.page) ? `${selectedLabel} (PDF page ${selection.highlight.page})` : selection.highlight.page}`}
+                  fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}`}
+                  text={selection?.text ?? ""}
+                  place={
+                    selection
+                      ? `Page ${selectedLabel && selectedLabel !== String(selection.highlight.page) ? `${selectedLabel} (PDF page ${selection.highlight.page})` : selection.highlight.page}`
+                      : "Page —"
+                  }
                   read={({ speaker, speakerTitle, ...rest }) =>
-                    PdfQuoteRequestSchema.safeParse({
-                      ...rest,
-                      documentSha256: sha256,
-                      content: {
-                        ...selection,
-                        ...(speaker ? { speaker } : {}),
-                        ...(speakerTitle ? { speakerTitle } : {}),
-                      },
-                    })
+                    PdfQuoteRequestSchema.safeParse(
+                      selection
+                        ? {
+                            ...rest,
+                            documentSha256: sha256,
+                            content: {
+                              ...selection,
+                              ...(speaker ? { speaker } : {}),
+                              ...(speakerTitle ? { speakerTitle } : {}),
+                            },
+                          }
+                        : undefined,
+                    )
                   }
                   onClose={clearQuote}
                   onSaved={(quote) => {
@@ -866,28 +889,6 @@ export function PdfWorkspace({
                     </>
                   )}
                   {!selection && <p>Page —</p>}
-                  {canWrite && (
-                    <>
-                      <span className="pdf-rail-field-heading">
-                        Who is quoted <small>· optional</small>
-                      </span>
-                      <div className="pdf-rail-speaker">
-                        <input
-                          aria-label="Quoted person"
-                          placeholder="Name"
-                          disabled
-                        />
-                        <input
-                          aria-label="Role or title"
-                          placeholder="Role or title"
-                          disabled
-                        />
-                      </div>
-                      <button type="button" className="pdf-rail-more" disabled>
-                        Add topics or note
-                      </button>
-                    </>
-                  )}
                   <div className="pdf-rail-actions research-toolbar">
                     {canWrite && (
                       <button type="button" disabled>
@@ -922,7 +923,7 @@ export function PdfWorkspace({
             </section>
           )}
           <section className="research-quotes" aria-label="Saved PDF quotes">
-            <div className="research-toolbar">
+            <div className="pdf-logged-heading">
               <h3>
                 Logged from this PDF
                 {quotes.data &&
@@ -937,20 +938,24 @@ export function PdfWorkspace({
                   View in Library
                 </button>
               )}
-              {saved && !pending && !view?.notRetained && (
-                <button
-                  type="button"
-                  onClick={() => openPage(previewPage ?? page)}
-                >
-                  Back to PDF
-                </button>
-              )}
-              {canWrite && saved && !pending && (
-                <button type="button" onClick={() => onEdit(saved)}>
-                  Edit selected quote
-                </button>
-              )}
             </div>
+            {saved && !pending && (!view?.notRetained || canWrite) && (
+              <div className="pdf-logged-heading pdf-logged-actions">
+                {!view?.notRetained && (
+                  <button
+                    type="button"
+                    onClick={() => openPage(previewPage ?? page)}
+                  >
+                    Back to PDF
+                  </button>
+                )}
+                {canWrite && (
+                  <button type="button" onClick={() => onEdit(saved)}>
+                    Edit selected quote
+                  </button>
+                )}
+              </div>
+            )}
             {quotes.error && <p role="alert">{quotes.error}</p>}
             {quotes.data?.length === 0 && (
               <p>Nothing logged from this PDF yet.</p>
@@ -971,9 +976,16 @@ export function PdfWorkspace({
                         }}
                       >
                         {item.content.text}
-                        {item.content.location && (
-                          <small>{item.content.location}</small>
-                        )}
+                        <small title={item.id}>
+                          {[
+                            item.id.slice(-8),
+                            item.content.location,
+                            memberName(item.createdBy),
+                            addedDay(item.createdAt),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
                       </button>
                     </li>
                   ),
@@ -1011,11 +1023,16 @@ function SavedPdfPage({
   request,
   path,
   quote,
+  pdf,
+  onFitZoom,
 }: {
   request: ResearchRequest;
   path: string;
   quote: Quote;
+  pdf: PDFDocumentProxy | undefined;
+  onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
 }) {
+  const image = useRef<HTMLImageElement>(null);
   const [url, setUrl] = useState<string>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -1039,12 +1056,38 @@ function SavedPdfPage({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [path, request]);
+  useLayoutEffect(() => {
+    const element = image.current;
+    const page = quote.content.highlight?.page;
+    if (!element || !pdf || !page) return;
+    const measure = () => {
+      if (element.naturalWidth && element.naturalHeight && element.clientWidth)
+        onFitZoom(
+          page,
+          pdf,
+          pdfFitZoom(
+            element.naturalWidth,
+            element.naturalHeight,
+            element.clientWidth,
+          ),
+        );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    element.addEventListener("load", measure);
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("load", measure);
+    };
+  }, [url, pdf, quote.content.highlight?.page, onFitZoom]);
   if (error) return <p role="alert">{error}</p>;
   if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
 
   return (
     <div className="pdf-page pdf-saved-page">
       <img
+        ref={image}
         src={url}
         alt={`Saved picture of PDF page ${quote.content.highlight?.page}`}
       />

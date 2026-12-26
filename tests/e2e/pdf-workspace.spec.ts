@@ -375,11 +375,11 @@ async function pdfWorkspaceScenario(
       await expect(
         workspace.getByText("Page —", { exact: true }),
       ).toBeVisible();
-      await expect(workspace.getByLabel("Quoted person")).toBeDisabled();
-      await expect(workspace.getByLabel("Role or title")).toBeDisabled();
+      await expect(workspace.getByLabel("Quoted person")).toBeEnabled();
+      await expect(workspace.getByLabel("Role or title")).toBeEnabled();
       await expect(
         workspace.getByRole("button", { name: "Add topics or note" }),
-      ).toBeDisabled();
+      ).toBeEnabled();
       await expect(
         workspace.getByRole("button", { name: "Clear", exact: true }),
       ).toBeDisabled();
@@ -439,6 +439,12 @@ async function pdfWorkspaceScenario(
           name: "finding, 3 mentions. Jump to next",
         });
         await expect(keyword).toBeEnabled({ timeout: 30_000 });
+        await expect(reader.locator(".pdf-search-ink > canvas")).toHaveCount(1);
+        await expect(
+          reader.locator(
+            ".pdf-search-ink .pdf-text-layer, .pdf-search-ink span",
+          ),
+        ).toHaveCount(0);
         await expect(
           reader
             .locator(".pdf-keyword-row > .pdf-keyword-note")
@@ -727,7 +733,7 @@ async function pdfWorkspaceScenario(
         await expect(status).toBeVisible();
         await expect(log).toBeDisabled();
         await expect(marks).toHaveCount(0);
-        await expect(form).toHaveCount(0);
+        await expect(form.locator("blockquote")).toHaveCount(0);
         expect(quotePosts).toBe(0);
         expect(savedQuotes).toHaveLength(0);
       };
@@ -896,6 +902,19 @@ async function pdfWorkspaceScenario(
       .getByRole("combobox", { name: "Zoom", exact: true })
       .selectOption("1.5");
     await expect(page1).toBeVisible();
+    const idleForm = workspace.getByRole("form", { name: "Log PDF quote" });
+    await idleForm.getByLabel("Quoted person").fill("Mira Chen");
+    await idleForm.getByLabel("Role or title").fill("Researcher");
+    await idleForm.getByRole("button", { name: "Add topics or note" }).click();
+    await idleForm.getByLabel("Topics").fill("Court records");
+    await idleForm.getByLabel("Note").fill("Verify on page one.");
+    await expect(
+      idleForm.getByRole("button", { name: "Log quote · Q" }),
+    ).toBeDisabled();
+    await idleForm.evaluate((element: HTMLFormElement) =>
+      element.requestSubmit(),
+    );
+    expect(quotePosts).toBe(0);
     expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
     await expect(page1.locator(".pdf-highlight")).toHaveCount(2);
     const zoomed = await page1
@@ -912,11 +931,10 @@ async function pdfWorkspaceScenario(
       "textContent",
       `${firstPdfLine}\n${secondPdfLine}`,
     );
-    await form.getByLabel("Quoted person").fill("Mira Chen");
-    await form.getByLabel("Role or title").fill("Researcher");
-    await form.getByRole("button", { name: "Add topics or note" }).click();
-    await form.getByLabel("Topics").fill("Court records");
-    await form.getByLabel("Note").fill("Verify on page one.");
+    await expect(form.getByLabel("Quoted person")).toHaveValue("Mira Chen");
+    await expect(form.getByLabel("Role or title")).toHaveValue("Researcher");
+    await expect(form.getByLabel("Topics")).toHaveValue("Court records");
+    await expect(form.getByLabel("Note")).toHaveValue("Verify on page one.");
     denyCapture = true;
     await form.getByRole("button", { name: "Log quote · Q" }).click();
     await expect(form.getByRole("alert")).toContainText("PDF capture denied.");

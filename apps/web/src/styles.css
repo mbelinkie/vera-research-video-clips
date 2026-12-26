@@ -4608,7 +4608,7 @@ h1 {
   width: min(100%, 760px);
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink) {
+.pdf-text-layer {
   position: absolute;
   inset: 0;
   overflow: clip;
@@ -4621,19 +4621,19 @@ h1 {
   );
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink)[data-main-rotation="90"] {
+.pdf-text-layer[data-main-rotation="90"] {
   transform: rotate(90deg) translateY(-100%);
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink)[data-main-rotation="180"] {
+.pdf-text-layer[data-main-rotation="180"] {
   transform: rotate(180deg) translate(-100%, -100%);
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink)[data-main-rotation="270"] {
+.pdf-text-layer[data-main-rotation="270"] {
   transform: rotate(270deg) translateX(-100%);
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink) :is(span, br) {
+.pdf-text-layer :is(span, br) {
   position: absolute;
   color: transparent;
   white-space: pre;
@@ -4642,13 +4642,13 @@ h1 {
   transform-origin: left top;
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink) span:not(.markedContent) {
+.pdf-text-layer span:not(.markedContent) {
   font-size: calc(var(--text-scale-factor) * var(--font-height, 0));
   transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
     scale(calc(1 / var(--min-font-size, 1)));
 }
 
-:is(.pdf-text-layer, .pdf-keyword-ink) .markedContent {
+.pdf-text-layer .markedContent {
   display: contents;
 }
 
