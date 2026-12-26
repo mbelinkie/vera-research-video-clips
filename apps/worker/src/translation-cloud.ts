@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import {
   ApiErrorSchema,
   WorkerTranslateTranscriptRequestSchema,
@@ -14,6 +16,7 @@ import {
 
 import {
   TranscriptPipelineError,
+  PaidTranslationUnconfirmedError,
   PaidApprovalUsedError,
   PaidEstimateRoseError,
   PaidServiceDeniedError,
@@ -26,15 +29,19 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
   readonly #baseUrl: URL;
   readonly #authorization: string;
   readonly #fetcher: typeof fetch;
+  readonly #retryDelaysMs: readonly number[];
 
   constructor(options: {
     baseUrl: string;
     authorization: string;
     fetcher?: typeof fetch;
+    /** Waits before asking again when no answer arrived. */
+    retryDelaysMs?: readonly number[];
   }) {
     this.#baseUrl = new URL(options.baseUrl);
     this.#authorization = options.authorization;
     this.#fetcher = options.fetcher ?? fetch;
+    this.#retryDelaysMs = options.retryDelaysMs ?? [1_000, 5_000, 15_000];
   }
 
   async translate(input: {
@@ -53,7 +60,7 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
       sourceArtifact: input.sourceArtifact,
       targetLanguage: input.targetLanguage,
     });
-    const response = await this.#fetcher(
+    const { response, payload } = await this.#ask(
       new URL(
         `/api/transcription-jobs/${encodeURIComponent(input.jobId)}/translate`,
         this.#baseUrl,
@@ -69,7 +76,6 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
         ...(input.signal ? { signal: input.signal } : {}),
       },
     );
-    const payload = await response.json().catch(() => undefined);
     if (!response.ok) {
       const parsed = ApiErrorSchema.safeParse(payload);
       if (parsed.success && parsed.data.error.code === "rights_basis_required")
@@ -87,6 +93,8 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
         throw new PaidApprovalUsedError();
       if (parsed.success && isBudgetDenialCode(parsed.data.error.code))
         throw new WorkerBudgetDeniedError(parsed.data.error.code);
+      if (parsed.success && parsed.data.error.code === "paid_translation_saved")
+        throw new PaidTranslationUnconfirmedError();
       throw new TranscriptPipelineError(
         parsed.success
           ? parsed.data.error.message
@@ -94,5 +102,28 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
       );
     }
     return WorkerTranslateTranscriptResponseSchema.parse(payload);
+  }
+
+  /** A lost answer says nothing about the paid work. Research makes one paid
+   * call per job and keeps its result, so the same question is safe to repeat. */
+  async #ask(url: URL, init: RequestInit) {
+    for (const delay of [...this.#retryDelaysMs, undefined]) {
+      try {
+        const response = await this.#fetcher(url, init);
+        const payload: unknown = await response.json().catch((error) => {
+          init.signal?.throwIfAborted();
+          // Not from Research: a gateway in between, or an answer cut short.
+          if (response.ok || response.status >= 500) throw error;
+        });
+        return { response, payload };
+      } catch {
+        init.signal?.throwIfAborted();
+        if (delay !== undefined)
+          await setTimeout(delay, undefined, {
+            ...(init.signal ? { signal: init.signal } : {}),
+          }).catch(() => init.signal?.throwIfAborted());
+      }
+    }
+    throw new PaidTranslationUnconfirmedError();
   }
 }

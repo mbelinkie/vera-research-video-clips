@@ -70,6 +70,7 @@ import {
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
+  LibraryImportRequestSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -224,6 +225,7 @@ import {
   type SourceOperationCapability,
   type SourceProvider,
   type SourceSearchProviderOutcome,
+  type NormalizedTranscript,
 } from "@research-video/contracts";
 import {
   normalizeYouTubeUrl,
@@ -766,6 +768,16 @@ export function createCloudApi(
         ? "prefer-existing"
         : "force-generate"),
   });
+  /** Keeps spending honest without a worker's report. It must never stop the
+   * request it runs beside; the next one tries again. */
+  const settleAbandonedPaidWork = async () => {
+    try {
+      await languageServices?.settleAbandonedOperations();
+    } catch {
+      // Still held, so nothing extra can be spent meanwhile.
+    }
+  };
+
   const requireBatchProviderConsent = async (
     actor: AuthenticatedActor,
     projectId: string,
@@ -784,6 +796,7 @@ export function createCloudApi(
     if (paidTranslation)
       await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    await settleAbandonedPaidWork();
     for (const consent of batchProviderConsents(options))
       await languageServices.prepareProjectProviderConsent(
         actor,
@@ -2941,6 +2954,20 @@ export function createCloudApi(
     );
   });
 
+  app.post(
+    "/api/projects/:projectId/library/imports",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      reply.header("cache-control", "private, no-store");
+      return catalog.importLibrary(
+        actor,
+        projectId,
+        LibraryImportRequestSchema.parse(request.body),
+      );
+    },
+  );
+
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     reply.header("cache-control", "private, no-store");
@@ -3789,6 +3816,7 @@ export function createCloudApi(
       body.leaseSeconds,
       dependencies.queueDeliveryRequired ?? false,
     );
+    await settleAbandonedPaidWork();
     return claimed === undefined
       ? reply.status(204).send()
       : reply.status(200).send(claimed);
@@ -3875,6 +3903,38 @@ export function createCloudApi(
       body.attempt,
       body.consent.provider,
     );
+    const paidFor = {
+      sourceSha256: body.sourceArtifact.sha256,
+      targetLanguage: body.targetLanguage,
+    };
+    const alreadyPaid = () =>
+      languageServices.readPaidTranslation({
+        ...paidFor,
+        operationId,
+        grantId,
+        jobId,
+        attempt: body.attempt,
+        workerId: actor.userId,
+      });
+    const publish = async (transcript: NormalizedTranscript) => {
+      try {
+        return await catalog.publishClaimedTranscriptTranslation(actor, jobId, {
+          attempt: body.attempt,
+          consent: body.consent,
+          uploadId: body.uploadId,
+          sourceArtifact: body.sourceArtifact,
+          targetLanguage: body.targetLanguage,
+          transcript,
+          subtitleBytes: new TextEncoder().encode(transcriptToSrt(transcript)),
+        });
+      } catch (error) {
+        // A retry can't mend a result that doesn't fit its source.
+        if (error instanceof TranscriptIntegrityError) throw error;
+        throw new PaidTranslationSavedError({ cause: error });
+      }
+    };
+    const paidTranscript = await alreadyPaid();
+    if (paidTranscript) return publish(paidTranscript);
     const estimatedQuantity = source.segments.reduce(
       (total, segment) => total + segment.text.length,
       0,
@@ -3923,27 +3983,49 @@ export function createCloudApi(
     if (!translationProvider) {
       throw new CloudTranslationUnavailableError();
     }
-    await languageServices.beginProviderOperation(operation);
-    let transcript;
-    try {
-      transcript = await translateCanonicalTranscript(
-        translationProvider,
-        source,
+    // Refuse what cannot work before anything is sent or held.
+    if (
+      translationProvider.checkLanguagePair?.(
+        source.track.language,
         body.targetLanguage,
-      );
-      await languageServices.finishProviderOperation({
+      ).state === "unsupported"
+    )
+      throw new CloudTranslationUnavailableError();
+    // One call per paid operation: whoever finds it running waits for its
+    // result, and an operation that ended without one refuses here.
+    while (
+      (await languageServices.beginProviderOperation(operation)) ===
+      "in_progress"
+    ) {
+      while (await languageServices.isProviderCallRunning(operationId))
+        await new Promise((resolve) =>
+          setTimeout(resolve, paidTranslationPollMs),
+        );
+      const paid = await alreadyPaid();
+      if (paid) return publish(paid);
+    }
+    const paidProvider = translationProvider;
+    let transcript: NormalizedTranscript;
+    try {
+      transcript = await languageServices.whileProviderCallRuns(
         operationId,
-        attempt: body.attempt,
-        state: "succeeded",
-        cleanup: "completed",
-        quantity: estimatedQuantity,
-      });
+        () =>
+          translateCanonicalTranscript(
+            paidProvider,
+            source,
+            body.targetLanguage,
+          ),
+      );
     } catch (error) {
+      // The text goes out in parts, and what was billed before the error is
+      // unknown, so it counts as spent.
       await languageServices.finishProviderOperation({
         operationId,
         attempt: body.attempt,
         state: "failed",
         cleanup: "completed",
+        billed: true,
+        quantity: estimatedQuantity,
         sanitizedFailureCode:
           error instanceof Error && "code" in error
             ? String(error.code)
@@ -3951,15 +4033,18 @@ export function createCloudApi(
       });
       throw error;
     }
-    return catalog.publishClaimedTranscriptTranslation(actor, jobId, {
-      attempt: body.attempt,
-      consent: body.consent,
-      uploadId: body.uploadId,
-      sourceArtifact: body.sourceArtifact,
-      targetLanguage: body.targetLanguage,
-      transcript,
-      subtitleBytes: new TextEncoder().encode(transcriptToSrt(transcript)),
-    });
+    const settle = () =>
+      languageServices.finishProviderOperation({
+        operationId,
+        attempt: body.attempt,
+        state: "succeeded",
+        cleanup: "completed",
+        quantity: estimatedQuantity,
+        result: { ...paidFor, transcript },
+      });
+    // Settling twice records once, and losing this loses what was paid for.
+    await settle().catch(settle);
+    return publish(transcript);
   });
 
   app.post("/api/transcription-jobs/:jobId/fail", async (request, reply) => {
@@ -4385,6 +4470,18 @@ class PilotWritesBlockedError extends Error {
   readonly code = "pilot_backup_in_progress";
   constructor() {
     super("Pilot writes are paused for a backup");
+  }
+}
+
+const paidTranslationPollMs = 250;
+
+/** Paid for and kept, but not in the project yet. Anything else a worker could
+ * do now would replace it or pay again (#1022). */
+class PaidTranslationSavedError extends Error {
+  readonly statusCode = 409;
+  readonly code = "paid_translation_saved";
+  constructor(options: ErrorOptions) {
+    super("The paid translation is saved. Retry to use it.", options);
   }
 }
 

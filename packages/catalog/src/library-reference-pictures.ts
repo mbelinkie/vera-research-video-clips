@@ -182,12 +182,12 @@ export async function checkReferencePictureRevision(
     );
 }
 
-export async function readReferencePictureManifest(
+async function readReferencePictureBinding(
   db: Session,
   projectId: string,
   kind: ReferencePictureOwnerKind,
   ownerId: string,
-): Promise<ReferencePictureManifest> {
+) {
   const { rows } = await db.query<{
     role: StillAssetRole;
     revision_id: string;
@@ -198,8 +198,10 @@ export async function readReferencePictureManifest(
     mime_type: string;
     width: number;
     height: number;
+    published_project_id: string | null;
+    published_owner_id: string | null;
   }>(
-    `SELECT role,revision_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height
+    `SELECT role,revision_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height,published_project_id,published_owner_id
      FROM library_reference_pictures WHERE project_id=$1 AND owner_kind=$2 AND owner_id=$3`,
     [projectId, kind, ownerId],
   );
@@ -224,9 +226,9 @@ export async function readReferencePictureManifest(
       !StillAssetRoleSchema.safeParse(row.role).success ||
       row.object_key !==
         referencePictureKey(
-          projectId,
+          row.published_project_id ?? projectId,
           kind,
-          ownerId,
+          row.published_owner_id ?? ownerId,
           revisionId,
           row.role,
           row.sha256,
@@ -241,7 +243,20 @@ export async function readReferencePictureManifest(
   >;
   if (StillAssetRoleSchema.options.some((role) => !assets[role]))
     throw new ReferencePictureUnavailable();
-  return { revisionId, assets };
+  return {
+    manifest: { revisionId, assets },
+    keys: new Map(rows.map((row) => [row.role, row.object_key])),
+  };
+}
+
+export async function readReferencePictureManifest(
+  db: Session,
+  projectId: string,
+  kind: ReferencePictureOwnerKind,
+  ownerId: string,
+): Promise<ReferencePictureManifest> {
+  return (await readReferencePictureBinding(db, projectId, kind, ownerId))
+    .manifest;
 }
 
 export async function readReferencePictureObject(
@@ -252,21 +267,15 @@ export async function readReferencePictureObject(
   ownerId: string,
   role: StillAssetRole,
 ) {
-  const manifest = await readReferencePictureManifest(
+  const { manifest, keys } = await readReferencePictureBinding(
     db,
     projectId,
     kind,
     ownerId,
   );
   const asset = manifest.assets[role];
-  const key = referencePictureKey(
-    projectId,
-    kind,
-    ownerId,
-    manifest.revisionId,
-    role,
-    asset.sha256,
-  );
+  const key = keys.get(role);
+  if (!key) throw new ReferencePictureUnavailable();
   try {
     const object = await store.get(key, asset.versionId);
     if (

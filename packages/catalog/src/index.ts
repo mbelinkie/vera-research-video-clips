@@ -46,6 +46,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -579,6 +580,7 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
@@ -788,6 +790,17 @@ const sameFinalizedObject = (
   left.objectVersionId === right.objectVersionId &&
   left.byteSize === right.byteSize &&
   left.sha256 === right.sha256;
+
+/** The same content at the same address. A retry uploads its source again, which
+ * makes a new stored version of identical bytes (#1022). */
+const sameStoredContent = (
+  left: Parameters<typeof sameFinalizedObject>[0],
+  right: Parameters<typeof sameFinalizedObject>[1],
+) =>
+  sameFinalizedObject(left, {
+    ...right,
+    objectVersionId: left.objectVersionId,
+  });
 
 type ClipLibraryCursor = {
   projectId: string;
@@ -3639,6 +3652,27 @@ export class SharedProjectCatalog {
     await this.database.query(
       "DELETE FROM chrome_capture_connections WHERE user_id=$1 AND ($2::text IS NULL OR key_digest=$2)",
       [actor.userId, digest ?? null],
+    );
+  }
+
+  async importLibrary(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    input: LibraryImportRequest,
+  ) {
+    const now = this.now().toISOString();
+    return this.transaction(() =>
+      importLibraryRecords(
+        this.sql,
+        actor,
+        targetProjectId,
+        input,
+        now,
+        (id) => this.authorizeLocked(actor, id, "write"),
+        (id, clipId) => this.readClipCandidate(id, clipId),
+        (id, videoId, versionId) =>
+          this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+      ),
     );
   }
 
@@ -17784,7 +17818,7 @@ export class SharedProjectCatalog {
     if (!receipt) return undefined;
     if (
       receipt.uploadId !== input.uploadId ||
-      !sameFinalizedObject(
+      !sameStoredContent(
         FinalizedObjectSchema.parse(receipt.sourceArtifact),
         input.sourceArtifact,
       ) ||
@@ -18091,7 +18125,7 @@ export class SharedProjectCatalog {
           !sourceManifest ||
           !normalizedManifest ||
           !subtitleManifest ||
-          !sameFinalizedObject(sourceReceipt.data, sourceManifest) ||
+          !sameStoredContent(sourceReceipt.data, sourceManifest) ||
           !sameFinalizedObject(normalizedReceipt.data, normalizedManifest) ||
           !sameFinalizedObject(subtitleReceipt.data, subtitleManifest)
         ) {
@@ -18543,7 +18577,7 @@ export class SharedProjectCatalog {
          WHERE project_id = $1 AND video_id = $2 AND lineage_id = $3
        ) known`,
       [
-        base.manifest.projectId,
+        String(job.project_id),
         base.manifest.catalogVideoId,
         base.manifest.lineageId,
       ],
@@ -18554,7 +18588,7 @@ export class SharedProjectCatalog {
       track: { ...aligned.track, version },
     };
     const id = randomUUID();
-    const prefix = `projects/${base.manifest.projectId}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
+    const prefix = `projects/${String(job.project_id)}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
     const artifacts = [
       await this.putTranscriptArtifact(
         prefix,
@@ -18572,6 +18606,7 @@ export class SharedProjectCatalog {
     const at = this.now().toISOString();
     const manifest = TranscriptManifestSchema.parse({
       ...base.manifest,
+      projectId: String(job.project_id),
       id,
       version,
       timingPrecision: transcript.track.timingPrecision,
@@ -18607,12 +18642,12 @@ export class SharedProjectCatalog {
       const translated = await this.database.query(
         `SELECT 1 FROM transcript_translation_lineages
          WHERE base_transcript_version_id = $1 LIMIT 1`,
-        [base.manifest.id],
+        [base.transcriptVersionId],
       );
       const published =
         translated.rows.length === 0 &&
         String(current.rows[0]?.active_transcript_version_id) ===
-          base.manifest.id;
+          base.transcriptVersionId;
       if (published) {
         await this.activateTranscriptVersion(
           manifest,
@@ -18628,7 +18663,7 @@ export class SharedProjectCatalog {
            FROM transcription_batches b
            WHERE b.id = i.batch_id AND b.project_id = $3
              AND i.active_transcript_version_id = $4`,
-          [id, at, manifest.projectId, base.manifest.id],
+          [id, at, manifest.projectId, base.transcriptVersionId],
         );
         await this.tightenClips(
           actor,
@@ -19276,17 +19311,18 @@ export class SharedProjectCatalog {
     const payload = WordTimingJobPayloadSchema.parse(
       typeof job.payload === "string" ? JSON.parse(job.payload) : job.payload,
     );
-    const { manifest } = await this.loadTranscriptBundleByVersion(
-      String(job.project_id),
-      payload.catalogVideoId,
-      payload.transcriptVersionId,
-    );
+    const { manifest, transcriptVersionId } =
+      await this.loadTranscriptBundleByVersion(
+        String(job.project_id),
+        payload.catalogVideoId,
+        payload.transcriptVersionId,
+      );
     const transcript = await this.readPublishedNormalizedTrack(
       manifest,
       payload.youtubeVideoId,
       "english",
     );
-    return { payload, base: { manifest, transcript } };
+    return { payload, base: { manifest, transcript, transcriptVersionId } };
   }
 
   async getActiveTranscript(
@@ -19340,17 +19376,21 @@ export class SharedProjectCatalog {
     if (!video?.activeTranscriptVersionId)
       throw new CatalogNotFoundError("No active transcript found.");
     try {
-      const { manifest } = await this.loadTranscriptBundleByVersion(
-        projectId,
-        video.catalogVideoId,
-        video.activeTranscriptVersionId,
-      );
+      const { manifest, transcriptVersionId } =
+        await this.loadTranscriptBundleByVersion(
+          projectId,
+          video.catalogVideoId,
+          video.activeTranscriptVersionId,
+        );
       const transcript = await this.readPublishedNormalizedTrack(
         manifest,
         youtubeVideoId,
         "english",
       );
-      return { transcriptVersionId: manifest.id.toLowerCase(), transcript };
+      return {
+        transcriptVersionId: transcriptVersionId.toLowerCase(),
+        transcript,
+      };
     } catch (error) {
       if (error instanceof CatalogNotFoundError) throw error;
       throw new TranscriptIntegrityError(
@@ -19611,13 +19651,15 @@ export class SharedProjectCatalog {
     }
     const { preferredLanguage } = await this.getCurrentUser(actor);
     let manifest: ActiveTranscriptBundle["manifest"];
+    let catalogVersionId: string;
     let english: NormalizedTranscript;
     try {
-      ({ manifest } = await this.loadTranscriptBundleByVersion(
-        projectId,
-        video.catalogVideoId,
-        transcriptVersionId ?? video.activeTranscriptVersionId,
-      ));
+      ({ manifest, transcriptVersionId: catalogVersionId } =
+        await this.loadTranscriptBundleByVersion(
+          projectId,
+          video.catalogVideoId,
+          transcriptVersionId ?? video.activeTranscriptVersionId,
+        ));
       english = await this.readPublishedNormalizedTrack(
         manifest,
         youtubeVideoId,
@@ -19635,7 +19677,7 @@ export class SharedProjectCatalog {
       );
     }
     const result: PublishedClipEvidenceTracks = {
-      transcriptVersionId: manifest.id.toLowerCase(),
+      transcriptVersionId: catalogVersionId.toLowerCase(),
       preferredLanguage,
       english,
     };
@@ -19688,7 +19730,7 @@ export class SharedProjectCatalog {
       [
         projectId,
         video.catalogVideoId,
-        manifest.id,
+        catalogVersionId,
         original.track.id,
         original.track.contentSha256,
         primaryLanguage(preferredLanguage),
@@ -19700,7 +19742,7 @@ export class SharedProjectCatalog {
     const identity = DerivedTranslationIdentitySchema.parse({
       projectId,
       catalogVideoId: video.catalogVideoId,
-      baseTranscriptVersionId: manifest.id,
+      baseTranscriptVersionId: catalogVersionId,
       originalTrackId: original.track.id,
       originalContentSha256: original.track.contentSha256,
       targetLanguage: String(lineage.target_language),
@@ -19779,7 +19821,7 @@ export class SharedProjectCatalog {
   ): Promise<ActiveTranscriptBundle> {
     const result = await this.database.query<DbRow>(
       `SELECT tv.id, tv.manifest_object_key, tv.manifest_object_version_id,
-              tv.manifest_sha256, ta.byte_size
+              tv.manifest_sha256, ta.byte_size, tv.published_project_id, tv.published_version_id
        FROM transcript_versions tv
        JOIN transcript_artifacts ta
          ON ta.transcript_version_id = tv.id AND ta.artifact_type = 'manifest'
@@ -19800,8 +19842,8 @@ export class SharedProjectCatalog {
       JSON.parse(new TextDecoder().decode(bytes)),
     );
     if (
-      manifest.id !== transcriptVersionId ||
-      manifest.projectId !== projectId ||
+      manifest.id !== String(row.published_version_id ?? transcriptVersionId) ||
+      manifest.projectId !== String(row.published_project_id ?? projectId) ||
       manifest.catalogVideoId !== catalogVideoId
     ) {
       throw new TranscriptIntegrityError(
@@ -19818,6 +19860,29 @@ export class SharedProjectCatalog {
         return { ...artifact, objectVersionId: artifact.objectVersionId };
       },
     );
+    if (row.published_project_id != null) {
+      const retained = await this.database.query<DbRow>(
+        "SELECT artifact_type,object_key,object_version_id,byte_size,sha256 FROM transcript_artifacts WHERE transcript_version_id=$1",
+        [transcriptVersionId],
+      );
+      if (
+        retained.rows.length !== descriptors.length ||
+        descriptors.some(
+          (descriptor) =>
+            !retained.rows.some(
+              (artifact) =>
+                artifact.artifact_type === descriptor.type &&
+                artifact.object_key === descriptor.objectKey &&
+                artifact.object_version_id === descriptor.objectVersionId &&
+                Number(artifact.byte_size) === descriptor.byteSize &&
+                artifact.sha256 === descriptor.sha256,
+            ),
+        )
+      )
+        throw new TranscriptIntegrityError(
+          "Imported transcript artifact bindings do not match their publication.",
+        );
+    }
     const downloads = await Promise.all(
       descriptors.map(async (artifact) => ({
         ...artifact,
@@ -19831,6 +19896,15 @@ export class SharedProjectCatalog {
     );
     return ActiveTranscriptBundleSchema.parse({
       transcriptVersionId,
+      ...(row.published_project_id != null
+        ? {
+            publication: {
+              projectId: String(row.published_project_id),
+              transcriptVersionId: String(row.published_version_id),
+              catalogProjectId: projectId,
+            },
+          }
+        : {}),
       manifest,
       manifestObject,
       downloads,
@@ -22285,9 +22359,12 @@ export class SharedProjectCatalog {
       [earlier.rows.flatMap(operationIds)],
     );
     const mayStillCharge = new Set(charging.rows.map((row) => String(row.id)));
-    // Retry recovers what these may still be charged for.
-    const recoverable = earlier.rows.find((job) =>
-      operationIds(job).some((id) => mayStillCharge.has(id)),
+    // Retry recovers what these may still be charged for. A canceled job has no
+    // Retry; its cost is settled without it (#1023).
+    const recoverable = earlier.rows.find(
+      (job) =>
+        job.state !== "canceled" &&
+        operationIds(job).some((id) => mayStillCharge.has(id)),
     );
     if (recoverable) return String(recoverable.idempotency_key);
     const newestKey = String(newest.idempotency_key);

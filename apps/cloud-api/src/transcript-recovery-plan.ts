@@ -30,6 +30,8 @@ type Version = {
   id: string;
   projectId: string;
   catalogVideoId: string;
+  publishedProjectId?: string | null;
+  publishedVersionId?: string | null;
   videoId: string;
   lineageId: string;
   version: number;
@@ -154,8 +156,9 @@ async function checkBundle(
           const manifest = await verifyCopy(inventory.root, copy.file, ref);
           if (
             !manifest ||
-            (manifest.id === version.id &&
-              manifest.projectId === version.projectId &&
+            (manifest.id === (version.publishedVersionId ?? version.id) &&
+              manifest.projectId ===
+                (version.publishedProjectId ?? version.projectId) &&
               manifest.catalogVideoId === version.catalogVideoId &&
               manifest.videoId === version.videoId &&
               manifest.lineageId === version.lineageId &&
@@ -210,6 +213,7 @@ export async function auditTranscriptRecovery(
       tv.manifest_object_key AS "manifestKey",
       tv.manifest_object_version_id AS "manifestVersion",
       tv.manifest_sha256 AS "manifestSha",
+      tv.published_project_id AS "publishedProjectId", tv.published_version_id AS "publishedVersionId",
       COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
           'type', a.artifact_type, 'objectKey', a.object_key,

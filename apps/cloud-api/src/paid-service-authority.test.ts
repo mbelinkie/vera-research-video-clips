@@ -510,7 +510,7 @@ describe.each(services)("project authority for paid %s", (service) => {
     const started = clock;
     clock = new Date(started.getTime() + 16 * 60_000);
     try {
-      await expect(begin()).resolves.toBeUndefined();
+      await expect(begin()).resolves.toBe("started");
     } finally {
       clock = started;
     }

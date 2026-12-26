@@ -296,6 +296,16 @@ export class PaidEstimateRoseError extends Error {
   }
 }
 
+/** The paid translation may be finished and saved in Research, so only a retry
+ * may answer, never the free translator (#1022). */
+export class PaidTranslationUnconfirmedError extends Error {
+  readonly code = "paid_translation_unconfirmed";
+  readonly retryable = true;
+  constructor() {
+    super("The paid translation's result has not arrived yet.");
+  }
+}
+
 /** The approved paid attempt failed, so Retry failed cannot help. */
 export class PaidApprovalUsedError extends Error {
   readonly code = "paid_approval_used";
@@ -1027,13 +1037,18 @@ async function resolveSourceTranscript(
     );
   }
   if (startedCloud) {
+    const billedSeconds =
+      audioSeconds ??
+      Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
+        1_000;
     await options.finishCloudSpeechToText?.({
       operationId: claimed.job.id,
       attempt: claimed.lease.attempt,
       state: "succeeded",
-      quantity:
-        Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
-        1_000,
+      // The provider bills the whole recording, not only what was said (#1024).
+      ...(billedSeconds > 0
+        ? { quantity: billedSeconds }
+        : { billed: true as const }),
     });
   }
   const translationCapability = pair
@@ -1202,7 +1217,11 @@ async function resolveEnglishTranscript(
     } catch (error) {
       const code =
         error instanceof Error && "code" in error ? error.code : undefined;
-      if (code === "paid_service_not_allowed" || code === "paid_estimate_rose")
+      if (
+        code === "paid_service_not_allowed" ||
+        code === "paid_estimate_rose" ||
+        code === "paid_translation_unconfirmed"
+      )
         throw error;
       if (isBudgetDenialCode(code)) {
         context.signal.throwIfAborted();
