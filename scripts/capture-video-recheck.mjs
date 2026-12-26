@@ -22,6 +22,7 @@ import {
   openSources,
   openVideo,
   settle,
+  startPendingVideoHost,
   startVideoHost,
   videoReady,
   WAIT,
@@ -32,7 +33,11 @@ const out = "out/video-recheck";
 const only = process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? "";
 const rows = [];
 await mkdir(out, { recursive: true });
-const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+const browser = await chromium.launch({
+  headless: true,
+  args: LAUNCH_ARGS,
+  executablePath: process.env.VERA_VIDEO_RECHECK_CHROMIUM,
+});
 
 async function until(read, accept, label) {
   let value;
@@ -677,7 +682,7 @@ group("states", {}, async ({ page, app, check, snap }) => {
     await openSources(page, app);
     await page.getByRole("button", { name: /^City council budget/ }).click();
     const status = page.locator(".video-transcript--status");
-    await status.waitFor(WAIT);
+    await visible(status.getByText("Transcript unavailable", { exact: true }));
     await snap("no-transcript");
     return (await status.innerText()).replace(/\s+/g, " ");
   });
@@ -693,21 +698,86 @@ group("states", {}, async ({ page, app, check, snap }) => {
     return "on";
   });
   await check("Transcript still loading", async () => {
-    let release;
-    const held = new Promise((done) => (release = done));
-    await page.route(/api\/.*transcript/, async (route) => {
+    const { promise: held, resolve: release } = Promise.withResolvers();
+    const publication = /\/transcripts\/clip-evidence\/Rf7pT2vNc8E\?/;
+    const hold = async (route) => {
       await held;
       await route.continue().catch(() => undefined);
-    });
-    await openSources(page, app);
-    await page.getByRole("button", { name: /^Cooling cities/ }).click();
-    await page.locator(".video-rail").waitFor(WAIT);
-    await snap("transcript-loading");
-    const words = await page.locator(".video-transcript").first().innerText();
-    release();
+    };
+    await page.route(publication, hold);
+    try {
+      await openSources(page, app);
+      await Promise.all([
+        page.waitForRequest(publication),
+        page.getByRole("button", { name: /^Cooling cities/ }).click(),
+      ]);
+      await visible(
+        page
+          .getByRole("status", { name: "Transcript" })
+          .getByText("Transcript loading", { exact: true }),
+      );
+      await snap("transcript-loading");
+    } finally {
+      release();
+      await page.unroute(publication, hold);
+    }
 
     await videoReady(page);
-    return words.replace(/\s+/g, " ").slice(0, 120);
+    return "Transcript loading while the publication request is held";
+  });
+});
+
+group("states-pending", {}, async ({ page, context, app, check, snap }) => {
+  await check("Transcript pending resolves in the open source", async () => {
+    const asOwner = await api(context, app);
+    const { items } = await asOwner(
+      "GET",
+      `/projects/${app.sampleProject}/worklist?view=all&limit=50`,
+    );
+    const work = items.find(
+      ({ video }) => video.youtubeVideoId === "Rf7pT2vNc8E",
+    );
+    assert.equal(work?.processing.state, "queued");
+    assert.equal(work.activeTranscriptVersionId, undefined);
+
+    await openSources(page, app);
+    await page.getByRole("button", { name: /^Cooling cities/ }).click();
+    const status = page.getByRole("status", { name: "Transcript" });
+    await visible(status.getByText("Transcript pending", { exact: true }));
+    await visible(
+      status.getByText(
+        "Captions are being prepared. They will appear here when ready.",
+        { exact: true },
+      ),
+    );
+    const p = parts(page);
+    assert.equal(await p.search.count(), 0);
+    await snap("queued");
+
+    const url = page.url();
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await app.releaseTranscript(context);
+    await videoReady(page);
+    await gone(status);
+    await p.search.fill("instruments");
+    await visible(page.getByText("1 of 1", { exact: true }));
+    const box = await p.word("instruments");
+    await page.mouse.click(box.x + 8, box.y + box.height / 2);
+    const seek = await until(
+      () =>
+        inPlayer(page, () =>
+          window.recheckCalls.findLast(
+            (call) => typeof call === "number" && call >= 22 && call < 23,
+          ),
+        ),
+      (seconds) => seconds !== undefined,
+      "the player seeks to the transcript word",
+    );
+    await visible(p.rail.getByRole("button", { name: "Pause", exact: true }));
+    assert.equal(page.url(), url);
+    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
+    await snap("search-and-seek");
+    return `Queued with no active version. After release, instruments matched and played from ${seek}s without a reload.`;
   });
 });
 
@@ -856,16 +926,23 @@ const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
 const dirty = execFileSync("git", ["status", "--porcelain"], {
   encoding: "utf8",
 }).trim();
-const shared = groups.some(({ name }) => /^(look|reader|states)/.test(name))
+const shared = groups.some(
+  ({ name }) => /^(look|reader)/.test(name) || name === "states",
+)
   ? startVideoHost(browser)
   : undefined;
 await Promise.all(
   Array.from({ length: 4 }, async () => {
     for (let next = groups.shift(); next; next = groups.shift()) {
       const { name, options, run } = next;
-      // A group that saves gets its own host.
+      // A group that writes to the catalog gets its own host.
       const saves = /^(video|local)/.test(name);
-      const app = await (saves ? startVideoHost(browser) : shared);
+      const pending = name === "states-pending";
+      const app = await (pending
+        ? startPendingVideoHost()
+        : saves
+          ? startVideoHost(browser)
+          : shared);
       const { context, page } = await openAppPage(browser, app, options);
       page.setDefaultTimeout(8_000);
       const errors = [];
@@ -901,7 +978,7 @@ await Promise.all(
         await check("The group could start", () => Promise.reject(error));
       }
       await context.close();
-      if (saves) await app.stop();
+      if (saves || pending) await app.stop();
     }
   }),
 );

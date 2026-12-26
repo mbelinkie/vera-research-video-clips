@@ -3186,6 +3186,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "inv-err",
     );
     await expect(bobRole).toHaveValue("V");
+    await expect(bobRole).toHaveAttribute("aria-describedby", "mem-conflict");
+    await expect(
+      membersPanel.locator('select[aria-describedby="mem-conflict"]'),
+    ).toHaveCount(1);
     const [retry] = await Promise.all([
       owner.waitForResponse(
         (response) =>
@@ -3206,6 +3210,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "Membership updated.",
     );
     await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+    await expect(bobRole).not.toHaveAttribute(
+      "aria-describedby",
+      "mem-conflict",
+    );
     await expect(bobRole).toHaveValue("E");
     await membersPanel.locator("[data-set-close]").click();
 
