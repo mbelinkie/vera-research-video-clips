@@ -69,6 +69,7 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+import "./pdf-reader.css";
 
 const assetPaths = import.meta.glob<string>(
   [
