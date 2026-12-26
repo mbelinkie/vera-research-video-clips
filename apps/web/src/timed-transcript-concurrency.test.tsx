@@ -60,6 +60,14 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([
   {
+    scenario: "finalize-expired",
+    name: "settles and refreshes a row after finalize returns expired",
+  },
+  {
+    scenario: "poll-expired",
+    name: "settles and refreshes a row after takeover poll returns expired",
+  },
+  {
     scenario: "success",
     name: "finishes both overlapping imports across a sibling refresh",
   },
@@ -88,6 +96,10 @@ it.each([
   const staleRead = deferredUpload();
   const started: string[] = [];
   const finalized: string[] = [];
+  const takeoverTimers: (() => Promise<void>)[] = [];
+  let expiryReturned = false;
+  const expiryScenario =
+    scenario === "finalize-expired" || scenario === "poll-expired";
   const grant = (index: number) => ({
     importId: id(30 + index),
     projectId,
@@ -106,7 +118,7 @@ it.each([
   });
   const status = (
     index: number,
-    state: "staged" | "finalized" = "finalized",
+    state: "staged" | "finalizing" | "finalized" | "expired" = "finalized",
   ) => ({
     importId: grant(index).importId,
     projectId,
@@ -242,10 +254,24 @@ it.each([
       )
         return reply(grant(index));
       if (index >= 0 && method === "POST" && path.endsWith("/finalize")) {
+        if (index === 0 && expiryScenario) {
+          expiryReturned = scenario === "finalize-expired";
+          return reply(
+            status(index, expiryReturned ? "expired" : "finalizing"),
+          );
+        }
         finalized.push(items[index]!.id);
         return reply(status(index));
       }
       if (index >= 0 && path.includes("/timed-transcript-imports?")) {
+        if (
+          index === 0 &&
+          expiryScenario &&
+          started.includes(grant(index).importId)
+        ) {
+          expiryReturned = true;
+          return reply(status(index, "expired"));
+        }
         // A background status read can fail after the row starts importing.
         if (scenario === "stale-read" && index === 0 && !started.length) {
           await staleRead.promise;
@@ -312,6 +338,11 @@ it.each([
       setInterval: () => 0,
       clearInterval: () => {},
       requestAnimationFrame: () => 0,
+      setTimeout: (callback: () => Promise<void>, delay: number) => {
+        if (delay === 250) takeoverTimers.push(callback);
+        return 0;
+      },
+      clearTimeout: () => {},
       researchVideoDesktop: {
         request,
         uploadTimedTranscript: async ({
@@ -404,6 +435,35 @@ it.each([
       expect(button(index).textContent).toBe("Importing timed transcripts");
     };
     for (const index of [0, 1]) await startRow(index);
+    if (expiryScenario) {
+      const statusReads = () =>
+        request.mock.calls.filter(([{ path }]) =>
+          path.includes(`/videos/${videoId}/timed-transcript-imports?`),
+        ).length;
+      const beforeExpiry = statusReads();
+      await act(async () => uploads[0]!.resolve());
+      if (scenario === "poll-expired") {
+        expect(takeoverTimers).toHaveLength(1);
+        expect(button(0).textContent).toBe("Importing timed transcripts");
+        await act(async () => takeoverTimers.shift()!());
+      }
+      expect(expiryReturned).toBe(true);
+      expect(fields()[0]!.textContent).toContain(
+        "Timed transcript import grant has expired.",
+      );
+      expect(button(0).hasAttribute("disabled")).toBe(false);
+      expect(button(1).textContent).toBe("Importing timed transcripts");
+      // One GET is the takeover poll itself, not the post-settlement refresh.
+      expect(statusReads() - beforeExpiry).toBeGreaterThan(
+        scenario === "poll-expired" ? 1 : 0,
+      );
+      const afterExpiry = statusReads();
+      await act(async () => uploads[1]!.resolve());
+      expect(statusReads()).toBeGreaterThan(afterExpiry);
+      expect(button(0).hasAttribute("disabled")).toBe(false);
+      expect(finalized).toEqual([siblingItemId]);
+      return;
+    }
     if (scenario === "stale-read") {
       await act(async () => staleRead.resolve());
       expect(button(0).textContent).toBe("Importing timed transcripts");

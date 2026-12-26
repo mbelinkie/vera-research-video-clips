@@ -2154,11 +2154,13 @@ export function BatchWorkspace({
         await refreshProject(projectId, selectedBatchId);
         return;
       }
-      if (status.state === "expired") {
+      if (status.state === "expired" && status.importId === input.importId) {
+        finishTimedImport(input.key, input.operationGeneration);
         setTimedImportDrafts((current) => ({
           ...current,
           [input.key]: expiredTimedImportDraft(current[input.key]!, status),
         }));
+        await refreshProject(projectId, selectedBatchId);
         return;
       }
       setTimedImportDrafts((current) => ({
@@ -2270,10 +2272,12 @@ export function BatchWorkspace({
           return;
         }
         if (status.state === "expired" && status.importId === input.importId) {
+          finishTimedImport(input.key, input.operationGeneration);
           setTimedImportDrafts((current) => ({
             ...current,
             [input.key]: expiredTimedImportDraft(current[input.key]!, status),
           }));
+          await refreshProject(projectId, selectedBatchId);
           return;
         }
         await finalizeTimedImport(input);
