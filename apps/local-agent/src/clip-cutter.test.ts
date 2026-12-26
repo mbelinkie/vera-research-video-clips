@@ -107,6 +107,7 @@ async function fakeCutter(clips: ClipCandidate[]) {
       if (!clip) throw new Error("Not authorized to read the clip.");
       return clip;
     }),
+    isRightsBasisConfirmed: vi.fn(async () => true),
   };
   const transcripts = {
     getVerifiedTracks: vi.fn(async ({ clip }: { clip: ClipCandidate }) => {
@@ -204,6 +205,30 @@ async function fakeCutter(clips: ClipCandidate[]) {
 }
 
 describe("foreground logged clip cutter", () => {
+  it("cuts nothing new until the project's rights basis is confirmed", async () => {
+    const clip = makeClip();
+    const f = await fakeCutter([clip]);
+    f.catalog.isRightsBasisConfirmed.mockResolvedValue(false);
+    const refusal = {
+      statusCode: 409,
+      code: "rights_basis_required",
+      message:
+        "A Producer must confirm this project's rights basis before paid online work or media export.",
+    };
+    await expect(cutLoggedClips(f.request, f.deps)).rejects.toMatchObject(
+      refusal,
+    );
+    clip.exportStatus = "queued";
+    await expect(cutLoggedClips(f.request, f.deps)).rejects.toMatchObject(
+      refusal,
+    );
+    expect(f.acquirer.acquireAuthorizedVideo).not.toHaveBeenCalled();
+    expect(await readdir(f.root)).toEqual([]);
+
+    clip.exportStatus = "complete";
+    await expect(cutLoggedClips(f.request, f.deps)).resolves.toHaveLength(1);
+  });
+
   it("binds a fractional, offset cut to the measured alignment audio and exact MP4", async () => {
     const clip = makeClip();
     clip.selection.exportStartMs = 400;

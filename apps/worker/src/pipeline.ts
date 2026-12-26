@@ -44,6 +44,7 @@ import {
 import {
   languagesEquivalent,
   normalizeLanguageTag,
+  rightsBasisRequiredMessage,
 } from "@research-video/contracts";
 import type {
   AcquiredMedia,
@@ -248,6 +249,15 @@ export async function executeDerivedTranslation(input: {
 export class TranscriptPipelineError extends Error {
   readonly code = "transcript_pipeline_failed";
   readonly retryable = true;
+}
+
+/** No Producer has confirmed the project's rights basis yet. */
+export class RightsBasisRequiredError extends Error {
+  readonly code = "rights_basis_required";
+  readonly retryable = true;
+  constructor() {
+    super(rightsBasisRequiredMessage);
+  }
 }
 
 export class PaidServiceDeniedError extends Error {
@@ -1225,6 +1235,7 @@ async function resolveEnglishTranscript(
           throw new WorkerBudgetDeniedError(code);
         }
       }
+      if (code === "rights_basis_required") throw error;
       if (context.signal.aborted || !options.translation) throw error;
       // A cloud failure discards all remote partial output and makes exactly one
       // local attempt. It never selects a second cloud provider, and the result

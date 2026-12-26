@@ -205,6 +205,42 @@ describe("HttpClaimedTranslationClient", () => {
     },
   );
 
+  it("carries the rights basis refusal instead of a generic failure", async () => {
+    const client = new HttpClaimedTranslationClient({
+      baseUrl: "https://api.example.test",
+      authorization: "Bearer fixture",
+      fetcher: async () =>
+        Response.json(
+          {
+            error: {
+              code: "rights_basis_required",
+              message: "private fixture detail",
+              retryable: false,
+            },
+          },
+          { status: 409 },
+        ),
+    });
+    await expect(
+      client.translate({
+        jobId: "019fbb95-cd76-7920-93fa-e23ba755ee35",
+        attempt: 1,
+        consent: {
+          provider: "amazon-translate",
+          disclosureVersion: 1,
+          transcriptTextTransferAccepted: true,
+        },
+        uploadId: "019fbb95-cd76-7920-93fa-e23ba755ee36",
+        sourceArtifact,
+        targetLanguage: "en",
+      }),
+    ).rejects.toMatchObject({
+      code: "rights_basis_required",
+      message:
+        "A Producer must confirm this project's rights basis before paid online work or media export.",
+    });
+  });
+
   it.each([
     [
       {

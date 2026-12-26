@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  confirmRightsBasis,
+  everyRow,
+} from "../../../tests/fixtures/rights-basis.ts";
 
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
@@ -424,6 +428,19 @@ describe("language-service control plane", () => {
       inputMode: "text_segments" as const,
       estimatedQuantity: 10_000,
     };
+    // Work queued before a Producer confirmed the basis cannot start spending.
+    for (const start of [
+      () => catalog.checkProviderOperation(operation),
+      () => catalog.beginProviderOperation(operation),
+    ]) {
+      const before = await everyRow(database);
+      await expect(start()).rejects.toMatchObject({
+        statusCode: 409,
+        code: "rights_basis_required",
+      });
+      expect(await everyRow(database)).toEqual(before);
+    }
+    await confirmRightsBasis(projectCatalog, user, projectId);
     await expect(
       catalog.beginProviderOperation(operation),
     ).rejects.toMatchObject({
@@ -467,7 +484,7 @@ describe("language-service control plane", () => {
     );
     const otherProjectId = randomUUID();
     await database.query(
-      "INSERT INTO projects (id,name,created_by) VALUES ($1,'Other fixture',$2)",
+      "INSERT INTO projects (id,name,created_by,rights_basis_version) VALUES ($1,'Other fixture',$2,1)",
       [otherProjectId, admin.userId],
     );
     await expect(

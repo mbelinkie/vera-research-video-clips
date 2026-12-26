@@ -3,6 +3,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -644,6 +645,7 @@ describe("cloud API", () => {
       const project = await catalog.createProject(owner, {
         name: "Synthetic HTTP range acceptance",
       });
+      await confirmRightsBasis(catalog, owner, project.id);
       const transcript = normalizeTranscriptFixture(wordFixture);
       const video = {
         youtubeVideoId: transcript.track.videoId,
@@ -3920,6 +3922,11 @@ describe("cloud API", () => {
       payload: { name: "Clip research" },
     });
     const projectId = projectResponse.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:clip-owner" },
+      projectId,
+    );
     await inviteAndAcceptFixtureMember(
       catalog,
       { userId, externalSubject: "fixture:clip-owner" },
@@ -4701,6 +4708,11 @@ describe("cloud API", () => {
       payload: { name: "Player range API" },
     });
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:player-range-owner" },
+      projectId,
+    );
     const noSpeechAttestation = {
       schemaVersion: 1,
       actor: {
@@ -6310,6 +6322,11 @@ describe("cloud API", () => {
     });
     expect(project.statusCode).toBe(201);
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:r715-owner" },
+      projectId,
+    );
     const path = `/api/projects/${projectId}/transcription-batches`;
     const payload = {
       name: "Immediate review",

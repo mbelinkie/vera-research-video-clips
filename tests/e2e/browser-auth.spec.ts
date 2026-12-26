@@ -18,8 +18,12 @@ import {
   type Response,
 } from "@playwright/test";
 import {
+  confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
   type CreateTranscriptClipItemRequest,
+  type ExportSettingsPreview,
+  type ProjectRightsBasis,
+  type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
 
 import {
@@ -37,6 +41,7 @@ type FakeCode =
   | "bob"
   | "carol"
   | "live276owner"
+  | "rights335owner"
   | "expiry622owner"
   | "expiry622editor"
   | "expiry772owner"
@@ -2838,6 +2843,223 @@ async function saveCaptureRange(
   await expect(tools).toHaveCount(0);
   return receipt;
 }
+
+async function rightsSettingsProject(
+  context: BrowserContext,
+  name: string,
+  code: FakeCode = "alice",
+) {
+  const page = await signIn(context, code);
+  const { id } = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  const root = `/cloud-api/api/projects/${id}`;
+  const path = root + "/rights-basis";
+  const put = (
+    actor: BrowserContext,
+    basis: UpdateProjectRightsBasisRequest["basis"],
+    expectedVersion: number,
+  ) =>
+    api(actor, path, "PUT", {
+      basis,
+      expectedVersion,
+      idempotencyKey: randomUUID(),
+    }).then(json<ProjectRightsBasis>);
+  async function open() {
+    await page.reload();
+    await openProjectInUi(page, id);
+    const panel = await openMembers(page);
+    await panel.locator('[data-set-nav="general"]').click();
+    return { panel, card: panel.locator('[data-sub="rights"]') };
+  }
+  return { page, id, root, path, put, open };
+}
+
+test("RS335 rights settings checks the current basis after replaying an unreadable save", async ({
+  browser,
+  context,
+}) => {
+  // Keep this invitation off Alice's shared rate-limit counter.
+  const project = await rightsSettingsProject(
+    context,
+    "Rights replay",
+    "rights335owner",
+  );
+  const bob = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(bob, "bob");
+    const invite = await json<{ id: string; version: number }>(
+      await api(context, project.root + "/members/by-email", "POST", {
+        email: "bob@example.test",
+        role: "administrator",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json(
+      await api(
+        bob,
+        "/cloud-api/api/project-invitations/" + invite.id,
+        "PATCH",
+        {
+          decision: "accept",
+          expectedVersion: invite.version,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+    const writes: UpdateProjectRightsBasisRequest[] = [];
+    await project.page.route(`**${project.path}`, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      writes.push(route.request().postDataJSON());
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      if (writes.length === 1)
+        await route.fulfill({ response, body: "unreadable response" });
+      else await route.fulfill({ response });
+    });
+    const { card } = await project.open();
+    await card.getByRole("radio", { name: /^Fair use/ }).check();
+    await card
+      .getByRole("button", { name: "Confirm for this project" })
+      .click();
+    const retry = card.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    expect(await json(await api(context, project.path))).toMatchObject({
+      basis: "fair_use",
+      version: 1,
+    });
+    await project.put(bob, "permission_on_file", 1);
+    await retry.click();
+    await expect(card.locator("[data-rt-current]")).toContainText(
+      "Permission on file",
+    );
+    await expect(card.getByRole("status")).toContainText(
+      "Permission on file is now in effect",
+    );
+    expect(writes).toEqual([writes[0], writes[0]]);
+    expect(await json(await api(context, project.path))).toMatchObject({
+      basis: "permission_on_file",
+      version: 2,
+    });
+  } finally {
+    await bob.close();
+  }
+});
+
+test("RS335 rights settings refreshes the export count and asks again if it changes", async ({
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights export count");
+  await project.put(context, "fair_use", 0);
+  const { sourceId, videoId } = await json<{
+    sourceId: string;
+    videoId: string;
+  }>(
+    await api(context, `/__fixture/projects/${project.id}/transcript`, "POST"),
+  );
+  await openCaptureSource(project.page, project.id, sourceId);
+  await saveCaptureRange(project.page, project.id, sourceId);
+  const [clip] = await json<Array<{ id: string }>>(
+    await api(context, project.root + "/clips"),
+  );
+  const selection = { base: "application_default", overrides: {} };
+  const sourceLanguageClass = "confirmed_english";
+  const preview = await json<ExportSettingsPreview>(
+    await api(context, project.root + "/export-settings/preview", "POST", {
+      sourceLanguageClass,
+      selection,
+    }),
+  );
+  async function queueExport() {
+    const response = await api(
+      context,
+      `${project.root}/clips/${clip!.id}/exports`,
+      "POST",
+      {
+        sourceLanguageClass,
+        settingsSelection: selection,
+        expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint,
+        idempotencyKey: randomUUID(),
+        sourceRights: confirmedClipExportSourceRights({
+          youtubeVideoId: videoId,
+        }),
+      },
+    );
+    expect(response.status(), await response.text()).toBe(201);
+    expect(await response.json()).toMatchObject({
+      rightsBasis: { version: 1, basis: "fair_use" },
+    });
+  }
+  const { card } = await project.open();
+  await expect(card.locator("[data-rt-current]")).toContainText(
+    "covers 0 exports",
+  );
+  await queueExport();
+  await card.getByRole("button", { name: "Change basis…" }).click();
+  const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  await proposed.check();
+  const prompt = card.locator("[data-rt-change-text]");
+  await expect(prompt).toContainText("1 earlier export keeps Fair use");
+  await queueExport();
+  const submit = card.getByRole("button", {
+    name: "Change basis",
+    exact: true,
+  });
+  await submit.click();
+  await expect(card.getByRole("alert")).toContainText(
+    "confirm the change again",
+  );
+  await expect(prompt).toContainText("2 earlier exports keep Fair use");
+  await expect(proposed).toBeChecked();
+  expect(await json(await api(context, project.path))).toMatchObject({
+    basis: "fair_use",
+    version: 1,
+    exportsCovered: 2,
+  });
+  await submit.click();
+  await expect(card.locator("[data-rt-current]")).toContainText(
+    "Permission on file",
+  );
+  await expect(card.getByRole("status")).toContainText(
+    "2 earlier exports keep Fair use",
+  );
+});
+
+test("RS335 rights settings Escape cancels the draft and returns focus without writing", async ({
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights keyboard");
+  await project.put(context, "fair_use", 0);
+  const writes: Request[] = [];
+  project.page.on("request", (request) => {
+    if (
+      new URL(request.url()).pathname === project.path &&
+      request.method() === "PUT"
+    )
+      writes.push(request);
+  });
+  const { card, panel } = await project.open();
+  const change = card.getByRole("button", { name: "Change basis…" });
+  await expect(change).toBeEnabled();
+  await change.focus();
+  await project.page.keyboard.press("Enter");
+  const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  await expect(proposed).toBeEnabled();
+  await proposed.focus();
+  await project.page.keyboard.press("Space");
+  await expect(proposed).toBeChecked();
+  await project.page.keyboard.press("Escape");
+  await expect(panel).toBeVisible();
+  await expect(change).toBeFocused();
+  await expect(proposed).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(await json(await api(context, project.path))).toMatchObject({
+    basis: "fair_use",
+    version: 1,
+  });
+  await project.page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
 
 test("owner sharing preserves role boundaries, clip durability, stale writes, revoke, and transfer", async ({
   browser,
@@ -7734,10 +7956,15 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
-        const deferredControls = cards.locator(
+        if (section === "general") {
+          await expect(
+            cards.getByRole("button", { name: "Confirm for this project" }),
+          ).toBeDisabled();
+        }
+        const disabledControls = cards.locator(
           "button:disabled, input:disabled, textarea:disabled, select:disabled",
         );
-        for (const control of await deferredControls.all()) {
+        for (const control of await disabledControls.all()) {
           await expect(control).toHaveAttribute("aria-description", /\S/);
         }
         expect(await panel.innerText(), section).not.toMatch(
@@ -7755,8 +7982,10 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
-                // The design's plain button has 10px each side, its red one 12px.
-                padding: button.matches(".ps-btn-danger") ? 12 : 10,
+                // Plain buttons have 10px on each side, red and gold have 12px.
+                padding: button.matches(".ps-btn-danger, .ps-btn-gold")
+                  ? 12
+                  : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7789,25 +8018,43 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name is connected so far. Archive and Delete are on the
-        // projects list alone (#980).
-        const connected =
-          section === "general" ? [body.getByLabel("Project name")] : [];
+        // Only the name and the rights basis are connected so far. Archive and
+        // Delete are on the projects list alone (#980).
+        const tabStops: Locator[] = [];
+        let otherRadios = 0;
+        if (section === "general") {
+          const radios = body
+            .getByRole("radiogroup", { name: "Rights basis" })
+            .getByRole("radio");
+          const confirm = body.getByRole("button", {
+            name: "Confirm for this project",
+          });
+          await expect(radios).toHaveCount(3);
+          for (const radio of await radios.all())
+            await expect(radio).toBeEnabled();
+          const selected = radios.first();
+          await selected.focus();
+          await owner.keyboard.press("Space");
+          await expect(selected).toBeChecked();
+          // Only the selected radio participates in sequential focus.
+          otherRadios = 2;
+          tabStops.push(body.getByLabel("Project name"), selected, confirm);
+        }
+        for (const control of tabStops) await expect(control).toBeEnabled();
         await expect(
           panel.locator("[data-closure-open], [data-closure-note]"),
         ).toHaveCount(0);
         await expect(
           body.getByText(/Archive project|Delete project/),
         ).toHaveCount(0);
-        for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(connected.length);
+        ).toHaveCount(tabStops.length + otherRadios);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
+        await cycleDialogKeys(owner, [close, ...nav, ...tabStops]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();

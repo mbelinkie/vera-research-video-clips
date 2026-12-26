@@ -76,6 +76,7 @@ import {
   pricedQuantityMicros,
   readSpending,
 } from "./paid-service-limit.ts";
+import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 export {
   durationSeconds,
   MonthlyLimitReachedError,
@@ -1334,6 +1335,9 @@ export class LanguageServiceControlPlane {
       const activeRetry =
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
+      // Work queued before a basis was confirmed must not start spending.
+      if (!existing)
+        await requireConfirmedRightsBasis(this.#database, input.projectId);
       let holdMicros: number | null = null;
       let approval: JobPaidRequest | undefined;
       if (!activeRetry) {

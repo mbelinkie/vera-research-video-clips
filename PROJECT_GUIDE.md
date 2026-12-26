@@ -130,6 +130,18 @@ Allow a user to submit many videos to one project before review. Deduplicate the
 
 Only process media the user is authorized to use. “Any YouTube video” means any accessible, supported video for which playback and authorized processing are available; private, deleted, age/region-restricted, live, members-only, or protected media can fail. The official YouTube Data API cannot download arbitrary public caption tracks: its caption download method requires permission to edit the video. Caption acquisition therefore needs an adapter with a generated-transcript fallback, and failures must be understandable rather than hidden.
 
+Each project has one rights basis: fair use, licensed or public domain, or
+permission on file. A Producer (Owner or Administrator) confirms it, and it is
+never inferred, so a project starts not confirmed. Until then new exports, new
+cuts of clips that were never exported, and any send, restart or paid start of
+online transcription or translation are refused. Cloud refusals happen inside
+the transaction that would write the work; the local cutter asks the cloud
+first. Reading, logging, commenting and free local processing keep working.
+Changing the basis adds a version; each export and its retries keep the version
+they were requested under. The per-video confirmation on an export and the
+per-computer acknowledgement remain separate checks. `Export only` has no
+project, so this gate cannot apply to it.
+
 ### 3.11 Foreign-language clips always carry both subtitle versions
 
 For a foreign-language source, separate original-language and English-translation SRT sidecars are required artifacts of every successful clip export, including `Export + log`, `Export only`, later exports of logged candidates, and batch exports. Both must be derived from the exact transcript versions in the export snapshot, restricted to the exported media bounds, and shifted to clip-relative time. Embedded or burned-in subtitles may be selected in addition, but never replace either required sidecar.

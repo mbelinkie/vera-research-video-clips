@@ -23,12 +23,12 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 
-/** Only this typed atomic refusal proves the named batch was not admitted. */
-export function isDefiniteBulkQuotaRefusal(error: unknown): boolean {
+/** Only these typed atomic refusals prove the named batch was not admitted. */
+export function isDefiniteBulkRefusal(error: unknown): boolean {
   return (
     error instanceof ResearchRequestError &&
-    error.status === 429 &&
-    error.code === "transcription_queue_limit"
+    ((error.status === 429 && error.code === "transcription_queue_limit") ||
+      (error.status === 409 && error.code === "rights_basis_required"))
   );
 }
 

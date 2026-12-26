@@ -16,6 +16,7 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { ProjectRightsBasisCard } from "./project-rights-basis-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
@@ -53,11 +54,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     cards: [
       ["name", "Project name", ""],
       ["desc", "Description", "You can’t change the description here yet."],
-      [
-        "rights",
-        "Rights basis",
-        "You can’t confirm the rights basis here yet.",
-      ],
+      ["rights", "Rights basis", ""],
     ],
   },
   {
@@ -478,17 +475,6 @@ function UnavailableControls({
           rows={3}
         />
       );
-    case "rights":
-      return (
-        writable && (
-          <div className="ps-stack">
-            {radio("Fair use (research and commentary)")}
-            {radio("Licensed or public domain")}
-            {radio("Permission on file")}
-            {button("Confirm for this project")}
-          </div>
-        )
-      );
     case "svc-asr":
     case "svc-mt":
     case "svc-tts":
@@ -627,12 +613,14 @@ export function ResearchSettingsR7({
   source,
   role,
   members,
+  producerNames = [],
   onClose,
   onEscape,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
   members: ReactNode;
+  producerNames?: readonly string[];
   onClose: () => void;
   /** Returns true when Escape closed something inside the panel instead. */
   onEscape?: (() => boolean) | undefined;
@@ -676,6 +664,12 @@ export function ResearchSettingsR7({
         if (help?.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
+        const cancelRights =
+          dialog.current?.querySelector<HTMLButtonElement>("[data-rt-cancel]");
+        if (cancelRights) {
+          cancelRights.click();
+          return;
+        }
         if (!onEscape?.()) onClose();
         return;
       }
@@ -798,6 +792,13 @@ export function ResearchSettingsR7({
                     key={source.projectId}
                     source={source}
                     role={role}
+                  />
+                ) : id === "rights" && role ? (
+                  <ProjectRightsBasisCard
+                    key={`${id}:${source.projectId}`}
+                    source={source}
+                    role={role}
+                    producerNames={producerNames}
                   />
                 ) : id === "name" ? (
                   <ProjectNameCard

@@ -1,4 +1,8 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import {
+  confirmRightsBasis,
+  everyRow,
+} from "../../../tests/fixtures/rights-basis.ts";
 import { allowFixturePaidTranslation } from "../../../tests/fixtures/paid-translation.ts";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -634,6 +638,7 @@ describe("hosted transcription approval", () => {
     const project = await catalog.createProject(owner, {
       name: "Hosted approval project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const otherProject = await catalog.createProject(owner, {
       name: "Other hosted approval project",
     });
@@ -1043,6 +1048,7 @@ describe("derived caption provenance through the cloud catalog", () => {
         embedEnglishSubtitleTrack: false,
       },
     };
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
     const exported = await f.catalog.createClipExport(
       f.owner,
       f.project.id,
@@ -8035,6 +8041,7 @@ describe("player-range clip authority and export eligibility", () => {
     const project = await catalog.createProject(owner, {
       name: "Player range fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const noSpeechAttestation = {
       schemaVersion: 1 as const,
       actor: {
@@ -8424,6 +8431,7 @@ describe("player-range clip authority and export eligibility", () => {
     const project = await catalog.createProject(owner, {
       name: "Player attached fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const transcript = clipCandidateFixtureInput("player-attached-speech");
     const transcriptAttachment = {
       ...transcript.selection,
@@ -8518,6 +8526,7 @@ describe("player-range clip authority and export eligibility", () => {
     const project = await catalog.createProject(owner, {
       name: "Player unattached fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const video = {
       youtubeVideoId: "PlayerRangeUnattached1",
       canonicalUrl: "https://www.youtube.com/watch?v=PlayerRangeUnattached1",
@@ -12482,6 +12491,7 @@ describe("claimed cloud translation source", () => {
     const project = await catalog.createProject(actor, {
       name: "Translation project",
     });
+    await confirmRightsBasis(catalog, actor, project.id);
     const projectVideo = await catalog.addVideo(actor, project.id, {
       youtubeVideoId: "Romanian001",
       canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
@@ -12920,6 +12930,7 @@ describe("versioned export preset catalogs", () => {
     const project = await catalog.createProject(owner, {
       name: "Queued export settings project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const [clip] = await createBatchClips(catalog, owner, project.id, 1);
     const preset = await catalog.createProjectExportPreset(owner, project.id, {
       idempotencyKey: "queued-export-preset-v1",
@@ -16269,6 +16280,7 @@ describe("Clip Library export creation", () => {
     const project = await catalog.createProject(owner, {
       name: "Hosted Library",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const [clip] = await createBatchClips(catalog, owner, project.id, 1);
     const preset = await catalog.createProjectExportPreset(owner, project.id, {
       idempotencyKey: "hosted-library-preset",
@@ -16349,6 +16361,7 @@ describe("Clip Library export creation", () => {
     const project = await catalog.createProject(owner, {
       name: "Clip Library export project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const [clip] = await createBatchClips(catalog, owner, project.id, 1);
     const create = () =>
       createLoggedExportFromClip(
@@ -16401,6 +16414,7 @@ describe("logged export batches", () => {
     const project = await catalog.createProject(owner, {
       name: "Batch project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const clips = await createBatchClips(catalog, owner, project.id, 3);
     const command = await createBatchCommand(catalog, owner, project.id, clips);
     const [batch, concurrentReplay] = await Promise.all([
@@ -16527,6 +16541,7 @@ describe("logged export batches", () => {
     const project = await catalog.createProject(owner, {
       name: "Batch retry project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const clips = await createBatchClips(catalog, owner, project.id, 2);
     const command = await createBatchCommand(catalog, owner, project.id, clips);
     await expect(
@@ -16655,6 +16670,7 @@ describe("logged export batches", () => {
     const project = await catalog.createProject(owner, {
       name: "No-speech batch project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const noSpeechAttestation = {
       schemaVersion: 1 as const,
       actor: {
@@ -16985,6 +17001,7 @@ async function createLoggedExportFixture(
   const project = await catalog.createProject(actor, {
     name: `Delivery ${idempotencyKey}`,
   });
+  await confirmRightsBasis(catalog, actor, project.id);
   const trackId = randomUUID();
   const clip = await catalog.createClipCandidate(actor, project.id, {
     idempotencyKey: `clip:${idempotencyKey}`,
@@ -18029,6 +18046,7 @@ describe("revision-aware export", () => {
     const project = await catalog.createProject(owner, {
       name: "Published source fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const youtubeVideoId = "RangeRevise01";
     const video = await catalog.addVideo(
       owner,
@@ -21140,6 +21158,69 @@ describe("clip range revision transcript evidence", () => {
     });
   });
 
+  it("refuses an online translation until the rights basis is confirmed, never a local one", async () => {
+    const f = await evidenceFixture("rights-translation", "es");
+    await f.publish();
+    await f.database.query(
+      `INSERT INTO language_service_providers
+         (id, service, adapter_contract_version, display_name,
+          configuration_revision, capability_revision, supported_languages,
+          input_modes, disclosure, pricing, state, version, created_at, updated_at)
+       VALUES ('online-fixture', 'translation', 1, 'Online fixture', 'v1', 'v1',
+               '[]', '[]', '{}', '{}', 'enabled', 1, now(), now())`,
+    );
+    const french = f.track(
+      "fr",
+      "translation",
+      [
+        ["ne", "pas", "publier"],
+        ["ceci", "va", "bien"],
+      ],
+      f.spanish!.track.id,
+    );
+    const work = (provider: string) => ({
+      identity: {
+        projectId: f.project.id,
+        catalogVideoId: f.clip.catalogVideoId,
+        baseTranscriptVersionId: f.transcriptVersionId,
+        originalTrackId: f.spanish!.track.id,
+        originalContentSha256: f.spanish!.track.contentSha256,
+        targetLanguage: "fr",
+        provider,
+        normalizationSchemaVersion: 1 as const,
+      },
+      idempotencyKey: `rights-translation:${provider}`,
+    });
+    const online = work("online-fixture");
+    for (const refused of [
+      () => f.catalog.requestDerivedTranslation(f.owner, f.project.id, online),
+      () =>
+        f.catalog.publishDerivedTranslation(f.owner, f.project.id, {
+          ...online,
+          transcript: french,
+        }),
+    ]) {
+      const before = await everyRow(f.database);
+      await expect(refused()).rejects.toMatchObject({
+        statusCode: 409,
+        code: "rights_basis_required",
+      });
+      expect(await everyRow(f.database)).toEqual(before);
+    }
+    await expect(
+      f.catalog.requestDerivedTranslation(
+        f.owner,
+        f.project.id,
+        work("local-fixture"),
+      ),
+    ).resolves.toMatchObject({ state: "queued" });
+
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
+    await expect(
+      f.catalog.requestDerivedTranslation(f.owner, f.project.id, online),
+    ).resolves.toMatchObject({ state: "queued" });
+  });
+
   it("requires the active derived translation for a French-preferring editor", async () => {
     const f = await evidenceFixture("evidence-french", "es");
     const editor = authorityActor("evidence-french-editor");
@@ -21241,6 +21322,541 @@ describe("clip range revision transcript evidence", () => {
     const saved = await f.revise(input, editor);
     expect(saved.languageEvidence).toEqual(input.languageEvidence);
     expect(saved.selection).toMatchObject({ trackId: french.track.id });
+  });
+});
+
+describe("project rights basis", () => {
+  const cloudPolicy = {
+    schemaVersion: 1 as const,
+    execution: "cloud" as const,
+    providerId: "online-fixture",
+    fallback: "local" as const,
+  };
+  const consent = {
+    provider: "amazon-translate",
+    disclosureVersion: 1,
+    transcriptTextTransferAccepted: true as const,
+  };
+
+  async function rightsFixture(name: string) {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor(`${name}-owner`);
+    const administrator = authorityActor(`${name}-administrator`);
+    const researcher = authorityActor(`${name}-researcher`);
+    const outsider = authorityActor(`${name}-outsider`);
+    for (const [index, actor] of [
+      owner,
+      administrator,
+      researcher,
+      outsider,
+    ].entries())
+      await catalog.registerUser(actor, `Person ${index}`, `person_${index}`);
+    const project = await catalog.createProject(owner, { name });
+    for (const [actor, role] of [
+      [administrator, "administrator"],
+      [researcher, "researcher"],
+    ] as const)
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        actor.userId,
+        role,
+      );
+    const refuse = async (action: () => Promise<unknown>) => {
+      const before = await everyRow(database);
+      await expect(action()).rejects.toMatchObject({
+        statusCode: 409,
+        code: "rights_basis_required",
+        message:
+          "A Producer must confirm this project's rights basis before paid online work or media export.",
+      });
+      expect(await everyRow(database)).toEqual(before);
+    };
+    /** Work saved before the migration belongs to an unconfirmed project. */
+    const forgetConfirmation = () =>
+      database.query(
+        "UPDATE projects SET rights_basis_version = 0 WHERE id = $1",
+        [project.id],
+      );
+    await allowFixturePaidTranslation(database, catalog, owner, project.id);
+    await catalog.updateProjectPaidService(owner, project.id, "translation", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 1,
+    });
+    await database.query(
+      `INSERT INTO language_service_providers
+         (id, service, display_name, adapter_contract_version, configuration_revision,
+          capability_revision, disclosure, pricing, supported_languages, input_modes, state)
+       VALUES ('online-fixture', 'transcription', 'Online fixture', 1,
+               'v1', 'v1', $1, $2, '[]', '["direct_upload"]', 'enabled')`,
+      [
+        JSON.stringify({
+          version: 1,
+          title: "Fixture",
+          summary: "Synthetic audio only.",
+          dataCategories: ["audio_media"],
+          publishedAt: "2026-08-26T12:00:00.000Z",
+        }),
+        JSON.stringify({
+          currency: "USD",
+          unit: "audio_seconds",
+          amountMicros: 1,
+          quantity: 1,
+          effectiveAt: "2026-08-26T12:00:00.000Z",
+        }),
+      ],
+    );
+    await catalog.updateProjectPaidService(owner, project.id, "transcription", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 0,
+    });
+    const batch = (
+      youtubeVideoId: string,
+      options: {
+        transcriptionExecutionPolicy?: typeof cloudPolicy;
+        translationConsent?: typeof consent;
+        executionLocation?: "local" | "hosted";
+      } = {},
+      sourceLanguage: string | null = "en",
+    ) =>
+      catalog.createTranscriptionBatch(researcher, {
+        projectId: project.id,
+        name: youtubeVideoId,
+        acceptedEstimateMicros: 1_000_000,
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "force-generate",
+          executionLocation: "local",
+          priority: "normal",
+          ...options,
+          ...(options.transcriptionExecutionPolicy && {
+            transcriptionConsent: {
+              service: "transcription",
+              providerId: cloudPolicy.providerId,
+              disclosureVersion: 1,
+              consentAccepted: true,
+            },
+          }),
+        },
+        items: [
+          {
+            inputIndex: 0,
+            input: `https://youtu.be/${youtubeVideoId}`,
+            status: "ready",
+            processingNeed: "transcription",
+            youtubeVideoId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+            title: youtubeVideoId,
+            durationMs: 60_000,
+            ...(sourceLanguage ? { sourceLanguage } : {}),
+          },
+        ],
+      });
+    return {
+      administrator,
+      batch,
+      catalog,
+      database,
+      forgetConfirmation,
+      outsider,
+      owner,
+      project,
+      refuse,
+      researcher,
+    };
+  }
+
+  it("refuses every new export until a Producer confirms, and stamps the basis after", async () => {
+    const f = await rightsFixture("rights-export");
+    // Reading, logging and commenting work without a basis.
+    const clips = await createBatchClips(
+      f.catalog,
+      f.researcher,
+      f.project.id,
+      4,
+    );
+    await f.catalog.createClipComment(
+      f.researcher,
+      f.project.id,
+      clips[0]!.id,
+      {
+        idempotencyKey: "comment-while-unconfirmed",
+        body: "Still works.",
+      },
+    );
+    expect(
+      await f.catalog.listClipCandidates(f.researcher, f.project.id),
+    ).toHaveLength(4);
+
+    const single = (
+      index: number,
+      origin?: "clip_library" | "authoring_build",
+    ) =>
+      createLoggedExportFromClip(
+        f.catalog,
+        f.researcher,
+        f.project.id,
+        clips[index]!.id,
+        `rights-export-${index}`,
+        "h264",
+        "confirmed_english",
+        origin,
+      );
+    const command = await createBatchCommand(
+      f.catalog,
+      f.researcher,
+      f.project.id,
+      clips.slice(2),
+    );
+    const exportBatch = () =>
+      f.catalog.createLoggedExportBatch(f.researcher, f.project.id, command);
+    await f.refuse(() => single(0));
+    await f.refuse(() => single(0, "clip_library"));
+    await f.refuse(() => single(1, "authoring_build"));
+    await f.refuse(exportBatch);
+
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
+    const rightsBasis = { version: 1, basis: "fair_use" };
+    expect(await single(0)).toMatchObject({ rightsBasis });
+    expect(await single(1, "authoring_build")).toMatchObject({
+      requestOrigin: "authoring_build",
+      rightsBasis,
+    });
+    const created = await exportBatch();
+    for (const { currentRequest } of created.items)
+      expect(
+        await f.catalog.getLoggedExportRequest(
+          f.researcher,
+          f.project.id,
+          currentRequest.id,
+        ),
+      ).toMatchObject({ rightsBasis });
+    expect(
+      await f.catalog.getProjectRightsBasis(f.researcher, f.project.id),
+    ).toMatchObject({ version: 1, exportsCovered: 4 });
+  });
+
+  it("keeps an earlier export and its retry on the basis it was requested under", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { catalog, database, owner } = fixture;
+    const parent = fixture.accepted.request;
+    const projectId = parent.projectId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    const change = {
+      basis: "licensed_or_public_domain" as const,
+      expectedVersion: 1,
+      idempotencyKey: "change-basis",
+    };
+    await expect(
+      catalog.updateProjectRightsBasis(owner, projectId, {
+        ...change,
+        expectedExportsCovered: 0,
+      }),
+    ).rejects.toMatchObject({ code: "rights_basis_export_count_changed" });
+    const command = { ...change, expectedExportsCovered: 1 };
+    const receipt = await catalog.updateProjectRightsBasis(
+      owner,
+      projectId,
+      command,
+    );
+    expect(receipt).toMatchObject({
+      version: 2,
+      exportsCovered: 0,
+      previousExportsCovered: 1,
+    });
+    const [clip] = await createBatchClips(catalog, owner, projectId, 1);
+    const later = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      projectId,
+      clip!.id,
+      "after-change",
+      "h264",
+    );
+    const { request: retried } = await catalog.retryLoggedExport(
+      owner,
+      projectId,
+      parent.id,
+      { idempotencyKey: "retry-after-change" },
+    );
+    const original = { version: 1, basis: "fair_use" };
+    expect(retried.rightsBasis).toEqual(original);
+    expect(
+      (await catalog.getLoggedExportRequest(owner, projectId, parent.id))
+        .rightsBasis,
+    ).toEqual(original);
+    expect(later.rightsBasis).toEqual({
+      version: 2,
+      basis: "licensed_or_public_domain",
+    });
+    // The retry belongs to version 1, so only the later export is covered.
+    expect(await catalog.getProjectRightsBasis(owner, projectId)).toMatchObject(
+      { version: 2, exportsCovered: 1 },
+    );
+    expect(
+      await catalog.updateProjectRightsBasis(owner, projectId, command),
+    ).toEqual(receipt);
+
+    const before = await everyRow(database);
+    for (const statement of [
+      "UPDATE export_requests SET rights_basis_version = 2",
+      "UPDATE project_rights_bases SET basis = 'permission_on_file'",
+      "DELETE FROM project_rights_bases",
+    ])
+      await expect(database.query(statement)).rejects.toThrow(
+        /immutable|append-only/u,
+      );
+    expect(await everyRow(database)).toEqual(before);
+  });
+
+  it("retries an export made before the migration without inventing a basis", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { catalog, database, owner } = fixture;
+    const parent = fixture.accepted.request;
+    const projectId = parent.projectId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    await database.exec(`
+      ALTER TABLE export_requests DISABLE TRIGGER export_requests_identity_snapshots_immutable;
+      UPDATE export_requests SET rights_basis_version = NULL;
+      ALTER TABLE export_requests ENABLE TRIGGER export_requests_identity_snapshots_immutable;
+      UPDATE projects SET rights_basis_version = 0;`);
+    const { request } = await catalog.retryLoggedExport(
+      owner,
+      projectId,
+      parent.id,
+      { idempotencyKey: "retry-older-export" },
+    );
+    expect(request.retryOfRequestId).toBe(parent.id);
+    expect(request).not.toHaveProperty("rightsBasis");
+  });
+
+  it("refuses every paid send and restart, and never free local work", async () => {
+    const f = await rightsFixture("rights-paid");
+    await expect(f.batch("LocalFree01")).resolves.toMatchObject({
+      items: [{ state: "queued" }],
+    });
+    await f.refuse(() =>
+      f.batch("PaidSpeech1", { transcriptionExecutionPolicy: cloudPolicy }),
+    );
+    await f.refuse(() =>
+      f.batch("PaidTransl1", { translationConsent: consent }),
+    );
+
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
+    const paid = await f.batch("PaidSpeech1", {
+      transcriptionExecutionPolicy: cloudPolicy,
+    });
+    const translated = await f.batch("PaidTransl1", {
+      translationConsent: consent,
+    });
+    const asking = await f.batch(
+      "PaidAsking1",
+      { transcriptionExecutionPolicy: cloudPolicy },
+      null,
+    );
+    const hosted = await f.batch("HostedWork1", {
+      executionLocation: "hosted",
+    });
+    await f.forgetConfirmation();
+
+    // Paused paid work does not resume; pausing itself is always allowed.
+    const paused = await f.catalog.controlTranscriptionBatch(
+      f.researcher,
+      f.project.id,
+      translated.batch.id,
+      { action: "pause_pending", expectedVersion: translated.batch.version },
+    );
+    await f.refuse(() =>
+      f.catalog.controlTranscriptionBatch(
+        f.researcher,
+        f.project.id,
+        translated.batch.id,
+        { action: "resume", expectedVersion: paused.batch.version },
+      ),
+    );
+
+    const fail = async (batch: typeof paid) => {
+      await f.database.query("UPDATE jobs SET state = 'failed' WHERE id = $1", [
+        batch.items[0]!.jobId,
+      ]);
+      await f.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'failed', error_code = 'fixture', error_message = 'Failed.',
+             error_retryable = true WHERE batch_id = $1`,
+        [batch.batch.id],
+      );
+    };
+    await fail(paid);
+    const retryItem = () =>
+      f.catalog.retryTranscriptionBatchItem(
+        f.researcher,
+        f.project.id,
+        paid.batch.id,
+        paid.items[0]!.id,
+        {
+          expectedVersion: paid.items[0]!.version,
+          idempotencyKey: "retry-paid-item",
+        },
+      );
+    await f.refuse(retryItem);
+    await f.refuse(() =>
+      f.catalog.controlTranscriptionBatch(
+        f.researcher,
+        f.project.id,
+        paid.batch.id,
+        { action: "retry_failed", expectedVersion: paid.batch.version },
+      ),
+    );
+
+    expect(asking.items[0]!.state).toBe("needs_language_confirmation");
+    await f.refuse(() =>
+      f.catalog.confirmProjectVideoLanguageDecision(
+        f.researcher,
+        f.project.id,
+        asking.items[0]!.catalogVideoId!,
+        {
+          resolvedLanguage: "en",
+          basis: "user_confirmation",
+          expectedDecisionVersion: 0,
+          idempotencyKey: "confirm-and-send",
+          batchItemId: asking.items[0]!.id,
+          expectedBatchItemVersion: asking.items[0]!.version,
+        },
+      ),
+    );
+
+    // Hosted work spends only after a Producer approves it.
+    await f.refuse(() =>
+      f.catalog.updateHostedTranscriptionApproval(
+        f.owner,
+        f.project.id,
+        hosted.batch.id,
+        {
+          action: "approve",
+          expectedVersion: 1,
+          idempotencyKey: "approve-hosted",
+        },
+      ),
+    );
+
+    // A local batch restarts, and stopping paid work is never refused.
+    const local = await f.batch("LocalFree02");
+    await fail(local);
+    await expect(
+      f.catalog.controlTranscriptionBatch(
+        f.researcher,
+        f.project.id,
+        local.batch.id,
+        { action: "retry_failed", expectedVersion: local.batch.version },
+      ),
+    ).resolves.toMatchObject({ items: [{ state: "queued" }] });
+    await f.catalog.controlTranscriptionBatch(
+      f.researcher,
+      f.project.id,
+      translated.batch.id,
+      { action: "cancel_all", expectedVersion: paused.batch.version },
+    );
+  });
+
+  it("lets one of two Producers win, replays exactly, and refuses everyone else", async () => {
+    const f = await rightsFixture("rights-command");
+    const read = () =>
+      f.catalog.getProjectRightsBasis(f.researcher, f.project.id);
+    expect(await read()).toEqual({
+      projectId: f.project.id,
+      version: 0,
+      state: "not_confirmed",
+      exportsCovered: 0,
+    });
+    const unchanged = async (
+      action: () => Promise<unknown>,
+      expected: object,
+    ) => {
+      const before = await everyRow(f.database);
+      await expect(action()).rejects.toMatchObject(expected);
+      expect(await everyRow(f.database)).toEqual(before);
+    };
+    const set = (
+      actor: AuthenticatedActor,
+      basis: "fair_use" | "licensed_or_public_domain" | "permission_on_file",
+      expectedVersion: number,
+      idempotencyKey: string,
+    ) =>
+      f.catalog.updateProjectRightsBasis(actor, f.project.id, {
+        basis,
+        expectedVersion,
+        idempotencyKey,
+      });
+    for (const actor of [f.researcher, f.outsider])
+      await unchanged(() => set(actor, "fair_use", 0, "not-a-producer"), {
+        statusCode: 403,
+        code: "project_access_denied",
+      });
+    await unchanged(
+      () => f.catalog.getProjectRightsBasis(f.outsider, f.project.id),
+      { statusCode: 403 },
+    );
+    await f.database.query(
+      "UPDATE project_members SET role = 'viewer' WHERE user_id = $1",
+      [f.researcher.userId],
+    );
+    await unchanged(() => set(f.researcher, "fair_use", 0, "viewer"), {
+      statusCode: 403,
+    });
+
+    expect(await set(f.owner, "fair_use", 0, "first")).toMatchObject({
+      version: 1,
+      state: "confirmed",
+      basis: "fair_use",
+      confirmedBy: { userId: f.owner.userId, handle: "person_0" },
+    });
+    const second = await set(
+      f.administrator,
+      "permission_on_file",
+      1,
+      "second",
+    );
+    expect(second).toMatchObject({
+      version: 2,
+      basis: "permission_on_file",
+      confirmedBy: { userId: f.administrator.userId },
+    });
+    await unchanged(
+      () => set(f.owner, "licensed_or_public_domain", 1, "stale"),
+      { statusCode: 409, code: "conflict" },
+    );
+    // The first answer is replayed even though the basis changed since.
+    const beforeReplay = await everyRow(f.database);
+    expect(await set(f.owner, "fair_use", 0, "first")).toMatchObject({
+      version: 1,
+      basis: "fair_use",
+    });
+    expect(await everyRow(f.database)).toEqual(beforeReplay);
+    await unchanged(() => set(f.owner, "permission_on_file", 0, "first"), {
+      statusCode: 409,
+      code: "idempotency_conflict",
+    });
+    // Choosing the current basis again adds no version.
+    expect(await set(f.owner, "permission_on_file", 2, "same")).toEqual(second);
+    expect(second).toEqual({ ...(await read()), previousExportsCovered: 0 });
+    expect(
+      (
+        await f.database.query(
+          "SELECT version, basis FROM project_rights_bases ORDER BY version",
+        )
+      ).rows,
+    ).toEqual([
+      { version: 1, basis: "fair_use" },
+      { version: 2, basis: "permission_on_file" },
+    ]);
   });
 });
 

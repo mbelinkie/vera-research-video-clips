@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  confirmRightsBasis,
+  everyRow,
+} from "../../../tests/fixtures/rights-basis.ts";
 
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -218,6 +222,240 @@ describe("provider-neutral language-service API", () => {
     ).toEqual([]);
   });
 
+  it("refuses paid sends and exports over HTTP until the rights basis is confirmed", async () => {
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:rights-outsider",
+    };
+    const { app, db, catalog, controlPlane, admin, user, resolveMetadata } =
+      await fixture(undefined, { "Bearer outsider": outsider });
+    await catalog.registerUser(outsider, "Outsider", "rights_outsider");
+    const project = await catalog.createProject(user, { name: "Rights" });
+    const paid = [
+      ["transcription", "third-transcribe"],
+      ["translation", "third-translate"],
+    ] as const;
+    for (const [service, providerId] of paid) {
+      await controlPlane.updateProviderState(admin, providerId, {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: `enable-${service}`,
+      });
+      await catalog.updateProjectPaidService(user, project.id, service, {
+        policy: "producers",
+        expectedVersion: 0,
+      });
+    }
+    const call = (
+      method: "GET" | "PUT" | "POST",
+      path: string,
+      payload?: object,
+      who = "user",
+    ) =>
+      app.inject({
+        method,
+        url: `/api/projects/${project.id}/${path}`,
+        headers: { authorization: `Bearer ${who}` },
+        ...(payload ? { payload } : {}),
+      });
+    const trackId = randomUUID();
+    const evidence = {
+      language: "en",
+      text: "Rights fixture",
+      trackId,
+      trackVersion: 1,
+      timingPrecision: "word",
+    };
+    const logClip = (idempotencyKey: string) =>
+      call("POST", "clips", {
+        idempotencyKey,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Rights fixture",
+        },
+        selection: {
+          trackId,
+          transcriptVersion: 1,
+          firstSegmentId: randomUUID(),
+          lastSegmentId: randomUUID(),
+          firstTokenId: randomUUID(),
+          lastTokenId: randomUUID(),
+          transcriptStartMs: 300,
+          transcriptEndMs: 2_900,
+          exportStartMs: 0,
+          exportEndMs: 3_400,
+          text: "Rights fixture",
+          timingPrecision: "word",
+        },
+        languageEvidence: {
+          schemaVersion: 2,
+          native: { role: "native", ...evidence },
+          english: { role: "english", ...evidence },
+        },
+        notes: "",
+        tags: [],
+      });
+    const clip = await logClip("rights-clip");
+    const sibling = await logClip("rights-sibling");
+    expect(sibling.statusCode).toBe(201);
+    expect(clip.statusCode).toBe(201);
+    const exportCommand = {
+      idempotencyKey: "rights-export",
+      sourceLanguageClass: "confirmed_english",
+      preset: {
+        presetVersion: 1,
+        name: "MP4",
+        settings: {
+          container: "mp4",
+          videoCodec: "h264",
+          videoRateControl: { mode: "crf", value: 20 },
+          maxWidth: 1_920,
+          frameRate: "source",
+          audioCodec: "aac",
+          audioKilobitsPerSecond: 192,
+          omitSubtitleFilesForConfirmedEnglish: false,
+          embedEnglishSubtitleTrack: false,
+        },
+      },
+      sourceRights: {
+        schemaVersion: 1,
+        source: "youtube",
+        youtubeVideoId: "M7lc1UVf-VE",
+        confirmation: "authorized_to_process",
+        disclosureVersion: 1,
+      },
+    };
+    const exportPath = `clips/${clip.json().id}/exports`;
+    const speech = {
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: "third-transcribe",
+        fallback: "local",
+      },
+      transcriptionConsent: {
+        providerId: "third-transcribe",
+        service: "transcription",
+        disclosureVersion: 1,
+        consentAccepted: true,
+      },
+    };
+    const translation = {
+      translationConsent: {
+        provider: "third-translate",
+        disclosureVersion: 1,
+        transcriptTextTransferAccepted: true,
+      },
+    };
+    const inputs = { inputs: ["M7lc1UVf-VE"], sourcePolicy: "force-generate" };
+    const refused = [
+      ["videos/preflight", { ...inputs, ...speech }],
+      ["videos/preflight", { ...inputs, ...translation }],
+      [
+        "transcription-batches",
+        // The 90 seconds of audio at the fixture price (#334).
+        { ...inputs, ...speech, name: "Speech", acceptedEstimateMicros: 90 },
+      ],
+      ["transcription-batches", { ...inputs, ...translation, name: "Text" }],
+      [exportPath, exportCommand],
+      [exportPath, { ...exportCommand, requestOrigin: "authoring_build" }],
+      [
+        "export-batches",
+        {
+          idempotencyKey: "rights-batch",
+          items: [clip, sibling].map((logged) => ({
+            clipId: logged.json().id,
+            export: exportCommand,
+          })),
+        },
+      ],
+    ] as const;
+    for (const [path, payload] of refused) {
+      const before = await everyRow(db);
+      const response = await call("POST", path, payload);
+      expect(response.statusCode, path).toBe(409);
+      expect(response.json(), path).toEqual({
+        error: {
+          code: "rights_basis_required",
+          message:
+            "A Producer must confirm this project's rights basis before paid online work or media export.",
+          retryable: false,
+        },
+      });
+      expect(await everyRow(db), path).toEqual(before);
+    }
+    // Refused before anything was looked up at YouTube.
+    expect(resolveMetadata).not.toHaveBeenCalled();
+    expect(
+      (
+        await call("POST", "transcription-batches", {
+          name: "Free",
+          inputs: ["Fixture0001"],
+        })
+      ).statusCode,
+    ).toBe(201);
+
+    expect((await call("GET", "rights-basis")).json()).toEqual({
+      projectId: project.id,
+      version: 0,
+      state: "not_confirmed",
+      exportsCovered: 0,
+    });
+    const confirm = {
+      basis: "permission_on_file",
+      expectedVersion: 0,
+      idempotencyKey: "confirm-over-http",
+    };
+    for (const [method, payload] of [
+      ["GET", undefined],
+      ["PUT", confirm],
+    ] as const)
+      expect(
+        (await call(method, "rights-basis", payload, "outsider")).statusCode,
+      ).toBe(403);
+    expect(
+      (await call("PUT", "rights-basis", { ...confirm, note: "extra" }))
+        .statusCode,
+    ).toBe(400);
+    const confirmed = await call("PUT", "rights-basis", confirm);
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.json()).toMatchObject({
+      version: 1,
+      state: "confirmed",
+      basis: "permission_on_file",
+      confirmedBy: { userId: user.userId, displayName: "Research User" },
+    });
+    expect(
+      (
+        await call("PUT", "rights-basis", {
+          ...confirm,
+          idempotencyKey: "stale-over-http",
+        })
+      ).json().error,
+    ).toEqual({
+      code: "conflict",
+      message:
+        "Another Producer changed the rights basis; reload before trying again.",
+      retryable: false,
+    });
+
+    for (const [path, payload] of refused.slice(0, 4))
+      expect((await call("POST", path, payload)).statusCode, path).toBe(
+        path === "videos/preflight" ? 200 : 201,
+      );
+    const exported = await call("POST", exportPath, {
+      ...exportCommand,
+      requestOrigin: "authoring_build",
+    });
+    expect(exported.statusCode).toBe(201);
+    expect(exported.json().rightsBasis).toEqual({
+      version: 1,
+      basis: "permission_on_file",
+    });
+    expect((await call("GET", "rights-basis")).json().exportsCovered).toBe(1);
+  });
+
   it("saves a provider selection without creating account authority or consent", async () => {
     const { app, db } = await fixture();
     await app.inject({
@@ -308,6 +546,7 @@ describe("provider-neutral language-service API", () => {
     const project = await catalog.createProject(user, {
       name: "Provider-specific batch",
     });
+    await confirmRightsBasis(catalog, user, project.id);
     await app.inject({
       method: "POST",
       url: "/api/admin/language-service-providers/third-transcribe/state",

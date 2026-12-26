@@ -302,6 +302,14 @@ export function ResearchProjectSettings(
       role={members?.find((member) => member.userId === props.selfUserId)?.role}
       onClose={props.onClose}
       onEscape={closeMemberMenu}
+      producerNames={
+        members
+          ?.filter(
+            (member) =>
+              member.role === "owner" || member.role === "administrator",
+          )
+          .map((member) => member.displayName) ?? []
+      }
       members={
         members ? (
           <LiftedVeraProjectMembers

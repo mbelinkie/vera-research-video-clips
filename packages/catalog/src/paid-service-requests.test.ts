@@ -11,6 +11,8 @@ import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
+
 import type { AuthenticatedActor } from "@research-video/contracts";
 
 import { SharedProjectCatalog } from "./index.ts";
@@ -83,6 +85,7 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
     const jonah = await person("Jonah");
     const created = await catalog.createProject(mira, { name: "Harbor" });
     const projectId = created.id;
+    await confirmRightsBasis(catalog, mira, projectId);
     const join = (actor: AuthenticatedActor, role: string) =>
       db.query(
         "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,$3)",

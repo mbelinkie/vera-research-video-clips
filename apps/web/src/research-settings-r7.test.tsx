@@ -5,6 +5,25 @@ import { R7_SECTIONS, ResearchSettingsR7 } from "./research-settings-r7.tsx";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
+const unconfirmedRights = {
+  projectId,
+  state: "not_confirmed",
+  version: 0,
+  exportsCovered: 0,
+};
+const confirmedRights = {
+  ...unconfirmedRights,
+  state: "confirmed",
+  version: 1,
+  basis: "fair_use",
+  confirmedBy: {
+    userId: projectId,
+    displayName: "Alex Rivera",
+    handle: "alex",
+  },
+  confirmedAt: "2026-12-07T12:00:00.000Z",
+  exportsCovered: 47,
+};
 const nextProject = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const source = (id = projectId) => ({
   projectId: id,
@@ -45,7 +64,7 @@ const toggle = async (value: boolean) => {
 
 describe("mounted r7 settings first slice", () => {
   it("shows all six approved sections, retains Members, and refuses unconnected settings", async () => {
-    const fetch = vi.fn();
+    const fetch = vi.fn(async () => Response.json(unconfirmedRights));
     vi.stubGlobal("fetch", fetch);
     panel = await renderPanel(render("owner"));
     expect(panel.host.textContent).toContain("Verified Members");
@@ -62,6 +81,7 @@ describe("mounted r7 settings first slice", () => {
       for (const control of panel.host.querySelectorAll(
         "[data-set-body] button[disabled], [data-set-body] input[disabled], [data-set-body] textarea[disabled], [data-set-body] select[disabled]",
       )) {
+        if (control.closest('[data-sub="rights"]')) continue;
         expect(control.getAttribute("aria-description"), id).toMatch(/\S/);
       }
       expect(
@@ -69,18 +89,22 @@ describe("mounted r7 settings first slice", () => {
           ...panel.host.querySelectorAll<HTMLInputElement>(
             "[data-set-body] input, [data-set-body] button, [data-set-body] select, [data-set-body] textarea",
           ),
-        ].every((el) => el.disabled),
+        ]
+          .filter((el) => !el.closest('[data-sub="rights"]'))
+          .every((el) => el.disabled),
       ).toBe(true);
+      expect(
+        panel.host.querySelectorAll(
+          '[data-sub="archive"], [data-sub="delete"], [data-closure-open]',
+        ),
+      ).toHaveLength(0);
     }
-    await select("general");
-    expect(
-      panel.host.querySelectorAll(
-        '[data-sub="archive"], [data-sub="delete"], [data-closure-open]',
-      ),
-    ).toHaveLength(0);
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/cloud-api/api/projects/${projectId}/rights-basis`,
+      expect.objectContaining({ method: "GET" }),
+    );
   });
 
   it.each([
@@ -92,7 +116,13 @@ describe("mounted r7 settings first slice", () => {
   ] as const)("speaks plainly to a %s in every section", async (role) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json({ preferred: true, version: 1 })),
+      vi.fn(async (url: string) =>
+        Response.json(
+          url.endsWith("/rights-basis")
+            ? unconfirmedRights
+            : { preferred: true, version: 1 },
+        ),
+      ),
     );
     panel = await renderPanel(render(role));
     for (const { id, cards } of R7_SECTIONS) {
@@ -222,5 +252,167 @@ describe("mounted r7 settings first slice", () => {
       `/cloud-api/api/projects/${nextProject}/settings/source-captions`,
     ]);
     expect(fetch.mock.calls[0]![1].signal.aborted).toBe(true);
+  });
+});
+
+describe("r7 Rights basis", () => {
+  const clickButton = async (label: string) =>
+    act(async () => panel!.click(panel!.button(label)));
+  const pick = async (basis: string) => {
+    const radio = panel!.find<HTMLInputElement>(
+      `[data-rt-opt="${basis}"] input`,
+    );
+    radio.checked = true;
+    await act(async () => panel!.click(radio));
+  };
+
+  it("confirms a selected basis and asks before a later change", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(unconfirmedRights))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          exportsCovered: 0,
+          previousExportsCovered: 0,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(confirmedRights))
+      .mockResolvedValueOnce(Response.json(confirmedRights))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          basis: "permission_on_file",
+          version: 2,
+          exportsCovered: 0,
+          previousExportsCovered: 47,
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      setTimeout(callback, 0),
+    );
+    panel = await renderPanel(render("owner"));
+    await select("general");
+    expect(panel.button("Confirm for this project").disabled).toBe(true);
+    await pick("fair_use");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await clickButton("Confirm for this project");
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
+      basis: "fair_use",
+      expectedVersion: 0,
+      expectedExportsCovered: 0,
+      idempotencyKey: expect.any(String),
+    });
+    expect(panel.host.textContent).toContain(
+      "Confirmed by Alex Rivera on 7 Dec 2026 · covers 0 exports so far",
+    );
+
+    await clickButton("Change basis…");
+    expect(panel.host.textContent).toContain(
+      "Confirmed by Alex Rivera on 7 Dec 2026 · covers 47 exports so far",
+    );
+    expect(
+      panel.find<HTMLInputElement>('[data-rt-opt="fair_use"] input').disabled,
+    ).toBe(true);
+    await pick("permission_on_file");
+    expect(panel.find("[data-rt-change-text]").textContent).toContain(
+      "The 47 earlier exports keep Fair use (research and commentary).",
+    );
+    await clickButton("Cancel");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls[2]![1].method).toBe("GET");
+    await clickButton("Change basis…");
+    expect(panel.button("Change basis").disabled).toBe(true);
+    await pick("permission_on_file");
+    await clickButton("Change basis");
+    expect(JSON.parse(fetch.mock.calls[4]![1].body)).toMatchObject({
+      basis: "permission_on_file",
+      expectedVersion: 1,
+      expectedExportsCovered: 47,
+      idempotencyKey: expect.any(String),
+    });
+    expect(panel.find("[data-rt-current]").textContent).toContain(
+      "Permission on file",
+    );
+  });
+
+  it("lets a reader see the basis and requires explicit approval to apply a stale change again", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(confirmedRights))
+      .mockResolvedValueOnce(Response.json(confirmedRights))
+      .mockResolvedValueOnce(Response.json(confirmedRights))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "conflict",
+              message:
+                "Another Producer changed the rights basis; reload before trying again.",
+              retryable: false,
+            },
+          },
+          { status: 409 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          basis: "licensed_or_public_domain",
+          version: 2,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          basis: "licensed_or_public_domain",
+          version: 2,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          basis: "permission_on_file",
+          version: 3,
+          previousExportsCovered: 47,
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      setTimeout(callback, 0),
+    );
+    panel = await renderPanel(render("researcher"));
+    await select("general");
+    expect(panel.host.textContent).toContain("Only a Producer can change it.");
+    expect(panel.host.querySelector("[data-rt-change]")).toBeNull();
+    await select("members");
+    await panel.rerender(render("administrator"));
+    await select("general");
+    await clickButton("Change basis…");
+    await pick("permission_on_file");
+    await clickButton("Change basis");
+    expect(panel.find("[data-ps-conflict=rights]").textContent).toContain(
+      "Alex Rivera changed this while you had settings open",
+    );
+    expect(panel.find("[data-rt-current]").textContent).toContain(
+      "Licensed or public domain",
+    );
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(panel.button("Keep Licensed or public domain")).toBeDefined();
+    await clickButton("Apply Permission on file again");
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(fetch.mock.calls[5]![1].method).toBe("GET");
+    await clickButton("Change basis");
+    const first = JSON.parse(fetch.mock.calls[3]![1].body);
+    const reapplied = JSON.parse(fetch.mock.calls[6]![1].body);
+    expect(reapplied).toMatchObject({
+      basis: "permission_on_file",
+      expectedVersion: 2,
+    });
+    expect(reapplied.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(panel.find("[data-rt-current]").textContent).toContain(
+      "Permission on file",
+    );
   });
 });

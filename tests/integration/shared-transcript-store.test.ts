@@ -1,4 +1,5 @@
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
+import { confirmRightsBasis } from "../fixtures/rights-basis.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -1418,6 +1419,7 @@ describe("shared transcript store", () => {
       confirmation: "authorized_to_process" as const,
       disclosureVersion: 1,
     };
+    await confirmRightsBasis(catalog, owner, project.id);
     const exportRequest = await catalog.createClipExport(
       owner,
       project.id,
