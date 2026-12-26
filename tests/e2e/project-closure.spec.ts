@@ -898,6 +898,9 @@ test("#286 everyone can read an archived project, and nobody can change it", asy
     // It stays open: being archived is no news to someone reading it.
     await page.waitForTimeout(6_000);
     await expect(page.getByLabel("Target project")).toHaveValue(id);
+    await expect(page.locator("[data-archived-project-note]")).toContainText(
+      "Archived by Mira Chen",
+    );
     if (who === "owner") await keep(page, "archived-reading");
     await page.reload();
     await expect(page.getByLabel("Target project")).toHaveValue(id);
