@@ -8,6 +8,10 @@ screens: projects 1
 related: first-clip, invite
 ---
 
+Open the gear in Research and choose General to see the project description.
+Producers can edit it and select **Save description**. The saved description
+appears under the project name on the home page.
+
 Use the ⋯ menu on a project row to mark a project as released, archive it or delete it, depending on your role. Producers can mark a project released with or without a YouTube video. Marking it released does not change its contents or permissions.
 
 Archiving takes the project off the open projects list and makes it read-only for everyone. Use Undo immediately after archiving, or open Archived and choose Bring back as a Producer. The owner can delete an open or archived project permanently after typing its exact name. Deleting removes access for everyone; existing Resolve timelines, rendered MP4s, uploads and research imported into other projects stay where they are.

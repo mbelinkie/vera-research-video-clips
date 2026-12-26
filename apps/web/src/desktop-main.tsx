@@ -735,6 +735,7 @@ function App() {
         settings={{
           projectId: activeProject.id,
           projectName: activeProject.name,
+          projectDescription: activeProject.description,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
