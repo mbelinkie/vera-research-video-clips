@@ -1,0 +1,157 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  collectPdfPages,
+  currentPdfSearchResult,
+  scanPdfMatches,
+  type PdfIndex,
+  type PdfIndexProgress,
+  type PdfMatch,
+  type PdfSearchIdentity,
+  type PdfSearchMode,
+  type PdfTextDocument,
+} from "./pdf-search-index.ts";
+
+type IndexState =
+  | { state: "indexing"; progress: PdfIndexProgress }
+  | { state: "ready"; index: PdfIndex }
+  | { state: "error" };
+
+type MatchState =
+  | { state: "searching" }
+  | { state: "ready"; matches: Map<string, PdfMatch[]> }
+  | { state: "error" };
+
+type Scoped<T> = {
+  identity: PdfSearchIdentity;
+  revision: string;
+  value: T;
+};
+
+export type PdfKeywordCatalog =
+  | { state: "loading" | "error" }
+  | { state: "ready"; labels: readonly string[] };
+
+function useMatches(
+  identity: PdfSearchIdentity | undefined,
+  index: PdfIndex | undefined,
+  revision: string | undefined,
+  mode: PdfSearchMode,
+): MatchState | undefined {
+  const [result, setResult] = useState<
+    (Scoped<MatchState> & { index: PdfIndex }) | undefined
+  >();
+  useEffect(() => {
+    if (!identity || !index || revision === undefined) {
+      setResult(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const publish = (value: MatchState) => {
+      if (!controller.signal.aborted)
+        setResult({ identity, index, revision, value });
+    };
+    publish({ state: "searching" });
+    // Let the typing/render commit finish first. A changed query never
+    // restarts the document index or invalidates the independent keyword scan.
+    const timer = setTimeout(
+      () => {
+        void scanPdfMatches(
+          index,
+          JSON.parse(revision) as string[],
+          mode,
+          controller.signal,
+        ).then(
+          (matches) => publish({ state: "ready", matches }),
+          () => publish({ state: "error" }),
+        );
+      },
+      mode === "find" ? 80 : 0,
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [identity, index, revision, mode]);
+
+  if (!identity || !index || revision === undefined) return undefined;
+  return (
+    (result?.index === index &&
+      currentPdfSearchResult(result, identity, revision)) || {
+      state: "searching",
+    }
+  );
+}
+
+/** Mount beside the live reader; no document is opened or owned by this hook.
+ * Scope must change on access/source/version/digest changes, including retry
+ * with a new proxy. The workspace already remounts on project/user/role change.
+ */
+export function usePdfSearch(
+  pdf: PdfTextDocument | undefined,
+  scope: string,
+  query: string,
+  catalog: PdfKeywordCatalog,
+) {
+  const identity = useMemo(
+    () => (pdf ? { document: pdf, scope } : undefined),
+    [pdf, scope],
+  );
+  const [result, setResult] = useState<Scoped<IndexState>>();
+  useEffect(() => {
+    if (!identity) {
+      setResult(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const publish = (value: IndexState) => {
+      if (!controller.signal.aborted)
+        setResult({ identity, revision: "", value });
+    };
+    publish({
+      state: "indexing",
+      progress: { completed: 0, total: identity.document.numPages },
+    });
+    // StrictMode can dispose the first effect before the worker is touched.
+    const timer = setTimeout(() => {
+      let lastProgress = performance.now();
+      void collectPdfPages(identity.document, controller.signal, (progress) => {
+        const now = performance.now();
+        if (
+          progress.completed === progress.total ||
+          now - lastProgress >= 100
+        ) {
+          lastProgress = now;
+          publish({ state: "indexing", progress });
+        }
+      }).then(
+        (index) => publish({ state: "ready", index }),
+        () => publish({ state: "error" }),
+      );
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [identity]);
+
+  const state: IndexState | undefined = identity
+    ? (currentPdfSearchResult(result, identity, "") ?? {
+        state: "indexing",
+        progress: { completed: 0, total: identity.document.numPages },
+      })
+    : undefined;
+  const index = state?.state === "ready" ? state.index : undefined;
+  const find = useMatches(
+    identity,
+    index,
+    query.trim() ? JSON.stringify([query]) : undefined,
+    "find",
+  );
+  const keywords = useMatches(
+    identity,
+    index,
+    catalog.state === "ready" ? JSON.stringify(catalog.labels) : undefined,
+    "keyword",
+  );
+  return { state, find, keywords, catalogState: catalog.state };
+}
