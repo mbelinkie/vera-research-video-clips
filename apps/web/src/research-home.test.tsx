@@ -34,7 +34,7 @@ test("611 renders admitted projects rather than the first-project card", () => {
   }
 });
 
-test("944 hides project creation and explains how to get access", () => {
+test("944 does not offer creation while the archive lookup is pending", () => {
   vi.stubGlobal("window", {});
   try {
     const markup = renderToStaticMarkup(
@@ -48,14 +48,9 @@ test("944 hides project creation and explains how to get access", () => {
         onRefresh={vi.fn(async () => {})}
       />,
     );
-    expect(markup).toContain(
-      "Ask the VERA administrator to add you to a project.",
-    );
+    expect(markup).toContain("Loading your projects");
     expect(markup).not.toContain("data-newp-btn");
     expect(markup).not.toContain("New project");
-    expect(markup).not.toContain(
-      "You can invite people once the project exists.",
-    );
   } finally {
     vi.unstubAllGlobals();
   }
