@@ -11,6 +11,9 @@ related: first-clip, invite
 Open the gear in Research and choose General to see the project description.
 Producers can edit it and select **Save description**. The saved description
 appears under the project name on the home page.
+If VERA loses the save response, reconnect and reopen General. Select
+**Try again** to check the same save. If the server refuses a save, the card
+keeps your draft and shows the last confirmed description.
 
 Use the ⋯ menu on a project row to mark a project as released, archive it or delete it, depending on your role. Producers can mark a project released with or without a YouTube video. Marking it released does not change its contents or permissions.
 

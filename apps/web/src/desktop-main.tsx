@@ -622,6 +622,10 @@ function App() {
   } = languageChoices;
   const currentSourceScope = useRef(sourceScope);
   currentSourceScope.current = sourceScope;
+  const refreshSettingsProjects = () => {
+    if (currentSourceScope.current === sourceScope)
+      setProjectsRefresh((value) => value + 1);
+  };
   const activeResearchSource =
     researchSource?.projectId === projectId &&
     researchSource.scope === sourceScope
@@ -741,10 +745,8 @@ function App() {
           openToJoin: activeProject.visibility === "open_to_join",
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
-          onChanged: () => {
-            if (currentSourceScope.current === sourceScope)
-              setProjectsRefresh((value) => value + 1);
-          },
+          onChanged: refreshSettingsProjects,
+          onDescriptionOpen: refreshSettingsProjects,
         }}
         tab={
           destination === "videos"

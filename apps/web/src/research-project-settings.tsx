@@ -50,6 +50,7 @@ export type ProjectSettingsSource = Readonly<{
   archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
+  onDescriptionOpen?: (() => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;

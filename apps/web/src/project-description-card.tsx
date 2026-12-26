@@ -1,4 +1,10 @@
-import { useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ProjectSummarySchema,
   UpdateProjectDescriptionRequestSchema,
@@ -6,6 +12,10 @@ import {
   type UpdateProjectDescriptionRequest,
 } from "@research-video/contracts";
 import { offReason } from "./off-reason.ts";
+import {
+  DESCRIPTION_SAVE_DRAFT,
+  ProjectDraftContext,
+} from "./project-expiry-drafts.tsx";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import { canEditSourceCaptions } from "./project-source-captions-settings.ts";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
@@ -14,6 +24,12 @@ type SaveStatus =
   | { kind: "saving" | "saved" | "too-long" | "refused" | "failed" }
   | { kind: "retry"; request: UpdateProjectDescriptionRequest }
   | { kind: "conflict"; version: number };
+
+type DescriptionDraft = { text: string; version: number };
+type PendingDescription = {
+  draft: DescriptionDraft;
+  request: UpdateProjectDescriptionRequest;
+};
 
 const descriptionNote =
   "A few lines on what the video is for. Shown under the name on the home page.";
@@ -28,13 +44,37 @@ export function ProjectDescriptionCard({
   const latest = useRef({ source, role });
   latest.current = { source, role };
   const input = useRef<HTMLTextAreaElement>(null);
+  const registry = useContext(ProjectDraftContext);
   const operation = useRef(false);
-  const [draft, setDraft] = useState<{ text: string; version: number }>();
+  const mounted = useRef(false);
+  const release = useRef<() => void>(undefined);
+  const canEdit = canEditSourceCaptions(role) && !source.archived;
+  const [draft, setDraft] = useState<DescriptionDraft>();
   const [status, setStatus] = useState<SaveStatus>();
   const [receipt, setReceipt] = useState<{
     description: string;
     version: number;
   }>();
+  useLayoutEffect(() => {
+    if (!canEdit) return;
+    const recovered = registry?.peek<PendingDescription>(
+      DESCRIPTION_SAVE_DRAFT,
+    )?.value;
+    if (recovered) {
+      setDraft(recovered.draft);
+      setStatus({ kind: "retry", request: recovered.request });
+    }
+  }, [registry, canEdit]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (!operation.current) release.current?.();
+    };
+  }, []);
+  useEffect(() => {
+    latest.current.source.onDescriptionOpen?.();
+  }, [source.projectId, source.selfUserId]);
 
   const listed = {
     description: source.projectDescription ?? "",
@@ -42,7 +82,6 @@ export function ProjectDescriptionCard({
   };
   const current =
     receipt && receipt.version > (listed.version ?? 0) ? receipt : listed;
-  const canEdit = canEditSourceCaptions(role) && !source.archived;
   const refusal = role
     ? "Only Producers can change the description."
     : "Unavailable until project membership is verified.";
@@ -69,6 +108,7 @@ export function ProjectDescriptionCard({
       latest.current.source.selfUserId === source.selfUserId &&
       (latest.current.source.isCurrent?.() ?? true);
     if (
+      !draft ||
       operation.current ||
       !active() ||
       latest.current.source.archived ||
@@ -76,6 +116,16 @@ export function ProjectDescriptionCard({
     )
       return;
     operation.current = true;
+    // Session recovery can snapshot and unmount the card inside fetch, before
+    // its rejection reaches this handler. Bind the exact command first.
+    release.current?.();
+    registry?.consume(DESCRIPTION_SAVE_DRAFT);
+    release.current = registry?.bind(
+      DESCRIPTION_SAVE_DRAFT,
+      { draft, request } satisfies PendingDescription,
+      "Project description",
+    );
+    let needsRetry = false;
     setStatus({ kind: "saving" });
     try {
       // Like the name card, let a save finish if only the gear closes.
@@ -122,10 +172,12 @@ export function ProjectDescriptionCard({
           setStatus({ kind: error.status === 403 ? "refused" : "failed" });
         }
       } else {
+        needsRetry = true;
         setStatus({ kind: "retry", request });
       }
     } finally {
       operation.current = false;
+      if (!needsRetry || !mounted.current) release.current?.();
     }
   }
 
@@ -191,10 +243,12 @@ export function ProjectDescriptionCard({
             current.version === undefined
           )
             return;
-          setDraft({
-            text: event.currentTarget.value,
-            version: draft?.version ?? current.version,
-          });
+          const text = event.currentTarget.value;
+          setDraft(
+            text.trim() === current.description
+              ? undefined
+              : { text, version: draft?.version ?? current.version },
+          );
           setStatus(undefined);
         }}
       />
@@ -230,6 +284,11 @@ export function ProjectDescriptionCard({
       {failure && (
         <div role="alert" className="ps-failed">
           <span>{failure}</span>
+          {(status?.kind === "failed" || status?.kind === "refused") && (
+            <span style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+              Still in effect: {current.description || "No description"}.
+            </span>
+          )}
           {!blocked && status?.kind === "retry" && (
             <button
               type="button"

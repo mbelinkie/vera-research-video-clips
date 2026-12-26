@@ -2,6 +2,11 @@ import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectRole } from "@research-video/contracts";
 import { ProjectDescriptionCard } from "./project-description-card.tsx";
+import {
+  DESCRIPTION_SAVE_DRAFT,
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
 
@@ -135,6 +140,9 @@ it("shows a refused save and keeps the draft if the server rejects the role", as
   await type("My outline");
   await press("Save description");
   expect(text()).toContain("The description wasn’t changed.");
+  expect(panel.find('[role="alert"]').textContent).toContain(
+    "Still in effect: Before.",
+  );
   expect(description().value).toBe("My outline");
   expect(description().hasAttribute("readOnly"), description().outerHTML).toBe(
     true,
@@ -142,6 +150,36 @@ it("shows a refused save and keeps the draft if the server rejects the role", as
   expect(text()).not.toContain("Saved");
   expect(fetch).toHaveBeenCalledOnce();
   expect(onChanged).not.toHaveBeenCalled();
+});
+
+it("shows the last confirmed description alongside a draft refused by the server", async () => {
+  const fetch = await open(card("owner"), refusal(429, "rate_limited"));
+  await type("My outline");
+  await press("Save description");
+  expect(panel.find('[role="alert"]').textContent).toContain(
+    "Still in effect: Before.",
+  );
+  expect(description().value).toBe("My outline");
+  expect(panel.button("Save description")).toBeTruthy();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("discards a reverted draft and uses the latest description and version", async () => {
+  const fetch = await open(card("owner"), summary("New draft", 5));
+  await type("My outline");
+  await type("Before");
+  expect(panel.host.querySelectorAll("button")).toHaveLength(0);
+  await panel.rerender(
+    card("owner", {
+      ...source,
+      projectDescription: "Teammate's outline",
+      projectVersion: 4,
+    }),
+  );
+  expect(description().value).toBe("Teammate's outline");
+  await type("New draft");
+  await press("Save description");
+  expect(body(fetch, 0).expectedVersion).toBe(4);
 });
 
 it("pins the draft's version and waits for a fresh summary before allowing a reapply", async () => {
@@ -221,13 +259,48 @@ it("retries an unconfirmed save with the exact same request", async () => {
   expect(text()).toContain("Saved");
 });
 
-it("ignores a save response after switching projects", async () => {
+it("restores a pending save only after the card verifies a Producer role", async () => {
+  const request = {
+    description: "Mine",
+    expectedVersion: 3,
+    idempotencyKey: crypto.randomUUID(),
+  };
+  const previous = new ProjectDraftRegistry();
+  previous.bind(DESCRIPTION_SAVE_DRAFT, {
+    draft: { text: "  Mine  ", version: 3 },
+    request,
+  });
+  const registry = new ProjectDraftRegistry(previous.snapshot());
+  const recovered = (role: ProjectRole | undefined) => (
+    <ProjectDraftContext.Provider value={registry}>
+      {card(role)}
+    </ProjectDraftContext.Provider>
+  );
+  const fetch = await open(recovered(undefined), summary("Mine", 4));
+  expect(description().value).toBe("Before");
+  expect(panel.host.querySelectorAll("button")).toHaveLength(0);
+  await panel.rerender(recovered("editor"));
+  expect(description().value).toBe("Before");
+  expect(panel.host.querySelectorAll("button")).toHaveLength(0);
+
+  await panel.rerender(recovered("administrator"));
+  expect(description().value).toBe("  Mine  ");
+  expect(fetch).not.toHaveBeenCalled();
+  await press("Try again");
+  expect(body(fetch, 0)).toEqual(request);
+  expect(text()).toContain("Saved");
+});
+
+it("ignores a save response after switching projects and reads the saved value on return", async () => {
   const late = deferredResponse();
   let activeId = projectId;
-  const fetch = await open(
-    card("owner", { ...source, isCurrent: () => activeId === projectId }),
-    late.promise,
-  );
+  const refresh = vi.fn();
+  const first = {
+    ...source,
+    isCurrent: () => activeId === projectId,
+    onDescriptionOpen: refresh,
+  };
+  const fetch = await open(card("owner", first), late.promise);
   await type("Mine");
   await press("Save description");
   activeId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
@@ -243,4 +316,13 @@ it("ignores a save response after switching projects", async () => {
   expect(text()).not.toMatch(/Saved|Saving|Mine/);
   expect(fetch).toHaveBeenCalledOnce();
   expect(onChanged).not.toHaveBeenCalled();
+
+  activeId = projectId;
+  await panel.rerender(card("owner", first));
+  expect(refresh).toHaveBeenCalledTimes(2);
+  await panel.rerender(
+    card("owner", { ...first, projectDescription: "Mine", projectVersion: 4 }),
+  );
+  expect(description().value).toBe("Mine");
+  expect(text()).not.toMatch(/Saved|Saving/);
 });
