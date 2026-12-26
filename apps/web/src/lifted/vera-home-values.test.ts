@@ -132,3 +132,30 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
   ).toBe("+1");
   expect(veraHomeValues(input({ rosters })).rows[0]!.writers).toEqual([]);
 });
+
+test("980 retains the release marker and menu slot without changing open order", () => {
+  const release = {
+    markId: "m",
+    revision: 1,
+    markedBy: "owner",
+    markedAt: "2026-12-25T09:00:00Z",
+  };
+  const menu = vi.fn(() => "row menu");
+  const values = veraHomeValues(
+    input({
+      projects: [
+        { ...projects[0]!, release, releaseRevision: 1 },
+        projects[1]!,
+      ],
+      renderMenu: menu,
+    }),
+  );
+  expect(values.rows.map((r) => r.id)).toEqual(["view", "own"]);
+  expect(values.rows[0]).toMatchObject({
+    released: true,
+    releaseLabel: "Released December 25, 2026",
+    menu: "row menu",
+  });
+  expect(values.rows[1]?.released).toBe(false);
+  expect(menu).toHaveBeenCalledTimes(2);
+});
