@@ -80,7 +80,10 @@ export function ResearchProjectSettings(
       );
   }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<{
+    message: string;
+    roleUserId?: string;
+  }>();
 
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [status, setStatus] = useState<string>();
@@ -143,12 +146,13 @@ export function ResearchProjectSettings(
       if (!active(controller)) return false;
       setMembers([]);
       setInvitations([]);
-      setFailure(
-        (error instanceof Error
-          ? error.message
-          : "Membership request failed.") +
+      setFailure({
+        message:
+          (error instanceof Error
+            ? error.message
+            : "Membership request failed.") +
           " Close and reopen Project settings to retry.",
-      );
+      });
       return false;
     }
   }
@@ -219,14 +223,19 @@ export function ResearchProjectSettings(
               command.kind === "role"
                 ? members?.find((member) => member.userId === command.userId)
                 : undefined;
+            const roleConflict = staleRoleMessage(
+              error,
+              props.projectId,
+              command,
+              target?.displayName || "This member",
+            );
             setFailure(
-              staleRoleMessage(
-                error,
-                props.projectId,
-                command,
-                target?.displayName || "This member",
-              ) ??
-                "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+              roleConflict && command.kind === "role"
+                ? { message: roleConflict, roleUserId: command.userId }
+                : {
+                    message:
+                      "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+                  },
             );
           }
           latest.current.onChanged?.();
@@ -235,7 +244,7 @@ export function ResearchProjectSettings(
         const message =
           error instanceof Error ? error.message : "Membership request failed.";
         if (command.kind === "invite") setInviteError(message);
-        else setFailure(message);
+        else setFailure({ message });
       }
     } finally {
       if (active(controller)) {
@@ -282,7 +291,8 @@ export function ResearchProjectSettings(
     invitations,
     busy,
     status,
-    failure,
+    failure: failure?.message,
+    failureRoleUserId: failure?.roleUserId,
     inviteError,
     onCommand: (command) => void perform(command),
     ui,

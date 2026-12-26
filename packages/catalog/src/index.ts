@@ -392,6 +392,7 @@ import {
   type RevokeProjectInvitationRequest,
   type JoinOpenProjectRequest,
   type RenameProjectRequest,
+  type UpdateProjectDescriptionRequest,
   type ChangeProjectStateRequest,
   type ProjectStateCommand,
   type UpdateProjectGovernanceRequest,
@@ -605,6 +606,13 @@ class ManualTimedTranscriptImportError extends Error {
     message = "Timed transcript import is invalid.",
   ) {
     super(message);
+  }
+}
+
+class TimedTranscriptImportExpiredError extends CatalogConflictError {
+  override readonly code = "timed_transcript_import_expired";
+  constructor() {
+    super("Timed transcript import grant has expired.");
   }
 }
 
@@ -8690,11 +8698,40 @@ export class SharedProjectCatalog {
     projectId: string,
     input: RenameProjectRequest,
   ): Promise<ProjectSummary> {
+    return this.updateProjectDetails(actor, projectId, {
+      kind: "rename",
+      input,
+    });
+  }
+
+  async updateProjectDescription(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: UpdateProjectDescriptionRequest,
+  ): Promise<ProjectSummary> {
+    return this.updateProjectDetails(actor, projectId, {
+      kind: "description",
+      input,
+    });
+  }
+
+  private async updateProjectDetails(
+    actor: AuthenticatedActor,
+    projectId: string,
+    change:
+      | { kind: "rename"; input: RenameProjectRequest }
+      | { kind: "description"; input: UpdateProjectDescriptionRequest },
+  ): Promise<ProjectSummary> {
+    const { kind, input } = change;
+    const command = `project.${kind}`;
+    const [column, value] =
+      kind === "rename"
+        ? (["name", input.name] as const)
+        : (["description", input.description] as const);
     return this.memberWrite(
       actor,
       projectId,
       async (tx, actorRole, project) => {
-        const command = "project.rename";
         requireProjectDecision({ operation: "manage_project", actorRole });
         const replay = await this.readGovernanceReplay(
           actor,
@@ -8708,22 +8745,24 @@ export class SharedProjectCatalog {
         if (Number(project.version) !== input.expectedVersion)
           throw new CatalogConflictError("The project version is stale.");
         const now = this.now().toISOString();
-        if (project.name !== input.name) {
-          await insertGovernanceEvent(
-            tx,
-            projectId,
-            "project_renamed",
-            actor.userId,
-            undefined,
-            now,
-          );
+        if (project[column] !== value) {
+          if (kind === "rename") {
+            await insertGovernanceEvent(
+              tx,
+              projectId,
+              "project_renamed",
+              actor.userId,
+              undefined,
+              now,
+            );
+          }
           await tx.query(
-            "UPDATE projects SET name = $2, version = version + 1, updated_at = $3 WHERE id = $1",
-            [projectId, input.name, now],
+            `UPDATE projects SET ${column} = $2, version = version + 1, updated_at = $3 WHERE id = $1`,
+            [projectId, value, now],
           );
         }
         const summary = await this.getProjectSummary(actor, projectId);
-        // Kept for an unchanged name too: a lost reply must replay exactly.
+        // Keep a receipt for unchanged values so lost replies replay exactly.
         await this.storeGovernanceCommand(
           actor,
           projectId,
@@ -16317,6 +16356,9 @@ export class SharedProjectCatalog {
       }
       return this.loadManualTimedTranscriptImportStatus(importId);
     }
+    if (String(importRow.state) === "expired") {
+      throw new TimedTranscriptImportExpiredError();
+    }
     let finalizationToken: string | undefined;
     let resuming = false;
     if (String(importRow.state) === "finalizing") {
@@ -16357,8 +16399,13 @@ export class SharedProjectCatalog {
     }
     if (new Date(iso(importRow.expires_at)).getTime() <= this.now().getTime()) {
       await this.expireManualTimedTranscriptImport(importRow);
+      // Expiry uses a version check; another finalizer may have won the race.
+      const current = await this.loadManualTimedTranscriptImport(importId);
+      if (String(current.state) === "expired") {
+        throw new TimedTranscriptImportExpiredError();
+      }
       throw new CatalogConflictError(
-        "Timed transcript import grant has expired.",
+        "Timed transcript import changed; retry confirmation.",
       );
     }
     const targets = await this.loadManualTimedTranscriptImportTargets(importId);
@@ -19832,15 +19879,16 @@ export class SharedProjectCatalog {
     importRow: DbRow,
     sourceLanguage: string,
   ): Promise<ManualTimedTranscriptImportUploadGrant> {
+    if (String(importRow.state) === "expired") {
+      throw new TimedTranscriptImportExpiredError();
+    }
     if (String(importRow.state) !== "staged") {
       throw new CatalogConflictError(
         "Timed transcript import is already finalized.",
       );
     }
     if (new Date(iso(importRow.expires_at)).getTime() <= this.now().getTime()) {
-      throw new CatalogConflictError(
-        "Timed transcript import grant has expired.",
-      );
+      throw new TimedTranscriptImportExpiredError();
     }
     const targets = await this.loadManualTimedTranscriptImportTargets(
       String(importRow.id),

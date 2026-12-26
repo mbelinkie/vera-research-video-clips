@@ -4194,13 +4194,21 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.research-frame-header
-  [data-pop="settings"]:has([data-mem-find])
-  [data-mem-row]
-  > div:has(> [data-mem-withdraw]) {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-inline-size: 150px;
+/* At the approved 920px width the pair fits on one line, so this wraps only
+   in a panel narrower than the design draws (#516). */
+.research-frame-header [data-pop="settings"]:has([data-mem-find]) {
+  container: vera-settings / inline-size;
+}
+
+@container vera-settings (max-width: 900px) {
+  .research-frame-header
+    [data-pop="settings"]:has([data-mem-find])
+    [data-mem-row]
+    > div:has(> [data-mem-withdraw]) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-inline-size: 150px;
+  }
 }
 
 .research-frame-header

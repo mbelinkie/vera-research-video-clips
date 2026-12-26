@@ -253,10 +253,20 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.signin-failed",
       "research.account.signin-unavailable",
       "research.account.onb-no-project",
+      "research.account.members-owner",
+      "research.account.members-producer-view",
+      "research.account.members-20",
+      "research.account.members-long",
+      "research.account.members-owner-long",
+      "research.account.members-pending",
       "research.account.members-no-account-admin",
       "research.account.members-no-account-producer",
+      "research.account.members-make-producer",
+      "research.account.members-remove",
       "research.account.members-self-demote",
       "research.account.members-leave",
+      "research.account.members-owner-protected",
+      "research.account.members-hand-ownership",
       "research.account.members-first-invite",
     ],
   );
@@ -2519,8 +2529,7 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
     const id = "research.account." + state;
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
-    // Pending until CI's fidelity job shows these states match (#605 → #516).
-    assert.equal(region.status, "pending", id);
+    assert.equal(region.status, "locked", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     // Compared with the approved r7 Project settings window (#918).
     assert.equal(region.authority, "tl1106-settings-r7");
@@ -2558,8 +2567,11 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
         selfCheck: { pass: true, summary: "0 px" },
         app: { pass: false },
       };
-      assert.deepEqual(blockingFailures([result]), []);
-      assert.deepEqual(blockingFailures([{ ...result, status: "locked" }]), [
+      assert.deepEqual(
+        blockingFailures([{ ...result, status: "pending" }]),
+        [],
+      );
+      assert.deepEqual(blockingFailures([result]), [
         `${id} at ${viewport}: locked region no longer matches its design`,
       ]);
       assert.deepEqual(
@@ -2756,15 +2768,25 @@ test("632 design correction is one property on the invite row", async () => {
   );
 });
 
-test("735 the five Members views are locked against r7 at both sizes", () => {
+test("735 and 516 the fifteen Members views are locked against r7 at both sizes", () => {
   const locked = inputs.regions.regions.filter(
     (r) => r.authority === "tl1106-settings-r7" && r.status === "locked",
   );
   assert.deepEqual(locked.map((r) => r.id).sort(), [
+    "research.account.members-20",
     "research.account.members-first-invite",
+    "research.account.members-hand-ownership",
     "research.account.members-leave",
+    "research.account.members-long",
+    "research.account.members-make-producer",
     "research.account.members-no-account-admin",
     "research.account.members-no-account-producer",
+    "research.account.members-owner",
+    "research.account.members-owner-long",
+    "research.account.members-owner-protected",
+    "research.account.members-pending",
+    "research.account.members-producer-view",
+    "research.account.members-remove",
     "research.account.members-self-demote",
   ]);
   for (const region of locked) {
@@ -2801,15 +2823,49 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.deepEqual(
     list.map((e) => [e.id.slice(8), e.applies.length]),
     [
-      ["632-invite-help", 10],
-      ["632-producer-description", 10],
-      ["735-editor-description", 8],
-      ["632-researcher-description", 8],
+      ["632-invite-help", 30],
+      ["632-producer-description", 30],
+      ["735-editor-description", 28],
+      ["632-researcher-description", 28],
       ["632-self-demote-wording", 2],
       ["632-account-creator-name", 2],
-      ["632-open-to-join-wording", 6],
+      ["632-open-to-join-wording", 10],
     ],
   );
+  const approvedText = {
+    "members-632-invite-help": {
+      design: "They get an email and show here as pending until they accept.",
+      app: "They show here as pending until they accept.",
+    },
+    "members-632-producer-description": {
+      design:
+        "Everything in both modes, including settings, managing members, approving and releasing.",
+      app: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
+    },
+    "members-735-editor-description": {
+      design:
+        "Write the script and do everything in Research. Can’t change settings or manage members.",
+      app: "Research and write the script. Can’t change shared settings or manage members.",
+    },
+    "members-632-researcher-description": {
+      design: "Everything in Research. In Authoring, read and comment only.",
+      app: "Read and write Research items. Can’t change shared settings or manage members.",
+    },
+    "members-632-self-demote-wording": {
+      design:
+        "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
+      app: "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
+    },
+    "members-632-account-creator-name": {
+      design:
+        "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
+      app: "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.",
+    },
+    "members-632-open-to-join-wording": {
+      design: "Off. Only the owner can change this.",
+      app: "Off. Only the owner can enable this.",
+    },
+  };
   for (const exception of list) {
     assert.equal(
       exception.approval.link,
@@ -2828,9 +2884,28 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
       for (const entry of part.structure.ignore) {
         assert.ok(entry.values, entry.path);
         assert.match(entry.properties.join(), /^(text|box\.width)$/);
+        if (entry.properties[0] === "text") {
+          assert.deepEqual(
+            entry.values,
+            [approvedText[exception.id]],
+            `${exception.id}: ${part.region} at ${part.viewport}`,
+          );
+        }
       }
+      // Two lines are cut off by the scrolling pane, so their masks are shorter.
+      const cutOff = {
+        "632-producer-description hand-ownership 1280x800": 10,
+        "632-researcher-description 20 1280x800": 1,
+        "632-researcher-description long 1280x800": 1,
+        "632-researcher-description owner-long 1280x800": 1,
+      };
+      const where = [
+        exception.id.replace("members-", ""),
+        part.region.replace("research.account.members-", ""),
+        part.viewport,
+      ].join(" ");
       for (const { height } of part.pixels?.rectangles ?? [])
-        assert.equal(height, 12);
+        assert.equal(height, cutOff[where] ?? 12, where);
     }
   }
   const { ignore } = exceptionsFor(
@@ -3184,7 +3259,7 @@ test("537 only the two profile onboarding roots retain the reduced content canva
   }
 });
 
-test("918 pending Members comparisons use the approved r7 harness without new exceptions", () => {
+test("918 Members comparisons use the approved r7 harness", () => {
   const byState = (state) =>
     inputs.regions.regions.find((r) => r.id === "research.account." + state);
   const click = (selector) => ({ action: "click", target: { selector } });
@@ -3232,12 +3307,21 @@ test("918 pending Members comparisons use the approved r7 harness without new ex
     "members-owner-long",
     "members-pending",
   ];
+  // These differ in words or privacy the Producer has not accepted (#516).
+  const stillPending = [
+    "members-editor-view",
+    "members-researcher-view",
+    "members-viewer",
+    "members-invite-sent",
+    "members-open-to-join",
+  ];
   for (const [state, actions] of Object.entries(states)) {
     const r = byState(state);
-    assert.equal(r.status, "pending");
+    const pending = stillPending.includes(state);
+    assert.equal(r.status, pending ? "pending" : "locked", state);
     assert.equal(r.reference.design, "tl1106-settings-r7");
     assert.equal(r.authority, "tl1106-settings-r7");
-    assert.equal(r.plainBackdrop, undefined);
+    assert.equal(r.plainBackdrop, pending ? undefined : true);
     assert.equal(
       r.design.membersRosterPreset,
       rosters.includes(state) ? state : undefined,
