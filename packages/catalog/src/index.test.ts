@@ -1445,6 +1445,120 @@ describe("unified membership transitions", () => {
       f.catalog.renameProject(people.administrator, f.project.id, request),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
+  it("735 checks the live project role and state for description commands", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Producer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const denied = [await f.register("Outsider")];
+    for (const role of ["editor", "researcher", "viewer"] as const) {
+      const actor = await f.register(role);
+      await inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        actor.userId,
+        role,
+      );
+      denied.push(actor);
+    }
+    const before = await f.catalog.getProject(f.owner, f.project.id);
+    const request = {
+      description: "New description",
+      expectedVersion: before.version,
+      idempotencyKey: "description-permissions",
+    };
+    const save = (actor: AuthenticatedActor, input = request) =>
+      f.catalog.updateProjectDescription(actor, f.project.id, input);
+    for (const actor of denied) {
+      await expect(save(actor)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(await f.catalog.getProject(f.owner, f.project.id)).toEqual(before);
+    const saved = await save(producer);
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "viewer",
+      await f.version(producer.userId),
+    );
+    await expect(save(producer)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+
+    const current = await f.catalog.getProject(f.owner, f.project.id);
+    const archived = await f.catalog.changeProjectState(
+      f.owner,
+      f.project.id,
+      "archive",
+      {
+        expectedVersion: current.version,
+        idempotencyKey: "archive-description",
+      },
+    );
+    await expect(
+      save(f.owner, {
+        ...request,
+        expectedVersion: archived.version,
+        description: "",
+      }),
+    ).rejects.toMatchObject({
+      code: "project_archived",
+      statusCode: 409,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual(
+      archived,
+    );
+    expect(archived.description).toBe(saved.description);
+  });
+
+  it.each(["rename", "description"] as const)(
+    "735 detects concurrent changes to the shared project version (%s)",
+    async (otherChange) => {
+      const f = await membershipFixture();
+      const request = {
+        description: "Description A",
+        expectedVersion: f.project.version,
+        idempotencyKey: "description-a",
+      };
+      const save = () =>
+        f.catalog.updateProjectDescription(f.owner, f.project.id, request);
+      const compete = () =>
+        otherChange === "rename"
+          ? f.catalog.renameProject(f.owner, f.project.id, {
+              name: "Renamed",
+              expectedVersion: f.project.version,
+              idempotencyKey: "rename-b",
+            })
+          : f.catalog.updateProjectDescription(f.owner, f.project.id, {
+              ...request,
+              description: "Description B",
+              idempotencyKey: "description-b",
+            });
+      const outcomes = await Promise.allSettled([save(), compete()]);
+      const successes = outcomes.filter(
+        (result) => result.status === "fulfilled",
+      );
+      const failures = outcomes.filter(
+        (result) => result.status === "rejected",
+      );
+      expect(successes).toHaveLength(1);
+      expect(failures).toMatchObject([
+        {
+          reason: { statusCode: 409, message: "The project version is stale." },
+        },
+      ]);
+      const current = await f.catalog.getProjectSummary(f.owner, f.project.id);
+      expect(current).toEqual(successes[0]!.value);
+      expect(current.version).toBe(f.project.version + 1);
+    },
+  );
+
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");
