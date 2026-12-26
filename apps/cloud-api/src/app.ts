@@ -732,11 +732,13 @@ export function createCloudApi(
   app.post("/api/session/register", async (request) => {
     const body = RegisterUserRequestSchema.parse(request.body);
     if (browserAuth) return browserAuth.register(request, body.displayName);
-    return catalog.registerUser(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const user = await catalog.registerUser(
+      actor,
       body.displayName,
       body.handle,
     );
+    return { ...user, canStartProjects: await catalog.canStartProjects(actor) };
   });
 
   const languageServices = dependencies.languageServices;
@@ -1364,6 +1366,7 @@ export function createCloudApi(
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
       ...(await catalog.getCurrentUser(actor)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1382,6 +1385,7 @@ export function createCloudApi(
     }
     return SessionProfileSchema.parse({
       ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",

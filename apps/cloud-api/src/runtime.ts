@@ -325,6 +325,15 @@ async function startCloudApiRuntime(
     await database.close();
     throw error;
   }
+  const configuredOwner = process.env.PILOT_PEOPLE_PRODUCER_SUBJECT;
+  const hostedProjectCreation =
+    config.cloudAuthMode === "browser" && config.runtimeMode !== "managed-local"
+      ? configuredOwner &&
+        config.cognitoIssuer &&
+        scopedSubject(config.cognitoIssuer, configuredOwner)
+        ? { ownerSubject: configuredOwner }
+        : {}
+      : undefined;
   const catalog = new SharedProjectCatalog(
     database,
     objectStore,
@@ -332,6 +341,7 @@ async function startCloudApiRuntime(
     uploadUrlIssuer,
     pilotAdmission,
     shared?.broker,
+    hostedProjectCreation,
   );
   if (config.runtimeMode === "managed-local") {
     const authorization = process.env.MANAGED_RESEARCH_AUTHORIZATION;
@@ -740,6 +750,7 @@ async function startCloudApiRuntime(
       issuer,
       pilotAdmission,
       shared?.broker,
+      hostedProjectCreation,
     );
     const entry = createOwnerEntry({
       catalog: ownerCatalog,

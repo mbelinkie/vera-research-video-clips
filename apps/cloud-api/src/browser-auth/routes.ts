@@ -438,6 +438,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           registered: Boolean(user),
           user: user ? { id: user.id, displayName: user.displayName } : null,
           csrfToken: session.csrf,
+          ...(user
+            ? {
+                canStartProjects: await options.catalog.canStartProjects({
+                  userId: user.id,
+                  externalSubject: session.subject,
+                }),
+              }
+            : {}),
           ...(user && downtime
             ? {
                 plannedDowntime: await downtime.project({

@@ -876,6 +876,7 @@ describe("private People adapters", () => {
     let version = 0,
       generation = 0,
       disabled = false,
+      canStartProjects = false,
       role: string | null = null;
     let lastWrite: unknown;
     const options = {
@@ -901,7 +902,8 @@ describe("private People adapters", () => {
       otherMemberships: options.otherMemberships,
       protected: false,
       pending: false,
-      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}`,
+      canStartProjects,
+      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}:${Number(canStartProjects)}`,
     });
     const transport: PeopleTransport = {
       async cloudflare(method, path, payload) {
@@ -1026,11 +1028,18 @@ describe("private People adapters", () => {
           version++;
           generation++;
           disabled = false;
+          if (typeof input.canStartProjects === "boolean")
+            canStartProjects = input.canStartProjects;
+        } else if (input.action === "permission") {
+          writes.push("permission");
+          expect(typeof input.canStartProjects).toBe("boolean");
+          canStartProjects = input.canStartProjects === true;
         } else if (input.action === "remove") {
           writes.push("remove");
           role = null;
           generation++;
           disabled = true;
+          canStartProjects = false;
         } else throw new Error("unexpected catalog action");
         return state();
       },
@@ -1060,6 +1069,63 @@ describe("private People adapters", () => {
       },
     };
   }
+  it("journals invitation permission, preserves it on retry, and compares the roster revision before changing it", async () => {
+    const f = adapterFixture();
+    const invite = { ...f.t, canStartProjects: true as const };
+    f.options.failGrant = true;
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, invite, "invite")).ok,
+    ).toBe(false);
+    expect(
+      (await f.journal.load(invite.operationId))?.target.canStartProjects,
+    ).toBe(true);
+    f.options.failGrant = false;
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite")).ok,
+    ).toBe(false);
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, invite, "invite")).ok,
+    ).toBe(true);
+    const p = f.port("invite");
+    const roster = await p.list(invite.projectId);
+    const guest = roster.rows.find((r) => r.email === invite.email)!;
+    expect(guest.canStartProjects).toBe(true);
+    expect(guest.permissionRevision).toBeTruthy();
+    const owner = roster.rows.find((r) => r.email === producerEmail)!;
+    expect(owner.canStartProjects).toBe(true);
+    expect(owner.permissionRevision).toBeUndefined();
+    await p.permission(
+      invite.projectId,
+      invite.email,
+      guest.subject!,
+      guest.permissionRevision!,
+      false,
+    );
+    const updated = (await p.list(invite.projectId)).rows.find(
+      (r) => r.email === invite.email,
+    )!;
+    expect(updated.canStartProjects).toBe(false);
+    expect(updated.permissionRevision).not.toBe(guest.permissionRevision);
+    await expect(
+      p.permission(
+        invite.projectId,
+        invite.email,
+        guest.subject!,
+        guest.permissionRevision!,
+        true,
+      ),
+    ).rejects.toThrow("conflict");
+    await expect(
+      p.permission(
+        invite.projectId,
+        producerEmail,
+        owner.subject!,
+        updated.permissionRevision!,
+        false,
+      ),
+    ).rejects.toThrow("protected");
+    expect(f.writes.filter((w) => w === "permission")).toEqual(["permission"]);
+  });
   it("binds exact providers, paginates, preserves policy fields and removes in order", async () => {
     const f = adapterFixture();
     const invited = await runPeopleSteps(

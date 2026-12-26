@@ -28,6 +28,7 @@ let peopleView = null;
 let peopleProject = "";
 let peopleEmail = "";
 let peopleRole = "researcher";
+let peopleCanStartProjects = false;
 let peopleLoading = false;
 let peopleError = "";
 let queueView = null;
@@ -1364,8 +1365,10 @@ async function peopleRequest(input) {
   render();
   try {
     const { payload } = await api("/api/people", input);
-    if (payload.projects) peopleView = payload;
-    else peopleError = payload.message || "People operation unavailable.";
+    if (payload.projects) {
+      peopleView = payload;
+      if (input.action === "invite") peopleCanStartProjects = false;
+    } else peopleError = payload.message || "People operation unavailable.";
   } catch {
     peopleError = "People operation unavailable. Refresh before retrying.";
   } finally {
@@ -1401,6 +1404,9 @@ async function peopleChange(action, record) {
     role,
     confirmed: true,
     ...(record ? { operationId: record.target.operationId } : {}),
+    ...(action === "invite" && peopleCanStartProjects
+      ? { canStartProjects: true }
+      : {}),
   };
   if (
     !(await ask({
@@ -1416,12 +1422,47 @@ async function peopleChange(action, record) {
         ". Deployment " +
         peopleView.deployment +
         ". " +
-        effect,
+        effect +
+        ((action === "invite" && peopleCanStartProjects) ||
+        (record?.target.canStartProjects && action === "retry")
+          ? " Includes account-wide permission to start projects."
+          : ""),
       yes: label,
     }))
   )
     return;
   await peopleRequest(request);
+}
+
+async function peoplePermission(row, desired) {
+  if (
+    !peopleView?.checkedAt ||
+    !row.permissionRevision ||
+    peopleView.projectId !== peopleProject
+  )
+    return;
+  const request = {
+    action: "permission",
+    deployment: peopleView.deployment,
+    projectId: peopleProject,
+    email: row.email,
+    subject: row.subject,
+    revision: row.permissionRevision,
+    canStartProjects: desired,
+    confirmed: true,
+  };
+  if (
+    await ask({
+      title: "Change project creation permission?",
+      text:
+        row.email +
+        (desired ? " may start projects." : " may no longer start projects.") +
+        " This applies to the account, not just this project.",
+      yes: "Change permission",
+    })
+  )
+    await peopleRequest(request);
+  else render();
 }
 
 function renderPeople() {
@@ -1531,6 +1572,20 @@ function renderPeople() {
         ),
       ),
       h(
+        "label",
+        { for: "people-start-projects" },
+        "Can start projects (account-wide)",
+      ),
+      h("input", {
+        id: "people-start-projects",
+        type: "checkbox",
+        checked: peopleCanStartProjects,
+        disabled: busy,
+        onchange: (e) => {
+          peopleCanStartProjects = e.target.checked;
+        },
+      }),
+      h(
         "div",
         { class: "people-actions" },
         h(
@@ -1587,9 +1642,14 @@ function renderPeople() {
         h(
           "tr",
           {},
-          ["Person", "Access", "Account", "Project", "Status"].map((t) =>
-            h("th", { scope: "col" }, t),
-          ),
+          [
+            "Person",
+            "Access",
+            "Account",
+            "Project",
+            "Can start projects",
+            "Status",
+          ].map((t) => h("th", { scope: "col" }, t)),
         ),
       ),
       h(
@@ -1603,6 +1663,20 @@ function renderPeople() {
             h("td", {}, r.layers.access),
             h("td", {}, r.accountStatus),
             h("td", {}, r.membershipRole || r.layers.membership),
+            h(
+              "td",
+              {},
+              typeof r.canStartProjects === "boolean"
+                ? h("input", {
+                    type: "checkbox",
+                    "aria-label":
+                      "Can start projects: " + r.email + " (account-wide)",
+                    checked: r.canStartProjects,
+                    disabled: !available || !r.permissionRevision,
+                    onchange: (e) => void peoplePermission(r, e.target.checked),
+                  })
+                : "Unknown",
+            ),
             h(
               "td",
               {},
@@ -1666,6 +1740,7 @@ function renderPeople() {
               record.target.email +
               " · " +
               record.target.role +
+              (record.target.canStartProjects ? " · Can start projects" : "") +
               " · " +
               record.status,
           ),

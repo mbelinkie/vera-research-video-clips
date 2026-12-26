@@ -1089,6 +1089,9 @@ export class SharedProjectCatalog {
     private readonly uploadUrlIssuer: StagedUploadUrlIssuer = new MemoryStagedUploadUrlIssuer(),
     private readonly pilotAdmission?: PilotTranscriptionAdmissionPolicy,
     private readonly authorityBroker?: CatalogAuthorityBroker,
+    // Undefined preserves local/dev and managed-local behaviour. An empty
+    // hosted policy deliberately has no implicit Owner.
+    private readonly hostedProjectCreation?: { ownerSubject?: string },
   ) {
     this.database = asCloudDatabase(database);
     const cloud = this.database;
@@ -1406,7 +1409,12 @@ export class SharedProjectCatalog {
     subject: string,
     write: boolean,
   ) {
-    if (!subject.startsWith("cognito:") || subject === producerSubject)
+    if (
+      !subject.startsWith("cognito:") ||
+      subject === producerSubject ||
+      (this.hostedProjectCreation &&
+        producerSubject !== this.hostedProjectCreation.ownerSubject)
+    )
       throw new AuthorizationError("Protected account.");
     const tx = this.database;
     const userId = async (externalSubject: string) =>
@@ -1508,7 +1516,7 @@ export class SharedProjectCatalog {
     )
       throw new AuthorizationError("Project owner authority required.");
     const target = await this.database.query<DbRow>(
-      "SELECT id, admission_generation, admission_disabled FROM users WHERE external_subject = $1",
+      "SELECT id, admission_generation, admission_disabled, can_start_projects FROM users WHERE external_subject = $1",
       [subject],
     );
     const user = target.rows[0];
@@ -1523,8 +1531,13 @@ export class SharedProjectCatalog {
             project_id: string;
             role: ProjectRole;
             version: number;
+            name: string;
+            kind: ProjectKind;
+            state: "active" | "archived" | "closed";
           }>(
-            "SELECT project_id, role, version FROM project_members WHERE user_id = $1",
+            `SELECT pm.project_id, pm.role, pm.version, p.name, p.kind, p.state
+             FROM project_members pm JOIN projects p ON p.id = pm.project_id
+             WHERE pm.user_id = $1 ORDER BY pm.project_id`,
             [userId],
           )
         ).rows
@@ -1549,6 +1562,23 @@ export class SharedProjectCatalog {
         ).rows.length > 0
       : false;
     const version = current ? Number(current.version) : null;
+    // People operates on an account, not just the selected project. Bind the
+    // comparison to the complete locked membership snapshot so a concurrent
+    // addition or role/version change in another project invalidates consent.
+    const membershipRevision = createHash("sha256")
+      .update(
+        JSON.stringify(
+          members.map((member) => [
+            member.project_id,
+            member.role,
+            Number(member.version),
+            member.name,
+            member.kind,
+            member.state,
+          ]),
+        ),
+      )
+      .digest("hex");
     return {
       subject,
       userId,
@@ -1563,7 +1593,22 @@ export class SharedProjectCatalog {
         (m) => m.role === "owner" || m.role === "administrator",
       ),
       pending,
-      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}`,
+      canStartProjects: user?.can_start_projects === true,
+      // A read-only confirmation snapshot, available only to the configured
+      // hosted Owner. This does not authorize any ownership or removal write.
+      ...(this.hostedProjectCreation?.ownerSubject === producerSubject
+        ? {
+            removalInventory: members.map((member) => ({
+              projectId: member.project_id,
+              name: member.name,
+              kind: member.kind,
+              state: member.state,
+              role: member.role,
+              version: Number(member.version),
+            })),
+          }
+        : {}),
+      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}:${user?.can_start_projects === true ? 1 : 0}:${disabled ? 1 : 0}:${pending ? 1 : 0}:${membershipRevision}`,
     };
   }
 
@@ -1572,14 +1617,28 @@ export class SharedProjectCatalog {
     projectId: string;
     subject: string;
     expectedRevision: string;
-    action: "grant" | "remove";
+    action: "grant" | "remove" | "permission";
     role: "editor" | "researcher" | "viewer";
+    canStartProjects?: boolean;
   }) {
     if (
       !["editor", "researcher", "viewer"].includes(input.role) ||
-      !["grant", "remove"].includes(input.action)
+      !["grant", "remove", "permission"].includes(input.action) ||
+      (input.action === "permission" &&
+        typeof input.canStartProjects !== "boolean") ||
+      (input.canStartProjects !== undefined &&
+        (typeof input.canStartProjects !== "boolean" ||
+          input.action === "remove"))
     )
       throw new CatalogInvalidRequestError("Invalid people action.");
+    if (
+      input.canStartProjects !== undefined &&
+      (!this.hostedProjectCreation?.ownerSubject ||
+        input.producerSubject !== this.hostedProjectCreation.ownerSubject)
+    )
+      throw new AuthorizationError(
+        "Only the VERA administrator can change project creation permission.",
+      );
     const { producerSubject, projectId, subject } = input;
     return withAuthorityWriter(
       this.database,
@@ -1599,6 +1658,20 @@ export class SharedProjectCatalog {
         );
         if (before.revision !== input.expectedRevision)
           throw new CatalogConflictError("People state changed.");
+        if (input.action === "permission") {
+          if (!before.userId || before.disabled || before.pending)
+            throw new AuthorizationError("Protected or conflicting account.");
+          await this.database.query(
+            "UPDATE users SET can_start_projects = $1 WHERE id = $2",
+            [input.canStartProjects, before.userId],
+          );
+          return this.readPilotPeopleState(
+            producerSubject,
+            projectId,
+            subject,
+            before.userId,
+          );
+        }
         if (
           before.protected ||
           before.pending ||
@@ -1617,7 +1690,9 @@ export class SharedProjectCatalog {
         if (
           (input.action === "grant" &&
             before.role === stored &&
-            !before.disabled) ||
+            !before.disabled &&
+            (input.canStartProjects === undefined ||
+              input.canStartProjects === before.canStartProjects)) ||
           (input.action === "remove" && before.role === null && before.disabled)
         )
           return before;
@@ -1680,6 +1755,15 @@ export class SharedProjectCatalog {
           await this.database.query(
             "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
             [clock.rows[0]!.generation, input.action === "remove", userId],
+          );
+        }
+        if (input.action === "remove" || input.canStartProjects !== undefined) {
+          await this.database.query(
+            "UPDATE users SET can_start_projects = $1 WHERE id = $2",
+            [
+              input.action === "remove" ? false : input.canStartProjects,
+              userId,
+            ],
           );
         }
         if (input.action === "grant") {
@@ -3424,6 +3508,27 @@ export class SharedProjectCatalog {
     return this.setExportPresetDefault(actor, "project", projectId, input);
   }
 
+  /** Account capability, independent of project membership and role. */
+  async canStartProjects(actor: AuthenticatedActor): Promise<boolean> {
+    const result = await this.database.query<{ can_start_projects: boolean }>(
+      "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
+      [actor.userId, actor.externalSubject],
+    );
+    return this.allowsProjectCreation(actor, result.rows[0]);
+  }
+
+  private allowsProjectCreation(
+    actor: AuthenticatedActor,
+    account: { can_start_projects: boolean } | undefined,
+  ): boolean {
+    return Boolean(
+      account &&
+      (!this.hostedProjectCreation ||
+        actor.externalSubject === this.hostedProjectCreation.ownerSubject ||
+        account.can_start_projects),
+    );
+  }
+
   async createProject(
     actor: AuthenticatedActor,
     input: {
@@ -3448,11 +3553,16 @@ export class SharedProjectCatalog {
       );
     }
     await this.transaction(async () => {
-      const registered = await this.database.query(
-        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled FOR SHARE",
+      const registered = await this.database.query<{
+        can_start_projects: boolean;
+      }>(
+        "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
         [actor.userId, actor.externalSubject],
       );
-      if (!registered.rows.length) throw new AuthorizationError();
+      if (!this.allowsProjectCreation(actor, registered.rows[0]))
+        throw new AuthorizationError(
+          "Ask the VERA administrator to add you to a project.",
+        );
       await this.database.query(
         `INSERT INTO projects
            (id, name, description, kind, visibility, version, created_by,

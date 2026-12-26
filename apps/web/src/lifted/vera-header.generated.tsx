@@ -13,6 +13,7 @@ import "./vera-header.generated.css";
 export type LiftedVeraHeaderProps = {
   goHome: ComponentProps<"a">["onClick"];
   hdrHome: unknown;
+  canStartProjects: unknown;
   openNew: ComponentProps<"button">["onClick"];
   hdrProj: unknown;
   projName: ReactNode & ComponentProps<"h1">["title"];
@@ -88,6 +89,7 @@ export type LiftedVeraHeaderProps = {
 export function LiftedVeraHeader({
   goHome,
   hdrHome,
+  canStartProjects,
   openNew,
   hdrProj,
   projName,
@@ -175,17 +177,21 @@ export function LiftedVeraHeader({
               aria-hidden="true"
               style={css("flex:1 1 auto;min-width:24px")}
             ></span>
-            <button
-              type="button"
-              data-newp-btn="1"
-              onClick={openNew}
-              style={css(
-                "flex:0 0 auto;height:30px;padding:0 12px;display:inline-flex;align-items:center;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
-              )}
-              className="lift-vera-header-1"
-            >
-              {"New project"}
-            </button>
+            {canStartProjects ? (
+              <>
+                <button
+                  type="button"
+                  data-newp-btn="1"
+                  onClick={openNew}
+                  style={css(
+                    "flex:0 0 auto;height:30px;padding:0 12px;display:inline-flex;align-items:center;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+                  )}
+                  className="lift-vera-header-1"
+                >
+                  {"New project"}
+                </button>
+              </>
+            ) : null}
           </>
         ) : null}
         {hdrProj ? (
