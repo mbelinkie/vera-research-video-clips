@@ -191,6 +191,11 @@ name. The real public host never satisfies the third, so a tunnel that dropped i
 headers is still refused. The Mac-only listener from #271 is never a tunnel target
 and refuses proxy headers itself, so Authoring works there: that is "from the Mac
 itself". The refusal is 403 `authoring_not_available`, before the session is read.
+The page address is the one exception (#306): it goes to the same project's
+`/p/<project>/research`, from the address alone, so it says nothing about whether
+the project exists. It does so without Authoring configured too. `/api/session` and
+`/api/home` report the same answer as `authoringGated`; there is no second switch
+and no list of people.
 
 ## 7. Configuration, off by default
 
