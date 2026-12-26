@@ -57,8 +57,16 @@ const answerTo = (statement: unknown) =>
 
 /** Stand-in for Authoring: keeps what arrived, and closes sockets when told to. */
 async function standIn(
-  options: { honest?: boolean; deaf?: boolean; room?: boolean } = {},
+  options: {
+    honest?: boolean;
+    deaf?: boolean;
+    room?: boolean;
+    /** Keeps a request unanswered until this settles, as a busy service does. */
+    hold?: (incoming: IncomingMessage) => Promise<void> | undefined;
+  } = {},
 ) {
+  const running = { now: 0, most: 0 };
+  let onEdit: () => void = () => undefined;
   const seen: Seen[] = [];
   const live = new Map<string, ReturnType<typeof acceptWebSocket>[]>();
   const ended: string[] = [];
@@ -81,7 +89,7 @@ async function standIn(
   const server = createServer((incoming, outgoing) => {
     let body = "";
     incoming.on("data", (chunk: Buffer) => (body += chunk.toString("latin1")));
-    incoming.on("end", () => {
+    incoming.on("end", async () => {
       const claims = claimsOf(incoming);
       if (incoming.url === SESSION_ENDED_PATH) {
         ended.push(String(claims.sessionId));
@@ -98,6 +106,9 @@ async function standIn(
         claims,
         body,
       });
+      running.most = Math.max(running.most, ++running.now);
+      await options.hold?.(incoming);
+      running.now--;
       outgoing.writeHead(200, {
         [ANSWER_HEADER]: answer(incoming),
         "content-type": "text/plain",
@@ -121,7 +132,8 @@ async function standIn(
     const side = acceptWebSocket(
       incoming,
       socket,
-      ({ data }) => {
+      ({ opcode, data }) => {
+        if (opcode === 2) onEdit();
         if (options.room)
           for (const other of [...live.values()].flat())
             if (other !== side) other.send(data);
@@ -130,8 +142,22 @@ async function standIn(
     );
     live.set(key, [...(live.get(key) ?? []), side]);
   });
+  const raw: string[] = [];
+  server.on("connection", (socket) => {
+    socket.prependListener("data", (part: Buffer) =>
+      raw.push(part.toString("latin1")),
+    );
+  });
   await listen(server);
-  return { port: (server.address() as AddressInfo).port, seen, live, ended };
+  return {
+    raw,
+    port: (server.address() as AddressInfo).port,
+    seen,
+    live,
+    ended,
+    running,
+    onEdit: (next: () => void) => void (onEdit = next),
+  };
 }
 async function listen(server: Server) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -213,6 +239,7 @@ const upgrade = (port: number, path: string, headers: OutgoingHttpHeaders) =>
 const edit = Buffer.from([0x82, 0x83, 0, 0, 0, 0, 2, 1, 1]);
 
 const user = { id: randomUUID(), externalSubject: "s", displayName: "A" };
+const someoneElse = { ...user, id: randomUUID(), displayName: "B" };
 function fakeCatalog() {
   const state = {
     generation: 0,
@@ -229,11 +256,15 @@ function fakeCatalog() {
       disabled: state.disabled,
       generation: state.generation,
     }),
-    findUserByVerifiedSubject: async () => user,
+    // As in the database: a person's subject is the one that was asked for.
+    findUserByVerifiedSubject: async (subject: string) => ({
+      ...(subject.endsWith("#two") ? someoneElse : user),
+      externalSubject: subject,
+    }),
     getOwnMembership: async (_actor: unknown, id: string) => {
       if (!state.members.has(id))
         throw Object.assign(new Error("no"), { statusCode: 403 });
-      return {};
+      return { role: "owner" };
     },
   };
   return {
@@ -984,10 +1015,342 @@ describe("ending a session", () => {
   });
 });
 
+describe("one busy person (#890)", () => {
+  const document = (id = project) => `/authoring/projects/${id}/document`;
+  const signOutHeaders = (headers: OutgoingHttpHeaders) => {
+    const { "content-type": _json, ...rest } = headers;
+    return rest;
+  };
+  /** Authoring answers nothing of the first person's until `finish` is called. */
+  async function busy(extra: Partial<CloudApiDependencies> = {}) {
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+    const authoring = await standIn({
+      hold: (incoming) =>
+        incoming.url!.includes(project) ? finished : undefined,
+    });
+    const f = await frontDoor({ authoring, extra });
+    f.state.members.add(other);
+    await f.start();
+    return { ...f, finish };
+  }
+
+  it("sends 512 requests, runs 20, refuses the rest, and holds nobody else up", async () => {
+    let turns = 0;
+    const gate = {
+      admit: async () => {
+        turns++;
+        return { release: async () => undefined };
+      },
+    };
+    const f = await busy({
+      sharedAdmission: await SharedProcessAdmission.start(
+        gate as never,
+        {} as never,
+        "research",
+      ),
+    });
+    const startup = turns;
+    const leaver = f.signIn();
+    const browsers = [f.signIn(), f.signIn(), f.signIn()];
+    const flood = Array.from({ length: 512 }, (_, i) =>
+      send(f.port, "GET", document(), f.headers(browsers[i % 3]!)),
+    );
+    let refused = 0;
+    for (const reply of flood)
+      void reply.then(({ status }) => status === 429 && refused++);
+    const { perPerson } = usageLimits.writes.inFlight;
+    const waiting = usageLimits.writes.waiting.perPerson;
+    await vi.waitFor(
+      () => expect(refused).toBe(512 - perPerson - waiting),
+      10_000,
+    );
+    expect(f.authoring.running.now).toBe(perPerson);
+    // Research's own maintenance lock is one line for everybody as well.
+    expect(turns - startup).toBe(perPerson);
+
+    const neighbour = f.signIn("two");
+    expect(
+      (await send(f.port, "GET", document(other), f.headers(neighbour))).status,
+    ).toBe(200);
+    const typing = await upgrade(
+      f.port,
+      live.replace(project, other),
+      f.headers(neighbour, true),
+    );
+    expect(typing.status).toBe(101);
+    // The busy person can still leave.
+    expect(
+      (
+        await send(
+          f.port,
+          "POST",
+          "/authoring/account/sign-out",
+          signOutHeaders(f.headers(leaver, true)),
+        )
+      ).status,
+    ).toBe(200);
+
+    f.finish();
+    const replies = await Promise.all(flood);
+    expect(replies.filter(({ status }) => status === 200)).toHaveLength(
+      perPerson + waiting,
+    );
+    const told = replies.find(({ status }) => status === 429)!;
+    expect(told.headers["retry-after"]).toBeDefined();
+    expect(told.body).toContain("person_busy");
+    expect(f.authoring.running.most).toBeLessThanOrEqual(perPerson + 1);
+    // Every place came back, once: a second flood meets exactly the same limit.
+    f.authoring.running.most = 0;
+    await Promise.all(
+      Array.from({ length: 60 }, () =>
+        send(f.port, "GET", document(), f.headers(browsers[1]!)),
+      ),
+    );
+    expect(f.authoring.running.most).toBeLessThanOrEqual(perPerson);
+  }, 30_000);
+
+  it.each([
+    ["GET", "/authoring/nothing"],
+    ["GET", `/%61uthoring/projects/${project}/document`],
+    ["PUT", "/authoring/account"],
+  ])(
+    "holds %s %s to the limit as well, before the shared line",
+    async (method, path) => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      let turns = -1; // the service's own start
+      const gate = {
+        admit: async () => {
+          if (turns++ >= 0) await opened;
+          return { release: async () => undefined };
+        },
+      };
+      const f = await busy({
+        sharedAdmission: await SharedProcessAdmission.start(
+          gate as never,
+          {} as never,
+          "research",
+        ),
+      });
+      const who = f.signIn();
+      const sent = Array.from({ length: 60 }, () =>
+        send(f.port, method, path, f.headers(who, method !== "GET")),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(turns).toBe(usageLimits.writes.inFlight.perPerson);
+      open();
+      for (const { status } of await Promise.all(sent))
+        expect(status).toBe(404);
+    },
+  );
+
+  it("leaves no place or lease behind when someone leaves before they are counted", async () => {
+    let held = 0;
+    const gate = {
+      admit: async () => {
+        held++;
+        return { release: async () => void held-- };
+      },
+    };
+    const f = await busy({
+      ingressGuard: async () =>
+        new Promise((resolve) => setTimeout(resolve, 40)),
+      sharedAdmission: await SharedProcessAdmission.start(
+        gate as never,
+        {} as never,
+        "research",
+      ),
+    });
+    const who = f.signIn();
+    for (let n = 0; n < 25; n++) {
+      const leaving = httpRequest({
+        host: "127.0.0.1",
+        port: f.port,
+        path: document(other),
+        headers: f.headers(who),
+        agent: false,
+      });
+      leaving.on("error", () => undefined);
+      leaving.end();
+      setTimeout(() => leaving.destroy(), 15);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(held).toBe(1);
+    expect(
+      (await send(f.port, "GET", document(other), f.headers(who))).status,
+    ).toBe(200);
+  });
+
+  it("passes on no body with a GET, so both services agree where a request ends", async () => {
+    const f = await busy();
+    const hidden = `GET ${document(other)}?hidden HTTP/1.1\r\nhost: x\r\n\r\n`;
+    for (const body of [hidden, hidden + "x".repeat(600 * 1024)]) {
+      const headers = {
+        ...f.headers(f.signIn()),
+        "content-length": Buffer.byteLength(body),
+      };
+      expect(
+        (await send(f.port, "GET", document(other), headers, body)).status,
+      ).toBe(200);
+    }
+    expect(f.authoring.raw.join("")).toContain(`GET ${document(other)} HTTP`);
+    expect(f.authoring.raw.join("")).not.toContain("hidden");
+  });
+
+  it("keeps the place of someone who leaves until Authoring has finished", async () => {
+    const f = await busy({
+      usage: new UsageControl({
+        ...usageLimits.writes,
+        inFlight: { perPerson: 1, perProject: 1 },
+        waiting: { perPerson: 0 },
+      }),
+    });
+    const who = f.signIn();
+    const leaving = httpRequest({
+      host: "127.0.0.1",
+      port: f.port,
+      path: document(),
+      headers: f.headers(who),
+      agent: false,
+    });
+    leaving.on("error", () => undefined);
+    leaving.end();
+    await vi.waitFor(() => expect(f.authoring.running.now).toBe(1));
+    leaving.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const again = () =>
+      send(f.port, "GET", document(other), f.headers(who)).then(
+        ({ status }) => status,
+      );
+    expect(await again()).toBe(429);
+    f.finish();
+    await vi.waitFor(async () => expect(await again()).toBe(200));
+  });
+
+  it("never tells Authoring about a request cut off before it was all here", async () => {
+    const f = await busy({
+      usage: new UsageControl({
+        ...usageLimits.writes,
+        inFlight: { perPerson: 1, perProject: 1 },
+        waiting: { perPerson: 0 },
+      }),
+    });
+    const who = f.signIn();
+    for (let round = 0; round < 3; round++) {
+      const cut = httpRequest({
+        host: "127.0.0.1",
+        port: f.port,
+        method: "POST",
+        path: "/authoring/command",
+        headers: { ...f.headers(who, true), "content-length": 100 },
+        agent: false,
+      });
+      cut.on("error", () => undefined);
+      cut.write("{");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      cut.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(f.authoring.seen).toEqual([]);
+    expect(
+      (await send(f.port, "GET", document(other), f.headers(who))).status,
+    ).toBe(200);
+  });
+
+  it("opens every live connection a browser may have, because none keeps a place", async () => {
+    const f = await frontDoor({
+      extra: {
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          inFlight: { perPerson: 1, perProject: 1 },
+          waiting: { perPerson: 0 },
+        }),
+      },
+    });
+    await f.start();
+    const who = f.signIn();
+    for (let tab = 0; tab < 16; tab++)
+      expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+        101,
+      );
+    expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+      503,
+    );
+    expect((await send(f.port, "GET", document(), f.headers(who))).status).toBe(
+      200,
+    );
+  });
+
+  it("spends no change allowance on looking something up", async () => {
+    const f = await frontDoor({
+      extra: {
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          count: { perPerson: 1, perProject: 1, windowMs: 60_000 },
+        }),
+      },
+    });
+    await f.start();
+    const headers = f.headers(f.signIn(), true);
+    const post = async (path: string) =>
+      (await send(f.port, "POST", path, headers, "{}")).status;
+    for (let picture = 0; picture < 30; picture++)
+      expect(await post("/authoring/research-media")).toBe(200);
+    expect(await post("/authoring/research-trim")).toBe(200);
+    expect(await post("/authoring/research-trim")).toBe(429);
+    expect(await post("/authoring/research-media")).toBe(200);
+  });
+
+  it("slows one person's edits over all tabs, drops none, and leaves others alone", async () => {
+    const f = await frontDoor({
+      extra: {
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          typing: { perPerson: 10, windowMs: 400 },
+        }),
+      },
+    });
+    await f.start();
+    const stored: number[] = [];
+    const open = async (who: ReturnType<typeof f.signIn>) =>
+      (await upgrade(f.port, live, f.headers(who, true))).socket!;
+    const tabs = [await open(f.signIn()), await open(f.signIn())];
+    const neighbour = await open(f.signIn("two"));
+    f.authoring.onEdit(() => stored.push(Date.now()));
+    const started = Date.now();
+    for (let n = 0; n < 20; n++) for (const tab of tabs) tab.write(edit);
+    await vi.waitFor(() => expect(stored).toHaveLength(10));
+    neighbour.write(edit);
+    await vi.waitFor(() => expect(stored).toHaveLength(11));
+    expect(Date.now() - started).toBeLessThan(400);
+    await vi.waitFor(() => expect(stored).toHaveLength(41), 5_000);
+    // Forty edits are four windows of ten.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_150);
+    for (const tab of tabs) expect(tab.destroyed).toBe(false);
+  });
+
+  it("never slows a fast typist", () => {
+    let now = 0;
+    const usage = new UsageControl(usageLimits.writes, () => now);
+    // Fifteen keys a second for ten minutes, and a key held down for a second.
+    for (; now < 600_000; now += 1_000 / 15)
+      expect(usage.typingWait("writer")).toBe(0);
+    now += 2_000;
+    for (let repeat = 0; repeat < 33; repeat++, now += 30)
+      expect(usage.typingWait("writer")).toBe(0);
+  });
+});
+
 it("carries two people's edits both ways, complete and in order", async () => {
   // The room only passes messages on; the ten-minute run with the real editor is
-  // `npm run front-door:live-edit`.
-  const f = await frontDoor({ authoring: await standIn({ room: true }) });
+  // `npm run front-door:live-edit`. This is many times faster than anyone types,
+  // so the typing limit, which has its own test, is out of the way.
+  const typing = { perPerson: 1_000_000, windowMs: 1_000 };
+  const f = await frontDoor({
+    authoring: await standIn({ room: true }),
+    extra: { usage: new UsageControl({ ...usageLimits.writes, typing }) },
+  });
   await f.start();
   const received: string[] = ["", ""];
   const sockets = await Promise.all(
@@ -1054,7 +1417,7 @@ describe("Authoring's own side of the handover", () => {
 
   it("says Authoring is unavailable when nothing listens", async () => {
     const f = await frontDoor({
-      authoring: { port: 1, seen: [], live: new Map(), ended: [] },
+      authoring: { ...(await standIn()), port: 1 },
     });
     await f.start();
     const who = f.signIn();
@@ -1177,12 +1540,12 @@ describe("living with the rest of the service", () => {
     ).toBe(200);
   });
 
-  it("counts a problem report as a change, but never a save or typing in Authoring", async () => {
+  it("shares the write allowance with Authoring but leaves reads and sign-out available", async () => {
     const f = await frontDoor({
       extra: {
         usage: new UsageControl({
           ...usageLimits.writes,
-          count: { perPerson: 1, perProject: 1, windowMs: 60_000 },
+          count: { perPerson: 2, perProject: 2, windowMs: 60_000 },
           inFlight: { perPerson: 1, perProject: 1 },
         }),
       },
@@ -1200,6 +1563,7 @@ describe("living with the rest of the service", () => {
     ])
       expect((await post(report, forged, "{}")).status).toBe(403);
     expect((await post(report, change, "{}")).status).toBe(200);
+    expect((await post("/authoring/command", change, "{}")).status).toBe(200);
     const refused = await post(report, change, "{}");
     expect(refused.status).toBe(429);
     expect(refused.headers["retry-after"]).toBeDefined();
@@ -1208,24 +1572,44 @@ describe("living with the rest of the service", () => {
       1,
     );
 
-    for (let save = 0; save < 5; save++) {
-      expect(
-        (await post("/authoring/command", change, `{"n":${save}}`)).status,
-      ).toBe(200);
-      expect(f.authoring.seen.at(-1)!.body).toBe(`{"n":${save}}`);
-    }
-    // No body and no stated length: the byte counter must not swallow the end.
-    const ticket = `/authoring/projects/${project}/collaboration-ticket`;
-    const { "content-type": _json, ...bodyless } = change as Record<
+    const otherBrowser = f.signIn();
+    expect(
+      (await post("/authoring/command", f.headers(otherBrowser, true), "{}"))
+        .status,
+    ).toBe(429);
+    expect(
+      f.authoring.seen.filter(({ url }) => url === "/authoring/command"),
+    ).toHaveLength(1);
+    expect(
+      (
+        await send(
+          f.port,
+          "GET",
+          `/authoring/projects/${project}/document`,
+          f.headers(who),
+        )
+      ).status,
+    ).toBe(200);
+    const { "content-type": _json, ...signOut } = change as Record<
       string,
       string
     >;
-    expect((await post(ticket, bodyless)).status).toBe(200);
+    // Resuming ordinary editing is not itself a saved change.
+    expect(
+      (
+        await post(
+          `/authoring/projects/${project}/collaboration-ticket`,
+          signOut,
+        )
+      ).status,
+    ).toBe(200);
     const tab = await upgrade(f.port, live, change);
     expect(tab.status).toBe(101);
-    for (let key = 0; key < 50; key++) tab.socket!.write(edit);
-    expect((await post("/authoring/command", change, "{}")).status).toBe(200);
+    tab.socket!.write(edit);
     expect(tab.socket!.destroyed).toBe(false);
+    expect((await post("/authoring/account/sign-out", signOut)).status).toBe(
+      200,
+    );
   });
 
   it("applies the pilot's update hold to requests and upgrades", async () => {

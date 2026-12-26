@@ -206,7 +206,7 @@ export function registerChromeConnection(
             fail(429, "Other captures are saving. Try again shortly.");
           }
           deps.usage?.admit(request, {
-            person: actor.userId,
+            person: actor.externalSubject,
             project: projectId.toLowerCase(),
             bytes: Number(request.headers["content-length"] ?? 0),
           });

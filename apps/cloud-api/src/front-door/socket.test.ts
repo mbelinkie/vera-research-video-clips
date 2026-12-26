@@ -1,9 +1,11 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RollingLimit } from "../usage-limits.ts";
 import { acceptWebSocket } from "./socket-fixture.ts";
 import {
-  editObserver,
+  editPacer,
   joinLiveConnection,
   type LiveConnection,
 } from "./socket.ts";
@@ -24,10 +26,12 @@ afterEach(async () => {
 });
 
 /** An Authoring stand-in that consumes one-use tickets and echoes, behind the relay. */
-async function relay() {
+async function relay(pace?: () => number) {
   const tickets = new Set(["one", "two"]);
   const seen: Record<string, unknown>[] = [];
   const sides: ReturnType<typeof acceptWebSocket>[] = [];
+  const browsers: Duplex[] = [];
+  let stored: (data: Buffer) => void = () => undefined;
   let pongs = 0;
   const authoring = createServer();
   authoring.on("upgrade", (request, socket) => {
@@ -42,14 +46,18 @@ async function relay() {
     }
     const side = acceptWebSocket(request, socket, ({ opcode, data }) => {
       if (opcode === 10) pongs++;
-      else side.send(data);
+      else {
+        stored(data);
+        side.send(data);
+      }
     });
     sides.push(side);
   });
   const port = await listen(authoring);
   const onEdit = vi.fn();
   const door = createServer();
-  door.on("upgrade", (request, socket, head) =>
+  door.on("upgrade", (request, socket, head) => {
+    browsers.push(socket);
     joined.push(
       joinLiveConnection({
         request,
@@ -59,9 +67,10 @@ async function relay() {
         path: "/live",
         headers: { host: "authoring", "x-handover": "signed" },
         onEdit,
+        ...(pace && { pace }),
       }),
-    ),
-  );
+    );
+  });
   const url = `ws://127.0.0.1:${await listen(door)}/anything`;
   const open = async (ticket: string) => {
     const socket = new WebSocket(url, ["live", "ticket." + ticket]);
@@ -75,7 +84,17 @@ async function relay() {
     });
     return { socket, closed, opened };
   };
-  return { open, joined, seen, sides, onEdit, authoring, pongs: () => pongs };
+  return {
+    open,
+    joined,
+    seen,
+    sides,
+    onEdit,
+    authoring,
+    pongs: () => pongs,
+    browsers,
+    onStored: (next: typeof stored) => void (stored = next),
+  };
 }
 
 describe("the live connection through the front door", () => {
@@ -184,10 +203,136 @@ describe("the live connection through the front door", () => {
     ]);
     for (const size of [1, 2, 3, 5, stream.length]) {
       const onEdit = vi.fn();
-      const observe = editObserver(onEdit);
+      const pacer = editPacer(onEdit);
+      const passed: Buffer[] = [];
+      pacer.on("data", (chunk: Buffer) => passed.push(chunk));
       for (let at = 0; at < stream.length; at += size)
-        observe(stream.subarray(at, at + size));
+        pacer.write(stream.subarray(at, at + size));
       expect(onEdit, `chunks of ${size}`).toHaveBeenCalledTimes(2);
+      expect(Buffer.concat(passed).equals(stream)).toBe(true);
     }
+  });
+
+  it("holds a flood of edits back, then delivers every one in order", async () => {
+    const limit = new RollingLimit(5, 100);
+    const f = await relay(() => limit.take("alice"));
+    const { socket } = await f.open("one");
+    const got: number[] = [];
+    socket.addEventListener("message", ({ data }) =>
+      got.push(Buffer.from(data as ArrayBuffer)[1]!),
+    );
+    const sent = Array.from({ length: 30 }, (_, i) => i);
+    const started = Date.now();
+    for (const n of sent) socket.send(Buffer.from([2, n]));
+    await vi.waitFor(() => expect(got).toHaveLength(30), 5_000);
+    expect(got).toEqual(sent);
+    // Six groups of five need at least five windows. None is refused.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(490);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("still delivers what it holds when the browser leaves", async () => {
+    let waits = 1;
+    const f = await relay(() => (waits-- > 0 ? 200 : 0));
+    const { socket } = await f.open("one");
+    const stored: number[] = [];
+    f.onStored((data) => stored.push(data[1]!));
+    socket.send(Buffer.from([2, 7]));
+    socket.send(Buffer.from([2, 8]));
+    await vi.waitFor(() => expect(f.onEdit).toHaveBeenCalled());
+    // Both have arrived and neither has been passed on.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stored).toEqual([]);
+    f.browsers[0]!.destroy();
+    await vi.waitFor(() => expect(stored).toEqual([7, 8]));
+    await f.joined[0]!.closed;
+  });
+
+  it("keeps Authoring's heartbeat answered while edits wait", () => {
+    vi.useFakeTimers();
+    try {
+      const pacer = editPacer(
+        () => undefined,
+        () => 1_000,
+      );
+      const passed: Buffer[] = [];
+      pacer.on("data", (chunk: Buffer) => passed.push(chunk));
+      const edit = Buffer.from([0x82, 0x82, 0, 0, 0, 0, 2, 7]);
+      for (const byte of edit) pacer.write(Buffer.from([byte]));
+      vi.advanceTimersByTime(21_000);
+      // Whole pong frames only, before any byte of the edit, and not a flood.
+      const pong = Buffer.from([0x8a, 0x80, 0, 0, 0, 0]);
+      expect(passed.length).toBeGreaterThanOrEqual(3);
+      expect(passed.length).toBeLessThanOrEqual(6);
+      for (const frame of passed) expect(frame.equals(pong)).toBe(true);
+      pacer.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [
+      "a continued message",
+      [0x02, 0x80, 0, 0, 0, 0, 0x80, 0x82, 0, 0, 0, 0, 2, 7],
+    ],
+    ["a type written the long way", [0x82, 0x83, 0, 0, 0, 0, 0x82, 0, 7]],
+  ])("paces an edit disguised as %s", (_name, bytes) => {
+    const pace = vi.fn(() => 0);
+    const pacer = editPacer(() => undefined, pace);
+    pacer.resume();
+    pacer.write(Buffer.from(bytes));
+    expect(pace).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call a handshake answered because the browser gave up", async () => {
+    let answer!: () => void;
+    const authoring = createServer();
+    const asked = new Promise<void>((resolve) =>
+      authoring.on("upgrade", (_request, socket) => {
+        answer = () => socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+        resolve();
+      }),
+    );
+    const port = await listen(authoring);
+    const onAnswer = vi.fn();
+    const door = createServer();
+    let browser!: Duplex;
+    door.on("upgrade", (request, socket, head) => {
+      browser = socket;
+      joined.push(
+        joinLiveConnection({
+          request,
+          socket,
+          head,
+          port,
+          path: "/live",
+          headers: {},
+          onAnswer,
+        }),
+      );
+    });
+    const tab = new WebSocket(`ws://127.0.0.1:${await listen(door)}/`);
+    tab.addEventListener("error", () => undefined);
+    await asked;
+    browser.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(onAnswer).not.toHaveBeenCalled();
+    answer();
+    await joined[0]!.closed;
+    expect(onAnswer).toHaveBeenCalled();
+  });
+
+  it("drops what it holds at once when access ends", async () => {
+    const f = await relay(() => 60_000);
+    const { socket, closed } = await f.open("one");
+    const stored: Buffer[] = [];
+    f.onStored((data) => stored.push(data));
+    socket.send(Buffer.from([2, 7]));
+    await vi.waitFor(() => expect(f.onEdit).toHaveBeenCalled());
+    f.joined[0]!.destroy();
+    await closed;
+    await f.joined[0]!.closed;
+    expect(stored).toEqual([]);
   });
 });

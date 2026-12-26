@@ -148,6 +148,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0110_browser_session_revocations",
         "0112_project_release",
         "0113_library_import",
+        "0114_batch_submission_receipts",
         "0115_paid_translation_calls",
         "0117_project_shell_state",
       ]);

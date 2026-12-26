@@ -22,6 +22,8 @@ import { MemorySessionStore, SESSION_COOKIE } from "./browser-auth/sessions.ts";
 import { ANSWER_HEADER, FRONT_DOOR_HEADER } from "./front-door/handover.ts";
 import { registerWebApp } from "./front-door/web-app.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
+import { UsageControl } from "./usage-control.ts";
+import { usageLimits, type WriteLimits } from "./usage-limits.ts";
 
 const PUBLIC = "https://vera.example";
 const secret = randomBytes(32).toString("base64url");
@@ -49,6 +51,7 @@ async function setup(
     origin?: string;
     authoringStatus?: number;
     writesPaused?: boolean;
+    limits?: Partial<WriteLimits>;
   } = {},
 ) {
   // Every change gets its own later moment.
@@ -100,6 +103,11 @@ async function setup(
   const app = createCloudApi({
     catalog,
     browserAuth: auth,
+    ...(options.limits
+      ? {
+          usage: new UsageControl({ ...usageLimits.writes, ...options.limits }),
+        }
+      : {}),
     authenticate: (request) => auth.authenticate(request),
     plannedDowntime: new PlannedDowntime(home, administrator, () => now),
     ...(options.authoring
@@ -576,4 +584,84 @@ it("306 shows the downtime notice to each member until that member dismisses it"
       })
     ).statusCode,
   ).toBe(403);
+});
+
+it("306 counts opening a project and dismissing the notice as changes, and a stranger never against the project", async () => {
+  const f = await setup({
+    limits: { count: { perPerson: 3, perProject: 3, windowMs: 60_000 } },
+  });
+  const [alex, eve, mira] = [
+    await f.person("alex"),
+    await f.person("eve"),
+    await f.person("mira"),
+  ];
+  const real = await f.catalog.createProject(alex.actor, { name: "P" });
+  const deleted = await f.catalog.createProject(alex.actor, { name: "Q" });
+  await f.catalog.changeProjectState(alex.actor, deleted.id, "delete", {
+    expectedVersion: deleted.version,
+    idempotencyKey: "delete",
+  });
+  const ask = async (id: string) => {
+    const { statusCode, body } = await f.change(
+      eve,
+      "POST",
+      `/api/projects/${id}/opened`,
+      { mode: "research", admissionEpoch: 1 },
+    );
+    return [statusCode, body];
+  };
+  const missing = await ask(randomUUID());
+  expect(missing[0]).toBe(403);
+  expect(await ask(real.id)).toEqual(missing);
+  expect(await ask(deleted.id)).toEqual(missing);
+  const over = [429, expect.stringContaining("person_write_limit")];
+  for (const id of [real.id, deleted.id, randomUUID()])
+    expect(await ask(id)).toEqual(over);
+
+  // Had Eve's request counted against the project, Alex's third would fail.
+  for (let i = 0; i < 3; i++)
+    expect((await f.open(alex, real.id)).statusCode).toBe(204);
+  const fourth = await f.open(alex, real.id);
+  expect([fourth.statusCode, fourth.body]).toEqual(over);
+
+  const dismiss = () =>
+    f.change(mira, "POST", "/api/planned-downtime/dismissal", {
+      revision: randomUUID(),
+    });
+  for (let i = 0; i < 3; i++) expect((await dismiss()).statusCode).toBe(200);
+  const late = await dismiss();
+  expect([late.statusCode, late.body]).toEqual(over);
+});
+
+it("306 holds a running place while Authoring's page opens, and gives it back after the mode is kept", async () => {
+  const f = await setup({
+    authoring: "through tunnel",
+    limits: {
+      inFlight: { perPerson: 1, perProject: 1 },
+      waiting: { perPerson: 0 },
+    },
+  });
+  const [alex, eve] = [await f.person("alex"), await f.person("eve")];
+  const { id } = await f.catalog.createProject(alex.actor, { name: "P" });
+  const page = (who: Person, project = id) =>
+    f.get(who, `/p/${project}/authoring`);
+  const statuses = (await Promise.all([page(alex), page(alex)])).map(
+    (answer) => answer.statusCode,
+  );
+  expect(statuses.sort()).toEqual([200, 429]);
+  // The answer can arrive a moment before its place is given back.
+  const open = () =>
+    expect.poll(async () => (await page(alex)).statusCode).toBe(200);
+  await open();
+  expect(f.row(await f.homeOf(alex), id).lastMode).toBe("authoring");
+  // A busy project must not answer a stranger differently from a missing one.
+  const [, real] = await Promise.all([open(), page(eve)]);
+  expect([real.statusCode, real.headers.location]).toEqual([
+    303,
+    `/p/${id}/research`,
+  ]);
+  const missing = randomUUID();
+  expect((await page(eve, missing)).headers.location).toBe(
+    `/p/${missing}/research`,
+  );
 });

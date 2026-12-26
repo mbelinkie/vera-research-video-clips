@@ -29,6 +29,7 @@ const png = Buffer.from(
 );
 const minute = 60_000;
 const small: WriteLimits = {
+  ...usageLimits.writes,
   count: { perPerson: 100, perProject: 200, windowMs: minute },
   bytes: { perPerson: 1e6, perProject: 2e6, windowMs: 60 * minute },
   inFlight: { perPerson: 50, perProject: 100 },

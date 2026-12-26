@@ -147,6 +147,7 @@ export function createOwnerEntry(options: {
       matches(session.id, readCookie(request.headers.cookie, cookie))
         ? {
             key: digestSecret(session.id),
+            subject,
             csrf: session.csrf,
             lastMomentMs: session.created + options.sessionAbsoluteMs,
           }

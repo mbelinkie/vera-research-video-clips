@@ -259,6 +259,26 @@ A fresh reviewer who did not write this attacked it with experiments.
 | 7   | Low to medium | One person could use up shared capacity                                                                                                                                 | The frame reader no longer copies; one large save at a time for each session; 16 live connections for each session                                                                              |
 | 8   | Low           | Order of the update hold, `content-length` on GET, missing response list, odd upstream statuses                                                                         | Corrected here and in the code. Unknown refusal codes become 503                                                                                                                                |
 
+### One person's share (#890)
+
+Every Authoring request except page files and signing out takes one of the person's
+20 running places (60 a project) **before** it may wait for a maintenance lease or
+ask the database anything. The person is read from the session in memory; that only
+decides whom to count. A request over the limit waits; past 100 waiting it is
+refused with 429. The place is given back once, when Authoring has answered, even if
+the browser left earlier: leaving early must not start more work. For the same reason
+Authoring hears of a request only once its whole body has arrived (large saves, one
+at a time for each session, are still passed on as they come).
+
+A live connection holds a place only until it is open. Its edits are paced where the
+relay already recognises them: past 40 in 2 seconds for one person, the stream is held
+at that edit and then goes on, so nothing is dropped, refused or reordered. Edits held
+when a browser leaves still follow it, for at most 30 seconds; ending access drops them. A person far past
+the limit who closes the tab while the page still says it is saving can lose what the
+browser had not sent yet, as with any unsaved page.
+
+`npm run front-door:busy-person` measures it over both real services.
+
 ## 12. As built
 
 | Part                                     | Where                                                                        |

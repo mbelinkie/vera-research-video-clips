@@ -676,6 +676,7 @@ export interface CreateClaimedTranscriptUploadInput {
 }
 
 export interface CreateTranscriptionBatchInput {
+  submission?: { id: string; fingerprint: string };
   chromeRequestId?: string;
   youtubeDetails?: YouTubeCaptureDetails;
   submissionComment?: string;
@@ -14294,6 +14295,37 @@ export class SharedProjectCatalog {
     });
   }
 
+  private async findBatchSubmission(
+    actor: AuthenticatedActor,
+    projectId: string,
+    submission: NonNullable<CreateTranscriptionBatchInput["submission"]>,
+  ): Promise<string | undefined> {
+    const { rows } = await this.database.query<{
+      id: string;
+      submission_fingerprint: string;
+    }>(
+      "SELECT id, submission_fingerprint FROM transcription_batches WHERE project_id=$1 AND created_by=$2 AND submission_id=$3",
+      [projectId, actor.userId, submission.id],
+    );
+    const saved = rows[0];
+    if (saved && saved.submission_fingerprint !== submission.fingerprint)
+      throw new CatalogConflictError(
+        "This batch submission ID was already used for different inputs.",
+      );
+    return saved?.id;
+  }
+
+  /** Resolve a committed retry before provider calls or changing estimates. */
+  async replayTranscriptionBatch(
+    actor: AuthenticatedActor,
+    projectId: string,
+    submission: NonNullable<CreateTranscriptionBatchInput["submission"]>,
+  ): Promise<CreateTranscriptionBatchResponse | undefined> {
+    await this.authorize(actor, projectId, "write");
+    const id = await this.findBatchSubmission(actor, projectId, submission);
+    return id ? this.getTranscriptionBatch(actor, projectId, id) : undefined;
+  }
+
   async createTranscriptionBatch(
     actor: AuthenticatedActor,
     input: CreateTranscriptionBatchInput,
@@ -14504,7 +14536,25 @@ export class SharedProjectCatalog {
           await tx.query("SELECT id FROM projects WHERE id = $1 FOR UPDATE", [
             input.projectId,
           ]);
+        else if (input.submission)
+          await tx.query(
+            "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+            [input.projectId],
+          );
         await this.authorizeLocked(actor, input.projectId, "write");
+        if (input.submission) {
+          // The project lock above serializes simultaneous submissions, including
+          // across API processes. A unique index is the durable backstop.
+          const prior = await this.findBatchSubmission(
+            actor,
+            input.projectId,
+            input.submission,
+          );
+          if (prior) {
+            batchId = prior;
+            return;
+          }
+        }
         if (input.paidStart) {
           const claim = await this.paidRequests.claimStart(
             input.projectId,
@@ -14596,6 +14646,12 @@ export class SharedProjectCatalog {
         transcriptionGrantId,
         translationGrantId,
       );
+      if (input.submission) {
+        await tx.query(
+          "UPDATE transcription_batches SET submission_id=$1, submission_fingerprint=$2 WHERE id=$3",
+          [input.submission.id, input.submission.fingerprint, batchId],
+        );
+      }
       for (const item of input.items) {
         let sourceDisposition: "created" | "reused" | undefined;
         const catalogVideoId = await this.insertTranscriptionBatchItem(
@@ -16889,19 +16945,22 @@ export class SharedProjectCatalog {
         return this.loadManualTimedTranscriptImportStatus(importId);
       }
       const takeoverToken = randomUUID();
-      const resumed = await this.database.query<DbRow>(
-        `UPDATE manual_timed_transcript_imports
+      const resumed = await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
+        return this.database.query<DbRow>(
+          `UPDATE manual_timed_transcript_imports
          SET finalization_token = $1, finalization_started_at = $2,
              version = version + 1
          WHERE id = $3 AND state = 'finalizing' AND finalization_token = $4
          RETURNING *`,
-        [
-          takeoverToken,
-          this.now().toISOString(),
-          importId,
-          importRow.finalization_token,
-        ],
-      );
+          [
+            takeoverToken,
+            this.now().toISOString(),
+            importId,
+            importRow.finalization_token,
+          ],
+        );
+      });
       if (!resumed.rows[0]) {
         return this.loadManualTimedTranscriptImportStatus(importId);
       }
@@ -16973,6 +17032,7 @@ export class SharedProjectCatalog {
     let reserved = resuming;
     if (!resuming)
       await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
         const locked = await this.database.query<DbRow>(
           `SELECT state, expires_at, finalize_idempotency_key,
                   finalize_request_sha256
@@ -17088,6 +17148,7 @@ export class SharedProjectCatalog {
       });
 
       await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
         const locked = await this.database.query<DbRow>(
           `SELECT mi.*, pv.version AS current_project_video_version,
                 v.duration_ms AS current_duration_ms,
@@ -17400,6 +17461,7 @@ export class SharedProjectCatalog {
     const activatedAt = this.now().toISOString();
     let status: ManualTimedTranscriptActivationStatus | undefined;
     await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const projectVideo = await this.database.query<DbRow>(
         `SELECT pv.version, pv.active_transcript_version_id,
                 pv.current_language_decision_id,
@@ -19115,39 +19177,50 @@ export class SharedProjectCatalog {
       JSON.stringify(manifest),
       json,
     );
-    await this.transaction(async () => {
-      const current = this.translationStatus(
-        await this.lockKeptOriginal(projectId, youtubeVideoId, at),
-      );
-      if (current.state === "canceling")
-        throw new CatalogConflictError(
-          "The translation is still being canceled. Try again in a moment.",
+    let publicationPrepared = false;
+    try {
+      await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
+        const current = this.translationStatus(
+          await this.lockKeptOriginal(projectId, youtubeVideoId, at),
         );
-      if (["waiting", "translating", "ready"].includes(current.state))
-        throw new CatalogConflictError(
-          current.state === "ready"
-            ? "This video already has an English transcript."
-            : "Cancel the translation before adding subtitles.",
+        if (current.state === "canceling")
+          throw new CatalogConflictError(
+            "The translation is still being canceled. Try again in a moment.",
+          );
+        if (["waiting", "translating", "ready"].includes(current.state))
+          throw new CatalogConflictError(
+            current.state === "ready"
+              ? "This video already has an English transcript."
+              : "Cancel the translation before adding subtitles.",
+          );
+        await this.activateTranscriptVersion(
+          manifest,
+          manifestObject,
+          `english-subtitles:${id}`,
+          at,
         );
-      await this.activateTranscriptVersion(
-        manifest,
-        manifestObject,
-        `english-subtitles:${id}`,
-        at,
-      );
-      await this.database.query(
-        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
-        [at, kept.job_id],
-      );
-      await this.database.query(
-        `UPDATE transcription_batch_items
+        await this.database.query(
+          "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+          [at, kept.job_id],
+        );
+        await this.database.query(
+          `UPDATE transcription_batch_items
          SET state = 'ready_for_review', active_transcript_version_id = $1,
              error_code = NULL, error_message = NULL, error_retryable = NULL,
              version = version + 1, updated_at = $2
          WHERE job_id = $3 AND state IN ('blocked', 'failed')`,
-        [id, at, kept.job_id],
-      );
-    });
+          [id, at, kept.job_id],
+        );
+        publicationPrepared = true;
+      });
+    } catch (error) {
+      // A lost COMMIT response can leave a published manifest. Only remove
+      // objects when the transaction callback itself did not finish.
+      if (!publicationPrepared)
+        await deleteUnpublishedVersions(this.store, unpublished);
+      throw error;
+    }
     return this.getActiveTranscript(actor, projectId, catalogVideoId);
   }
 
