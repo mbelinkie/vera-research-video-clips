@@ -483,3 +483,31 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+.ps-dialog.ps-closure {
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+.ps-closure[data-closure="delete"] {
+  width: min(600px, 100%);
+}
+.ps-closure-lists {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  color: #c3c8d0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ps-closure-lists h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #f2efe8;
+}
+.ps-closure-lists ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.ps-closure-lists li + li {
+  margin-top: 5px;
+}

@@ -5,6 +5,12 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProjectRole, ProjectSummary } from "@research-video/contracts";
+import { ProjectReleaseMenu } from "./project-release-menu.tsx";
+import {
+  releaseDateLabel,
+  releaseDay,
+  type ReleaseMenuAction,
+} from "./project-release.ts";
 import { changeProjectState, readArchived } from "./project-closure.ts";
 
 const ROLE: Record<ProjectRole, string> = {
@@ -21,6 +27,10 @@ export function ArchivedList({
   address,
   request,
   onRestored,
+  revision = 0,
+  menuId,
+  onMenuToggle,
+  onMenuAction,
 }: {
   id: string;
   open: boolean;
@@ -29,6 +39,14 @@ export function ArchivedList({
   request(path: string, init?: RequestInit): Promise<unknown>;
   /** Reads the project list again. */
   onRestored(): Promise<void>;
+  revision?: number;
+  menuId?: string | null;
+  onMenuToggle?(id: string, open: boolean): void;
+  onMenuAction?(
+    project: ProjectSummary,
+    action: ReleaseMenuAction,
+    trigger: HTMLButtonElement,
+  ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>();
@@ -74,7 +92,7 @@ export function ArchivedList({
     void read();
     // Only opening and closing count, not a new request function.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, revision]);
   async function restore(project: ProjectSummary) {
     if (working.current) return;
     working.current = true;
@@ -101,7 +119,7 @@ export function ArchivedList({
     if (unknown) own.unclear = true;
     if (!unknown && !again) {
       requests.current.delete(project.id);
-      await Promise.all([read(), onRestored()]);
+      await Promise.allSettled([read(), onRestored()]);
     }
     working.current = false;
     if (reading.current < 0) return;
@@ -204,6 +222,16 @@ export function ArchivedList({
                   <span className="archived-about">
                     {project.description || "No description"}
                   </span>
+                  {project.archivedByDisplayName && (
+                    <span className="archived-about">
+                      Archived by {project.archivedByDisplayName}
+                    </span>
+                  )}
+                  {project.release && (
+                    <span className="archived-release-status">
+                      ✓ Released {releaseDateLabel(releaseDay(project.release))}
+                    </span>
+                  )}
                 </div>
                 <div role="cell" className="archived-role">
                   <span>{ROLE[project.currentUserRole]}</span>
@@ -229,16 +257,28 @@ export function ArchivedList({
                       type="button"
                       className="archived-button"
                       data-restore={project.id}
-                      aria-label={`Restore ${project.name}`}
+                      aria-label={`Bring back ${project.name}`}
                       aria-disabled={busy !== undefined || undefined}
                       onClick={() => void restore(project)}
                     >
-                      {busy === project.id ? "Restoring…" : "Restore"}
+                      {busy === project.id ? "Bringing back…" : "Bring back"}
                     </button>
                   ) : (
                     <span className="archived-count">
-                      A Producer can restore it
+                      A Producer can bring it back
                     </span>
+                  )}
+                  {onMenuToggle && onMenuAction && (
+                    <ProjectReleaseMenu
+                      project={project}
+                      closureEnabled
+                      open={menuId === project.id}
+                      onToggle={(next) => onMenuToggle(project.id, next)}
+                      onAction={(action, trigger) => {
+                        if (!working.current)
+                          onMenuAction(project, action, trigger);
+                      }}
+                    />
                   )}
                 </div>
               </div>

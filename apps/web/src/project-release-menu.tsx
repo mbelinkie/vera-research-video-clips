@@ -171,6 +171,11 @@ export function ProjectReleaseMenu({
                   role="menuitem"
                   tabIndex={-1}
                   type="button"
+                  data-closure-open={
+                    action === "archive" || action === "delete"
+                      ? action
+                      : undefined
+                  }
                   className={action === "delete" ? "release-danger" : undefined}
                   onClick={() => {
                     const el = trigger.current;

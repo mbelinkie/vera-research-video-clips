@@ -3063,10 +3063,6 @@ function App() {
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,
           onChanged: () => void refreshAccountProjects(),
-          ...(!explicitFixture && {
-            onClosed: (left: ProjectLeft) =>
-              leaveProject(activeProject.id, left),
-          }),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         account={{

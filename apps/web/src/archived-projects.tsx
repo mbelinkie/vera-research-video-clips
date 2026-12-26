@@ -53,7 +53,16 @@ let loaded: ComponentType<ListProps> | undefined;
 export function ArchivedProjects({
   request,
   onRestored,
-}: Pick<ListProps, "request" | "onRestored">) {
+  ...actions
+}: Pick<
+  ListProps,
+  | "request"
+  | "onRestored"
+  | "revision"
+  | "menuId"
+  | "onMenuToggle"
+  | "onMenuAction"
+>) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [List, setList] = useState(() => loaded);
@@ -95,6 +104,7 @@ export function ArchivedProjects({
           address={projectAddress}
           request={request}
           onRestored={onRestored}
+          {...actions}
         />
       ) : (
         open && (

@@ -16,6 +16,11 @@ import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ArchivedProjects, useHasArchived } from "./archived-projects.tsx";
+import {
+  ProjectClosureDialog,
+  type ClosureKind,
+} from "./project-closure-dialog.tsx";
+import { changeProjectState, type ProjectLeft } from "./project-closure.ts";
 import { ProjectReleaseMenu } from "./project-release-menu.tsx";
 import { ProjectReleaseDialog } from "./project-release-dialog.tsx";
 import {
@@ -90,6 +95,10 @@ export function ProfileSetup({
   );
 }
 
+type ToastAction =
+  | { label: string; projectId: string; command: ProjectReleaseCommand }
+  | { label: string; projectId: string; archiveVersion: number; key: string };
+
 const noProjects: readonly HomeProject[] = [];
 
 export function FirstProjectPage({
@@ -133,13 +142,15 @@ export function FirstProjectPage({
   const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
     null,
   );
+  const [closure, setClosure] = useState<{
+    kind: ClosureKind;
+    project: HomeProject;
+  } | null>(null);
+  const [archivedRevision, setArchivedRevision] = useState(0);
+  const closureBusy = useRef(false);
   const [toast, setToast] = useState<{
     text: string;
-    action?: {
-      label: string;
-      projectId: string;
-      command: ProjectReleaseCommand;
-    };
+    action?: ToastAction;
   } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -155,14 +166,7 @@ export function FirstProjectPage({
       clearTimeout(toastTimer.current);
     };
   }, []);
-  const notify = (
-    text: string,
-    action?: {
-      label: string;
-      projectId: string;
-      command: ProjectReleaseCommand;
-    },
-  ) => {
+  const notify = (text: string, action?: ToastAction) => {
     if (!releaseAlive.current) return;
     clearTimeout(toastTimer.current);
     setToast(action ? { text, action } : { text });
@@ -179,6 +183,100 @@ export function FirstProjectPage({
           "[data-release-menu-trigger], [data-popen], [data-newp-btn]",
         )
         ?.focus();
+  };
+  const refreshLists = async () => {
+    await onRefresh();
+    if (releaseAlive.current) setArchivedRevision((n) => n + 1);
+  };
+  const closeClosure = () => {
+    setClosure(null);
+    requestAnimationFrame(() => {
+      if (!releaseAlive.current) return;
+      const opener = releaseOpener.current;
+      (opener?.isConnected
+        ? opener
+        : (root.current?.querySelector<HTMLElement>("[data-archived-link]") ??
+          root.current?.querySelector<HTMLElement>(
+            "[data-release-menu-trigger], [data-newp-btn]",
+          ))
+      )?.focus();
+    });
+  };
+  const closureDone = async (left: ProjectLeft, version?: number) => {
+    if (!closure || !releaseAlive.current) return;
+    const projectId = closure.project.id;
+    closureBusy.current = true;
+    try {
+      await refreshLists();
+      if (!releaseAlive.current) return;
+      if (left.kind === "archived" && version !== undefined)
+        notify(`“${left.name}” is archived.`, {
+          label: "Undo",
+          projectId,
+          archiveVersion: version,
+          key: crypto.randomUUID(),
+        });
+      else
+        notify(
+          left.kind === "archived"
+            ? `“${left.name}” is archived.`
+            : `“${left.name}” was deleted.`,
+        );
+    } catch {
+      if (releaseAlive.current) {
+        setArchivedRevision((n) => n + 1);
+        notify(
+          "The change was confirmed, but the project list couldn’t be refreshed.",
+        );
+      }
+    } finally {
+      closureBusy.current = false;
+      if (releaseAlive.current) closeClosure();
+    }
+  };
+  const undoArchive = async (
+    action: Extract<ToastAction, { archiveVersion: number }>,
+  ) => {
+    if (closureBusy.current || closure || releaseBusy.current || releaseDialog)
+      return;
+    closureBusy.current = true;
+    try {
+      const result = await changeProjectState(
+        (path, init) =>
+          request(`/api/projects/${action.projectId}${path}`, init),
+        action.projectId,
+        "restore",
+        action.archiveVersion,
+        action.key,
+      );
+      if (!releaseAlive.current) return;
+      if (["unknown", "busy", "limited"].includes(result.status)) {
+        notify("VERA didn’t confirm the undo. Try again to find out.", {
+          ...action,
+          label: "Try again",
+        });
+        return;
+      }
+      await refreshLists();
+      notify(
+        result.status === "done"
+          ? "Project brought back."
+          : "The project changed or is no longer available. Nothing was undone here.",
+      );
+      requestAnimationFrame(() => {
+        if (releaseAlive.current && document.activeElement === document.body)
+          (
+            root.current?.querySelector<HTMLElement>(
+              `[data-release-menu-trigger="${action.projectId}"]`,
+            ) ??
+            root.current?.querySelector<HTMLElement>("[data-archived-link]")
+          )?.focus();
+      });
+    } catch {
+      notify("Could not refresh the projects after undo.");
+    } finally {
+      closureBusy.current = false;
+    }
   };
   const perform = async (projectId: string, command: ProjectReleaseCommand) => {
     if (releaseBusy.current)
@@ -229,8 +327,19 @@ export function FirstProjectPage({
     action: ReleaseMenuAction,
     trigger: HTMLButtonElement,
   ) => {
-    if (releaseBusy.current || releaseDialog) return;
+    if (
+      releaseBusy.current ||
+      releaseDialog ||
+      closureBusy.current ||
+      closure ||
+      open
+    )
+      return;
     releaseOpener.current = trigger;
+    if (action === "archive" || action === "delete") {
+      setClosure({ kind: action, project });
+      return;
+    }
     releaseBusy.current = true;
     try {
       const fresh = await readRelease(request, project.id);
@@ -334,6 +443,7 @@ export function FirstProjectPage({
           renderMenu: (project) => (
             <ProjectReleaseMenu
               project={project}
+              closureEnabled
               open={menuId === project.id}
               onToggle={(next) => {
                 setTooltip(null);
@@ -381,7 +491,21 @@ export function FirstProjectPage({
         accessPanel={
           status === "ready" ? (
             <>
-              <ArchivedProjects request={request} onRestored={onRefresh} />
+              <ArchivedProjects
+                request={request}
+                onRestored={onRefresh}
+                revision={archivedRevision}
+                menuId={menuId}
+                onMenuToggle={(id, next) => {
+                  setTooltip(null);
+                  setMenuId((current) =>
+                    next ? id : current === id ? null : current,
+                  );
+                }}
+                onMenuAction={(project, action, trigger) =>
+                  void handleReleaseAction(project, action, trigger)
+                }
+              />
               <CollaborationAccessPanel
                 request={request}
                 onProjectsChanged={onRefresh}
@@ -392,6 +516,20 @@ export function FirstProjectPage({
           ) : null
         }
       />
+      {closure && status === "ready" && (
+        <ProjectClosureDialog
+          key={closure.project.id + closure.kind}
+          kind={closure.kind}
+          projectId={closure.project.id}
+          projectName={closure.project.name}
+          hasVideo={Boolean(closure.project.release?.video)}
+          ask={(path, init) =>
+            request(`/api/projects/${closure.project.id}${path}`, init)
+          }
+          onCancel={closeClosure}
+          onDone={(left, version) => void closureDone(left, version)}
+        />
+      )}
       {releaseDialog && status === "ready" && (
         <ProjectReleaseDialog
           project={releaseDialog}
@@ -441,8 +579,19 @@ export function FirstProjectPage({
               type="button"
               onClick={() => {
                 const action = toast.action!;
+                if (
+                  closureBusy.current ||
+                  closure ||
+                  releaseBusy.current ||
+                  releaseDialog
+                )
+                  return;
                 setToast(null);
                 clearTimeout(toastTimer.current);
+                if ("archiveVersion" in action) {
+                  void undoArchive(action);
+                  return;
+                }
                 void perform(action.projectId, action.command).catch((e) =>
                   notify(
                     e instanceof Error

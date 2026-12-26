@@ -35,7 +35,7 @@ export type ProjectLeft = {
 };
 
 export type ProjectStateOutcome =
-  | { status: "done" }
+  | { status: "done"; version?: number }
   /** Nothing changed: the project is not as this page showed it. */
   | { status: "changed" }
   /** Nothing changed: this person may not do it (any more). */
@@ -157,6 +157,7 @@ async function decide(
   expectedVersion: number,
   idempotencyKey: string,
 ): Promise<ProjectStateOutcome> {
+  let confirmedVersion: number;
   try {
     const answer = ProjectSummarySchema.parse(
       await ask(`/state/${command}`, {
@@ -165,6 +166,7 @@ async function decide(
       }),
     );
     if (answer.id !== projectId) return { status: "unknown" };
+    confirmedVersion = answer.version;
     // A deletion is final, so its answer cannot be out of date.
     if (command === "delete")
       return { status: answer.state === "closed" ? "done" : "unknown" };
@@ -183,12 +185,10 @@ async function decide(
   }
   try {
     const now = await readProjectNow(ask, projectId);
-    return {
-      status:
-        now.state === (command === "archive" ? "archived" : "active")
-          ? "done"
-          : "changed",
-    };
+    return now.state === (command === "archive" ? "archived" : "active") &&
+      now.version === confirmedVersion
+      ? { status: "done", version: confirmedVersion }
+      : { status: "changed" };
   } catch {
     return { status: "unknown" };
   }

@@ -1,9 +1,7 @@
-/**
- * "Archive this project?" and "Delete this project?" (#286), worded by the
- * Producer on December 23, 2026. They open over Project settings, which keeps
- * the keyboard: it sends Escape here and keeps Tab inside `[data-closure]`.
- */
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { wrapDialogTab } from "./dialog-focus.ts";
+import "./research-settings-r7.css";
 import {
   accessDenied,
   changeProjectState,
@@ -17,17 +15,15 @@ export type ClosureKind = "archive" | "delete";
 
 const WORDS = {
   archive: {
-    title: "Archive this project?",
-    body: "It leaves everyone’s project list. You can restore it at any time.",
+    body: "Everyone keeps read access, and nobody can change it until a Producer brings it back. It moves to Archived, below your projects.",
     confirm: "Archive",
     busy: "Archiving…",
     not: "It wasn’t archived.",
     refused: "Only Producers can archive a project.",
   },
   delete: {
-    title: "Delete this project?",
-    body: "Everyone loses access, including you. This can’t be undone.",
-    confirm: "Delete project",
+    body: "Deleting is permanent. It closes the project for everyone and can’t be undone.",
+    confirm: "Delete permanently",
     busy: "Deleting…",
     not: "It wasn’t deleted.",
     refused: "Only the owner can delete a project.",
@@ -42,17 +38,18 @@ export function ProjectClosureDialog({
   kind,
   projectId,
   ask,
-  onBusy,
+  projectName,
+  hasVideo,
   onCancel,
   onDone,
 }: {
   kind: ClosureKind;
   projectId: string;
   ask: ProjectAsk;
-  /** While true the request is on its way, so nothing may close the dialog. */
-  onBusy(busy: boolean): void;
+  projectName: string;
+  hasVideo: boolean;
   onCancel(): void;
-  onDone(left: ProjectLeft): void;
+  onDone(left: ProjectLeft, version?: number): void;
 }) {
   const words = WORDS[kind];
   const id = useId();
@@ -75,6 +72,7 @@ export function ProjectClosureDialog({
       const next = await readProjectNow(ask, projectId);
       if (!mounted.current) return;
       setNow(next);
+      setTyped("");
       if (!mayDo(kind, next)) setProblem(words.refused);
       else if (kind === "archive" && next.state === "archived")
         setProblem("This project is already archived.");
@@ -93,7 +91,7 @@ export function ProjectClosureDialog({
     return () => {
       mounted.current = false;
     };
-    // Settings mounts one dialog for one project and one decision.
+    // Home mounts one dialog for one project and one decision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -106,25 +104,22 @@ export function ProjectClosureDialog({
     if (!ready || working.current) return;
     working.current = true;
     setBusy(true);
-    onBusy(true);
     setProblem(undefined);
     request.current ??= { key: crypto.randomUUID(), version: now.version };
     const { key, version } = request.current;
-    const { status } = await changeProjectState(
-      ask,
-      projectId,
-      kind,
-      version,
-      key,
-    );
+    const result = await changeProjectState(ask, projectId, kind, version, key);
+    const { status } = result;
     working.current = false;
     if (!mounted.current) return;
-    onBusy(false);
     if (status === "done") {
-      onDone({
-        kind: kind === "archive" ? "archived" : "deleted",
-        name: now.name,
-      });
+      working.current = true;
+      onDone(
+        {
+          kind: kind === "archive" ? "archived" : "deleted",
+          name: now.name,
+        },
+        result.version,
+      );
       return;
     }
     setBusy(false);
@@ -155,16 +150,32 @@ export function ProjectClosureDialog({
       return;
     }
     if (status === "refused") {
+      setNow(undefined);
       setProblem(`${words.not} ${words.refused}`);
       return;
     }
     setProblem(
       `${words.not} The project was in use or had just changed. Check it and try again.`,
     );
+    setNow(undefined);
+    setTyped("");
     await read(`${words.not} The project couldn’t be read again.`);
   }
 
-  return (
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (!root.current) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!working.current) onCancel();
+      } else wrapDialogTab(root.current, event);
+    };
+    document.addEventListener("keydown", keys, true);
+    return () => document.removeEventListener("keydown", keys, true);
+  }, [onCancel]);
+
+  return createPortal(
     <div className="ps-scrim">
       <div
         ref={root}
@@ -178,11 +189,40 @@ export function ProjectClosureDialog({
         tabIndex={-1}
       >
         <h2 id={id + "title"} className="ps-closure-title">
-          {words.title}
+          {kind === "archive"
+            ? `Archive “${now?.name ?? projectName}”?`
+            : `Delete “${now?.name ?? projectName}” permanently?`}
         </h2>
         <p id={id + "body"} className="ps-closure-body">
           {words.body}
         </p>
+        {kind === "delete" && (
+          <div className="ps-closure-lists">
+            <div>
+              <h3>Deleted for everyone</h3>
+              <ul>
+                <li>Script, its comments and Stash</li>
+                <li>
+                  Everything logged in Library: clips, quotes, stills and audio
+                </li>
+                <li>Project settings, keywords and members</li>
+                <li>Build history in VERA</li>
+                {hasVideo && (
+                  <li>YouTube comments popping up from its video</li>
+                )}
+              </ul>
+            </div>
+            <div>
+              <h3>Stays</h3>
+              <ul>
+                <li>Timelines already built in DaVinci Resolve</li>
+                <li>MP4s already rendered, and uploads in Drive</li>
+                <li>Research other projects imported</li>
+                {hasVideo && <li>The video on YouTube</li>}
+              </ul>
+            </div>
+          </div>
+        )}
         {kind === "delete" && (
           <label className="ps-field">
             <span className="ps-label">
@@ -196,7 +236,7 @@ export function ProjectClosureDialog({
               autoComplete="off"
               autoCapitalize="off"
               spellCheck={false}
-              readOnly={busy}
+              readOnly={busy || unclear.current}
               value={typed}
               onInput={(event) => setTyped(event.currentTarget.value)}
             />
@@ -233,6 +273,7 @@ export function ProjectClosureDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
