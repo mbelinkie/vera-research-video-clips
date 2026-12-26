@@ -135,9 +135,16 @@ describe.skipIf(!enabled)("real PostgreSQL source creator", () => {
       };
       const a = await register("First researcher");
       const b = await register("Second researcher");
-      const { id: projectId } = await left.createProject(a, {
-        name: "Attribution fixture",
-      });
+      // Seed the historical project without today's post-0117 create guard.
+      const projectId = randomUUID();
+      await first.query(
+        "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Attribution fixture',$2,'shared','invitation_only')",
+        [projectId, a.userId],
+      );
+      await first.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'owner')",
+        [projectId, a.userId],
+      );
       await inviteAndAcceptFixtureMember(
         left,
         a,

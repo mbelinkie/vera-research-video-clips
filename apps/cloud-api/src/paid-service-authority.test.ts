@@ -475,7 +475,7 @@ describe.each(services)("project authority for paid %s", (service) => {
       ),
     ) => control.beginProviderOperation(input);
     const elsewhere = await catalog.createProject(actors.researcher, {
-      name: "Elsewhere",
+      name: "Elsewhere " + randomUUID(),
     });
     await db.query(
       "INSERT INTO project_paid_service_policies(project_id,service,policy,version) VALUES ($1,$2,'everyone_except_viewers',1)",

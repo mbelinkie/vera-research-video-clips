@@ -88,6 +88,7 @@ import {
   RenameProjectRequestSchema,
   UpdateProjectDescriptionRequestSchema,
   ChangeProjectStateRequestSchema,
+  ProjectOpenedRequestSchema,
   ProjectStateCommandSchema,
   ProjectReleaseCommandSchema,
   ReleaseVideoSchema,
@@ -257,6 +258,7 @@ import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
+import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
@@ -291,7 +293,7 @@ export interface CloudApiDependencies {
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
-    "catalog" | "writesPaused" | "usage"
+    "catalog" | "writesPaused" | "usage" | "opened"
   >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
@@ -571,7 +573,9 @@ export function createCloudApi(
       return payload;
     });
   }
-  browserAuth?.routes(app, dependencies.plannedDowntime);
+  const authoringGated = (request: FastifyRequest) =>
+    isAuthoringGated(dependencies?.authoring, request);
+  browserAuth?.routes(app, dependencies?.plannedDowntime, authoringGated);
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;
@@ -730,10 +734,30 @@ export function createCloudApi(
   if (usage && browserAuth)
     installUsageLimits(app, { usage, catalog, authenticate });
 
+  // A gated person's Authoring address opens the project in Research, which
+  // also explains having no access or no such project (#306).
+  if (browserAuth)
+    app.addHook("onRequest", async (request, reply) => {
+      const instead =
+        request.method === "GET" && authoringGated(request)
+          ? researchInstead(request.url)
+          : undefined;
+      if (instead)
+        return reply
+          .header("cache-control", "no-store")
+          .code(303)
+          .redirect(instead);
+    });
   if (browserAuth && dependencies.authoring)
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
       catalog,
+      opened: (actor, { projectId, admissionEpoch }) =>
+        catalog.recordOwnObservedShellMode(actor, projectId, {
+          mode: "authoring",
+          admissionEpoch,
+          revision: String(Date.now()),
+        }),
       ...(usage && { usage }),
       writesPaused: async () => {
         const local = dependencies.localArtifacts;
@@ -1486,6 +1510,24 @@ export function createCloudApi(
       .object({ state: z.enum(["active", "archived"]).default("active") })
       .parse(request.query);
     return catalog.listProjects(await authenticate(request), false, state);
+  });
+
+  /** Each person's own view of their projects, never anyone else's (#306). */
+  app.get("/api/home", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const actor = await authenticate(request);
+    return catalog.getOwnHomeState(actor, authoringGated(request));
+  });
+
+  app.post("/api/projects/:projectId/opened", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.recordOwnResearchOpened(
+      actor,
+      projectId,
+      ProjectOpenedRequestSchema.parse(request.body),
+    );
+    return reply.status(204).send();
   });
 
   app.post("/api/projects/:projectId/state/:command", async (request) => {
