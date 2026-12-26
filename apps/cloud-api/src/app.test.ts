@@ -6469,6 +6469,14 @@ describe("cloud API", () => {
         )
       ).rows.length;
     expect(await countBatches()).toBe(1);
+    // Checking the same batch again can change the price it was shown.
+    const repriced = await submit({
+      ...payload,
+      submissionId,
+      acceptedEstimateMicros: 1_240_000,
+    });
+    expect(repriced.statusCode).toBe(201);
+    expect(repriced.json().batch.id).toBe(first.json().batch.id);
     const changed = await submit({
       ...payload,
       name: "Different",
@@ -6543,6 +6551,32 @@ describe("cloud API", () => {
     );
     expect((await submitAsMember()).statusCode).toBe(403);
     expect(await countBatches()).toBe(3);
+
+    const otherProject = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Another project" },
+    });
+    const otherId = otherProject.json<{ id: string }>().id;
+    const elsewhere = await app.inject({
+      method: "POST",
+      url: `/api/projects/${otherId}/transcription-batches`,
+      headers: { authorization },
+      payload: { ...payload, submissionId },
+    });
+    expect(elsewhere.statusCode).toBe(201);
+    expect(elsewhere.json().batch).toMatchObject({ projectId: otherId });
+    expect(elsewhere.json().batch.id).not.toBe(first.json().batch.id);
+
+    const together = { ...payload, submissionId: randomUUID() };
+    const [left, right] = await Promise.all([
+      submit(together),
+      submit(together),
+    ]);
+    expect([left.statusCode, right.statusCode]).toEqual([201, 201]);
+    expect(left.json().batch.id).toBe(right.json().batch.id);
+    expect(await countBatches()).toBe(4);
   });
 
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {

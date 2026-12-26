@@ -825,7 +825,6 @@ export function BatchWorkspace({
         name: batchName.trim(),
         inputs,
         ...requestOptions,
-        ...paidStart.start,
       };
       const submission = batchSubmissionFor(
         batchSubmission.current,
@@ -839,6 +838,7 @@ export function BatchWorkspace({
           method: "POST",
           body: JSON.stringify({
             ...intent,
+            ...paidStart.start,
             submissionId: submission.id,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),

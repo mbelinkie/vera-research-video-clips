@@ -3536,8 +3536,16 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
-        // Review IDs are short-lived hints, not part of the submitted intent.
-        const { submissionId, reviewId: _reviewId, ...intent } = body;
+        // Checking a batch again can change its review ID, its price and whether
+        // it needs paid translation. None of those makes a retry a new batch,
+        // and a replay starts nothing, so it can't spend more than was approved.
+        const {
+          submissionId,
+          reviewId: _reviewId,
+          acceptedEstimateMicros: _accepted,
+          translationConsent: _consent,
+          ...intent
+        } = body;
         const submission = submissionId
           ? {
               id: submissionId,
