@@ -97,6 +97,22 @@ async function authorityCatalog(now: () => Date = () => new Date()) {
   };
 }
 
+it("durably and idempotently revokes only the named browser session digest", async () => {
+  const { database, store, catalog } = await authorityCatalog();
+  const first = digest(Buffer.from("first browser"));
+  const other = digest(Buffer.from("other browser"));
+  expect(await catalog.isBrowserSessionRevoked(first)).toBe(false);
+  await catalog.revokeBrowserSession(first);
+  await catalog.revokeBrowserSession(first);
+  const restarted = new SharedProjectCatalog(database, store);
+  expect(await restarted.isBrowserSessionRevoked(first)).toBe(true);
+  expect(await restarted.isBrowserSessionRevoked(other)).toBe(false);
+  expect(
+    (await database.query("SELECT * FROM browser_session_revocations")).rows,
+  ).toEqual([{ session_key_digest: first }]);
+  await expect(catalog.revokeBrowserSession("not-a-digest")).rejects.toThrow();
+});
+
 function authorityActor(name: string): AuthenticatedActor {
   return {
     userId: randomUUID(),
