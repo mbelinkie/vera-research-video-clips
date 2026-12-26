@@ -8102,6 +8102,55 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   }
 });
 
+test("735 a Producer resolves a stale description in the Research gear and sees it after reload", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string; version: number }>(
+      await api(context, accessListPath, "POST", {
+        name: `Description ${crypto.randomUUID()}`,
+        description: "Original outline",
+      }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    const openGeneral = async () => {
+      await page.locator("[data-gear]").click();
+      await page.locator('#tl-settings [data-set-nav="general"]').click();
+    };
+    await openGeneral();
+    await expect(description).toHaveValue("Original outline");
+    await description.fill("Updated outline\nSecond line");
+    await json(
+      await api(
+        context,
+        `${accessListPath}/${project.id}/description`,
+        "PATCH",
+        {
+          description: "A teammate’s outline",
+          expectedVersion: project.version,
+          idempotencyKey: crypto.randomUUID(),
+        },
+      ),
+    );
+    await card.getByRole("button", { name: "Save description" }).click();
+    await expect(card.getByRole("alert")).toContainText("A teammate’s outline");
+    await expect(description).toHaveValue("Updated outline\nSecond line");
+    await card.getByRole("button", { name: "Apply again" }).click();
+    await expect(card.getByRole("status")).toHaveText("Saved");
+
+    await page.reload();
+    await openGeneral();
+    await expect(description).toHaveValue("Updated outline\nSecond line");
+  } finally {
+    await context.close();
+  }
+});
+
 test("286 a Producer renames the project in Research, and the page and list follow", async ({
   browser,
 }) => {
