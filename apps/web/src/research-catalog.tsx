@@ -500,7 +500,7 @@ export function ResearchCatalog({
       window.cancelAnimationFrame(pending);
       frame.style.removeProperty(name);
     };
-  }, [sources, visible, libraryList]);
+  }, [sources, visible, libraryList, keywordId]);
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -1814,6 +1814,18 @@ export function ResearchCatalog({
           {textSizeControl}
         </div>
       )}
+      {keywordId && (
+        <div className="research-sources-keyword-filter">
+          <span>Keyword: {keywordSources?.label}</span>
+          <button
+            ref={keywordFilterRef}
+            type="button"
+            onClick={onClearKeywordSources}
+          >
+            Clear keyword filter
+          </button>
+        </div>
+      )}
       {sources && (
         <div className="research-sources-frame" ref={sourcesFrameRef}>
           <div
@@ -1824,18 +1836,6 @@ export function ResearchCatalog({
             onFocus={(event) => setAddFocus(pointToAdd(event))}
             onBlur={() => setAddFocus(undefined)}
           >
-            {keywordId && (
-              <div className="research-sources-keyword-filter">
-                <span>Keyword: {keywordSources?.label}</span>
-                <button
-                  ref={keywordFilterRef}
-                  type="button"
-                  onClick={onClearKeywordSources}
-                >
-                  Clear keyword filter
-                </button>
-              </div>
-            )}
             {emptyWords ? (
               <HelpEmpty
                 words={emptyWords}

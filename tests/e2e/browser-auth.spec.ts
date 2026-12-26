@@ -9764,7 +9764,7 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
       enabled: false,
     });
     await card
-      .getByRole("button", { name: "Enable Rip current", exact: true })
+      .getByRole("button", { name: "Restore Rip current", exact: true })
       .click();
     await expect(
       card.getByRole("button", { name: "Edit Rip current", exact: true }),
@@ -9802,7 +9802,7 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await form
       .getByRole("textbox", { name: "Keyword", exact: true })
       .fill("Sea");
-    await form.getByRole("button", { name: "Disable phrase" }).click();
+    await form.getByRole("button", { name: "Disable phrase Mar" }).click();
     await form.getByRole("button", { name: "Save", exact: true }).click();
     await expect(card.getByText("Saved Sea.")).toBeVisible();
     await page.reload();
@@ -9810,7 +9810,7 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     card = await openKeywords();
     await expect(card.getByText("Sea", { exact: true })).toBeVisible();
     await expect(
-      card.getByText("Also matches: Mar (es) (disabled)"),
+      card.getByText("Also matches: Mar (Spanish) · disabled"),
     ).toBeVisible();
   } finally {
     await context.close();

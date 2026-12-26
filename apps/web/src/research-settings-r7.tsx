@@ -755,7 +755,16 @@ export function ResearchSettingsR7({
         event.stopPropagation();
         if (closing) {
           if (!closingBusy.current) cancelClosing();
-        } else if (!onEscape?.()) onClose();
+        } else {
+          const form = (event.target as Element | null)?.closest?.(
+            "[data-kw-form]",
+          );
+          if (form) {
+            const cancel =
+              form.querySelector<HTMLButtonElement>("[data-kw-f-cancel]");
+            if (cancel && !cancel.disabled) cancel.click();
+          } else if (!onEscape?.()) onClose();
+        }
         return;
       }
       if (!dialog.current || event.defaultPrevented) return;

@@ -95,7 +95,7 @@ describe("mounted project keywords", () => {
     await act(async () => panel!.click(panel!.button("Edit")));
     await act(async () => panel!.click(panel!.button("Disable keyword")));
     expect(panel.host.textContent).toContain("Not marked while disabled");
-    await act(async () => panel!.click(panel!.button("Enable")));
+    await act(async () => panel!.click(panel!.button("Restore")));
     expect(panel.host.textContent).toContain("No matches");
     expect(changed).toHaveBeenCalledTimes(3);
     expect(fetch.mock.calls.map((c) => [c[0], c[1].method ?? "GET"])).toEqual([
@@ -203,7 +203,7 @@ describe("mounted project keywords", () => {
 });
 
 describe("keyword details and filtering", () => {
-  it("submits one complete versioned edit, preserves disabled phrases and navigates by keyword ID", async () => {
+  it("submits one complete versioned edit with a language and navigates by keyword ID", async () => {
     const k = keywordFixture(10, "Ocean", true, 3);
     const saved = {
       ...k,
@@ -254,11 +254,12 @@ describe("keyword details and filtering", () => {
     await act(async () =>
       panel!.type(panel!.find('[aria-label="Phrase 1"]'), "Mar"),
     );
-    // Select via a real change event.
+    // Linkedom requires clearing the old option before selecting the next.
     const language = panel.find<HTMLSelectElement>(
       '[aria-label="Language for phrase 1"]',
     );
     await act(async () => {
+      language.querySelector('option[value="en"]')!.removeAttribute("selected");
       language
         .querySelector('option[value="es"]')!
         .setAttribute("selected", "");

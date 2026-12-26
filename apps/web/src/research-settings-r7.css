@@ -643,3 +643,9 @@
     sans-serif;
   overflow-wrap: anywhere;
 }
+.ps-kw-list [data-kw-disabled="true"] .ps-kw-label {
+  color: #9aa1ab;
+}
+.ps-kw-label strong {
+  font-weight: 600;
+}

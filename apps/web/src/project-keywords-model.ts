@@ -63,7 +63,8 @@ export function otherPhraseOwner(
   return catalog.keywords.find(
     (k) =>
       k.id !== editingId &&
-      k.aliases.some((a) => a.normalizedPhrase === normalized),
+      (normalizeProjectKeywordPhrase(k.label) === normalized ||
+        k.aliases.some((a) => a.normalizedPhrase === normalized)),
   );
 }
 
@@ -152,17 +153,29 @@ export function detailsKeyword(
   if (!label) throw new Error("Enter the keyword.");
   const aliases = draft.aliases.filter((a) => a.id || a.phrase.trim());
   const seen = new Set([normalizeProjectKeywordPhrase(label)]);
-  for (const phrase of [
-    label,
-    ...aliases.filter((a) => !a.implicit).map((a) => a.phrase.trim()),
-  ]) {
-    if (!phrase)
-      throw new Error("A saved phrase can’t be empty. Disable it instead.");
+  const checkOwner = (phrase: string) => {
     const owner = otherPhraseOwner(catalog, phrase, draft.original?.id);
     if (owner)
       throw new Error(
         `“${phrase}” is already used by “${owner.label}”${owner.enabled ? "." : ", which is disabled."}`,
       );
+  };
+  // Existing legacy collisions remain reserved but do not prevent unrelated edits.
+  if (
+    !draft.original ||
+    normalizeProjectKeywordPhrase(draft.original.label) !==
+      normalizeProjectKeywordPhrase(label)
+  )
+    checkOwner(label);
+  for (const alias of aliases.filter((a) => !a.implicit)) {
+    if (!alias.phrase.trim())
+      throw new Error("A saved phrase can’t be empty. Disable it instead.");
+    const old = draft.original?.aliases.find((a) => a.id === alias.id);
+    if (
+      !old ||
+      old.normalizedPhrase !== normalizeProjectKeywordPhrase(alias.phrase)
+    )
+      checkOwner(alias.phrase);
   }
   for (const alias of aliases.filter((a) => !a.implicit)) {
     const normalized = normalizeProjectKeywordPhrase(alias.phrase);
@@ -201,12 +214,61 @@ export function detailsKeyword(
       aliases: aliases.map((a) => ({
         phrase: a.phrase,
         language: a.language,
-        enabled: a.implicit ? true : a.enabled,
+        enabled: a.enabled,
         ...(a.id ? { id: a.id, expectedAliasVersion: a.version } : {}),
       })),
       idempotencyKey: key,
     }),
   } as const;
+}
+export function keywordDraftChanged(draft: KeywordDraft) {
+  const original = draft.original;
+  if (!original) return true;
+  return (
+    draft.label.trim() !== original.label ||
+    draft.description.trim() !== (original.description ?? "") ||
+    draft.aliases.some((a) => {
+      if (!a.id) return !!a.phrase.trim();
+      const old = original.aliases.find((x) => x.id === a.id);
+      return (
+        !old ||
+        a.phrase.trim() !== old.phrase ||
+        a.language !== old.language ||
+        a.enabled !== old.enabled
+      );
+    })
+  );
+}
+export function sameKeywordDetails(a: ProjectKeyword, b: ProjectKeyword) {
+  return (
+    a.label === b.label &&
+    a.enabled === b.enabled &&
+    a.description === b.description &&
+    a.aliases.length === b.aliases.length &&
+    a.aliases.every((alias) =>
+      b.aliases.some(
+        (other) =>
+          alias.id === other.id &&
+          alias.version === other.version &&
+          alias.phrase === other.phrase &&
+          alias.enabled === other.enabled &&
+          alias.language === other.language,
+      ),
+    )
+  );
+}
+export const keywordLanguages = [
+  ["mul", "Any language"],
+  ["en", "English"],
+  ["es", "Spanish"],
+  ["fr", "French"],
+  ["pt", "Portuguese"],
+  ["de", "German"],
+] as const;
+export function keywordLanguageName(language: string) {
+  return (
+    keywordLanguages.find(([value]) => value === language)?.[1] ?? language
+  );
 }
 export function hasKeywordCountLink(
   k: ProjectKeyword,
@@ -320,7 +382,38 @@ export async function writeKeyword(
           result.keyword.label !== command.body.label) ||
         result.keyword.version !== command.body.expectedKeywordVersion + 1)) ||
     (command.method === "POST" &&
-      (result.keyword.label !== command.body.label || !result.keyword.enabled))
+      (result.keyword.label !== command.body.label ||
+        !result.keyword.enabled ||
+        result.keyword.description !==
+          (command.body.description || undefined) ||
+        !(command.body.aliases ?? []).every((a) =>
+          result.keyword.aliases.some(
+            (saved) =>
+              saved.enabled &&
+              saved.language === a.language &&
+              saved.phrase === a.phrase,
+          ),
+        ))) ||
+    (command.method === "PATCH" &&
+      "aliases" in command.body &&
+      (result.keyword.description !== (command.body.description ?? undefined) ||
+        !command.body.aliases.every((a) =>
+          result.keyword.aliases.some(
+            (saved) =>
+              ("id" in a
+                ? saved.id === a.id
+                : saved.language === a.language && saved.phrase === a.phrase) &&
+              // The old implicit mul row may be renamed in place by the server.
+              ((saved.language === a.language &&
+                saved.phrase === a.phrase &&
+                saved.enabled === a.enabled) ||
+                ("id" in a &&
+                  a.language === "mul" &&
+                  saved.language === "mul" &&
+                  saved.phrase === command.body.label &&
+                  saved.enabled)),
+          ),
+        )))
   )
     throw new Error("Could not verify the saved keyword.");
   return result;

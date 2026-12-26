@@ -10,6 +10,10 @@ import {
   canEditKeywords,
   detailsKeyword,
   keywordDraft,
+  keywordDraftChanged,
+  keywordLanguages,
+  keywordLanguageName,
+  sameKeywordDetails,
   hasKeywordCountLink,
   type KeywordDraft,
   type KeywordShow,
@@ -110,6 +114,7 @@ export function ProjectKeywordsCard({
     setPending(undefined);
     setLabel("");
     setDraft(undefined);
+    returnFocus.current = undefined;
     setFind("");
     setShow("all");
     setSort("name");
@@ -193,12 +198,14 @@ export function ProjectKeywordsCard({
           refreshed.keywordSetVersion < result.keywordSetVersion ||
           !persisted ||
           persisted.version < result.keyword.version ||
-          (persisted.version === result.keyword.version &&
-            (persisted.label !== result.keyword.label ||
-              persisted.enabled !== result.keyword.enabled))
+          (refreshed.keywordSetVersion === result.keywordSetVersion &&
+            !sameKeywordDetails(persisted, result.keyword))
         )
           throw new Error("Could not verify the persisted keyword.");
-        if (persisted.version > result.keyword.version)
+        if (
+          persisted.version > result.keyword.version ||
+          !sameKeywordDetails(persisted, result.keyword)
+        )
           setNotice(
             "Saved, then changed in another session. Showing the latest list.",
           );
@@ -257,13 +264,22 @@ export function ProjectKeywordsCard({
   useEffect(() => {
     if (draftOpen && !busy) formLabel.current?.focus();
     else if (!draftOpen && returnFocus.current && !busy) {
-      section.current?.querySelector<HTMLElement>(returnFocus.current)?.focus();
+      (
+        section.current?.querySelector<HTMLElement>(returnFocus.current) ??
+        section.current?.querySelector<HTMLElement>(
+          '[aria-label="Find keywords"]',
+        )
+      )?.focus();
       returnFocus.current = undefined;
     }
   }, [draftId, draftOpen, busy]);
   function submitDraft() {
     if (!catalog || !draft || !writable || operation.current || pending) return;
     try {
+      if (!keywordDraftChanged(draft)) {
+        closeDraft();
+        return;
+      }
       void save(detailsKeyword(catalog, draft, crypto.randomUUID()));
     } catch (cause) {
       setError(
@@ -318,7 +334,9 @@ export function ProjectKeywordsCard({
     <form
       className="ps-kw-form"
       data-kw-form="1"
-      aria-label={draft.original ? "Edit keyword" : "Add keyword with details"}
+      aria-label={
+        draft.original ? `Edit “${draft.original.label}”` : "New keyword"
+      }
       onSubmit={(event) => {
         event.preventDefault();
         submitDraft();
@@ -331,7 +349,7 @@ export function ProjectKeywordsCard({
       }}
     >
       <strong>
-        {draft.original ? "Edit keyword" : "Add keyword with details"}
+        {draft.original ? `Edit “${draft.original.label}”` : "New keyword"}
       </strong>
       <label className="ps-field">
         <span className="ps-label">Keyword</span>
@@ -378,14 +396,9 @@ export function ProjectKeywordsCard({
                   x.key === a.key ? { ...x, ...change } : x,
                 ),
               });
-            const languages = [
-              ["mul", "Any language"],
-              ["en", "English"],
-              ["es", "Spanish"],
-              ["fr", "French"],
-              ["pt", "Portuguese"],
-              ["de", "German"],
-            ];
+            const languages: [string, string][] = keywordLanguages.map(
+              ([value, name]) => [value, name],
+            );
             if (!languages.some(([value]) => value === a.language))
               languages.push([a.language, a.language]);
             return (
@@ -401,6 +414,13 @@ export function ProjectKeywordsCard({
                   value={a.phrase}
                   onInput={(e) => patch({ phrase: e.currentTarget.value })}
                   disabled={locked || !a.enabled}
+                  aria-description={
+                    locked
+                      ? disabledReason
+                      : !a.enabled
+                        ? "Restore this phrase to edit it."
+                        : undefined
+                  }
                 />
                 <select
                   className="ps-select"
@@ -408,6 +428,13 @@ export function ProjectKeywordsCard({
                   value={a.language}
                   onChange={(e) => patch({ language: e.currentTarget.value })}
                   disabled={locked || !a.enabled}
+                  aria-description={
+                    locked
+                      ? disabledReason
+                      : !a.enabled
+                        ? "Restore this phrase to edit it."
+                        : undefined
+                  }
                 >
                   {languages.map(([value, name]) => (
                     <option key={value} value={value}>
@@ -419,6 +446,7 @@ export function ProjectKeywordsCard({
                   className="ps-btn"
                   type="button"
                   {...disabled}
+                  aria-label={`${a.id ? (a.enabled ? "Disable" : "Restore") : "Remove"} phrase ${a.phrase || i + 1}`}
                   onClick={() =>
                     a.id
                       ? patch({ enabled: !a.enabled })
@@ -428,11 +456,7 @@ export function ProjectKeywordsCard({
                         })
                   }
                 >
-                  {a.id
-                    ? a.enabled
-                      ? "Disable phrase"
-                      : "Restore phrase"
-                    : "Remove"}
+                  {a.id ? (a.enabled ? "Disable" : "Restore") : "Remove"}
                 </button>
               </div>
             );
@@ -482,12 +506,13 @@ export function ProjectKeywordsCard({
           data-kw-f-save="1"
           {...disabled}
         >
-          {draft.original ? "Save" : "Add keyword"}
+          {draft.original ? "Save keyword" : "Add keyword"}
         </button>
         <button
           className="ps-btn"
           type="button"
           onClick={closeDraft}
+          data-kw-f-cancel="1"
           {...disabled}
         >
           Cancel
@@ -621,6 +646,13 @@ export function ProjectKeywordsCard({
             onInput={(event) => setLabel(event.currentTarget.value)}
             {...disabled}
             disabled={locked || !!draft}
+            aria-description={
+              locked
+                ? disabledReason
+                : draft
+                  ? "Finish or cancel the open keyword form first."
+                  : undefined
+            }
           />
           <button
             className="ps-btn ps-btn-gold"
@@ -628,6 +660,13 @@ export function ProjectKeywordsCard({
             data-kw-add="1"
             {...disabled}
             disabled={locked || !!draft}
+            aria-description={
+              locked
+                ? disabledReason
+                : draft
+                  ? "Finish or cancel the open keyword form first."
+                  : undefined
+            }
           >
             Add
           </button>
@@ -637,6 +676,13 @@ export function ProjectKeywordsCard({
             data-kw-details="1"
             {...disabled}
             disabled={locked || !!draft}
+            aria-description={
+              locked
+                ? disabledReason
+                : draft
+                  ? "Finish or cancel the open keyword form first."
+                  : undefined
+            }
             onClick={() => openDraft()}
           >
             Add with details…
@@ -687,7 +733,11 @@ export function ProjectKeywordsCard({
         (displayed.length ? (
           <ul className="ps-kw-list" aria-label="Keywords" data-kw-list="1">
             {displayed.map((k) => (
-              <li key={k.id} data-kw-row={k.id}>
+              <li
+                key={k.id}
+                data-kw-row={k.id}
+                data-kw-disabled={!k.enabled || undefined}
+              >
                 <div className="ps-kw-description">
                   <span className="ps-kw-label">
                     <strong data-kw-label="1">{k.label}</strong>
@@ -713,10 +763,12 @@ export function ProjectKeywordsCard({
                         .map(
                           (a) =>
                             a.phrase +
-                            (a.language === "mul" ? "" : ` (${a.language})`) +
-                            (a.enabled ? "" : " (disabled)"),
+                            (a.language === "mul"
+                              ? ""
+                              : ` (${keywordLanguageName(a.language)})`) +
+                            (a.enabled ? "" : " · disabled"),
                         )
-                        .join(", ")}
+                        .join(" · ")}
                     </span>
                   )}
                   {k.description && (
@@ -730,7 +782,7 @@ export function ProjectKeywordsCard({
                       type="button"
                       className="ps-kw-count ps-kw-mono"
                       data-kw-count={k.id}
-                      aria-label={`Show sources matching ${k.label}`}
+                      aria-label={`Open Research filtered to “${k.label}”: ${keywordCount(k, false)}`}
                       disabled={!!draft || locked}
                       onClick={() => {
                         if (active.current && valid(active.current))
@@ -749,12 +801,19 @@ export function ProjectKeywordsCard({
                       type="button"
                       className="ps-btn"
                       data-kw-act={k.id}
-                      aria-label={`${k.enabled ? "Edit" : "Enable"} ${k.label}`}
+                      aria-label={`${k.enabled ? "Edit" : "Restore"} ${k.label}`}
                       onClick={() => (k.enabled ? openDraft(k) : toggle(k))}
                       {...disabled}
                       disabled={locked || !!draft}
+                      aria-description={
+                        locked
+                          ? disabledReason
+                          : draft
+                            ? "Finish or cancel the open keyword form first."
+                            : undefined
+                      }
                     >
-                      {k.enabled ? "Edit" : "Enable"}
+                      {k.enabled ? "Edit" : "Restore"}
                     </button>
                   )}
                 </div>
@@ -771,8 +830,8 @@ export function ProjectKeywordsCard({
             <strong>No keywords yet</strong>
             <span className="ps-note">
               {writable
-                ? "Add a keyword to mark it in Research transcripts."
-                : "The Producers haven’t added any keywords."}
+                ? "Add the words and phrases the team should watch for, like a place, a person or an idea. A plain list is enough; descriptions and other phrases are optional."
+                : "A Producer can add the words and phrases the team should watch for."}
             </span>
           </div>
         ))}
