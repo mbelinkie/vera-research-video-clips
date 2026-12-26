@@ -9,7 +9,7 @@
       "selector": "[data-topline1]",
       "requirement": "Header remains visible and horizontally contained",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -29,7 +29,7 @@
       "selector": "[data-topline2]",
       "requirement": "Research navigation does not overlap header or overflow",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -49,7 +49,7 @@
       "selector": ".research-sources-frame",
       "requirement": "Sources list starts inside the window and spans its available width",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/792",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -69,7 +69,7 @@
       "selector": ".research-catalog:not([hidden]) > .research-toolbar",
       "requirement": "Search and Topic fit a compact desktop toolbar without clipped controls",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/792",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -88,7 +88,7 @@
       "selector": ".research-library-view",
       "requirement": "Library toolbar, list and detail composition and actions",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/793",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/769",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -108,7 +108,7 @@
       "selector": "section[aria-label=\"Library item detail\"]",
       "requirement": "Docked item detail header, actions and saved range",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/793",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/769",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -300,7 +300,7 @@
       "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
       "requirement": "Link, Typed, File and PDF intake states",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/796",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -319,7 +319,7 @@
       "selector": "[data-pop=\"acct\"]",
       "requirement": "Account popover entries and keyboard dismissal",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -368,7 +368,7 @@
         "signin-session-expired"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -395,7 +395,7 @@
         "new-create-failed"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -423,7 +423,7 @@
         "home-no-match"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -442,7 +442,7 @@
       "capture": "scripts/capture-recheck-797.mjs",
       "states": ["not-member", "linked-checking", "linked-failed"],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -468,7 +468,7 @@
         "desktop-home"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -510,7 +510,7 @@
         "add-viewer"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/796",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",

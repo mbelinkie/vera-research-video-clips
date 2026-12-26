@@ -142,7 +142,7 @@ export function separateAreas(issue) {
     ),
   );
   return manifest.separateAreas.filter((area) =>
-    area.pendingIssue.endsWith(`/issues/${issue}`),
+    area.capture.endsWith(`-${issue}.mjs`),
   );
 }
 
