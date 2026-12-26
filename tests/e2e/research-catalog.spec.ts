@@ -8585,6 +8585,20 @@ for (const viewport of [
     const textButton = views.getByRole("button", { name: "Text", exact: true });
     await expect(views.getByRole("button")).toHaveCount(2);
     await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    const actions = page.locator(".web-page-source-actions");
+    const assertClosedPills = async () => {
+      const buttons = actions.getByRole("button");
+      await expect(buttons).toHaveCount(2);
+      for (const button of await buttons.all()) {
+        await expect(button).toHaveCSS("height", "22px");
+        await expect(button).toHaveCSS("padding", "0px 9px");
+        await expect(button).toHaveCSS("border-radius", "999px");
+        await expect(button).toHaveCSS("border-top-width", "1px");
+        await expect(button).toHaveCSS("border-top-color", "rgb(58, 64, 72)");
+        await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      }
+    };
+    await assertClosedPills();
     await textScroll.evaluate((el) => {
       el.scrollTop = 420;
     });
@@ -8595,6 +8609,7 @@ for (const viewport of [
     await expect(pictureButton).toHaveAttribute("aria-pressed", "true");
     await expect(pictureButton).toBeFocused();
     await expect(articleTextPane).toBeHidden();
+    await assertClosedPills();
     const panel = page.locator(".research-page-workspace");
     const picture = panel.getByRole("img", { name: "Saved page picture" });
     const wrap = panel.locator('[data-f="picwrap"]');
@@ -8788,6 +8803,8 @@ for (const viewport of [
     });
     await expect(detailsPanel).toBeVisible();
     await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(details).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await expect(details).toHaveCSS("background-color", "rgb(38, 33, 23)");
     await expect(textButton).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Escape");
     await expect(detailsPanel).toBeHidden();

@@ -5455,6 +5455,14 @@ h1 {
     sans-serif;
   white-space: nowrap;
 }
+.research-project .web-page-source-actions > button,
+.research-project .web-page-source-actions > .research-toolbar > button {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid #3a4048;
+  border-radius: 999px;
+  background: transparent;
+}
 .research-project
   .web-page-source-strip
   > [role="group"]

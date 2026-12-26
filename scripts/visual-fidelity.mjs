@@ -735,8 +735,8 @@ export function validateRegionMap(map, references) {
           typeof heights === "object" &&
           !Array.isArray(heights) &&
           Object.keys(heights).length === 2 &&
-          heights["1280x800"] === 738 &&
-          heights["1024x768"] === 702 &&
+          heights["1280x800"] === 737.9375 &&
+          heights["1024x768"] === 701.5625 &&
           ["1280x800", "1024x768"].every(
             (viewport) =>
               region.viewports.includes(viewport) &&

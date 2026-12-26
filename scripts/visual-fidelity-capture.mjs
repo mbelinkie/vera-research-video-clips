@@ -1296,6 +1296,21 @@ export async function openDesign(
       }, region.design.frameHeight);
   }
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
+  if (region.design.frameHeight !== undefined) {
+    // Preserve the fractional body origin of the r5 app at each viewport.
+    // The validator restricts this correction to the two r14 web-page locks.
+    await page
+      .locator(region.design.frame)
+      .first()
+      .evaluate(
+        (element, shift) => {
+          const top = Number.parseFloat(getComputedStyle(element).top) || 0;
+          element.style.position = "relative";
+          element.style.top = `${top + shift}px`;
+        },
+        frameShift({ x: 0, y: region.design.frameHeight }).y,
+      );
+  }
   await assertSigninBrowserFrame(page, region, viewportName);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
   return { context, page, log, groupedSpotlightScrollLimit };

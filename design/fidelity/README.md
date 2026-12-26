@@ -445,9 +445,11 @@ yet; RS-DF-02 adds it.
 
 The article and failed web-page bodies stay locked to r14 at both nominal
 viewports. Approved r5 adds the shared Source view strip above that same
-body. Only these two locks use `design.frameHeight`: 738 px for 1280 × 800
-and 702 px for 1024 × 768. The gate reflows the sized child of the r14 review
-frame before pixel alignment; the real app viewport, body selectors and
+body. Only these two locks use `design.frameHeight`: 737.9375 px for 1280 × 800
+and 701.5625 px for 1024 × 768. The gate reflows the sized child of the r14 review
+frame before pixel alignment, then moves the aligned frame down by the difference
+between the rounded and fractional height (0.0625 px and 0.4375 px respectively)
+to match the app's body origin. The real app viewport, body selectors and
 comparison rules are unchanged. The existing 9 × 9 bottom-corner allowances
 move with the body edge; no size allowance or new exception is introduced.
 
