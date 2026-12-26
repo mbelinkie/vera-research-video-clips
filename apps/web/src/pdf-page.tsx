@@ -151,6 +151,15 @@ export function PdfPage({
         container: layer,
         viewport,
       });
+      // PDF.js's text layer multiplies the font size by this factor and
+      // applies the inverse transform. Keep the rendered scale unchanged,
+      // but reduce browser font-metric rounding as Fit and numeric zoom vary.
+      layer.style.setProperty(
+        "--min-font-size",
+        String(
+          Math.max(4, Number(layer.style.getPropertyValue("--min-font-size"))),
+        ),
+      );
       await Promise.all([render.promise, textLayer.render()]);
       if (!cancelled) {
         setRendered({
