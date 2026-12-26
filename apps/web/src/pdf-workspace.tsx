@@ -28,6 +28,7 @@ import {
   type LibrarySource,
   type PdfQuoteRequest,
 } from "@research-video/contracts";
+import { maxPdfImagePixels } from "@research-video/contracts/pdf-picture-sizing";
 import { isDesktopRuntime } from "./api-client.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { PdfPage } from "./pdf-page.tsx";
@@ -207,7 +208,7 @@ export function PdfWorkspace({
         useWorkerFetch: false,
         disableWorkerRendering: true,
         useSystemFonts: false,
-        maxImageSize: 16_000_000,
+        maxImageSize: maxPdfImagePixels,
         canvasMaxAreaInBytes: 64_000_000,
         stopAtErrors: true,
         verbosity: VerbosityLevel.ERRORS,

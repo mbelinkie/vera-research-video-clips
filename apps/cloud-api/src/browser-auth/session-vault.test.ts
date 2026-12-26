@@ -23,12 +23,16 @@ import { createFileSessionVault } from "./session-vault.ts";
 import { MemorySessionStore } from "./sessions.ts";
 import { usageLimits } from "../usage-limits.ts";
 
-const disk = vi.hoisted(() => ({ steps: [] as string[] }));
+const disk = vi.hoisted(() => ({ steps: [] as string[], readOnly: false }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof FileSystem>();
   return {
     ...real,
     async open(...args: Parameters<typeof real.open>) {
+      if (disk.readOnly && args[1] === "wx")
+        throw Object.assign(new Error("read-only directory"), {
+          code: "EACCES",
+        });
       const file = await real.open(...args);
       const sync = file.sync.bind(file);
       file.sync = async () => {
@@ -37,6 +41,13 @@ vi.mock("node:fs/promises", async (original) => {
         await sync();
       };
       return file;
+    },
+    async rm(...args: Parameters<typeof real.rm>) {
+      if (disk.readOnly)
+        throw Object.assign(new Error("read-only directory"), {
+          code: "EACCES",
+        });
+      await real.rm(...args);
     },
     async rename(...args: Parameters<typeof real.rename>) {
       disk.steps.push("rename");
@@ -48,6 +59,7 @@ vi.mock("node:fs/promises", async (original) => {
 const day = 86_400_000;
 const roots: string[] = [];
 afterEach(async () => {
+  disk.readOnly = false;
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true });
 });
@@ -314,7 +326,17 @@ async function httpFixture() {
     if (idp.down) throw new TypeError("fetch failed");
     return value;
   };
+  const revoked = new Set<string>();
+  const persistence = { unavailable: false };
   const catalog = {
+    async revokeBrowserSession(key: string) {
+      if (persistence.unavailable) throw new Error("catalog unavailable");
+      revoked.add(key);
+    },
+    async isBrowserSessionRevoked(key: string) {
+      if (persistence.unavailable) throw new Error("catalog unavailable");
+      return revoked.has(key);
+    },
     pilotAdmissionClock: async () => 0,
     subjectAdmission: async () => ({ disabled: false, generation: 0 }),
     associateVerifiedMemberEmail: async () => undefined,
@@ -372,7 +394,17 @@ async function httpFixture() {
         ...(csrf === undefined ? {} : { "x-vera-csrf": csrf }),
       },
     });
-  return { boot, clock, idp, cookies, signIn, read, signOut };
+  return {
+    boot,
+    clock,
+    idp,
+    cookies,
+    signIn,
+    read,
+    signOut,
+    path,
+    persistence,
+  };
 }
 const signedOut = { authenticated: false, registered: false };
 
@@ -429,4 +461,45 @@ it("signs out for good while the identity provider is unreachable", async () => 
   expect((await signOut(second, cookie, csrfToken)).statusCode).toBe(401);
   await first.close();
   await second.close();
+});
+
+it("refuses a signed-out cookie after restart even when the old vault cannot be changed", async () => {
+  const { boot, signIn, read, signOut, path } = await httpFixture();
+  const first = boot();
+  const cookie = await signIn(first);
+  const other = await signIn(first);
+  const { csrfToken } = (await read(first, cookie)).json();
+  const old = await readFile(path);
+  disk.readOnly = true;
+  expect((await signOut(first, cookie, csrfToken)).statusCode).toBe(200);
+  expect(await readFile(path)).toEqual(old);
+  await first.close();
+  const restarted = boot();
+  expect((await read(restarted, cookie)).json()).toEqual(signedOut);
+  expect((await read(restarted, other)).json()).toMatchObject({
+    authenticated: true,
+  });
+  await restarted.close();
+});
+
+it("does not report success or clear cookies when durable revocation is unavailable", async () => {
+  const { boot, signIn, read, signOut, cookies, persistence } =
+    await httpFixture();
+  const app = boot();
+  const cookie = await signIn(app);
+  const { csrfToken } = (await read(app, cookie)).json();
+  disk.readOnly = true;
+  persistence.unavailable = true;
+  const refused = await signOut(app, cookie, csrfToken);
+  expect(refused.statusCode).toBe(503);
+  expect(cookies(refused)).not.toContainEqual(
+    expect.stringMatching(/^__Host-vera_session=/u),
+  );
+  expect((await read(app, cookie)).statusCode).toBe(503);
+  persistence.unavailable = false;
+  expect((await signOut(app, cookie, csrfToken)).statusCode).toBe(200);
+  await app.close();
+  const restarted = boot();
+  expect((await read(restarted, cookie)).json()).toEqual(signedOut);
+  await restarted.close();
 });
