@@ -135,7 +135,7 @@ describe.skipIf(!enabled)("real PostgreSQL source creator", () => {
       };
       const a = await register("First researcher");
       const b = await register("Second researcher");
-      // Seed the historical project without today's post-0111 create guard.
+      // Seed the historical project without today's post-0116 create guard.
       const projectId = randomUUID();
       await first.query(
         "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Attribution fixture',$2,'shared','invitation_only')",

@@ -552,7 +552,8 @@ export function BatchWorkspace({
       if (file.size > MAX_CSV_BYTES) {
         throw new CsvImportError("CSV files must be 2 MB or smaller.");
       }
-      const document = parseCsvImport(await file.text());
+      setMessage("Reading the CSV file…");
+      const document = await parseCsvImport(await file.text());
       setCsvDocument(document);
       setCsvColumnIndex(
         document.suggestedColumnIndex === undefined
@@ -1557,6 +1558,8 @@ function capabilitySummary(
 function safeBatchError(
   item: CreateTranscriptionBatchResponse["items"][number],
 ) {
+  // The server writes this message itself; no worker text can be in it.
+  if (item.error?.code === "paid_translation_missed") return item.error.message;
   const progress = immediateProgress(item);
   return progress.kind === "failed"
     ? progress.message

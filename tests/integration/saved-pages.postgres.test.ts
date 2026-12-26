@@ -110,7 +110,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       const store = new LocalTranscriptObjectStore(join(root, "old-objects"));
       const catalog = new SharedProjectCatalog(db, store);
       await catalog.registerUser(actor, "Synthetic");
-      // Seed the historical project without today's post-0111 create guard.
+      // Seed the historical project without today's post-0116 create guard.
       const project = { id: randomUUID() };
       await db.query(
         "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Old',$2,'shared','invitation_only')",
@@ -143,7 +143,10 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0107_project_rename_event",
         "0108_project_state",
         "0109_project_provider_authority",
-        "0111_project_shell_state",
+        "0110_browser_session_revocations",
+        "0112_project_release",
+        "0113_library_import",
+        "0116_project_shell_state",
       ]);
       expect(await rows()).toEqual(before);
       const receipt = await catalog.library.getExtensionCapture(

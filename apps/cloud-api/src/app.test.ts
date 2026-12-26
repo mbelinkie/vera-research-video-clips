@@ -27,6 +27,7 @@ import {
   ClipEvidenceTracksResponseSchema,
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptionBatchResponse,
+  type ProjectSummary,
   type TranscriptManifest,
   type NormalizedTranscript,
 } from "@research-video/contracts";
@@ -8770,6 +8771,137 @@ describe("logged export delivery API", () => {
     expect(home.json()).toMatchObject([{ id, name: "After" }]);
   });
 
+  it("735 saves, replays, reads and clears a Producer's project description", async () => {
+    const catalog = new SharedProjectCatalog(
+      await createApiTestDatabase(),
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:" + label,
+      };
+      await catalog.registerUser(actor, label);
+      return actor;
+    };
+    const owner = await user("Owner");
+    const producer = await user("Producer");
+    const project = await catalog.createProject(owner, {
+      name: "Description fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    const headers = {
+      authorization: `Bearer ${producer.userId}|${producer.externalSubject}`,
+    };
+    const path = `/api/projects/${project.id}`;
+    const patch = (url: string, payload: object) =>
+      app.inject({ method: "PATCH", url, headers, payload });
+    const save = (payload: object) => patch(path + "/description", payload);
+    const read = async () => {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/projects",
+        headers,
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<ProjectSummary[]>()[0];
+    };
+    const { version } = await catalog.getProject(producer, project.id);
+    const description = "x".repeat(2_000);
+    const request = {
+      description: `  ${description}\n`,
+      expectedVersion: version,
+      idempotencyKey: "save-description",
+    };
+    for (const invalid of [
+      { description: undefined },
+      { description: null },
+      { description: "x".repeat(2_001) },
+      { expectedVersion: 0 },
+      { idempotencyKey: " " },
+      { name: "Unexpected rename" },
+    ]) {
+      expect((await save({ ...request, ...invalid })).statusCode).toBe(400);
+    }
+    expect((await patch(path, request)).statusCode).toBe(400);
+    const saved = await save(request);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      id: project.id,
+      name: project.name,
+      description,
+      version: version + 1,
+    });
+    expect(await read()).toEqual({
+      ...saved.json(),
+      // Never in a saved receipt (#980): read fresh every time.
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+    const unchanged = await save({
+      ...request,
+      expectedVersion: version + 1,
+      idempotencyKey: "unchanged-description",
+    });
+    expect(unchanged.statusCode).toBe(200);
+    expect(unchanged.json()).toEqual(saved.json());
+    const sameKey = await save({ ...request, description: "Different" });
+    expect(sameKey.statusCode).toBe(409);
+    expect(sameKey.json().error.code).toBe("idempotency_conflict");
+
+    const rename = {
+      name: "After rename",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-after-description",
+    };
+    const renamed = await patch(path, rename);
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({
+      name: rename.name,
+      description,
+      version: version + 2,
+    });
+    const stale = await save({
+      description: "Stale",
+      expectedVersion: rename.expectedVersion,
+      idempotencyKey: "stale-after-rename",
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("conflict");
+
+    const clear = {
+      description: "",
+      expectedVersion: version + 2,
+      idempotencyKey: "clear-description",
+    };
+    const cleared = await save(clear);
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json()).toMatchObject({
+      name: rename.name,
+      description: "",
+      version: version + 3,
+    });
+    const replay = await save(request);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+    expect(await read()).toEqual({
+      ...cleared.json(),
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+  });
+
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -9537,3 +9669,163 @@ function apiSuccessResultFixture() {
     ],
   };
 }
+
+describe("project release API", () => {
+  it("shares search allowance with source search, rejects non-Producers and links before spending, and resolves writes on the server", async () => {
+    const database = await createApiTestDatabase();
+    const now = new Date("2026-12-26T00:00:00Z");
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => now,
+    );
+    const owner = {
+      userId: randomUUID(),
+      externalSubject: "fixture:release-owner",
+    };
+    const viewer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:release-viewer",
+    };
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:release-outsider",
+    };
+    for (const [actor, name] of [
+      [owner, "Owner"],
+      [viewer, "Viewer"],
+      [outsider, "Outsider"],
+    ] as const)
+      await catalog.registerUser(actor, name);
+    const project = await catalog.createProject(owner, {
+      name: "Release API fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
+    const video = {
+      videoId: "M7lc1UVf-VE",
+      title: "Server-only title",
+      publishedAt: "2026-10-01T00:00:00.000Z",
+      metadataFetchedAt: now.toISOString(),
+    };
+    const budget = new SqlYouTubeSearchBudget(
+      asCloudDatabase(database),
+      "fixture-release",
+      2,
+      () => now,
+    );
+    const search = vi.fn<SourceSearchProvider["search"]>(async () => ({
+      candidates: [],
+    }));
+    const resolveMany = vi.fn(
+      async (_ids: readonly string[]) => new Map([[video.videoId, video]]),
+    );
+    let current = owner;
+    const app = createCloudApi({
+      catalog,
+      authenticate: async () => current,
+      youtubeSearchBudget: budget,
+      sourceSearchProviders: { youtube: { provider: "youtube", search } },
+      releaseVideoProvider: { resolveMany },
+    });
+    apps.add(app);
+    const post = (path: string, payload: object) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/${path}`,
+        payload,
+      });
+    const read = () =>
+      app.inject({ method: "GET", url: `/api/projects/${project.id}/release` });
+    const mark = {
+      expectedRevision: 0,
+      idempotencyKey: "mark",
+      videoId: video.videoId,
+    };
+    for (const actor of [viewer, outsider]) {
+      current = actor;
+      for (const [path, payload] of [
+        ["release/search", { query: "fixture video" }],
+        ["release/lookup", { link: "https://youtu.be/M7lc1UVf-VE" }],
+        ["release/mark", mark],
+      ] as const)
+        expect((await post(path, payload)).statusCode).toBe(403);
+    }
+    expect((await read()).statusCode).toBe(403);
+    expect(search).not.toHaveBeenCalled();
+    expect(resolveMany).not.toHaveBeenCalled();
+    expect(await budget.read()).toMatchObject({ remaining: 2 });
+    current = owner;
+    expect(
+      (await post("release/search", { query: "https://example.com" }))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (await post("release/lookup", { link: "https://example.com" }))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await post("release/lookup", { link: "https://youtu.be/M7lc1UVf-VE" })
+      ).json(),
+    ).toEqual({ video });
+    expect(await budget.read()).toMatchObject({ remaining: 2 });
+    expect(
+      (await post("release/search", { query: "immigration" })).json(),
+    ).toMatchObject({ youtubeSearchBudget: { remaining: 1 } });
+    // An ordinary eleven-letter word is a search, not a video ID (#980).
+    expect(search).toHaveBeenLastCalledWith({
+      query: "immigration",
+      pageSize: 12,
+      releaseSearch: true,
+    });
+    expect(
+      (
+        await post("source-search", {
+          query: "fixture video",
+          providers: ["youtube"],
+        })
+      ).json(),
+    ).toMatchObject({ youtubeSearchBudget: { remaining: 0 } });
+    expect(
+      (await post("release/search", { query: "another fixture" })).json(),
+    ).toMatchObject({ outcomes: [{ state: "quota-limited" }] });
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(
+      (await post("release/mark", { ...mark, title: "Forged" })).statusCode,
+    ).toBe(400);
+    const marked = await post("release/mark", mark);
+    expect(marked.statusCode).toBe(200);
+    expect(marked.json()).toMatchObject({ revision: 1 });
+    expect(marked.body).not.toContain(video.title);
+    expect((await post("release/mark", mark)).json()).toEqual(marked.json());
+    expect(resolveMany).toHaveBeenCalledTimes(2);
+    current = viewer;
+    expect((await read()).json()).toMatchObject({ release: { video } });
+    current = owner;
+    const change = {
+      expectedRevision: 1,
+      idempotencyKey: "change",
+      videoId: "abcdefghijk",
+    };
+    resolveMany.mockRejectedValueOnce(new Error("upstream failed"));
+    expect((await post("release/change-video", change)).statusCode).toBe(503);
+    resolveMany.mockResolvedValueOnce(new Map());
+    expect((await post("release/change-video", change)).statusCode).toBe(409);
+    expect((await read()).json()).toMatchObject({
+      releaseRevision: 1,
+      release: { video },
+    });
+    expect(
+      (await post("release/change-video", { ...change, videoId: null }))
+        .statusCode,
+    ).toBe(200);
+    expect((await read()).json().release.video).toBeUndefined();
+    expect(await budget.read()).toMatchObject({ remaining: 0 });
+  });
+});

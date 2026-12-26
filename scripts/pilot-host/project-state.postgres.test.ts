@@ -312,6 +312,8 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       revoked_project_member_versions: "access",
       project_governance_audit_events: "the record of the change itself",
       project_governance_commands: "the receipt of the change itself",
+      project_releases:
+        "catalog release metadata can expire while archived; separate closed-project guard",
       library_member_seen: "what a person has seen",
       project_member_shell_state:
         "what a person has seen and their own last mode",

@@ -1,3 +1,7 @@
+import {
+  SourceSearchProviderError,
+  type SourceSearchPage,
+} from "@research-video/providers";
 import { createHash } from "node:crypto";
 import type { CloudDatabase } from "@research-video/db-cloud";
 import type { YouTubeSearchBudget } from "@research-video/contracts";
@@ -84,4 +88,41 @@ export class SqlYouTubeSearchBudget implements SearchBudget {
       [this.namespace, day],
     );
   }
+}
+
+/** Shared admission and upstream exhaustion accounting for all search surfaces.
+ * Ledger errors remain outside provider failure handling. */
+export async function budgetedYouTubeSearch(
+  budget: SearchBudget | undefined,
+  search: () => Promise<SourceSearchPage>,
+): Promise<
+  | { page: SourceSearchPage }
+  | { state: SourceSearchProviderError["state"]; explanation: string }
+> {
+  const reservation = await budget?.reserve();
+  if (!reservation)
+    return {
+      state: "unavailable" as const,
+      explanation: "YouTube search budget is unavailable.",
+    };
+  if (!reservation.admitted)
+    return {
+      state: "quota-limited" as const,
+      explanation: "The team daily YouTube search limit has been reached.",
+    };
+  let page;
+  try {
+    page = await search();
+  } catch (error) {
+    if (error instanceof SourceSearchProviderError) {
+      if (error.dailyQuotaExhausted) await budget!.exhaust(reservation.day);
+      return { state: error.state, explanation: error.message };
+    }
+    return {
+      state: "failed" as const,
+      explanation: "YouTube search failed. Try again.",
+    };
+  }
+  if (page.dailyQuotaExhausted) await budget!.exhaust(reservation.day);
+  return { page };
 }

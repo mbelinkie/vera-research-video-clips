@@ -149,6 +149,7 @@ async function research(
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
+    articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
     markReadFailures?: number;
@@ -198,7 +199,11 @@ async function research(
         value: options.articleTitle ?? "A fixture article",
         state: "automatic",
       },
-      url: confirmed("https://example.org/article"),
+      ...(options.articleUrl === null
+        ? {}
+        : {
+            url: confirmed(options.articleUrl ?? "https://example.org/article"),
+          }),
     },
     details: {
       extraction: options.failedArticle
@@ -6862,6 +6867,23 @@ for (const [name, viewport, zoom] of [
   });
 }
 
+function articleWordPoint(text: Locator, needle: string, at: number) {
+  return text.evaluate(
+    (element, [needle, at]) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode()!;
+      while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
+      const range = document.createRange();
+      const start = node.textContent!.indexOf(needle) + at;
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const { x, y, height } = range.getBoundingClientRect();
+      return { x: x + 1, y: y + height / 2 };
+    },
+    [needle, at] as const,
+  );
+}
+
 test("selects whole words with the mouse or Shift and the arrows, and Escape clears (r13)", async ({
   page,
 }) => {
@@ -6910,20 +6932,7 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
 
   // A click puts the caret on the clicked word, so Shift+arrow starts there.
   const pointAt = (needle: string, at: number) =>
-    text.evaluate(
-      (element, [needle, at]) => {
-        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode()!;
-        while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
-        const range = document.createRange();
-        const start = node.textContent!.indexOf(needle) + at;
-        range.setStart(node, start);
-        range.setEnd(node, start + 1);
-        const { x, y, height } = range.getBoundingClientRect();
-        return { x: x + 1, y: y + height / 2 };
-      },
-      [needle, at] as const,
-    );
+    articleWordPoint(text, needle, at);
   const literal = await pointAt("Literal", 2);
   await page.mouse.click(literal.x, literal.y);
   await text.press("Shift+ArrowRight");
@@ -6962,6 +6971,92 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
   await text.press("Shift+ArrowLeft");
   await expect(excerpt).toHaveText("followed by a quote.");
   await expect(speaker).toHaveValue("Kept speaker");
+});
+
+test("click clears the article quote selection without discarding metadata (#399)", async ({
+  page,
+}) => {
+  const { sent } = await research(page);
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const text = page.getByRole("document", { name: /^Article text/ });
+  const form = page.locator(".research-quote-form");
+  const excerpt = form.locator("blockquote");
+  const nativeText = () =>
+    page.evaluate(() => window.getSelection()!.toString());
+  const pointAt = (needle: string) => articleWordPoint(text, needle, 2);
+  async function drag(fromWord: string, toWord: string) {
+    const from = await pointAt(fromWord);
+    const to = await pointAt(toWord);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+  }
+  async function clickWord(word: string) {
+    const point = await pointAt(word);
+    await page.mouse.click(point.x, point.y);
+  }
+  await expect(text).toContainText("Literal <strong>markup</strong>");
+  await drag("markup", "followed");
+  await expect(excerpt).toHaveText("<strong>markup</strong> followed");
+  await expect.poll(nativeText).toBe("<strong>markup</strong> followed");
+  await clickWord("Literal");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  expect(sent).toEqual([]);
+
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  const speaker = form.getByRole("textbox", { name: "Speaker", exact: true });
+  const title = form.getByRole("textbox", {
+    name: "Speaker title",
+    exact: true,
+  });
+  const topics = form.getByLabel("Topics", { exact: true });
+  const note = form.getByRole("textbox", { name: "Note", exact: true });
+  await speaker.fill("Kept speaker");
+  await title.fill("Kept title");
+  await topics.fill("Kept topic");
+  await note.fill("Kept note");
+
+  // The next click also dismisses a keyboard draft without losing its fields.
+  await clickWord("quote.");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  await text.press("Shift+ArrowLeft");
+  await expect(excerpt).toHaveText("quote.");
+  await expect(speaker).toHaveValue("Kept speaker");
+  await expect(title).toHaveValue("Kept title");
+  await expect(topics).toHaveValue("Kept topic");
+  await expect(note).toHaveValue("Kept note");
+
+  // A backwards drag is still a selection, not a dismissal.
+  await drag("quote.", "followed");
+  await expect(excerpt).toHaveText("followed by a quote.");
+  await expect.poll(nativeText).toBe("followed by a quote.");
+  await expect(note).toHaveValue("Kept note");
+  await clickWord("Literal");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  await expect(speaker).toHaveValue("Kept speaker");
+  await expect(title).toHaveValue("Kept title");
+  await expect(topics).toHaveValue("Kept topic");
+  await expect(note).toHaveValue("Kept note");
+
+  await form.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await clickWord("followed");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("followed");
+  await expect(speaker).toHaveValue("");
+  await expect(title).toHaveValue("");
+  await expect(topics).toHaveValue("");
+  await expect(note).toHaveValue("");
 });
 
 test("discards cancelled quote metadata but retains the next draft on failed save and retry", async ({
@@ -7041,6 +7136,41 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await expect(topics).toHaveCount(0);
 });
 
+const savedOriginalUrl = "https://example.org/article?q=1#section";
+
+async function expectSavedOriginalTab(
+  page: Page,
+  activate: () => Promise<void>,
+) {
+  const context = page.context();
+  // Context routing also covers the initial request of a newly opened tab.
+  await context.route(
+    "https://example.org/**",
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<title>Saved original fixture</title>",
+      }),
+    { times: 1 },
+  );
+  const previousUrl = page.url();
+  const [originalTab] = await Promise.all([
+    context.waitForEvent("page"),
+    activate(),
+  ]);
+  try {
+    await expect(originalTab).toHaveURL(savedOriginalUrl);
+    await expect(originalTab).toHaveTitle("Saved original fixture");
+    expect(await originalTab.evaluate(() => window.opener === null)).toBe(true);
+    await expect(page).toHaveURL(previousUrl);
+    await expect(
+      page.getByText(webPageExtractionMessages.blocked),
+    ).toBeVisible();
+  } finally {
+    await originalTab.close();
+  }
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -7108,7 +7238,11 @@ for (const viewport of [
     test("failed article keeps manual quote bound and no unsupported action writes", async ({
       page,
     }) => {
-      const { sent, sources } = await research(page, { failedArticle: true });
+      const { sent, sources } = await research(page, {
+        role: "researcher",
+        failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
       const writes: string[] = [];
       page.on("request", (request) => {
         if (request.url().includes("/cloud-api/") && request.method() !== "GET")
@@ -7142,21 +7276,11 @@ for (const viewport of [
         ),
       ).toBe(false);
       const original = page.getByRole("button", { name: "Open original" });
-      // Preserve the approved control appearance while refusing an unmounted action.
-      await expect(original).toHaveAttribute("aria-disabled", "true");
+      await expect(original).toBeEnabled();
       await original.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        "Opening the original is not wired in this view.",
-      );
-      await original.press("Enter");
-      await original.press("Space");
-      expect(
-        await original.evaluate((button) =>
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Enter"));
       await expect(retry).toBeVisible();
       await expect(original).toBeVisible();
       expect(writes).toEqual([]);
@@ -7278,6 +7402,12 @@ for (const viewport of [
       const { sent } = await research(page, {
         reader: true,
         failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+          writes.push(request.method());
       });
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
@@ -7288,6 +7418,13 @@ for (const viewport of [
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Try reading it again" }),
+      ).toHaveCount(0);
+      const original = page.getByRole("button", { name: "Open original" });
+      await expect(original).toBeEnabled();
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Space"));
       await page.getByRole("button", { name: "Page picture" }).click();
       await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
         0,
@@ -7296,7 +7433,64 @@ for (const viewport of [
         page.getByRole("region", { name: "Typed quotes" }),
       ).toHaveCount(0);
       expect(sent).toEqual([]);
+      expect(writes).toEqual([]);
     });
+
+    for (const reader of [false, true]) {
+      for (const articleUrl of [null, "mailto:reader@example.org"]) {
+        test(`failed original is unavailable for ${reader ? "Viewer" : "Editor"} with ${articleUrl === null ? "missing" : "non-web"} address`, async ({
+          page,
+        }) => {
+          const { sent } = await research(page, {
+            reader,
+            role: reader ? "viewer" : "researcher",
+            failedArticle: true,
+            articleUrl,
+          });
+          const writes: string[] = [];
+          page.on("request", (request) => {
+            if (
+              request.url().includes("/cloud-api/") &&
+              request.method() !== "GET"
+            )
+              writes.push(request.method());
+          });
+          await page
+            .getByRole("button", { name: "A fixture article", exact: true })
+            .click();
+          const original = page.getByRole("button", { name: "Open original" });
+          await expect(original).toHaveAttribute("aria-disabled", "true");
+          await original.focus();
+          await expect(page.getByRole("tooltip")).toHaveText(
+            "No web address was saved for this source.",
+          );
+          // Record attempted navigation synchronously; disabled activation must not
+          // even call window.open, irrespective of popup timing or browser policy.
+          await page.evaluate(() => {
+            window.open = () => {
+              throw new Error("Unavailable original attempted navigation");
+            };
+          });
+          const pageErrors: string[] = [];
+          page.on("pageerror", (error) => pageErrors.push(error.message));
+          await original.press("Enter");
+          await original.press("Space");
+          expect(
+            await original.evaluate((button) =>
+              button.dispatchEvent(
+                new MouseEvent("click", { bubbles: true, cancelable: true }),
+              ),
+            ),
+          ).toBe(false);
+          await expect(
+            page.getByText(webPageExtractionMessages.blocked),
+          ).toBeVisible();
+          expect(pageErrors).toEqual([]);
+          expect(sent).toEqual([]);
+          expect(writes).toEqual([]);
+        });
+      }
+    }
   });
 }
 
@@ -8230,6 +8424,9 @@ for (const desktop of [false, true]) {
     refuse = true;
     await tool.press("Enter");
     await fill(secondBox);
+    await panel.locator('[data-dest="__new"]').check();
+    const name = panel.getByRole("textbox", { name: "New group name" });
+    await name.fill("Unsaved after conflict");
     await confirm.click();
     await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
     await assertBox("[data-page-draft]", secondBox);
@@ -8239,8 +8436,19 @@ for (const desktop of [false, true]) {
     await panel
       .getByRole("button", { name: "View latest saved revision" })
       .click();
-    await expect(draft).toHaveCount(0);
+    await expect(confirm).toBeEnabled();
+    await expect(name).toHaveValue("Unsaved after conflict");
+    await assertBox("[data-page-draft]", secondBox);
     expect(writes).toHaveLength(4);
+    refuse = false;
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(5);
+    expect(writes[4]).toMatchObject({
+      kind: "add_group",
+      name: "Unsaved after conflict",
+      region: { box: secondBox },
+    });
   });
 }
 
