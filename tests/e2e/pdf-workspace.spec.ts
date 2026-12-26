@@ -62,6 +62,7 @@ async function pdfWorkspaceScenario(
   followup?: "characters" | "rectangles" | "historical",
   viewerCopy = false,
   longReport = false,
+  keyboardSelection = false,
 ) {
   const database = await createMigratedCloudTestDatabase();
   const cloud = createCloudApi({
@@ -286,14 +287,16 @@ async function pdfWorkspaceScenario(
       mimeType: "application/pdf",
       buffer: longReport
         ? longPdfFixture()
-        : pdfFixture(
-            firstPdfLine,
-            false,
-            tallPageHeight,
-            followup,
-            undefined,
-            viewerCopy,
-          ),
+        : keyboardSelection
+          ? longPdfFixture(2)
+          : pdfFixture(
+              firstPdfLine,
+              false,
+              tallPageHeight,
+              followup,
+              undefined,
+              viewerCopy,
+            ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
@@ -364,6 +367,152 @@ async function pdfWorkspaceScenario(
         workspace.getByText("90 of 90", { exact: true }),
       ).toBeVisible();
       await expect(pageNumber).toHaveValue("297");
+      expect(quotePosts).toBe(0);
+      return;
+    }
+    if (keyboardSelection) {
+      const reader = workspace.getByLabel("PDF page reader");
+      const firstLine = page1.locator(".pdf-text-layer span").first();
+      await expect(firstLine).toHaveText("Report page 1: finding", {
+        timeout: 30_000,
+      });
+      // Real keys only: no scripted focus, scroll position or caret.
+      const tabToReader = async () => {
+        await page.getByRole("combobox", { name: "Zoom", exact: true }).focus();
+        for (let i = 0; i < 40; i++) {
+          await page.keyboard.press("Tab");
+          if (await reader.evaluate((el) => el === document.activeElement))
+            return;
+        }
+        throw new Error("Tab never reached the PDF page.");
+      };
+      const scrollDown = async () => {
+        for (let i = 0; i < 8; i++) {
+          const before = await reader.evaluate((el) => el.scrollTop);
+          await page.keyboard.press("ArrowDown");
+          await expect
+            .poll(() => reader.evaluate((el) => el.scrollTop))
+            .toBeGreaterThan(before);
+        }
+        // Wait for any smooth native scrolling to come to rest.
+        let last = -1;
+        await expect
+          .poll(async () => {
+            const now = await reader.evaluate((el) => el.scrollTop);
+            const still = now === last;
+            last = now;
+            return still;
+          })
+          .toBe(true);
+        return last;
+      };
+      // Which line is first is read before the key press: the reveal margin may
+      // then uncover the line above it.
+      const selectsFirstInView = async () => {
+        const before = await reader.evaluate((element) => {
+          const pane = element.getBoundingClientRect();
+          const line = [
+            ...element.querySelectorAll(".pdf-text-layer span"),
+          ].find((span) => {
+            const box = span.getBoundingClientRect();
+            return (
+              box.top >= pane.top &&
+              box.bottom <= pane.top + element.clientHeight
+            );
+          });
+          return { line: line?.textContent, scrollTop: element.scrollTop };
+        });
+        expect(before.line).toMatch(/^Section \d+ records/);
+        await page.keyboard.press("Shift+ArrowRight");
+        const after = await reader.evaluate((element) => {
+          const selection = window.getSelection()!;
+          const pane = element.getBoundingClientRect();
+          const start = document.createRange();
+          start.setStart(selection.anchorNode!, selection.anchorOffset);
+          start.collapse(true);
+          const rect = start.getBoundingClientRect();
+          return {
+            text: selection.toString().trim(),
+            line: selection.anchorNode!.textContent,
+            inView:
+              rect.height > 0 &&
+              rect.top >= pane.top &&
+              rect.bottom <= pane.top + element.clientHeight,
+            scrollTop: element.scrollTop,
+          };
+        });
+        expect(after).toMatchObject({
+          text: "Section",
+          line: before.line,
+          inView: true,
+        });
+        // Only the small reveal margin may move the pane.
+        expect(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThan(25);
+      };
+      await tabToReader();
+      await scrollDown();
+      await expect(firstLine).not.toBeInViewport();
+      await selectsFirstInView();
+      // The passage found by keyboard is the one offered for logging.
+      await expect(page1.locator(".pdf-highlight")).toHaveCount(1);
+      await expect(
+        workspace.getByRole("button", { name: "Log quote · Q" }),
+      ).toBeEnabled();
+
+      // The next page starts afresh too.
+      await page.keyboard.press("PageDown");
+      const page2 = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(page2.locator(".pdf-text-layer span").first()).toHaveText(
+        "Report page 2: finding",
+      );
+      await expect(page2).toBeVisible();
+      await scrollDown();
+      await selectsFirstInView();
+
+      // Resizing the window draws the page again, which removes the selected
+      // text and leaves a bare caret on the layer. That is not a selection to
+      // continue from.
+      const width = await page2.evaluate((el) => el.clientWidth);
+      await page.setViewportSize({ width: 1180, height: 720 });
+      await expect
+        .poll(() => page2.evaluate((el) => el.clientWidth))
+        .not.toBe(width);
+      await expect(page2).toBeVisible();
+      await reader.evaluate((el) => (el.scrollTop = 0));
+      await scrollDown();
+      await selectsFirstInView();
+
+      // Zoomed in, the start is also in view from side to side.
+      await page
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("2");
+      await expect(page2).toBeVisible();
+      await tabToReader();
+      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
+      const scrolled = await scrollDown();
+      const left = await reader.evaluate((el) => el.scrollLeft);
+      expect(left).toBeGreaterThan(0);
+      await page.keyboard.press("Shift+ArrowRight");
+      const sideways = await reader.evaluate((element) => {
+        const selection = window.getSelection()!;
+        const start = document.createRange();
+        start.setStart(selection.anchorNode!, selection.anchorOffset);
+        start.collapse(true);
+        const rect = start.getBoundingClientRect();
+        const pane = element.getBoundingClientRect();
+        return {
+          text: selection.toString().trim(),
+          inView:
+            rect.left >= pane.left &&
+            rect.left <= pane.left + element.clientWidth &&
+            rect.top >= pane.top &&
+            rect.bottom <= pane.top + element.clientHeight,
+          top: element.scrollTop,
+        };
+      });
+      expect(sideways.text).toMatch(/^\w+$/);
+      expect(sideways.inView).toBe(true);
+      expect(Math.abs(sideways.top - scrolled)).toBeLessThanOrEqual(24);
       expect(quotePosts).toBe(0);
       return;
     }
@@ -1193,4 +1342,19 @@ test("300-page PDF turns pages and accepts typing during indexing, then reports 
 }) => {
   test.setTimeout(120_000);
   await pdfWorkspaceScenario(page, false, undefined, undefined, false, true);
+});
+
+test("a keyboard selection starts at the first text in view, not at the top of the page", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    true,
+  );
 });

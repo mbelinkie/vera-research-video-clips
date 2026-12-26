@@ -10,6 +10,7 @@ import {
 } from "./pdf-reader-controls.tsx";
 import { indexPage } from "./pdf-search-index.ts";
 import {
+  firstPdfTextInView,
   localPdfRect,
   matchesForPdfPage,
   mergePdfMatches,
@@ -161,4 +162,79 @@ it("anchors a split-item match to verified original UTF-16 nodes, and refuses st
   ).toBeUndefined();
   nodes[1]!.textContent = "stale";
   expect(get?.({ page: 2, start: 2, end: 9 })).toBeUndefined();
+});
+
+it("starts a keyboard selection at the first text in view by position, not by PDF text order", () => {
+  // Ten-unit characters, twelve high: [text, left, top].
+  const start = (
+    lines: [string, number, number][],
+    pane = { left: 0, top: 100, right: 400, bottom: 300 },
+  ) => {
+    const nodes = lines.map(([textContent, left, top]) => ({
+      textContent,
+      left,
+      top,
+    }));
+    type Fake = (typeof nodes)[number];
+    let next = 0;
+    let node: Fake;
+    let from = 0;
+    let to = 0;
+    const layer = {
+      ownerDocument: {
+        createTreeWalker: () => ({ nextNode: () => nodes[next++] ?? null }),
+        createRange: () => ({
+          setStart: (value: Fake, offset: number) => {
+            node = value;
+            from = offset;
+          },
+          setEnd: (_: Fake, offset: number) => (to = offset),
+          getBoundingClientRect: () => ({
+            left: node.left + from * 10,
+            right: node.left + to * 10,
+            top: node.top,
+            bottom: node.top + 12,
+            height: 12,
+          }),
+        }),
+      },
+    } as unknown as HTMLElement;
+    const found = firstPdfTextInView(layer, pane);
+    return found && [found.node.textContent, found.offset];
+  };
+  // A footer drawn first, a line cut by the top edge, then an indented line.
+  expect(
+    start([
+      ["footer", 0, 280],
+      ["above", 0, 20],
+      ["cut", 0, 95],
+      ["  indented", 40, 110],
+      ["body", 0, 124],
+    ]),
+  ).toEqual(["  indented", 2]);
+  // Two columns whose lines are not quite level.
+  expect(
+    start([
+      ["right", 200, 110],
+      ["left", 0, 113],
+    ]),
+  ).toEqual(["left", 0]);
+  // Scrolled sideways: the first whole word in the pane.
+  expect(
+    start([["one two three", 0, 110]], {
+      left: 25,
+      top: 100,
+      right: 400,
+      bottom: 300,
+    }),
+  ).toEqual(["one two three", 4]);
+  // Over a figure: the nearest text, not the top of the page.
+  expect(
+    start([
+      ["title", 0, 0],
+      [" ", 0, 150],
+      ["caption", 0, 320],
+    ]),
+  ).toEqual(["caption", 0]);
+  expect(start([])).toBeUndefined();
 });

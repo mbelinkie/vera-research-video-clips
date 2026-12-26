@@ -138,3 +138,60 @@ export function mergePdfMatches(matches: readonly PdfMatch[]): PdfMatch[] {
   }
   return merged;
 }
+
+/** Where a keyboard selection starts when the page holds none: the first word
+ * in view, as on the saved web page. PDF text order is not always reading
+ * order, so this goes by position: the highest line, and the leftmost column
+ * when several start level with it. With no whole word in view, such as over
+ * a figure, it is the text nearest to the pane. */
+export function firstPdfTextInView(
+  layer: HTMLElement,
+  pane: Box,
+): { node: Node; offset: number } | undefined {
+  const walker = layer.ownerDocument.createTreeWalker(layer, 4);
+  const range = layer.ownerDocument.createRange();
+  const box = (node: Node, start: number, end: number) => {
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    return range.getBoundingClientRect();
+  };
+  type Found = { node: Node; offset: number; rect: DOMRect };
+  const inView: Found[] = [];
+  let nearest: { node: Node; offset: number } | undefined;
+  let least = Infinity;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? "";
+    const first = text.search(/\S/);
+    if (first < 0) continue;
+    const line = box(node, 0, text.length);
+    const away =
+      Math.max(pane.top - line.bottom, line.top - pane.bottom, 0) +
+      Math.max(pane.left - line.right, line.left - pane.right, 0);
+    if (away < least) {
+      least = away;
+      nearest = { node, offset: first };
+    }
+    if (away > 0) continue;
+    for (const word of text.matchAll(/\S+/g)) {
+      const rect = box(node, word.index, word.index + 1);
+      if (
+        rect.height > 0 &&
+        rect.top >= pane.top &&
+        rect.bottom <= pane.bottom &&
+        rect.left >= pane.left &&
+        rect.right <= pane.right
+      ) {
+        inView.push({ node, offset: word.index, rect });
+        break;
+      }
+    }
+  }
+  let best: Found | undefined;
+  for (const each of inView)
+    if (!best || each.rect.top < best.rect.top) best = each;
+  if (!best) return nearest;
+  const level = (best.rect.top + best.rect.bottom) / 2;
+  for (const each of inView)
+    if (each.rect.top < level && each.rect.left < best.rect.left) best = each;
+  return { node: best.node, offset: best.offset };
+}

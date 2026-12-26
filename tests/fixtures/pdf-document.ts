@@ -6,13 +6,13 @@ export const secondPdfLine = "The next finding follows on this line.";
 /** A real 300-page text report, with 30 blank pages. Each nonblank page
  * contains one finding; every third nonblank page number also has a verdict.
  * Filler lines exercise ordinary extraction rather than a one-word PDF. */
-export function longPdfFixture() {
+export function longPdfFixture(pages = 300) {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    `<< /Type /Pages /Kids [${Array.from({ length: 300 }, (_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count 300 >>`,
+    `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${pages} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   ];
-  for (let page = 1; page <= 300; page++) {
+  for (let page = 1; page <= pages; page++) {
     const contents =
       page % 10 === 0
         ? ""

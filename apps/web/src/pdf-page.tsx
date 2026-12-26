@@ -12,6 +12,7 @@ import {
   type PdfZoom,
 } from "./pdf-reader-controls.tsx";
 import {
+  firstPdfTextInView,
   pdfInkClip,
   pdfMatchGeometry,
   pdfMatchScroll,
@@ -409,14 +410,26 @@ export function PdfPage({
             if (!layer || !selection || typeof selection.modify !== "function")
               return;
             event.preventDefault();
-            const walker = layer.ownerDocument.createTreeWalker(layer, 4);
-            const first = walker.nextNode();
-            if (!first) return;
+            // Drawing a page or zoom anew can leave a bare caret on the layer
+            // itself. Only a caret in the text is a place to continue from.
             if (
               !layer.contains(selection.anchorNode) ||
-              !layer.contains(selection.focusNode)
-            )
-              selection.collapse(first, 0);
+              !layer.contains(selection.focusNode) ||
+              (selection.isCollapsed && selection.anchorNode?.nodeType !== 3)
+            ) {
+              const pane = event.currentTarget;
+              const box = pane.getBoundingClientRect();
+              const left = box.left + pane.clientLeft;
+              const top = box.top + pane.clientTop;
+              const first = firstPdfTextInView(layer, {
+                left,
+                top,
+                right: left + pane.clientWidth,
+                bottom: top + pane.clientHeight,
+              });
+              if (!first) return;
+              selection.collapse(first.node, first.offset);
+            }
             const anchor = selection.anchorNode!;
             const focus = selection.focusNode!;
             const anchorOffset = selection.anchorOffset;
