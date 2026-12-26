@@ -258,7 +258,9 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import {
+  authoringPlaces,
   isAuthoringPageFile,
+  isAuthoringRead,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
@@ -287,7 +289,10 @@ export interface CloudApiDependencies {
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
   /** Absent, no Authoring address exists (#287). */
-  authoring?: Omit<AuthoringFrontDoorOptions, "catalog" | "writesPaused">;
+  authoring?: Omit<
+    AuthoringFrontDoorOptions,
+    "catalog" | "writesPaused" | "usage"
+  >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
@@ -462,14 +467,23 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  trackRequestWork(
+    app,
+    usage,
+    dependencies?.authoring ? isAuthoringRead : undefined,
+  );
+  // Nor may one person's queue for that lease be everybody's queue (#890).
+  if (usage && dependencies?.authoring)
+    app.addHook(
+      "onRequest",
+      authoringPlaces(usage, dependencies.authoring.sessions),
+    );
   if (dependencies?.sharedAdmission)
     installSharedHttpAdmission(
       app,
       dependencies.sharedAdmission,
       dependencies.authoring ? isAuthoringPageFile : undefined,
     );
-  trackRequestWork(app, usage);
-
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
       statusCode?: number;
@@ -711,8 +725,8 @@ export function createCloudApi(
 
   // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
   // and disk, so they cover `/api/` (a problem report included) and uploads.
-  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
-  // limits those itself. Sign-in and browser limits hold for both.
+  // The front door charges Authoring's requests and live edits to the same
+  // allowance itself, after its own checks (#890). Sign-in limits hold for both.
   if (usage && browserAuth)
     installUsageLimits(app, { usage, catalog, authenticate });
 
@@ -720,6 +734,7 @@ export function createCloudApi(
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
       catalog,
+      ...(usage && { usage }),
       writesPaused: async () => {
         const local = dependencies.localArtifacts;
         return Boolean(

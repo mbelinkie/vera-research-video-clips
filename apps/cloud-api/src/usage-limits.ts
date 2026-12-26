@@ -23,8 +23,16 @@ export const usageLimits = {
       perProject: 10 * 1024 ** 3,
       windowMs: 24 * 60 * 60_000,
     },
-    /** Changes still running at one moment. */
+    /** Changes still running at one moment. In Authoring, reads as well. */
     inFlight: { perPerson: 20, perProject: 60 },
+    /**
+     * Authoring requests that wait for one of those places instead of being
+     * refused (#890). A browser sends at most about 100 at once to one address,
+     * so opening pages, several tabs included, is never refused.
+     */
+    waiting: { perPerson: 100 },
+    /** Live edits: 20 a second over all tabs. More wait; none is refused. */
+    typing: { perPerson: 40, windowMs: 2_000 },
   },
   /**
    * Costly image, audio, PDF and capture work running at once, for each kind.
@@ -115,6 +123,8 @@ export function describeWait(waitMs: number): string {
 /** Counts work that is running now. */
 export class InFlightLimit {
   private readonly counts = new Map<string, number>();
+  /** Oldest first. Each tries to enter, and says whether it could. */
+  private readonly waiting = new Set<{ queue: string; enter(): boolean }>();
 
   /** Enters every key or none. Returns the release, or the full key. */
   enter(keys: readonly (readonly [string, number])[]): string | (() => void) {
@@ -131,7 +141,43 @@ export class InFlightLimit {
         if (left) this.counts.set(key, left);
         else this.counts.delete(key);
       }
+      for (const next of this.waiting)
+        if (next.enter()) this.waiting.delete(next);
     };
+  }
+
+  /**
+   * Enters one key, after waiting for a place if it is full. `queue` may hold
+   * `mostWaiting` at once. `onLeave` receives what to call if the asker goes.
+   */
+  async enterInTurn(
+    key: string,
+    limit: number,
+    queue: string,
+    mostWaiting: number,
+    onLeave: (leave: () => void) => void,
+  ): Promise<"full" | "left" | (() => void)> {
+    const now = this.enter([[key, limit]]);
+    if (typeof now !== "string") return now;
+    let before = 0;
+    for (const other of this.waiting) if (other.queue === queue) before++;
+    if (before >= mostWaiting) return "full";
+    return new Promise((resolve) => {
+      const waiter = {
+        queue,
+        enter: () => {
+          const release = this.enter([[key, limit]]);
+          if (typeof release === "string") return false;
+          resolve(release);
+          return true;
+        },
+      };
+      this.waiting.add(waiter);
+      onLeave(() => {
+        this.waiting.delete(waiter);
+        resolve("left");
+      });
+    });
   }
 }
 
