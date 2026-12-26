@@ -27,6 +27,7 @@ import {
   ClipEvidenceTracksResponseSchema,
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptionBatchResponse,
+  type ProjectSummary,
   type TranscriptManifest,
   type NormalizedTranscript,
 } from "@research-video/contracts";
@@ -8840,6 +8841,128 @@ describe("logged export delivery API", () => {
       headers: owner,
     });
     expect(home.json()).toMatchObject([{ id, name: "After" }]);
+  });
+
+  it("735 saves, replays, reads and clears a Producer's project description", async () => {
+    const catalog = new SharedProjectCatalog(
+      await createApiTestDatabase(),
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:" + label,
+      };
+      await catalog.registerUser(actor, label);
+      return actor;
+    };
+    const owner = await user("Owner");
+    const producer = await user("Producer");
+    const project = await catalog.createProject(owner, {
+      name: "Description fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    const headers = {
+      authorization: `Bearer ${producer.userId}|${producer.externalSubject}`,
+    };
+    const path = `/api/projects/${project.id}`;
+    const patch = (url: string, payload: object) =>
+      app.inject({ method: "PATCH", url, headers, payload });
+    const save = (payload: object) => patch(path + "/description", payload);
+    const read = async () => {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/projects",
+        headers,
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<ProjectSummary[]>()[0];
+    };
+    const { version } = await catalog.getProject(producer, project.id);
+    const description = "x".repeat(2_000);
+    const request = {
+      description: `  ${description}\n`,
+      expectedVersion: version,
+      idempotencyKey: "save-description",
+    };
+    for (const invalid of [
+      { description: undefined },
+      { description: null },
+      { description: "x".repeat(2_001) },
+      { expectedVersion: 0 },
+      { idempotencyKey: " " },
+      { name: "Unexpected rename" },
+    ]) {
+      expect((await save({ ...request, ...invalid })).statusCode).toBe(400);
+    }
+    expect((await patch(path, request)).statusCode).toBe(400);
+    const saved = await save(request);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      id: project.id,
+      name: project.name,
+      description,
+      version: version + 1,
+    });
+    expect(await read()).toEqual(saved.json());
+    const unchanged = await save({
+      ...request,
+      expectedVersion: version + 1,
+      idempotencyKey: "unchanged-description",
+    });
+    expect(unchanged.statusCode).toBe(200);
+    expect(unchanged.json()).toEqual(saved.json());
+    const sameKey = await save({ ...request, description: "Different" });
+    expect(sameKey.statusCode).toBe(409);
+    expect(sameKey.json().error.code).toBe("idempotency_conflict");
+
+    const rename = {
+      name: "After rename",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-after-description",
+    };
+    const renamed = await patch(path, rename);
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({
+      name: rename.name,
+      description,
+      version: version + 2,
+    });
+    const stale = await save({
+      description: "Stale",
+      expectedVersion: rename.expectedVersion,
+      idempotencyKey: "stale-after-rename",
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("conflict");
+
+    const clear = {
+      description: "",
+      expectedVersion: version + 2,
+      idempotencyKey: "clear-description",
+    };
+    const cleared = await save(clear);
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json()).toMatchObject({
+      name: rename.name,
+      description: "",
+      version: version + 3,
+    });
+    const replay = await save(request);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+    expect(await read()).toEqual(cleared.json());
   });
 
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
