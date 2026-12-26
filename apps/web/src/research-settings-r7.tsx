@@ -880,7 +880,7 @@ export function ResearchSettingsR7({
                   />
                 ) : id === "rights" && role ? (
                   <ProjectRightsBasisCard
-                    key={source.projectId}
+                    key={`${id}:${source.projectId}`}
                     source={source}
                     role={role}
                     producerNames={producerNames}
