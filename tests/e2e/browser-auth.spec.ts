@@ -9608,6 +9608,72 @@ test("611 Home loading, definite list failure, real retry and offline session pr
   }
 });
 
+test("797 New project pressed while Home is loading opens once the list is there", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.continue();
+    });
+    await page.reload();
+    await requested.promise;
+    await page.locator("[data-newp-btn]").focus();
+    await page.keyboard.press("Enter");
+    hold.release();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-newp-btn]")).toBeFocused();
+  } finally {
+    hold.release();
+  }
+});
+
+test("797 New project pressed while Home is loading is forgotten if the list fails", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.fulfill({
+        status: 500,
+        json: { error: { code: "internal_error" } },
+      });
+    });
+    await page.reload();
+    await requested.promise;
+    await page.locator("[data-newp-btn]").click();
+    hold.release();
+    const home = page.getByRole("main", { name: "Your projects" });
+    const retry = home.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await page.unroute("**" + accessListPath);
+    await retry.click();
+    // The search and list, or the empty screen, are back; no window opens.
+    await expect(retry).toHaveCount(0);
+    await expect(
+      home.locator("[data-prow], [data-home-empty]").first(),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.locator("[data-newp-btn]").click();
+    await expect(
+      page.getByRole("dialog", { name: "New project" }),
+    ).toBeVisible();
+  } finally {
+    hold.release();
+  }
+});
+
 test("611 Home dialog validates, retains a failed draft and reconciles uncertain create without duplicate POST", async ({
   context,
 }) => {
