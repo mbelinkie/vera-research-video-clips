@@ -8334,6 +8334,9 @@ for (const desktop of [false, true]) {
     refuse = true;
     await tool.press("Enter");
     await fill(secondBox);
+    await panel.locator('[data-dest="__new"]').check();
+    const name = panel.getByRole("textbox", { name: "New group name" });
+    await name.fill("Unsaved after conflict");
     await confirm.click();
     await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
     await assertBox("[data-page-draft]", secondBox);
@@ -8343,8 +8346,19 @@ for (const desktop of [false, true]) {
     await panel
       .getByRole("button", { name: "View latest saved revision" })
       .click();
-    await expect(draft).toHaveCount(0);
+    await expect(confirm).toBeEnabled();
+    await expect(name).toHaveValue("Unsaved after conflict");
+    await assertBox("[data-page-draft]", secondBox);
     expect(writes).toHaveLength(4);
+    refuse = false;
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(5);
+    expect(writes[4]).toMatchObject({
+      kind: "add_group",
+      name: "Unsaved after conflict",
+      region: { box: secondBox },
+    });
   });
 }
 
