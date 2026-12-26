@@ -9441,6 +9441,38 @@ for (const viewport of [
     ).toBeVisible();
     await expect(form.getByLabel("In (seconds)")).toHaveValue("0");
     await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
+    // The whole handle must be inside the visible waveform, including at the
+    // exact beginning/end. Grabbing the inset handle without moving is not an edit.
+    const editableWaveform = workspace.locator(".audio-editable-waveform");
+    await editableWaveform.scrollIntoViewIfNeeded();
+    for (const name of ["In handle", "Out handle"]) {
+      const handle = workspace.getByRole("slider", { name, exact: true });
+      await expect(handle).toBeVisible();
+      const track = (await editableWaveform.boundingBox())!;
+      const box = (await handle.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(track.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(track.x + track.width);
+      await handle.click();
+      await expect(form.getByLabel("In (seconds)")).toHaveValue("0");
+      await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
+    }
+    const startHandle = workspace.getByRole("slider", {
+      name: "In handle",
+      exact: true,
+    });
+    const track = (await editableWaveform.boundingBox())!;
+    const box = (await startHandle.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width / 2 + track.width / 4,
+      box.y + box.height / 2,
+    );
+    await page.mouse.up();
+    expect(
+      Number(await form.getByLabel("In (seconds)").inputValue()),
+    ).toBeCloseTo(3, 1);
+    await expect(form.getByLabel("Out (seconds)")).toHaveValue("12");
     await form.getByLabel("Name", { exact: true }).fill("Manual interview");
     await form.getByLabel("In (seconds)").fill("2");
     await form.getByLabel("Out (seconds)").fill("1");

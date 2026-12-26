@@ -113,7 +113,13 @@ export function SoundWaveform({
   const span = view.endMs - view.startMs;
   const [preview, setPreview] = useState<AudioRange>();
   const drag = useRef<
-    { bound: AudioBound; range: AudioRange; pointer: number } | undefined
+    | {
+        bound: AudioBound;
+        range: AudioRange;
+        pointer: number;
+        offset: number;
+      }
+    | undefined
   >(undefined);
   const waveform = useRef<HTMLDivElement>(null);
   const selection = preview ?? range;
@@ -149,13 +155,18 @@ export function SoundWaveform({
     const next = moveAudioBound(
       active.range,
       active.bound,
-      audioPointerTime(view, event.clientX, box.left, box.width),
+      audioPointerTime(
+        view,
+        event.clientX - active.offset,
+        box.left,
+        box.width,
+      ),
       duration,
     );
     if (commit) {
       drag.current = undefined;
       setPreview(undefined);
-      onRange(next);
+      if (next[active.bound] !== active.range[active.bound]) onRange(next);
     } else setPreview(next);
   }
   function cancelDrag() {
@@ -256,14 +267,23 @@ export function SoundWaveform({
                   }
                   aria-valuenow={selection[bound]}
                   aria-valuetext={audioTime(selection[bound])}
-                  style={{ left: pct(selection[bound]) + "%" }}
+                  style={{
+                    left: `clamp(6px, ${pct(selection[bound])}%, calc(100% - 6px))`,
+                  }}
                   onPointerDown={(event) => {
                     event.stopPropagation();
+                    const box = waveform.current?.getBoundingClientRect();
+                    if (!box) return;
                     event.currentTarget.setPointerCapture(event.pointerId);
                     drag.current = {
                       bound,
                       range: selection,
                       pointer: event.pointerId,
+                      // The fully visible handle can be inset at the edge.
+                      // Preserve the exact time at the point where it was grabbed.
+                      offset:
+                        event.clientX -
+                        (box.left + (pct(selection[bound]) / 100) * box.width),
                     };
                   }}
                   onPointerMove={(event) => updateDrag(event, false)}
