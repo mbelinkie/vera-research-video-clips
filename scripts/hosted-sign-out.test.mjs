@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { requestHostedSignOut } from "../apps/web/src/hosted-sign-out.ts";
+import {
+  confirmsPendingSignOut,
+  requestHostedSignOut,
+} from "../apps/web/src/hosted-sign-out.ts";
 
 // Model the live clip/capture and the existing failAccount quarantine boundary.
 function attempt(request) {
@@ -58,6 +61,13 @@ for (const [name, request] of [
     async () => Response.json({ error: "unavailable" }, { status: 503 }),
   ],
   ["missing confirmation", async () => Response.json({})],
+  ["empty logout URL", async () => Response.json({ logoutUrl: "" })],
+  ["non-string logout URL", async () => Response.json({ logoutUrl: 42 })],
+  [
+    "error with logout URL",
+    async () => Response.json({ logoutUrl: "/signed-out" }, { status: 503 }),
+  ],
+  ["malformed response", async () => new Response("Not JSON")],
   [
     "expired credential",
     async (onUnavailable) => {
@@ -85,6 +95,17 @@ test("967 confirmed sign-out discards both drafts and redirects", async () => {
     retained: [],
     redirect: "/signed-out",
   });
+});
+
+test("967 a fresh signed-out reply confirms only a pending logout", () => {
+  for (const pending of [false, true]) {
+    for (const authenticated of [false, true]) {
+      assert.equal(
+        confirmsPendingSignOut(pending, { authenticated }),
+        pending === true && authenticated === false,
+      );
+    }
+  }
 });
 
 for (const result of ["success", "unavailable", "rejected"]) {

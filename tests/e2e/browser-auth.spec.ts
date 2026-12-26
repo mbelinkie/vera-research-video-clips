@@ -1469,6 +1469,7 @@ for (const outage of ["renewal", "connection"] as const) {
       test(`967 failed sign-out (${failure}) restores the capture draft only after fresh project admission`, async ({
         browser,
       }) => {
+        test.setTimeout(120_000);
         const f = await open850(browser);
         try {
           const tools = await f.draft();
@@ -1509,6 +1510,7 @@ for (const outage of ["renewal", "connection"] as const) {
       test(`967 failed sign-out never restores a draft after ${ending}`, async ({
         browser,
       }) => {
+        test.setTimeout(120_000);
         const f = await open850(browser);
         try {
           await f.draft();

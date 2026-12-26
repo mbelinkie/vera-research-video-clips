@@ -1,5 +1,13 @@
 import type { AccountFailure } from "./account-state.ts";
 
+/** Only a fresh, validated session reply can settle an uncertain logout. */
+export function confirmsPendingSignOut(
+  pending: boolean,
+  session: { authenticated: boolean },
+): boolean {
+  return pending && !session.authenticated;
+}
+
 type SignOutAttempt = {
   request(onUnavailable: (reason?: AccountFailure) => void): Promise<Response>;
   isCurrent(): boolean;

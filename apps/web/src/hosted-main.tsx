@@ -1,4 +1,7 @@
-import { requestHostedSignOut } from "./hosted-sign-out.ts";
+import {
+  confirmsPendingSignOut,
+  requestHostedSignOut,
+} from "./hosted-sign-out.ts";
 import {
   AccountScope,
   BrowserSessionSchema,
@@ -745,8 +748,10 @@ function App() {
           attemptedCredential.current = undefined;
         const previouslyKnown = knownSession.current;
         const previous = previousSession.current;
-        const confirmedSignOut =
-          signOutUnconfirmed.current && !loaded.authenticated;
+        const confirmedSignOut = confirmsPendingSignOut(
+          signOutUnconfirmed.current,
+          loaded,
+        );
         signOutUnconfirmed.current = false;
         if (confirmedSignOut) {
           discardDrafts();
