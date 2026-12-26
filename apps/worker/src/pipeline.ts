@@ -286,6 +286,16 @@ export class PaidEstimateRoseError extends Error {
   }
 }
 
+/** The paid translation may be finished and saved in Research, so only a retry
+ * may answer, never the free translator (#1022). */
+export class PaidTranslationUnconfirmedError extends Error {
+  readonly code = "paid_translation_unconfirmed";
+  readonly retryable = true;
+  constructor() {
+    super("The paid translation's result has not arrived yet.");
+  }
+}
+
 /** The approved paid attempt failed, so Retry failed cannot help. */
 export class PaidApprovalUsedError extends Error {
   readonly code = "paid_approval_used";
@@ -1197,7 +1207,11 @@ async function resolveEnglishTranscript(
     } catch (error) {
       const code =
         error instanceof Error && "code" in error ? error.code : undefined;
-      if (code === "paid_service_not_allowed" || code === "paid_estimate_rose")
+      if (
+        code === "paid_service_not_allowed" ||
+        code === "paid_estimate_rose" ||
+        code === "paid_translation_unconfirmed"
+      )
         throw error;
       if (isBudgetDenialCode(code)) {
         context.signal.throwIfAborted();

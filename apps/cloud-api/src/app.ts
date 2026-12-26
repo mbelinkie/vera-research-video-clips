@@ -3873,16 +3873,23 @@ export function createCloudApi(
         attempt: body.attempt,
         workerId: actor.userId,
       });
-    const publish = (transcript: NormalizedTranscript) =>
-      catalog.publishClaimedTranscriptTranslation(actor, jobId, {
-        attempt: body.attempt,
-        consent: body.consent,
-        uploadId: body.uploadId,
-        sourceArtifact: body.sourceArtifact,
-        targetLanguage: body.targetLanguage,
-        transcript,
-        subtitleBytes: new TextEncoder().encode(transcriptToSrt(transcript)),
-      });
+    const publish = async (transcript: NormalizedTranscript) => {
+      try {
+        return await catalog.publishClaimedTranscriptTranslation(actor, jobId, {
+          attempt: body.attempt,
+          consent: body.consent,
+          uploadId: body.uploadId,
+          sourceArtifact: body.sourceArtifact,
+          targetLanguage: body.targetLanguage,
+          transcript,
+          subtitleBytes: new TextEncoder().encode(transcriptToSrt(transcript)),
+        });
+      } catch (error) {
+        // A retry can't mend a result that doesn't fit its source.
+        if (error instanceof TranscriptIntegrityError) throw error;
+        throw new PaidTranslationSavedError({ cause: error });
+      }
+    };
     const paidTranscript = await alreadyPaid();
     if (paidTranscript) return publish(paidTranscript);
     const estimatedQuantity = source.segments.reduce(
@@ -4424,6 +4431,16 @@ class PilotWritesBlockedError extends Error {
 }
 
 const paidTranslationPollMs = 250;
+
+/** Paid for and kept, but not in the project yet. Anything else a worker could
+ * do now would replace it or pay again (#1022). */
+class PaidTranslationSavedError extends Error {
+  readonly statusCode = 409;
+  readonly code = "paid_translation_saved";
+  constructor(options: ErrorOptions) {
+    super("The paid translation is saved. Retry to use it.", options);
+  }
+}
 
 class CloudTranslationUnavailableError extends Error {
   readonly statusCode = 503;

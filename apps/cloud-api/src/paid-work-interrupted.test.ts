@@ -44,7 +44,7 @@ import {
 import { readSpending } from "../../../packages/catalog/src/paid-service-limit.ts";
 import { createCloudApi } from "./app.ts";
 
-// Paid work cut off partway (#1021): the real API, catalog and
+// Paid work cut off partway (#1021, #1022): the real API, catalog and
 // worker, with fake providers that only count calls. Nothing here can reach a
 // provider or cost money.
 const db = new PGlite();
@@ -56,10 +56,6 @@ const control = new LanguageServiceControlPlane(db, now);
 const owner: AuthenticatedActor = {
   userId: randomUUID(),
   externalSubject: "fixture:owner",
-};
-const stranger: AuthenticatedActor = {
-  userId: randomUUID(),
-  externalSubject: "fixture:stranger",
 };
 const savedResults = new DatabaseAwsTranscribeOperationStore(db);
 const paid = { transcription: 0, translation: 0 };
@@ -294,6 +290,7 @@ const work = (
         }),
       claimedTranslation: new HttpClaimedTranslationClient({
         ...http,
+        retryDelaysMs: [1, 1],
       }),
       ...(options.freeTranslator === false
         ? {}
@@ -320,7 +317,6 @@ beforeAll(async () => {
   scratchRoot = await mkdtemp(join(tmpdir(), "waiting-"));
   await runCloudMigrations(db);
   await catalog.registerUser(owner, "Owner", "fixture_owner");
-  await catalog.registerUser(stranger, "Stranger", "fixture_stranger");
   projectId = (await catalog.createProject(owner, { name: "Harbor" })).id;
   await control.synchronizeDeployedProviders(
     services.map((service) => ({
@@ -427,7 +423,12 @@ beforeEach(async () => {
     await setPolicy(service, "producers");
   }
   // Nothing an earlier test left may run in this one.
-  await db.query("UPDATE jobs SET state='canceled' WHERE state='queued'");
+  await db.query(
+    "UPDATE jobs SET state='canceled' WHERE state IN ('queued','claimed','processing')",
+  );
+  await db.query(
+    "UPDATE cloud_provider_operations SET state='canceled',terminal_at=now() WHERE state='running'",
+  );
 });
 
 // 8 characters, "Bonjour.", at 10 millionths each.
@@ -547,4 +548,184 @@ it("records both charges if two translation calls ever do happen (#1021)", async
     translationMicros,
     translationMicros,
   ]);
+});
+
+describe("a finished paid translation that was not saved (#1022)", () => {
+  const changeProject = async (command: "archive" | "restore") =>
+    catalog.changeProjectState(owner, projectId, command, {
+      expectedVersion: (await catalog.getProject(owner, projectId)).version,
+      idempotencyKey: randomUUID(),
+    });
+
+  it("is used after the project was archived before the save, then restored", async () => {
+    duringTranslation = () => changeProject("archive");
+    const item = await start(await newSource(), ["translation"]);
+    await expect(work()).resolves.not.toBe("processed");
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+
+    duringTranslation = undefined;
+    await changeProject("restore");
+    wait(3);
+    // The free translator is there, and must not replace what was paid for.
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(1);
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+    expect(await englishProvider(item)).toBe("fixture-translation");
+  });
+
+  it("is returned when only the reply was lost, though the source is uploaded again", async () => {
+    const item = await start(await newSource(), ["translation"]);
+    const first = cutOff("/translate");
+    await expect(work({ fetcher: first.fetcher })).resolves.toBe("lease-lost");
+    wait(3);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(1);
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+    expect(await englishProvider(item)).toBe("fixture-translation");
+  });
+
+  it("is asked for again at once when one reply is lost", async () => {
+    const item = await start(await newSource(), ["translation"]);
+    let lost = 0;
+    await expect(
+      work({
+        fetcher: async (url, init) => {
+          const response = await inject(url, init);
+          if (String(url).endsWith("/translate") && ++lost === 1)
+            throw new TypeError("fetch failed");
+          return response;
+        },
+      }),
+    ).resolves.toBe("processed");
+    expect(lost).toBe(2);
+    expect(paid.translation).toBe(1);
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+    expect(await englishProvider(item)).toBe("fixture-translation");
+  });
+
+  it("is kept, not replaced by the free translator, when saving it fails", async () => {
+    const item = await start(await newSource(), ["translation"]);
+    const put = objects.put.bind(objects);
+    const store = vi.spyOn(objects, "put").mockImplementation((input) => {
+      if (input.key.includes("english")) throw new Error("Storage is down.");
+      return put(input);
+    });
+    try {
+      await expect(work()).resolves.toBe("failed");
+    } finally {
+      store.mockRestore();
+    }
+    const failed = await read(item);
+    expect(failed).toMatchObject({ state: "failed" });
+    expect(failed.error).toMatchObject({ retryable: true });
+    const retried = await post(
+      `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+      { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+    );
+    expect(retried.status).toBe(200);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(1);
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+    expect(await englishProvider(item)).toBe("fixture-translation");
+  });
+
+  /** What Research would hand this worker for the job it holds. */
+  const paidResult = async (
+    item: Item,
+    body: { attempt: number; sourceArtifact: { sha256: string } },
+  ) => {
+    const { rows } = await db.query<{ grant_id: string }>(
+      "SELECT translation_grant_id AS grant_id FROM transcription_batches WHERE id=$1",
+      [item.batchId],
+    );
+    return control.readPaidTranslation({
+      operationId: operationOf(item, "translation"),
+      grantId: rows[0]!.grant_id,
+      jobId: item.jobId!,
+      attempt: body.attempt,
+      workerId: owner.userId,
+      sourceSha256: body.sourceArtifact.sha256,
+      targetLanguage: "en",
+    });
+  };
+
+  it.each(["saved", "only paid for"] as const)(
+    "conflicts with a different source and is hidden from a removed person when %s",
+    async (stage) => {
+      if (stage === "only paid for")
+        duringTranslation = () => changeProject("archive");
+      const item = await start(await newSource(), ["translation"]);
+      await work({ ...plain, fetcher: cutOff("/translate").fetcher });
+      if (stage === "only paid for") {
+        await vi.waitFor(async () =>
+          expect(await operationState(item, "translation")).toBe("succeeded"),
+        );
+        await changeProject("restore");
+      }
+      duringTranslation = undefined;
+      wait(3);
+      const answers: Array<{ status: number; body: string }> = [];
+      const ask = async (url: string | URL | Request, body: object) => {
+        const response = await inject(url as string, {
+          body: JSON.stringify(body),
+        });
+        answers.push({ status: response.status, body: await response.text() });
+      };
+      await expect(
+        work({
+          fetcher: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith("/translate") && answers.length === 0) {
+              const body = JSON.parse(String(init?.body));
+              // Another transcript of the same video, uploaded the same way.
+              const stored = await objects.get(body.sourceArtifact.objectKey);
+              const other = JSON.parse(new TextDecoder().decode(stored!.bytes));
+              other.segments[0].text = "Bonsoir.";
+              const bytes = new TextEncoder().encode(JSON.stringify(other));
+              const sha256 = createHash("sha256").update(bytes).digest("hex");
+              const { versionId } = await objects.put({
+                key: body.sourceArtifact.objectKey,
+                contentType: "application/json",
+                bytes,
+                sha256,
+              });
+              await ask(url as string, {
+                ...body,
+                sourceArtifact: {
+                  ...body.sourceArtifact,
+                  objectVersionId: versionId,
+                  byteSize: bytes.byteLength,
+                  sha256,
+                },
+              });
+              const paidFor = () => paidResult(item, body);
+              expect(await paidFor()).toBeDefined();
+              // Removed from the project, still holding the job.
+              const { rows } = await db.query<{
+                role: string;
+                created_at: Date;
+              }>(
+                "DELETE FROM project_members WHERE project_id=$1 RETURNING role, created_at",
+                [projectId],
+              );
+              await ask(url as string, body);
+              expect(await paidFor()).toBeUndefined();
+              await db.query(
+                `INSERT INTO project_members (project_id, user_id, role, created_at)
+                 VALUES ($1, $2, $3, $4)`,
+                [projectId, owner.userId, rows[0]!.role, rows[0]!.created_at],
+              );
+            }
+            return inject(url, init);
+          },
+        }),
+      ).resolves.toBe("processed");
+      expect(answers.map(({ status }) => status)).toEqual([409, 403]);
+      for (const { body } of answers)
+        expect(body).not.toContain("English from");
+      expect(paid.translation).toBe(1);
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      expect(await englishProvider(item)).toBe("fixture-translation");
+    },
+  );
 });
