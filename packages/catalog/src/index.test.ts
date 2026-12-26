@@ -10153,17 +10153,18 @@ describe("project-video language decisions", () => {
          WHERE pv.project_id = $1 AND pv.video_id = $2`,
         [project.id, item.catalogVideoId!],
       );
+      const pendingCommand = {
+        ...command,
+        idempotencyKey,
+        languageDecisionId: decisionSnapshot.rows[0]!.id,
+        expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
+        expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
+      };
       const pendingGrant = await catalog.createManualTimedTranscriptImport(
         actor,
         project.id,
         item.catalogVideoId!,
-        {
-          ...command,
-          idempotencyKey,
-          languageDecisionId: decisionSnapshot.rows[0]!.id,
-          expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
-          expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
-        },
+        pendingCommand,
       );
       const pendingOriginal = pendingGrant.targets.find(
         (target) => target.role === "original",
@@ -10185,6 +10186,7 @@ describe("project-video language decisions", () => {
       });
       return {
         grant: pendingGrant,
+        command: pendingCommand,
         originalTarget: pendingOriginal,
         englishTarget: pendingEnglish,
         storedOriginal: pendingStoredOriginal,
@@ -10453,6 +10455,17 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
       ],
     );
+    const replayCreate = () =>
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        expiring.command,
+      );
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -10461,7 +10474,10 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
         expiring.finalize,
       ),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     expect(
       (
         await database.query<{ state: string }>(
@@ -10482,6 +10498,35 @@ describe("project-video language decisions", () => {
         expiring.storedEnglish.versionId,
       ),
     ).toBeUndefined();
+
+    // Both a clock-expired staged grant and a persisted expired grant must
+    // provide the same terminal signal. A new key creates a different grant.
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
+    const retryCommand = {
+      ...expiring.command,
+      idempotencyKey: "timed-import-expiring-fresh",
+    };
+    const freshGrant = await catalog.createManualTimedTranscriptImport(
+      actor,
+      project.id,
+      item.catalogVideoId!,
+      retryCommand,
+    );
+    expect(freshGrant.importId).not.toBe(expiring.grant.importId);
+    expect(freshGrant.targets.map((target) => target.objectKey)).not.toEqual(
+      expiring.grant.targets.map((target) => target.objectKey),
+    );
+    await expect(
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        retryCommand,
+      ),
+    ).resolves.toMatchObject({ importId: freshGrant.importId });
 
     const expiringFinalization = await preparePendingImport(
       "timed-import-expiring-finalization",
