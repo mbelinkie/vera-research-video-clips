@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TranscriptionJobPayloadSchema,
   type AuthenticatedActor,
@@ -24,9 +24,10 @@ async function fixture(others: string[] = []) {
   let clock = Date.now();
   const database = await createMigratedCloudTestDatabase();
   databases.push(database);
+  const store = new MemoryTranscriptObjectStore();
   const catalog = new SharedProjectCatalog(
     database,
-    new MemoryTranscriptObjectStore(),
+    store,
     () => new Date(clock),
   );
   const worker: AuthenticatedActor = {
@@ -98,6 +99,7 @@ async function fixture(others: string[] = []) {
   return {
     catalog,
     database,
+    store,
     worker,
     project,
     original,
@@ -433,6 +435,47 @@ describe("a foreign video's kept original", () => {
     await f.keep(false);
     expect((await f.status()).state).toBe("unsupported");
     await expect(f.start()).rejects.toThrow("can't be translated");
+  });
+
+  it("refuses subtitle publication after editor demotion during upload", async () => {
+    const f = await fixture();
+    await f.keep(false);
+    const editor = { userId: randomUUID(), externalSubject: "fixture:editor" };
+    await f.catalog.registerUser(editor, "Editor");
+    await f.database.query(
+      "INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ($1, $2, 'editor', now())",
+      [f.project.id, editor.userId],
+    );
+    const put = f.store.put.bind(f.store);
+    const before = await f.store.list(`projects/${f.project.id}/`);
+    const upload = vi
+      .spyOn(f.store, "put")
+      .mockImplementationOnce(async (input) => {
+        const result = await put(input);
+        await f.database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+          [f.project.id, editor.userId],
+        );
+        return result;
+      });
+    await expect(
+      f.catalog.addEnglishSubtitles(editor, f.project.id, videoId, {
+        format: "srt",
+        text: "1\n00:00:00,000 --> 00:00:01,500\nHello\n",
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(upload).toHaveBeenCalled();
+    expect(await f.store.list(`projects/${f.project.id}/`)).toEqual(before);
+    expect((await f.item()).state).toBe("blocked");
+    expect((await f.status()).state).toBe("unsupported");
+    expect(
+      (
+        await f.database.query(
+          "SELECT id FROM transcript_versions WHERE project_id = $1",
+          [f.project.id],
+        )
+      ).rows,
+    ).toEqual([]);
   });
 
   it("publishes English subtitles beside the kept original", async () => {

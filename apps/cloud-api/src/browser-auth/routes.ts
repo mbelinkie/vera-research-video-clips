@@ -47,11 +47,15 @@ export interface FrontDoorSessions {
   /** The Mac-only listener, which a tunnel can never reach. */
   readonly macOnly: boolean;
   find(request: FastifyRequest): Promise<FrontDoorSession | undefined>;
-  /** From memory alone, for page files that hold nobody's data and for signing
-   * out. It must never grant access. */
-  known(
-    request: FastifyRequest,
-  ): Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> | undefined;
+  /** From memory alone, for page files that hold nobody's data, for signing out,
+   * and for whose request this is before anything is checked (#890). It must
+   * never grant access. */
+  known(request: FastifyRequest):
+    | (Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> & {
+        /** The account, as `AuthenticatedActor.externalSubject` names it. */
+        subject: string;
+      })
+    | undefined;
   onEnd(listener: (key: string) => void): void;
   /** Ends this browser's session and clears its cookies. */
   signOut(

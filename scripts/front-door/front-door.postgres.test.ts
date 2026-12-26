@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { busyPerson, openPage } from "./busy-person.ts";
 import { liveEdit, passed } from "./live-edit.ts";
+import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { canRunStack, startStack, type Stack } from "./stack.ts";
 
 describe.skipIf(!canRunStack)("one front door over both real services", () => {
@@ -51,6 +53,68 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     const result = await liveEdit(stack, 12);
     expect(result, JSON.stringify(result)).toSatisfy(passed);
     expect(result.edits).toBeGreaterThan(50);
+  }, 60_000);
+
+  // #890. The page itself asks for at most 6 footage pictures at once.
+  it("opens a script with 60 pieces of footage without meeting the limit on requests at once", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const plain = await openPage(browser, stack, "owner", project);
+    expect(plain.refused).toBe(0);
+    expect(plain.most).toBeLessThanOrEqual(
+      usageLimits.writes.inFlight.perPerson,
+    );
+    const script = await stack.edit(owner, project);
+    await script.addFootage(60);
+    script.close();
+    const opened = await openPage(browser, stack, "owner", project);
+    expect(opened).toMatchObject({ pictures: 60, refused: 0 });
+    // An Authoring checkout from before that change asks for all 60 together. They
+    // wait their turn, and are still not refused.
+    expect(opened.most).toBeLessThanOrEqual(
+      usageLimits.writes.inFlight.perPerson +
+        usageLimits.writes.waiting.perPerson,
+    );
+  }, 60_000);
+
+  it("saves every edit of a key held down for 20 seconds, on one connection", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const writer = await stack.edit(owner, project);
+    const before = writer.text();
+    // About 30 repeats a second: more than the 20 that pass, so many wait.
+    const until = Date.now() + 20_000;
+    let typed = "";
+    for (let n = 0; Date.now() < until; n++) {
+      const text = `${n},`;
+      typed += text;
+      writer.type(text);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    expect(writer.unsynced()).toBe(true);
+    await expect
+      .poll(() => writer.unsynced(), { timeout: 40_000, interval: 200 })
+      .toBe(false);
+    expect(writer.closedWith()).toBeUndefined();
+    const reader = await stack.edit(owner, project);
+    expect(reader.text()).toBe(before + typed);
+    reader.close();
+    writer.close();
+  }, 80_000);
+
+  it("lets someone in another project open a script and type while one person sends 512 requests at once", async () => {
+    const result = await busyPerson(stack, 512, 5);
+    const told = JSON.stringify(result);
+    // The flood was real: some of it ran, and most was refused.
+    expect(result.answers["200"], told).toBeGreaterThan(20);
+    expect(result.answers["429"], told).toBeGreaterThan(392);
+    expect(result.failed, told).toBe(0);
+    expect(result.joinedMs, told).toBeDefined();
+    expect(result.closedEarly, told).toEqual([undefined, undefined]);
+    // Without the limit these were about 5,600 and 9,300 ms on this machine.
+    expect(result.openingMs.middle, told).toBeLessThan(2_000);
+    expect(result.joinedMs, told).toBeLessThan(5_000);
+    expect(result.typingMs.middle, told).toBeLessThan(1_000);
   }, 60_000);
 
   it("opens both modes in one tab after one sign-in, and signing out in one tab closes the other", async () => {
