@@ -67,6 +67,33 @@ At 1280×800, as Producer, on Web and Desktop. "Saved" means saved, page reloade
 
 Typed articles use the same screen as typed books; only a book was opened.
 
+## Keyboard crop recheck
+
+On December 26, 2026, tested app commit
+`02f94c44a517282d25e89b1f1dcbcb943fd434ce` at 1280×800 in headless Chromium
+159.0.8154.112. The synthetic host supplied the generated 1200×800 Fairmount
+thermal map for both Web and the Desktop renderer with its test bridge.
+
+| Role and check                                                                                                                                                                                                | Expected                                                           | Observed                                                                                                                            | Web                                                                                                                              | Desktop renderer                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Producer tabs to **Crop this still**, presses Enter, types Left and Top `0.25` and Width and Height `0.5`, and tabs to **Save cropped still** and presses Enter. Reloads and opens the new crop from Library. | Library opens the saved crop and the source shows that same still. | The crop decoded at 600×400. Its saved manifest contained all four entered coordinates. **Open source** selected the cropped still. | PASS ([Library](r-795-keyboard-crop-web-library.png))                                                                            | PASS ([Library](r-795-keyboard-crop-desktop-library.png))                                      |
+| Producer reopens Crop with Enter, tabs to Width, presses Down Arrow to reach `0.99`, then presses Escape.                                                                                                     | The editor closes and focus returns to **Crop this still**.        | The editor stayed open with focus on Width in both runs.                                                                            | FAIL ([after Escape](r-795-keyboard-crop-escape.png)), [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267) | FAIL (same capture), [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267) |
+| Viewer reopens the crop from Library after reload.                                                                                                                                                            | Viewer can see the crop and cannot save a crop.                    | The crop decoded. **Crop this still** was disabled and **Save cropped still** was absent.                                           | PASS ([source from Library](r-795-keyboard-crop-web-viewer.png))                                                                 | PASS ([source from Library](r-795-keyboard-crop-desktop-viewer.png))                           |
+
+The Escape and focus reproduction goes to the keyboard pass in #267. The
+builder reviewed the full-window captures. The Web and Desktop Escape
+captures were byte-identical.
+
+```sh
+npm run build:web
+node --import tsx scripts/capture-other-sources.mjs save/web-producer/image
+node --import tsx scripts/capture-other-sources.mjs save/desktop-producer/image
+```
+
+Each focused capture reported PASS for the image walkthrough and exited 1
+with a separate FAIL for Escape and focus return. Each invocation writes its
+screenshots and replaces `out/other-sources/report.json`.
+
 ## Fixed here
 
 Each test failed before its fix.
