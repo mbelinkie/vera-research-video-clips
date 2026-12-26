@@ -54,7 +54,9 @@ const verified = (body: SavedPageRequest): VerifiedSavedPage => ({
 const actor = { userId: randomUUID(), externalSubject: "synthetic:904" };
 
 async function seed(catalog: SharedProjectCatalog) {
-  const project = await catalog.createProject(actor, { name: "Saved pages" });
+  const project = await catalog.createProject(actor, {
+    name: "Saved pages " + randomUUID(),
+  });
   const captureId = randomUUID();
   await catalog.library.createExtensionCapture(
     actor,
@@ -110,7 +112,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       const store = new LocalTranscriptObjectStore(join(root, "old-objects"));
       const catalog = new SharedProjectCatalog(db, store);
       await catalog.registerUser(actor, "Synthetic");
-      // Seed the historical project without today's post-0116 create guard.
+      // Seed the historical project without today's post-0117 create guard.
       const project = { id: randomUUID() };
       await db.query(
         "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Old',$2,'shared','invitation_only')",
@@ -146,7 +148,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0110_browser_session_revocations",
         "0112_project_release",
         "0113_library_import",
-        "0116_project_shell_state",
+        "0117_project_shell_state",
       ]);
       expect(await rows()).toEqual(before);
       const receipt = await catalog.library.getExtensionCapture(

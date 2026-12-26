@@ -489,7 +489,8 @@ for (const size of sizes) {
       await typing.fill("https://example.test/typed-and-never-sent");
       const writes: string[] = [];
       page.on("request", (request) => {
-        if (request.method() !== "GET")
+        // Opening a project notes the person's own last mode (#306).
+        if (request.method() !== "GET" && !request.url().endsWith("/opened"))
           writes.push(request.method() + " " + request.url());
       });
       expect((await change("owner", id, command)).status).toBe(200);

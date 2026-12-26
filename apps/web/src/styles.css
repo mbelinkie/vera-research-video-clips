@@ -4449,6 +4449,11 @@ h1 {
     > :is([role="columnheader"]:first-child, a + [role="cell"]) {
     grid-column: 1 / -1;
   }
+
+  .research-frame-page [data-a-na] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 /* The access check (#800): the r2 no-access card, and the buttons of "Your

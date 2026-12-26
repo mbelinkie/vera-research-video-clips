@@ -499,6 +499,7 @@ function App() {
       latestLinkedScope.current = undefined;
       setResearchTab("sources");
       setProjects([]);
+      setHomeState(undefined);
       setLinkedProjectId(link?.projectId);
       setLinkedBootstrapOwned(Boolean(link));
       setProjectId(link?.projectId ?? "");
@@ -1053,6 +1054,12 @@ function App() {
         >
       >)[]
   >([]);
+  // What only this person sees on home (#306). It is a convenience: without
+  // it the page works as before, and the server decides about a name anyway.
+  const [homeState, setHomeState] = useState<{
+    generation: number;
+    own: OwnHomeState;
+  }>();
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
@@ -1125,12 +1132,6 @@ function App() {
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
-  // What only this person sees on home (#306). It is a convenience: without
-  // it the page works as before, and the server decides about a name anyway.
-  const [homeState, setHomeState] = useState<{
-    generation: number;
-    own: OwnHomeState;
-  }>();
   const own = homeState?.generation === generation ? homeState.own : undefined;
   const ownProjectNames =
     own?.ownProjectNames ??

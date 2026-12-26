@@ -67,6 +67,10 @@ type FakeCode =
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number];
 
+/** Every opened project notes the person's own last mode (#306). That is never a
+ * change to the project, so tests that count changes leave it out. */
+const isOwnMark = (url: string) => /\/api\/projects\/[^/]+\/opened$/u.test(url);
+
 async function completeLogin(context: BrowserContext, code: FakeCode) {
   // Production CSP now permits the hosted API. Synthetic signed-in tests
   // must not contact YouTube unless a test supplies its own offline page route.
@@ -894,7 +898,8 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
         new URL(request.url()).pathname.startsWith(
           "/cloud-api/api/projects/" + id + "/",
         ) &&
-        !["GET", "HEAD"].includes(request.method())
+        !["GET", "HEAD"].includes(request.method()) &&
+        !isOwnMark(request.url())
       )
         writes.push(request.url());
     });
@@ -1992,7 +1997,8 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       (url) => url.pathname.startsWith(base + "/"),
       async (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (route.request().method() === "POST") writes.push(path);
+        if (route.request().method() === "POST" && !isOwnMark(path))
+          writes.push(path);
         if (
           route.request().method() === "GET" &&
           (new RegExp(
@@ -7216,7 +7222,8 @@ for (const { width, height } of [
         if (
           request.method() !== "GET" &&
           request.method() !== "HEAD" &&
-          new URL(request.url()).pathname.startsWith(base + "/")
+          new URL(request.url()).pathname.startsWith(base + "/") &&
+          !isOwnMark(request.url())
         )
           memberWrites.push(
             request.method() + " " + new URL(request.url()).pathname,

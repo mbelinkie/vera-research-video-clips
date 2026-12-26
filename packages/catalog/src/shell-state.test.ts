@@ -260,7 +260,7 @@ test("306 forward migration preserves legacy duplicate rows and rename replay", 
   try {
     const migrations = new URL("../../db-cloud/migrations/", import.meta.url);
     for (const file of await readdir(migrations)) {
-      if (/^\d+_.+\.sql$/.test(file) && file < "0116")
+      if (/^\d+_.+\.sql$/.test(file) && file < "0117")
         await copyFile(new URL(file, migrations), join(directory, file));
     }
     await runCloudMigrations(database, directory);
@@ -297,7 +297,7 @@ test("306 forward migration preserves legacy duplicate rows and rename replay", 
       ).rows;
     const before = await snapshot();
     expect(await runCloudMigrations(database)).toEqual([
-      "0116_project_shell_state",
+      "0117_project_shell_state",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(database)).toEqual([]);
