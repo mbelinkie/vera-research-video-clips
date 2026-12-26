@@ -107,6 +107,25 @@ describe("pilot backup restore preflight fails closed without contacting Postgre
     ).rejects.toThrow("vera50_test_");
   });
 
+  it("rejects a missing shared publication even when multiple records reference it", async () => {
+    const fixture = await freshFixture();
+    const ref = {
+      object_key: "projects/origin/library/audio/source/digest",
+      object_version_id: randomUUID(),
+      sha256: sha(Uint8Array.of(1)),
+      byte_size: "1",
+    };
+    fixture.manifest.references.push(ref, { ...ref });
+    await fixture.serialize();
+    await expect(
+      restorePilot(
+        fixture.backup,
+        fixture.targetUrl,
+        join(fixture.root, "target"),
+      ),
+    ).rejects.toThrow("missing a referenced object");
+  });
+
   it("refuses a destination that already exists before modifying anything", async () => {
     const fixture = await freshFixture();
     await expect(

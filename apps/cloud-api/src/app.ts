@@ -70,6 +70,7 @@ import {
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
+  LibraryImportRequestSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -2922,6 +2923,20 @@ export function createCloudApi(
       UpdateSourceRequestSchema.parse(request.body),
     );
   });
+
+  app.post(
+    "/api/projects/:projectId/library/imports",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      reply.header("cache-control", "private, no-store");
+      return catalog.importLibrary(
+        actor,
+        projectId,
+        LibraryImportRequestSchema.parse(request.body),
+      );
+    },
+  );
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
