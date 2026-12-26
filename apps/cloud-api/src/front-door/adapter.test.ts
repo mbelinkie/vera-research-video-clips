@@ -225,6 +225,7 @@ function fakeCatalog() {
       generation: state.generation,
     }),
     findUserByVerifiedSubject: async () => user,
+    canStartProjects: async () => true,
     getOwnMembership: async (_actor: unknown, id: string) => {
       if (!state.members.has(id))
         throw Object.assign(new Error("no"), { statusCode: 403 });

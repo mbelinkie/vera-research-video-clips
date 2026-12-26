@@ -2598,6 +2598,7 @@ test("onboards a first Cognito desktop user, creates a project, and persists set
       const profile = {
         id: userId,
         externalSubject: "cognito:fixture:first-user",
+        canStartProjects: true,
         handle: "first_researcher",
         displayName: "First Researcher",
         preferredLanguage: "en",
@@ -2861,13 +2862,17 @@ test("onboards a first Cognito desktop user, creates a project, and persists set
   await page.locator("details.account-menu > summary").click();
   await page.locator("details.local-setup-menu > summary").click();
   await expect(page.getByLabel("Account display name")).toBeVisible();
+  // No account capability has been returned yet; the create controls are hidden.
   await expect(
     page.getByRole("button", { name: "Create", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
 
   await page.getByLabel("Account display name").fill("First Researcher");
   await page.getByRole("button", { name: "Create account profile" }).click();
   await expect(page.getByLabel("Account display name")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Create", exact: true }),
+  ).toBeDisabled();
   await page.getByLabel("New project name").fill("First research project");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   const activeProject = page.getByLabel("Target project", { exact: true });

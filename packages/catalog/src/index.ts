@@ -3511,7 +3511,9 @@ export class SharedProjectCatalog {
   /** Account capability, independent of project membership and role. */
   async canStartProjects(actor: AuthenticatedActor): Promise<boolean> {
     const result = await this.database.query<{ can_start_projects: boolean }>(
-      "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
+      this.hostedProjectCreation
+        ? "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending"
+        : "SELECT true AS can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
       [actor.userId, actor.externalSubject],
     );
     return this.allowsProjectCreation(actor, result.rows[0]);
@@ -3556,7 +3558,9 @@ export class SharedProjectCatalog {
       const registered = await this.database.query<{
         can_start_projects: boolean;
       }>(
-        "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
+        this.hostedProjectCreation
+          ? "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE"
+          : "SELECT true AS can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
         [actor.userId, actor.externalSubject],
       );
       if (!this.allowsProjectCreation(actor, registered.rows[0]))
