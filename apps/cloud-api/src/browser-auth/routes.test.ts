@@ -27,7 +27,7 @@ import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createCloudApi } from "../app.ts";
 import { createOwnerEntry } from "./owner.ts";
 import { createBrowserAuth } from "./routes.ts";
-import { LOGIN_COOKIE, SESSION_COOKIE } from "./sessions.ts";
+import { loginCookieName, SESSION_COOKIE } from "./sessions.ts";
 import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
 
 const apps: ReturnType<typeof createCloudApi>[] = [];
@@ -165,14 +165,16 @@ async function setup(
     const url = new URL(begun.headers.location as string);
     expect(url.searchParams.get("response_type")).toBe("code");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    const stateParam = url.searchParams.get("state")!;
+    const bindingName = loginCookieName(stateParam);
     const binding = begun.cookies.find(
-      (cookie) => cookie.name === LOGIN_COOKIE,
+      (cookie) => cookie.name === bindingName,
     )!.value;
-    const callback = `/cloud-api/auth/callback?state=${url.searchParams.get("state")}&code=${code}`;
+    const callback = `/cloud-api/auth/callback?state=${stateParam}&code=${code}`;
     const completed = await inject({
       method: "GET",
       url: callback,
-      headers: { cookie: `${LOGIN_COOKIE}=${binding}` },
+      headers: { cookie: `${bindingName}=${binding}` },
     });
     expect(completed.statusCode).toBe(303);
     const session = completed.cookies.find(
@@ -1307,11 +1309,8 @@ describe("browser BFF and catalog authorization", () => {
     });
     expect(refused.statusCode).toBe(303);
     expect(refused.headers.location).toBe("/?signin=failed");
-    expect(
-      refused.cookies.some(
-        (cookie) => cookie.name === LOGIN_COOKIE && cookie.value === "",
-      ),
-    ).toBe(true);
+    // An invalid state cannot identify a transaction to clear.
+    expect(refused.cookies).toEqual([]);
     expect(refused.body).not.toContain("private-code");
     const jsonRefusal = await inject({
       method: "GET",
@@ -1342,7 +1341,7 @@ describe("browser BFF and catalog authorization", () => {
         await inject({
           method: "GET",
           url: callback,
-          headers: { cookie: `${LOGIN_COOKIE}=${"x".repeat(43)}` },
+          headers: { cookie: `${first.cookies[0]!.name}=${"x".repeat(43)}` },
         })
       ).statusCode,
     ).toBe(400);
@@ -1351,7 +1350,9 @@ describe("browser BFF and catalog authorization", () => {
         await inject({
           method: "GET",
           url: callback,
-          headers: { cookie: `${LOGIN_COOKIE}=${first.cookies[0]!.value}` },
+          headers: {
+            cookie: `${first.cookies[0]!.name}=${first.cookies[0]!.value}`,
+          },
         })
       ).statusCode,
     ).toBe(400);
@@ -1365,7 +1366,9 @@ describe("browser BFF and catalog authorization", () => {
         await inject({
           method: "GET",
           url: `/cloud-api/auth/callback?code=alice&state=${new URL(fresh.headers.location as string).searchParams.get("state")}`,
-          headers: { cookie: `${LOGIN_COOKIE}=${fresh.cookies[0]!.value}` },
+          headers: {
+            cookie: `${fresh.cookies[0]!.name}=${fresh.cookies[0]!.value}`,
+          },
         })
       ).statusCode,
     ).toBe(400);
@@ -2563,7 +2566,8 @@ it("durably refuses old cookies and pre-removal login attempts after regrant", a
   const state = new URL(String(pending.headers.location)).searchParams.get(
     "state",
   );
-  const binding = pending.cookies.find((c) => c.name === LOGIN_COOKIE)!.value;
+  const bindingName = loginCookieName(state!);
+  const binding = pending.cookies.find((c) => c.name === bindingName)!.value;
   const status = (cookie: string) =>
     inject({
       method: "GET",
@@ -2592,7 +2596,7 @@ it("durably refuses old cookies and pre-removal login attempts after regrant", a
       await inject({
         method: "GET",
         url: `/cloud-api/auth/callback?state=${state}&code=bob`,
-        headers: { cookie: `${LOGIN_COOKIE}=${binding}` },
+        headers: { cookie: `${bindingName}=${binding}` },
       })
     ).statusCode,
   ).toBe(400);

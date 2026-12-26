@@ -8,7 +8,21 @@ import type { SessionVault } from "./session-vault.ts";
 import { usageLimits } from "../usage-limits.ts";
 
 export const SESSION_COOKIE = "__Host-vera_session";
-export const LOGIN_COOKIE = "__Host-vera_login";
+const LEGACY_LOGIN_COOKIE = "__Host-vera_login";
+const LOGIN_COOKIE_PREFIX = `${LEGACY_LOGIN_COOKIE}_`;
+/** The state selects the cookie; its independent value still proves browser binding. */
+export const loginCookieName = (state: string) =>
+  LOGIN_COOKIE_PREFIX + digestSecret(state);
+
+/** Logout clears all pending browser bindings, including the pre-upgrade name. */
+export function loginCookieNames(header: string | undefined): string[] {
+  if (!header || header.length > 8192) return [LEGACY_LOGIN_COOKIE];
+  const names = header
+    .split(";")
+    .map((part) => part.trim().split("=", 1)[0]!)
+    .filter((name) => /^__Host-vera_login_[a-f0-9]{64}$/u.test(name));
+  return [LEGACY_LOGIN_COOKIE, ...new Set(names)];
+}
 const cookieFlags = "Path=/; Secure; HttpOnly; SameSite=Lax";
 export const cookieHeader = (
   name: string,
