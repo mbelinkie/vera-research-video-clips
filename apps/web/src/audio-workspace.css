@@ -274,3 +274,65 @@
     border-left: 0;
   }
 }
+
+.audio-workspace .audio-overview {
+  position: relative;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.audio-workspace .audio-overview .audio-waveform {
+  height: 20px;
+  pointer-events: none;
+}
+.audio-workspace .audio-overview-window {
+  position: absolute;
+  inset-block: 0;
+  border: 1px solid #d1ad67;
+  background: #d1ad6725;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.audio-workspace .audio-editable-waveform {
+  touch-action: none;
+}
+.audio-workspace .audio-editable-waveform .audio-range-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: #d1ad67;
+  cursor: ew-resize;
+  transform: translateX(-50%);
+  touch-action: none;
+}
+.audio-workspace .audio-zoom {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.audio-workspace .audio-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  color: #e7e4dd;
+  background: #0c0e12;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+
+.audio-workspace .audio-current-time {
+  font-variant-numeric: tabular-nums;
+}
+.audio-workspace .audio-speech .transcript-token.selected {
+  background: #f0c86f;
+  color: #262b33;
+}
+.audio-workspace .audio-nudge {
+  display: flex;
+  gap: 4px;
+}

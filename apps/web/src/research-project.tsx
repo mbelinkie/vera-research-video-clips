@@ -184,8 +184,12 @@ export function ResearchProject({
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const audioTarget =
+    openTarget?.kind === "audio_selection" ? openTarget : undefined;
   const sourceTarget =
-    openTarget?.kind === "local_clip" ? undefined : openTarget;
+    openTarget?.kind === "local_clip" || openTarget?.kind === "audio_selection"
+      ? undefined
+      : openTarget;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
@@ -1388,6 +1392,7 @@ export function ResearchProject({
           {source?.kind === "audio" && (
             <AudioWorkspace
               key={source.id}
+              openSelection={audioTarget}
               request={request}
               source={source}
               canWrite={canWrite}

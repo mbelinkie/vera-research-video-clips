@@ -3,6 +3,7 @@ import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useCallback,
   useId,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -56,6 +57,15 @@ import {
 } from "./local-file-player.tsx";
 
 import { useProjectKeywords } from "./video-transcript-records.ts";
+import {
+  moveAudioBound,
+  validAudioRange,
+  type AudioBound,
+} from "./audio-range.ts";
+import {
+  matchesAudioTarget,
+  type AudioSelectionTarget,
+} from "./source-route.ts";
 import "./audio-workspace.css";
 
 export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
@@ -67,6 +77,19 @@ export async function originalChecksum(file: File) {
   return Array.from(new Uint8Array(hash), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+/** The catalog deduplicates topics and uses project dictionary capitalization. */
+function normalizedAudioTopics(topics: readonly string[]) {
+  return JSON.stringify(
+    [
+      ...new Set(
+        topics.map((topic) =>
+          topic.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
+        ),
+      ),
+    ].sort(),
+  );
 }
 
 export function audioKeywordHits(
@@ -145,6 +168,7 @@ export function AudioWorkspace({
   file,
   onRelinked,
   onLogged,
+  openSelection,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
@@ -154,6 +178,7 @@ export function AudioWorkspace({
   file: File | undefined;
   onRelinked(file: File): void;
   onLogged(): void;
+  openSelection?: AudioSelectionTarget | undefined;
 }) {
   const { id, projectId } = source;
   const reference = registeredFile(source);
@@ -162,7 +187,7 @@ export function AudioWorkspace({
     projectId,
     reference ? id : undefined,
   );
-  const fullPlayback = Boolean(file || original.url);
+
   const project = projectPath(projectId);
   const path = `${project}/audio/${id}`;
   const transcriptPath = `${path}/transcript`;
@@ -202,6 +227,25 @@ export function AudioWorkspace({
     canWrite,
     "Audio selection Topics",
   );
+  const [speaker, setSpeaker] = useExpiryField(
+    audioDraftKey + ":speaker",
+    "",
+    canWrite,
+    "Audio selection speaker",
+  );
+  const [notes, setNotes] = useExpiryField(
+    audioDraftKey + ":notes",
+    "",
+    canWrite,
+    "Audio selection note",
+  );
+  const [openedRange, setOpenedRange] = useState<AudioRange>();
+  const handledOpen = useRef<string | undefined>(undefined);
+  const [openError, setOpenError] = useState("");
+  const [seekTarget, setSeekTarget] = useState<{
+    intentId: string;
+    ms: number;
+  }>();
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [transcriptRefresh, setTranscriptRefresh] = useState(0);
@@ -223,6 +267,33 @@ export function AudioWorkspace({
     true,
     sourceRetry,
   );
+  useEffect(() => {
+    if (
+      !manifest ||
+      !openSelection ||
+      handledOpen.current === openSelection.intentId
+    )
+      return;
+    handledOpen.current = openSelection.intentId;
+    if (!matchesAudioTarget(openSelection, source, manifest.durationMs)) {
+      setOpenedRange(undefined);
+      setSeekTarget(undefined);
+      setOpenError(
+        "The saved audio range is outside the known sound duration or has changed.",
+      );
+      return;
+    }
+    setOpenError("");
+    if (canWrite) changeIntent();
+    setOpenedRange({
+      startMs: openSelection.startMs,
+      endMs: openSelection.endMs,
+    });
+    setSeekTarget({
+      intentId: openSelection.intentId,
+      ms: openSelection.startMs,
+    });
+  }, [manifest, openSelection, source, canWrite]);
   const readTranscript = useCallback(
     async (signal: AbortSignal) => {
       const { transcript } = await readResearch(
@@ -278,17 +349,28 @@ export function AudioWorkspace({
     refresh,
   );
 
-  function editRange(next: Selection) {
-    changeIntent();
+  function editRange(next: Selection, preserveProvenance = false) {
+    setOpenedRange(undefined);
+    if (canWrite) changeIntent();
     const track = transcript.data?.track;
     setRangeDraft({
       range: next,
-      ...(next.excerpt && track
-        ? { trackId: track.id, contentSha256: track.contentSha256 }
-        : {}),
+      ...(preserveProvenance && next.excerpt
+        ? {
+            ...(rangeDraft?.trackId ? { trackId: rangeDraft.trackId } : {}),
+            ...(rangeDraft?.contentSha256
+              ? { contentSha256: rangeDraft.contentSha256 }
+              : {}),
+          }
+        : next.excerpt && track
+          ? { trackId: track.id, contentSha256: track.contentSha256 }
+          : {}),
     });
   }
-  const range = rangeDraft?.range;
+  function editBounds(next: AudioRange) {
+    editRange({ ...range, ...next }, true);
+  }
+  const range: Selection | undefined = openedRange ?? rangeDraft?.range;
   const selectionUnverified = Boolean(
     range?.excerpt &&
     (!transcript.data ||
@@ -352,13 +434,19 @@ export function AudioWorkspace({
   }
 
   function seek(ms: number) {
-    if (
-      player.current &&
-      manifest &&
-      ms <= (fullPlayback ? manifest.durationMs : manifest.playbackDurationMs)
-    ) {
-      player.current.currentTime = ms / 1000;
-    }
+    setSeekTarget({ intentId: crypto.randomUUID(), ms });
+  }
+  function mark(bound: AudioBound) {
+    const audio = player.current;
+    if (manifest && audio && audio.readyState > 0)
+      editBounds(
+        moveAudioBound(
+          selection,
+          bound,
+          Math.round(audio.currentTime * 1000),
+          manifest.durationMs,
+        ),
+      );
   }
   function selectWords(
     anchor: TranscriptSelectionBoundary,
@@ -396,17 +484,24 @@ export function AudioWorkspace({
           startMs: selection.startMs,
           endMs: selection.endMs,
           text: selectionText,
+          speaker: speaker.trim() || undefined,
         },
+        notes,
         topics: topics
           .split(",")
           .map((topic) => topic.trim())
           .filter(Boolean),
       });
-      if (!manifest || !result.success || selection.endMs > manifest.durationMs)
+      if (
+        !manifest ||
+        !result.success ||
+        result.data.kind !== "audio" ||
+        selection.endMs > manifest.durationMs
+      )
         throw new Error(
           "Enter a name, valid in and out points, and Topics of up to 80 characters.",
         );
-      verifyItem(
+      const receipt = verifyItem(
         await readResearch(request, `${project}/items`, LibraryItemSchema, {
           ...jsonWrite("POST", result.data),
           signal,
@@ -415,8 +510,25 @@ export function AudioWorkspace({
         id,
       );
       if (signal.aborted) return;
+      if (
+        receipt.kind !== "audio" ||
+        receipt.content.startMs !== result.data.content.startMs ||
+        receipt.content.endMs !== result.data.content.endMs ||
+        receipt.content.title !== result.data.content.title ||
+        receipt.content.speaker !== result.data.content.speaker ||
+        receipt.content.text !== result.data.content.text ||
+        receipt.content.role !== undefined ||
+        receipt.notes !== result.data.notes ||
+        normalizedAudioTopics(receipt.topics) !==
+          normalizedAudioTopics(result.data.topics)
+      )
+        throw new Error(
+          "The saved audio selection did not match this request. Try again.",
+        );
       changeIntent();
       setName("");
+      setSpeaker("");
+      setNotes("");
       setPage(0);
       setRefresh((value) => value + 1);
       setMessage("Audio selection saved.");
@@ -424,10 +536,8 @@ export function AudioWorkspace({
     });
   }
 
-  const validRange =
-    selection.startMs >= 0 &&
-    selection.startMs < selection.endMs &&
-    selection.endMs <= (manifest?.durationMs ?? 0);
+  const validRange = validAudioRange(selection, manifest?.durationMs ?? 0);
+  const formRef = useRef<HTMLFormElement>(null);
   const keywords = useProjectKeywords(
     request,
     projectId,
@@ -448,6 +558,23 @@ export function AudioWorkspace({
     () => (query.trim() ? matches : keywordHits.flatMap((hit) => hit.matches)),
     [matches, keywordHits, query],
   );
+  const selectedTokenIds = useMemo(() => {
+    if (!transcript.data || !selectionText || !excerpt) return undefined;
+    const ids = new Set(
+      transcript.data.segments
+        .filter(
+          (segment) =>
+            segment.startMs >= excerpt.startMs &&
+            segment.endMs <= excerpt.endMs,
+        )
+        .map((segment) => segment.id),
+    );
+    return new Set(
+      transcript.data.tokens
+        .filter((token) => ids.has(token.segmentId))
+        .map((token) => token.id),
+    );
+  }, [transcript.data, selectionText, excerpt]);
   const activeMatch = matches[matchIndex % Math.max(1, matches.length)];
   function find(value: string) {
     setQuery(value);
@@ -460,7 +587,40 @@ export function AudioWorkspace({
     );
   }
   return (
-    <section className="audio-workspace" aria-label="Audio workspace">
+    <section
+      className="audio-workspace"
+      aria-label="Audio workspace"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.repeat ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          (event.target instanceof window.HTMLElement &&
+            event.target.closest(
+              "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=menu],[role=dialog],[role=alertdialog]",
+            ))
+        )
+          return;
+        const key = event.key.toLowerCase();
+        if (key === "i" || key === "o") {
+          event.preventDefault();
+          mark(key === "i" ? "startMs" : "endMs");
+        }
+        if (
+          key === "c" &&
+          canWrite &&
+          validRange &&
+          !selectionUnverified &&
+          !busy
+        ) {
+          event.preventDefault();
+          formRef.current?.requestSubmit();
+        }
+      }}
+    >
       <div className="audio-transcript-pane">
         {transcript.data ? (
           <>
@@ -518,8 +678,8 @@ export function AudioWorkspace({
             </div>
             <section aria-label="Speech transcript" className="audio-speech">
               <p className="audio-timing-note">
-                Approximate cue timing. Click a word, then Shift-click another
-                to select a passage. Adjust in and out as needed.
+                Approximate cue timing. Click a sentence to select it, or
+                Shift-click to extend the passage. Adjust in and out as needed.
               </p>
               <VirtualTranscript
                 segments={transcript.data.segments}
@@ -527,24 +687,18 @@ export function AudioWorkspace({
                 follow={false}
                 wrapCues
                 searchMatches={highlights}
+                {...(selectedTokenIds ? { selectedTokenIds } : {})}
                 {...(activeMatch
                   ? { activeSearchMatchId: activeMatch.id }
                   : {})}
-                {...(canWrite
-                  ? {
-                      onWordSelect: (
-                        word: TranscriptSelectionBoundary,
-                        extend: boolean,
-                      ) => {
-                        if (!extend || !wordAnchor.current)
-                          wordAnchor.current = word;
-                        selectWords(wordAnchor.current, word);
-                      },
-                    }
-                  : {})}
+                onWordSelect={(word, extend) => {
+                  const cue = { segmentId: word.segmentId };
+                  if (!extend || !wordAnchor.current) wordAnchor.current = cue;
+                  selectWords(wordAnchor.current, cue);
+                }}
                 onFollowSuspended={() => {}}
                 onSeek={seek}
-                onSelect={canWrite ? selectWords : () => {}}
+                onSelect={selectWords}
               />
             </section>
           </>
@@ -583,6 +737,8 @@ export function AudioWorkspace({
                 onOriginalError={original.refresh}
                 originalChecks={original.checks}
                 range={validRange ? selection : undefined}
+                onRange={editBounds}
+                seekTarget={seekTarget}
               />
               {reference && (
                 <>
@@ -620,7 +776,7 @@ export function AudioWorkspace({
               )}
             </div>
             {canWrite && (
-              <form className="audio-form" onSubmit={save}>
+              <form ref={formRef} className="audio-form" onSubmit={save}>
                 <h3>New clip</h3>
                 <label>
                   Name
@@ -652,8 +808,9 @@ export function AudioWorkspace({
                               : selection[bound] / 1000
                           }
                           onChange={(event) =>
-                            editRange({
-                              ...selection,
+                            editBounds({
+                              startMs: selection.startMs,
+                              endMs: selection.endMs,
                               [bound]: Math.round(
                                 event.target.valueAsNumber * 1000,
                               ),
@@ -661,26 +818,49 @@ export function AudioWorkspace({
                           }
                         />
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const audio = player.current;
-                          if (audio && audio.readyState > 0)
-                            editRange({
-                              ...selection,
-                              [bound]: Math.min(
-                                manifest.durationMs,
-                                Math.round(audio.currentTime * 1000),
-                              ),
-                            });
-                        }}
-                      >
+                      <div className="audio-nudge">
+                        {[-100, 100].map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            aria-label={
+                              (index ? "Out" : "In") +
+                              (delta < 0 ? " earlier" : " later")
+                            }
+                            onClick={() =>
+                              editBounds(
+                                moveAudioBound(
+                                  selection,
+                                  bound,
+                                  selection[bound] + delta,
+                                  manifest.durationMs,
+                                ),
+                              )
+                            }
+                          >
+                            {delta < 0 ? "‹" : "›"}
+                          </button>
+                        ))}
+                      </div>
+                      <button type="button" onClick={() => mark(bound)}>
                         {index ? "Set out from player" : "Set in from player"}
                       </button>
                     </div>
                   ))}
                 </div>
                 {selectionText && <blockquote>{selectionText}</blockquote>}
+                <label>
+                  Speaker
+                  <input
+                    name="speaker"
+                    value={speaker}
+                    maxLength={300}
+                    onChange={(event) => {
+                      setSpeaker(event.target.value);
+                      changeIntent();
+                    }}
+                  />
+                </label>
                 <label>
                   Topics
                   <input
@@ -697,6 +877,18 @@ export function AudioWorkspace({
                       <option key={topic} value={topic} />
                     ))}
                   </datalist>
+                </label>
+                <label>
+                  Note
+                  <textarea
+                    name="note"
+                    value={notes}
+                    maxLength={20000}
+                    onChange={(event) => {
+                      setNotes(event.target.value);
+                      changeIntent();
+                    }}
+                  />
                 </label>
                 {selectionUnverified && (
                   <p role="status">
@@ -735,6 +927,7 @@ export function AudioWorkspace({
             )}
           </>
         )}
+        {openError && <p role="alert">{openError}</p>}
         {error && <p role="alert">{error}</p>}
         {message && <p role="status">{message}</p>}
         <section aria-label="Saved audio selections">
@@ -804,7 +997,9 @@ export function AudioWorkspace({
                           ? ` · ${audioRoles[item.content.role]}`
                           : ""}
                       </span>
+                      {item.content.speaker && <p>{item.content.speaker}</p>}
                       {item.content.text && <p>{item.content.text}</p>}
+                      {item.notes && <p>{item.notes}</p>}
                       {item.topics.length > 0 && (
                         <p className="research-topics">
                           {item.topics.join(" · ")}

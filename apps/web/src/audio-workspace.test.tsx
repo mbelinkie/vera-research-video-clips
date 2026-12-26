@@ -15,6 +15,7 @@ import {
   audioKeywordHits,
 } from "./audio-workspace.tsx";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
+import type { AudioSelectionTarget } from "./source-route.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -108,7 +109,12 @@ function keywordCatalog() {
     keywords: [keyword],
   });
 }
-function workspace(request: ResearchRequest, canWrite: boolean) {
+function workspace(
+  request: ResearchRequest,
+  canWrite: boolean,
+  openSelection?: AudioSelectionTarget,
+  onLogged = vi.fn(),
+) {
   return (
     <AudioWorkspace
       request={request}
@@ -117,18 +123,28 @@ function workspace(request: ResearchRequest, canWrite: boolean) {
       userId={userId}
       file={undefined}
       onRelinked={vi.fn()}
-      onLogged={vi.fn()}
+      onLogged={onLogged}
+      openSelection={openSelection}
     />
   );
 }
-function fakeRead(transcript: () => Promise<Response>) {
+function fakeRead(
+  transcript: () => Promise<Response>,
+  wrongFirstReceipt = false,
+) {
+  let writes = 0;
   return vi.fn<ResearchRequest>(async (path, init) => {
     if (path.endsWith("/items") && init?.method === "POST") {
       const body = JSON.parse(String(init.body));
+      writes++;
       return Response.json({
         ...saved,
-        content: body.content,
+        content:
+          wrongFirstReceipt && writes === 1
+            ? { ...body.content, endMs: body.content.endMs - 1 }
+            : body.content,
         topics: body.topics,
+        notes: body.notes,
       });
     }
     if (path.endsWith("/transcript")) return transcript();
@@ -224,6 +240,11 @@ describe("approved Sound layout values", () => {
           ),
           "New clip",
         );
+        panel.type(
+          panel.find<HTMLInputElement>('input[name="speaker"]'),
+          "  Speaker  ",
+        );
+        panel.type(panel.find<HTMLTextAreaElement>("textarea"), "A note");
       });
       await act(async () => {
         form.dispatchEvent(
@@ -235,12 +256,109 @@ describe("approved Sound layout values", () => {
       );
       expect(write).toBeDefined();
       expect(JSON.parse(String(write?.[1]?.body))).toMatchObject({
-        content: { title: "New clip", startMs: 0, endMs: 12000 },
+        content: {
+          title: "New clip",
+          startMs: 0,
+          endMs: 12000,
+          speaker: "Speaker",
+        },
+        notes: "A note",
         kind: "audio",
         sourceId,
       });
       expect(JSON.parse(String(write?.[1]?.body)).content).not.toHaveProperty(
         "role",
+      );
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("rejects a wrong range receipt, retaining the same retry key until a verified save", async () => {
+    const request = fakeRead(
+      async () => Response.json({ transcript: null }),
+      true,
+    );
+    const logged = vi.fn();
+    const panel = await renderPanel(
+      workspace(request, true, undefined, logged),
+    );
+    try {
+      const form = panel.find("form.audio-form");
+      await act(async () =>
+        panel.type(
+          panel.find<HTMLInputElement>(
+            "form input[required]:not([type=number])",
+          ),
+          "A clip",
+        ),
+      );
+      const submit = () =>
+        form.dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        );
+      await act(async () => {
+        submit();
+      });
+      expect(panel.host.textContent).toContain(
+        "The saved audio selection did not match",
+      );
+      expect(logged).not.toHaveBeenCalled();
+      await act(async () => {
+        submit();
+      });
+      const writes = request.mock.calls
+        .filter(
+          ([path, init]) => path.endsWith("/items") && init?.method === "POST",
+        )
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+      expect(logged).toHaveBeenCalledOnce();
+      expect(panel.host.textContent).toContain("Audio selection saved.");
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("opens a verified range once, allows local edits, then accepts a distinct intent", async () => {
+    const request = fakeRead(async () => Response.json({ transcript: null }));
+    const target: AudioSelectionTarget = {
+      kind: "audio_selection",
+      intentId: "first",
+      projectId,
+      sourceId,
+      itemId: saved.id,
+      startMs: 500,
+      endMs: 1200,
+    };
+    const panel = await renderPanel(workspace(request, true, target));
+    try {
+      const bound = () =>
+        panel.find('[aria-label="In handle"]').getAttribute("aria-valuenow");
+      expect(bound()).toBe("500");
+      await act(async () => panel.click(panel.find('[aria-label="In later"]')));
+      expect(bound()).toBe("600");
+      await panel.rerender(workspace(request, true, { ...target }));
+      expect(bound()).toBe("600");
+      await panel.rerender(
+        workspace(request, true, {
+          ...target,
+          intentId: "second",
+          startMs: 800,
+        }),
+      );
+      expect(bound()).toBe("800");
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+      await panel.rerender(
+        workspace(request, true, {
+          ...target,
+          intentId: "invalid",
+          endMs: 12001,
+        }),
+      );
+      expect(panel.host.textContent).toContain(
+        "outside the known sound duration",
       );
     } finally {
       await panel.unmount();

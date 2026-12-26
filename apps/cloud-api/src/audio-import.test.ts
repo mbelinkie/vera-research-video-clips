@@ -464,6 +464,46 @@ it("publishes only the preview for a file and saves a named Library selection", 
   expect(listed.json()).toMatchObject([
     { content: payload.content, topics: ["Edit", "Room tone"] },
   ]);
+  // New Sound clips are role-free; attribution and note use the canonical item.
+  const roleless = {
+    idempotencyKey: "roleless-sound-metadata",
+    kind: "audio",
+    sourceId: source.id,
+    content: {
+      title: "Named passage",
+      startMs: 1000,
+      endMs: 2000,
+      speaker: "Synthetic speaker",
+      text: "Synthetic words.",
+    },
+    notes: "Synthetic note",
+    topics: ["Sound metadata"],
+  };
+  const viewerWrite = await cloud.inject({
+    method: "POST",
+    url: projectPath + "/items",
+    headers: auth(viewer),
+    payload: roleless,
+  });
+  expect(viewerWrite.statusCode, viewerWrite.body).toBe(403);
+  const metadata = await cloud.inject({
+    method: "POST",
+    url: projectPath + "/items",
+    headers: auth(owner),
+    payload: roleless,
+  });
+  expect(metadata.statusCode, metadata.body).toBe(201);
+  const readback = await cloud.inject({
+    url: projectPath + "/items/" + metadata.json().id,
+    headers: auth(viewer),
+  });
+  expect(readback.statusCode, readback.body).toBe(200);
+  expect(readback.json()).toMatchObject({
+    content: roleless.content,
+    notes: roleless.notes,
+    topics: roleless.topics,
+  });
+  expect(readback.json().content).not.toHaveProperty("role");
   const invalid = await cloud.inject({
     method: "POST",
     url: projectPath + "/items",

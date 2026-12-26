@@ -75,6 +75,7 @@ import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
 import {
   readLibraryClipSourceTarget,
   readLocalClipTarget,
+  readAudioSelectionTarget,
 } from "./library-clip-metadata.ts";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
@@ -2508,10 +2509,11 @@ function LibraryDetail({
   async function openSource() {
     if (
       !clipTargets ||
-      item.kind !== "clip" ||
-      (source &&
-        source.kind !== "youtube" &&
-        !(source.kind === "local_video" && registeredFile(source)))
+      (item.kind !== "audio" &&
+        (item.kind !== "clip" ||
+          (source &&
+            source.kind !== "youtube" &&
+            !(source.kind === "local_video" && registeredFile(source)))))
     ) {
       onOpenSource();
       return;
@@ -2529,13 +2531,17 @@ function LibraryDetail({
         source.kind === "local_video"
           ? readLocalClipTarget
           : readLibraryClipSourceTarget;
-      const target = await readTarget(
-        request,
-        item,
-        source,
-        crypto.randomUUID(),
-        controller.signal,
-      );
+      const intent = crypto.randomUUID();
+      const target =
+        item.kind === "audio"
+          ? await readAudioSelectionTarget(
+              request,
+              item,
+              source,
+              intent,
+              controller.signal,
+            )
+          : await readTarget(request, item, source, intent, controller.signal);
       if (!controller.signal.aborted && openAttempt.current === controller)
         onOpenSource(target);
     } catch (error) {

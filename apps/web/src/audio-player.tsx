@@ -1,10 +1,12 @@
 import { offReason } from "./off-reason.ts";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type RefObject,
+  type PointerEvent,
 } from "react";
 import type {
   AudioAssetManifest,
@@ -13,6 +15,16 @@ import type {
 import type { z } from "zod";
 import type { ResearchRequest } from "./research-library-data.ts";
 
+import {
+  validAudioRange,
+  audioPointerTime,
+  audioVisiblePeaks,
+  audioWindow,
+  moveAudioBound,
+  type AudioBound,
+  type AudioRange,
+} from "./audio-range.ts";
+
 export type AudioRole = z.infer<typeof AudioRoleSchema>;
 export const audioRoles: Record<AudioRole, string> = {
   sound_effect: "Sound effect",
@@ -20,7 +32,8 @@ export const audioRoles: Record<AudioRole, string> = {
   music: "Music",
   speech: "Speech",
 };
-export type AudioRange = { startMs: number; endMs: number };
+
+export type { AudioRange } from "./audio-range.ts";
 
 export function audioTime(ms: number) {
   const seconds = (ms % 60000) / 1000;
@@ -38,6 +51,16 @@ export function AudioWaveform({
 }) {
   const percent = (ms: number) =>
     `${(Math.max(0, Math.min(ms, manifest.durationMs)) / manifest.durationMs) * 100}%`;
+  const peaks = useMemo(
+    () =>
+      manifest.peaks.map((peak, index) => (
+        <span
+          key={index}
+          style={{ "--peak": `${Math.max(2, peak * 100)}%` } as CSSProperties}
+        />
+      )),
+    [manifest.peaks],
+  );
   return (
     <div
       className="audio-waveform"
@@ -54,12 +77,7 @@ export function AudioWaveform({
         />
       )}
       <div className="audio-waveform-peaks" aria-hidden="true">
-        {manifest.peaks.map((peak, index) => (
-          <span
-            key={index}
-            style={{ "--peak": `${Math.max(2, peak * 100)}%` } as CSSProperties}
-          />
-        ))}
+        {peaks}
       </div>
       {position !== undefined && (
         <div
@@ -68,6 +86,266 @@ export function AudioWaveform({
         />
       )}
     </div>
+  );
+}
+
+export function SoundWaveform({
+  manifest,
+  range,
+  position,
+  onRange,
+  onSeek,
+}: {
+  manifest: AudioAssetManifest;
+  range: AudioRange | undefined;
+  position: number;
+  onRange(range: AudioRange): void;
+  onSeek(ms: number): void;
+}) {
+  const duration = manifest.durationMs;
+  const whole = { startMs: 0, endMs: duration };
+  const [viewport, setViewport] = useState(whole);
+  const view = audioWindow(
+    duration,
+    viewport.endMs - viewport.startMs,
+    (viewport.startMs + viewport.endMs) / 2,
+  );
+  const span = view.endMs - view.startMs;
+  const [preview, setPreview] = useState<AudioRange>();
+  const drag = useRef<
+    { bound: AudioBound; range: AudioRange; pointer: number } | undefined
+  >(undefined);
+  const waveform = useRef<HTMLDivElement>(null);
+  const selection = preview ?? range;
+  const peaks = useMemo(
+    () =>
+      audioVisiblePeaks(manifest.peaks, duration, view).map(
+        ({ index, peak, left, width }) => (
+          <span
+            key={index}
+            style={
+              {
+                position: "absolute",
+                left: left + "%",
+                width: width + "%",
+                "--peak": Math.max(2, peak * 100) + "%",
+              } as CSSProperties
+            }
+          />
+        ),
+      ),
+    [manifest.peaks, duration, view.startMs, view.endMs],
+  );
+  const pct = (ms: number) => ((ms - view.startMs) / span) * 100;
+  const pan = (ms: number) => setViewport(audioWindow(duration, span, ms));
+  function pointerTime(event: PointerEvent, window: AudioRange) {
+    const box = event.currentTarget.getBoundingClientRect();
+    return audioPointerTime(window, event.clientX, box.left, box.width);
+  }
+  function updateDrag(event: PointerEvent<HTMLButtonElement>, commit: boolean) {
+    const active = drag.current,
+      box = waveform.current?.getBoundingClientRect();
+    if (!active || active.pointer !== event.pointerId || !box) return;
+    const next = moveAudioBound(
+      active.range,
+      active.bound,
+      audioPointerTime(view, event.clientX, box.left, box.width),
+      duration,
+    );
+    if (commit) {
+      drag.current = undefined;
+      setPreview(undefined);
+      onRange(next);
+    } else setPreview(next);
+  }
+  function cancelDrag() {
+    drag.current = undefined;
+    setPreview(undefined);
+  }
+  return (
+    <>
+      <div
+        className="audio-overview"
+        aria-label="Whole sound overview"
+        role="slider"
+        tabIndex={0}
+        aria-valuemin={0}
+        aria-valuemax={duration}
+        aria-valuenow={Math.round((view.startMs + view.endMs) / 2)}
+        aria-valuetext={
+          audioTime(view.startMs) + " to " + audioTime(view.endMs)
+        }
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          pan(pointerTime(event, whole));
+        }}
+        onPointerMove={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId))
+            pan(pointerTime(event, whole));
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            pan(
+              (view.startMs + view.endMs) / 2 +
+                ((event.key === "ArrowLeft" ? -1 : 1) * span) / 4,
+            );
+          }
+        }}
+      >
+        <AudioWaveform manifest={manifest} range={range} position={position} />
+        <div
+          className="audio-overview-window"
+          style={{
+            left: (view.startMs / duration) * 100 + "%",
+            width: (span / duration) * 100 + "%",
+          }}
+        />
+      </div>
+      <div
+        className="audio-waveform audio-editable-waveform"
+        ref={waveform}
+        tabIndex={0}
+        aria-label="Sound waveform"
+        onPointerDown={(event) => {
+          if (
+            event.target instanceof window.HTMLElement &&
+            event.target.closest("button")
+          )
+            return;
+          event.currentTarget.focus();
+          onSeek(pointerTime(event, view));
+        }}
+      >
+        {selection &&
+          selection.endMs > view.startMs &&
+          selection.startMs < view.endMs && (
+            <div
+              className="audio-waveform-selection"
+              style={{
+                left: Math.max(0, pct(selection.startMs)) + "%",
+                right: Math.max(0, 100 - pct(selection.endMs)) + "%",
+              }}
+            />
+          )}
+        <div className="audio-waveform-peaks" aria-hidden="true">
+          {peaks}
+        </div>
+        {position >= view.startMs && position <= view.endMs && (
+          <div
+            className="audio-waveform-position"
+            style={{ left: pct(position) + "%" }}
+          />
+        )}
+        {selection &&
+          (["startMs", "endMs"] as const).map(
+            (bound) =>
+              selection[bound] >= view.startMs &&
+              selection[bound] <= view.endMs && (
+                <button
+                  key={bound}
+                  type="button"
+                  className="audio-range-handle"
+                  role="slider"
+                  aria-label={bound === "startMs" ? "In handle" : "Out handle"}
+                  aria-valuemin={
+                    bound === "startMs" ? 0 : selection.startMs + 1
+                  }
+                  aria-valuemax={
+                    bound === "startMs" ? selection.endMs - 1 : duration
+                  }
+                  aria-valuenow={selection[bound]}
+                  aria-valuetext={audioTime(selection[bound])}
+                  style={{ left: pct(selection[bound]) + "%" }}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    drag.current = {
+                      bound,
+                      range: selection,
+                      pointer: event.pointerId,
+                    };
+                  }}
+                  onPointerMove={(event) => updateDrag(event, false)}
+                  onPointerUp={(event) => updateDrag(event, true)}
+                  onPointerCancel={cancelDrag}
+                  onLostPointerCapture={cancelDrag}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "ArrowLeft" ||
+                      event.key === "ArrowRight"
+                    ) {
+                      event.preventDefault();
+                      onRange(
+                        moveAudioBound(
+                          selection,
+                          bound,
+                          selection[bound] +
+                            (event.key === "ArrowLeft" ? -1 : 1) *
+                              (event.shiftKey ? 1000 : 100),
+                          duration,
+                        ),
+                      );
+                    }
+                  }}
+                />
+              ),
+          )}
+      </div>
+      <div className="audio-time-labels">
+        <span>{audioTime(view.startMs)}</span>
+        <span>{audioTime(view.endMs)}</span>
+      </div>
+      <div className="audio-zoom">
+        <button
+          type="button"
+          aria-label="Zoom out"
+          disabled={span >= duration}
+          onClick={() =>
+            setViewport(
+              audioWindow(duration, span * 2, (view.startMs + view.endMs) / 2),
+            )
+          }
+        >
+          −
+        </button>
+        <button
+          type="button"
+          aria-label="Zoom in"
+          disabled={span <= Math.min(1000, duration)}
+          onClick={() =>
+            setViewport(
+              audioWindow(
+                duration,
+                Math.max(1000, span / 2),
+                (view.startMs + view.endMs) / 2,
+              ),
+            )
+          }
+        >
+          +
+        </button>
+        <button
+          type="button"
+          disabled={!range}
+          onClick={() =>
+            range &&
+            setViewport(
+              audioWindow(
+                duration,
+                range.endMs - range.startMs,
+                (range.startMs + range.endMs) / 2,
+              ),
+            )
+          }
+        >
+          Fit selection
+        </button>
+        <button type="button" onClick={() => setViewport(whole)}>
+          Whole sound
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -81,6 +359,8 @@ export function AudioPlayer({
   player,
   onOriginalError,
   originalChecks = 0,
+  onRange,
+  seekTarget,
 }: {
   request: ResearchRequest;
   path: string;
@@ -92,6 +372,8 @@ export function AudioPlayer({
   originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
+  onRange?: ((range: AudioRange) => void) | undefined;
+  seekTarget?: { intentId: string; ms: number } | undefined;
 }) {
   const [playback, setPlayback] = useState<{
     path: string;
@@ -109,6 +391,42 @@ export function AudioPlayer({
   const retried = useRef<string | undefined>(undefined);
   const [notice, setNotice] = useState("");
   const stopAt = useRef<number | undefined>(undefined);
+  const frame = useRef<number | undefined>(undefined);
+  const playGeneration = useRef(0);
+  const expectedSeek = useRef<number | undefined>(undefined);
+  const appliedSeek = useRef<string | undefined>(undefined);
+  function cancelRange() {
+    playGeneration.current++;
+    expectedSeek.current = undefined;
+    stopAt.current = undefined;
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+    frame.current = undefined;
+  }
+  function checkPosition(audio: HTMLAudioElement) {
+    const end = stopAt.current;
+    if (end !== undefined && audio.currentTime * 1000 >= end) {
+      cancelRange();
+      audio.pause();
+      audio.currentTime = end / 1000;
+    }
+    setPosition(Math.round(audio.currentTime * 1000));
+  }
+  function seek(ms: number) {
+    if (seekTarget) appliedSeek.current = seekTarget.intentId;
+    if (!player.current || !ready || ms > playableMs) return;
+    cancelRange();
+    player.current.currentTime = ms / 1000;
+    setPosition(ms);
+  }
+  useEffect(
+    () => () => {
+      playGeneration.current++;
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+      stopAt.current = undefined;
+    },
+    [path, file, originalUrl, retry],
+  );
+
   // After the original fails, fall back to the shared preview.
   const activeOriginal =
     originalUrl && failedOriginal !== originalUrl ? originalUrl : undefined;
@@ -146,7 +464,7 @@ export function AudioPlayer({
     setPosition(0);
     setReady(false);
     setError("");
-    stopAt.current = undefined;
+    cancelRange();
     if (activeOriginal) {
       setPlayback({
         path,
@@ -179,23 +497,82 @@ export function AudioPlayer({
     };
   }, [activeOriginal, file, path, request, retry]);
 
+  useEffect(() => {
+    if (
+      !ready ||
+      !seekTarget ||
+      appliedSeek.current === seekTarget.intentId ||
+      !player.current ||
+      seekTarget.ms > playableMs
+    )
+      return;
+    appliedSeek.current = seekTarget.intentId;
+    cancelRange();
+    player.current.currentTime = seekTarget.ms / 1000;
+    setPosition(seekTarget.ms);
+  }, [ready, seekTarget, playableMs, player]);
   function playRange() {
-    if (!range || !player.current) return;
-    player.current.currentTime = range.startMs / 1000;
+    if (
+      !range ||
+      !player.current ||
+      !ready ||
+      !validAudioRange(range, playableMs)
+    )
+      return;
+    const audio = player.current;
+    cancelRange();
+    const generation = playGeneration.current;
+    if (audio.currentTime !== range.startMs / 1000) {
+      expectedSeek.current = range.startMs;
+      audio.currentTime = range.startMs / 1000;
+    }
     stopAt.current = range.endMs;
-    void player.current.play().catch(() => {
-      stopAt.current = undefined;
-      setError("The selection could not be played.");
-    });
+    const tick = () => {
+      checkPosition(audio);
+      if (stopAt.current !== undefined && !audio.paused)
+        frame.current = requestAnimationFrame(tick);
+    };
+    void audio
+      .play()
+      .then(() => {
+        if (
+          playGeneration.current === generation &&
+          stopAt.current !== undefined &&
+          player.current === audio
+        )
+          frame.current = requestAnimationFrame(tick);
+      })
+      .catch(() => {
+        if (playGeneration.current !== generation) return;
+        cancelRange();
+        setError("The selection could not be played.");
+      });
   }
 
   return (
     <div className="audio-player">
-      <AudioWaveform manifest={manifest} range={range} position={position} />
-      <div className="audio-time-labels">
-        <span>0:00</span>
-        <span>{audioTime(manifest.durationMs)}</span>
-      </div>
+      {onRange ? (
+        <SoundWaveform
+          key={path}
+          manifest={manifest}
+          range={range}
+          position={position}
+          onRange={onRange}
+          onSeek={seek}
+        />
+      ) : (
+        <>
+          <AudioWaveform
+            manifest={manifest}
+            range={range}
+            position={position}
+          />
+          <div className="audio-time-labels">
+            <span>0:00</span>
+            <span>{audioTime(manifest.durationMs)}</span>
+          </div>
+        </>
+      )}
       {current?.url && (
         <audio
           key={current.url}
@@ -206,6 +583,8 @@ export function AudioPlayer({
           preload="metadata"
           onLoadedMetadata={() => setReady(true)}
           onError={() => {
+            cancelRange();
+            setReady(false);
             if (activeOriginal && current.url === activeOriginal) {
               failedAt.current = originalChecks;
               setFailedOriginal(activeOriginal);
@@ -217,16 +596,21 @@ export function AudioPlayer({
             }
             setError("This recording could not be played by this browser.");
           }}
-          onTimeUpdate={(event) => {
-            const audio = event.currentTarget;
-            const now = Math.round(audio.currentTime * 1000);
-            if (stopAt.current !== undefined && now >= stopAt.current) {
-              audio.pause();
-              audio.currentTime = stopAt.current / 1000;
-              stopAt.current = undefined;
-            }
-            setPosition(Math.round(audio.currentTime * 1000));
+          onPause={cancelRange}
+          onEnded={cancelRange}
+          onSeeking={(event) => {
+            if (stopAt.current === undefined) return;
+            if (
+              expectedSeek.current !== undefined &&
+              Math.abs(
+                event.currentTarget.currentTime * 1000 - expectedSeek.current,
+              ) < 1
+            ) {
+              expectedSeek.current = undefined;
+            } else cancelRange();
           }}
+          onSeeked={(event) => checkPosition(event.currentTarget)}
+          onTimeUpdate={(event) => checkPosition(event.currentTarget)}
         />
       )}
       {current?.failed && (
@@ -246,15 +630,21 @@ export function AudioPlayer({
           full-quality playback.
         </p>
       )}
+      {onRange && ready && (
+        <output className="audio-current-time" aria-label="Current audio time">
+          {audioTime(position)} / {audioTime(playableMs)}
+        </output>
+      )}
       {range && (
         <button
           type="button"
-          disabled={
-            !ready || range.startMs >= range.endMs || range.endMs > playableMs
-          }
+          disabled={!ready || !validAudioRange(range, playableMs)}
           aria-description={offReason(
             [!ready, "The audio is not ready to play."],
-            [range.startMs >= range.endMs, "Enter a valid start and end time."],
+            [
+              !validAudioRange(range, manifest.durationMs),
+              "Enter a valid start and end time.",
+            ],
             [
               range.endMs > playableMs,
               "This selection goes past the audio that can play here.",
