@@ -53,6 +53,7 @@ export function ProjectRightsBasisCard({
   const [current, setCurrent] = useState<ProjectRightsBasis>();
   const [changing, setChanging] = useState(false);
   const [choice, setChoice] = useState<Basis>();
+  const [conflict, setConflict] = useState<Basis>();
   const [pending, setPending] = useState<UpdateProjectRightsBasisRequest>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string>();
@@ -97,9 +98,9 @@ export function ProjectRightsBasisCard({
     return value;
   }
 
-  async function load(controller: AbortController, conflict?: string) {
+  async function load(controller: AbortController) {
     setBusy(true);
-    setError(conflict);
+    setError(undefined);
     try {
       const value = await request(controller);
       if (active(controller)) setCurrent(value);
@@ -118,6 +119,7 @@ export function ProjectRightsBasisCard({
     setCurrent(undefined);
     setChanging(false);
     setChoice(undefined);
+    setConflict(undefined);
     setPending(undefined);
     setSaved(undefined);
     void load(controller);
@@ -143,6 +145,7 @@ export function ProjectRightsBasisCard({
     setBusy(true);
     setError(undefined);
     setSaved(undefined);
+    setConflict(undefined);
     setPending(command);
     try {
       const answer = await request(controller, command);
@@ -163,6 +166,7 @@ export function ProjectRightsBasisCard({
           ? `Saved ${confirmedTime} · new exports and paid online work run under ${labels[command.basis]}; the ${current.exportsCovered} earlier exports keep ${labels[current.basis]}.`
           : `Confirmed ${confirmedTime} · paid online work and exports can run.`,
       );
+      focus("[data-rt-change]");
     } catch (cause) {
       if (!active(controller)) return;
       if (
@@ -180,7 +184,8 @@ export function ProjectRightsBasisCard({
           setCurrent(undefined);
           setChanging(false);
           setChoice(undefined);
-          await load(controller, cause.message);
+          setConflict(command.basis);
+          await load(controller);
         } else {
           setError(cause.message);
         }
@@ -318,10 +323,12 @@ export function ProjectRightsBasisCard({
               type="button"
               className="ps-btn ps-start"
               data-rt-change="1"
+              disabled={busy || !!pending}
               onClick={() => {
                 setChanging(true);
                 setSaved(undefined);
                 setError(undefined);
+                setConflict(undefined);
                 focus("[data-rt-pick] input:not(:disabled)");
               }}
             >
@@ -342,6 +349,48 @@ export function ProjectRightsBasisCard({
           <span aria-hidden="true">✓</span>
           {saved}
         </span>
+      )}
+      {conflict && basis && current?.confirmedBy && current.confirmedAt && (
+        <div role="alert" className="ps-conflict" data-ps-conflict="rights">
+          <span className="ps-conflict-title">
+            {current.confirmedBy.displayName} changed this while you had
+            settings open
+          </span>
+          <span>
+            Now in effect: {labels[basis]}, saved by{" "}
+            {current.confirmedBy.displayName} at{" "}
+            {time.format(new Date(current.confirmedAt))}. Your change,{" "}
+            {labels[conflict]}, wasn’t saved.
+            {conflict !== basis && " It’s kept here so you can apply it again."}
+          </span>
+          <div className="ps-actions">
+            {producer && conflict !== basis && (
+              <button
+                type="button"
+                className="ps-btn ps-btn-gold"
+                onClick={() =>
+                  void save({
+                    basis: conflict,
+                    expectedVersion: current.version,
+                    idempotencyKey: crypto.randomUUID(),
+                  })
+                }
+              >
+                Apply {labels[conflict]} again
+              </button>
+            )}
+            <button
+              type="button"
+              className="ps-btn"
+              onClick={() => {
+                setConflict(undefined);
+                focus("[data-rt-change]");
+              }}
+            >
+              Keep {labels[basis]}
+            </button>
+          </div>
+        </div>
       )}
       {error && (
         <div role="alert" className="ps-failed" data-ps-failed="rights">

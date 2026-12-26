@@ -317,7 +317,7 @@ describe("r7 Rights basis", () => {
     );
   });
 
-  it("lets a reader see the basis and requires a fresh choice after a stale change", async () => {
+  it("lets a reader see the basis and requires explicit approval to apply a stale change again", async () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(Response.json(confirmedRights))
@@ -341,6 +341,13 @@ describe("r7 Rights basis", () => {
           basis: "licensed_or_public_domain",
           version: 2,
         }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          basis: "permission_on_file",
+          version: 3,
+        }),
       );
     vi.stubGlobal("fetch", fetch);
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
@@ -356,14 +363,24 @@ describe("r7 Rights basis", () => {
     await clickButton("Change basis…");
     await pick("permission_on_file");
     await clickButton("Change basis");
-    expect(panel.host.textContent).toContain(
-      "Another Producer changed the rights basis",
+    expect(panel.find("[data-ps-conflict=rights]").textContent).toContain(
+      "Alex Rivera changed this while you had settings open",
     );
     expect(panel.find("[data-rt-current]").textContent).toContain(
       "Licensed or public domain",
     );
     expect(fetch).toHaveBeenCalledTimes(4);
-    await clickButton("Change basis…");
-    expect(panel.button("Change basis").disabled).toBe(true);
+    expect(panel.button("Keep Licensed or public domain")).toBeDefined();
+    await clickButton("Apply Permission on file again");
+    const first = JSON.parse(fetch.mock.calls[2]![1].body);
+    const reapplied = JSON.parse(fetch.mock.calls[4]![1].body);
+    expect(reapplied).toMatchObject({
+      basis: "permission_on_file",
+      expectedVersion: 2,
+    });
+    expect(reapplied.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(panel.find("[data-rt-current]").textContent).toContain(
+      "Permission on file",
+    );
   });
 });
