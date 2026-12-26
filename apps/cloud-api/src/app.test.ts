@@ -6479,6 +6479,69 @@ describe("cloud API", () => {
     expect(fresh.statusCode).toBe(201);
     expect(fresh.json().batch.id).not.toBe(first.json().batch.id);
     expect(await countBatches()).toBe(2);
+
+    // A new API/catalog instance has no review cache or in-memory receipt.
+    const restarted = createCloudApi({
+      catalog: new SharedProjectCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+      ),
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async () => {
+          throw new Error("Replay must not resolve provider metadata");
+        },
+      },
+    });
+    apps.add(restarted);
+    const afterRestart = await restarted.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: { ...payload, submissionId },
+    });
+    expect(afterRestart.statusCode).toBe(201);
+    expect(afterRestart.json().batch.id).toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(2);
+
+    const member = {
+      userId: randomUUID(),
+      externalSubject: "fixture:976-member",
+    };
+    const owner = { userId, externalSubject: "fixture:r715-owner" };
+    await catalog.registerUser(member, "Batch member");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      member.userId,
+      "editor",
+    );
+    const submitAsMember = () =>
+      app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          authorization: `Bearer ${member.userId}|${member.externalSubject}`,
+        },
+        payload: { ...payload, submissionId },
+      });
+    const memberBatch = await submitAsMember();
+    expect(memberBatch.statusCode).toBe(201);
+    expect(memberBatch.json().batch.id).not.toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(3);
+    const membership = (await catalog.listMembers(owner, projectId)).find(
+      (row) => row.userId === member.userId,
+    )!;
+    await catalog.changeMemberRole(
+      owner,
+      projectId,
+      member.userId,
+      "viewer",
+      membership.version,
+    );
+    expect((await submitAsMember()).statusCode).toBe(403);
+    expect(await countBatches()).toBe(3);
   });
 
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
