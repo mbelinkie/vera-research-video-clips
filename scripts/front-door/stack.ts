@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { loginCookieName } from "../../apps/cloud-api/src/browser-auth/sessions.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import {
   authoringCheckout,
@@ -151,9 +152,11 @@ export async function startStack(web?: string) {
     async function signIn(who: Person): Promise<SignedIn> {
       next.who = who;
       const begun = await fetch(origin + "/auth/login", { redirect: "manual" });
-      const done = await fetch(begun.headers.get("location")!, {
+      const callback = begun.headers.get("location")!;
+      const state = new URL(callback).searchParams.get("state")!;
+      const done = await fetch(callback, {
         redirect: "manual",
-        headers: { cookie: cookieOf(begun, "__Host-vera_login")! },
+        headers: { cookie: cookieOf(begun, loginCookieName(state))! },
       });
       const cookie = cookieOf(done, "__Host-vera_session")!;
       const session = (await (

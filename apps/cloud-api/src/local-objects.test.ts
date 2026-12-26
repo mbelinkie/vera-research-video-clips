@@ -16,7 +16,7 @@ import { UsageControl } from "./usage-control.ts";
 import { usageLimits } from "./usage-limits.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import type { IdentityProvider } from "./browser-auth/provider.ts";
-import { LOGIN_COOKIE, SESSION_COOKIE } from "./browser-auth/sessions.ts";
+import { loginCookieName, SESSION_COOKIE } from "./browser-auth/sessions.ts";
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 
 const roots: string[] = [];
@@ -365,10 +365,11 @@ async function browserUploadFixture(usage?: UsageControl) {
     const state = new URL(String(begun.headers.location)).searchParams.get(
       "state",
     );
-    const binding = begun.cookies.find((c) => c.name === LOGIN_COOKIE)!.value;
+    const bindingName = loginCookieName(state!);
+    const binding = begun.cookies.find((c) => c.name === bindingName)!.value;
     const done = await app.inject({
       url: `/cloud-api/auth/callback?state=${state}&code=${code}`,
-      headers: { ...host, cookie: `${LOGIN_COOKIE}=${binding}` },
+      headers: { ...host, cookie: `${bindingName}=${binding}` },
     });
     const cookie = `${SESSION_COOKIE}=${done.cookies.find((c) => c.name === SESSION_COOKIE)!.value}`;
     const csrf = (

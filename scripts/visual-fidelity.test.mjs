@@ -3525,6 +3525,62 @@ test("616 real app opener sizes the fresh signed-out context before clock and na
   }
 });
 
+test("hidden-row capture waits for each visibility write before the next click", async () => {
+  const { openApp } = await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.sources.hidden-row",
+  );
+  for (const viewport of region.viewports) {
+    let hidden = 0;
+    let pending = false;
+    let showing = false;
+    const page = {
+      on: () => {},
+      setViewportSize: async () => {},
+      clock: { install: async () => {} },
+      goto: async () => {},
+      mouse: { move: async () => {} },
+      close: async () => {},
+      locator: (selector) => ({
+        nth: () => ({
+          click: async () => {
+            assert.match(selector, /Hide source:/);
+            assert.equal(pending, false, "previous hide is still pending");
+            pending = true;
+          },
+        }),
+      }),
+      getByRole: (role, { name }) => ({
+        click: async () => {},
+        waitFor: async () => {},
+        nth: () => ({
+          waitFor: async ({ state }) => {
+            assert.equal(state, "visible");
+            assert.equal(role, "button");
+            assert.equal(pending, true);
+            pending = false;
+            hidden++;
+            assert.equal(name, `Show hidden (${hidden})`);
+          },
+          click: async () => {
+            assert.equal(pending, false, "last hide is still pending");
+            assert.equal(hidden, 2);
+            assert.equal(name, "Show hidden (2)");
+            showing = true;
+          },
+        }),
+      }),
+    };
+    await openApp(
+      { newPage: async () => page },
+      { origin: "http://127.0.0.1:1" },
+      regionAt(region, viewport),
+      viewport,
+    );
+    assert.equal(showing, true);
+  }
+});
+
 test("772 captures only the real in-project expiry notice at both nominal sizes", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-session-expired",

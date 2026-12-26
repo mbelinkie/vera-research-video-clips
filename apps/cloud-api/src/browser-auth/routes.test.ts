@@ -27,7 +27,7 @@ import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createCloudApi } from "../app.ts";
 import { createOwnerEntry } from "./owner.ts";
 import { createBrowserAuth } from "./routes.ts";
-import { LOGIN_COOKIE, SESSION_COOKIE } from "./sessions.ts";
+import { loginCookieName, SESSION_COOKIE } from "./sessions.ts";
 import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
 
 const apps: ReturnType<typeof createCloudApi>[] = [];
@@ -165,14 +165,16 @@ async function setup(
     const url = new URL(begun.headers.location as string);
     expect(url.searchParams.get("response_type")).toBe("code");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    const stateParam = url.searchParams.get("state")!;
+    const bindingName = loginCookieName(stateParam);
     const binding = begun.cookies.find(
-      (cookie) => cookie.name === LOGIN_COOKIE,
+      (cookie) => cookie.name === bindingName,
     )!.value;
-    const callback = `/cloud-api/auth/callback?state=${url.searchParams.get("state")}&code=${code}`;
+    const callback = `/cloud-api/auth/callback?state=${stateParam}&code=${code}`;
     const completed = await inject({
       method: "GET",
       url: callback,
-      headers: { cookie: `${LOGIN_COOKIE}=${binding}` },
+      headers: { cookie: `${bindingName}=${binding}` },
     });
     expect(completed.statusCode).toBe(303);
     const session = completed.cookies.find(
@@ -1298,6 +1300,55 @@ describe("browser BFF and catalog authorization", () => {
     },
     60_000,
   );
+  it("completes two tabs' sign-ins and signs out against the real catalog", async () => {
+    const { inject } = await setup();
+    const begin = async (returnTo: string) => {
+      const begun = await inject({
+        method: "GET",
+        url: `/cloud-api/auth/login?returnTo=${encodeURIComponent(returnTo)}`,
+      });
+      const state = new URL(String(begun.headers.location)).searchParams.get(
+        "state",
+      );
+      return {
+        returnTo,
+        callback: `/cloud-api/auth/callback?state=${state}&code=alice`,
+        cookie: `${begun.cookies[0]!.name}=${begun.cookies[0]!.value}`,
+      };
+    };
+    const first = await begin("/first");
+    const second = await begin("/second");
+    let cookie = `${first.cookie}; ${second.cookie}`;
+    for (const flow of [first, second]) {
+      const done = await inject({
+        method: "GET",
+        url: flow.callback,
+        headers: { cookie },
+      });
+      expect(done.statusCode).toBe(303);
+      expect(done.headers.location).toBe(flow.returnTo);
+      const session = done.cookies.find((c) => c.name === SESSION_COOKIE)!;
+      cookie = `${SESSION_COOKIE}=${session.value}; ${second.cookie}`;
+    }
+    const session = () =>
+      inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        headers: { cookie },
+      });
+    const { authenticated, csrfToken } = (await session()).json<{
+      authenticated: boolean;
+      csrfToken: string;
+    }>();
+    expect(authenticated).toBe(true);
+    const logout = await inject({
+      method: "POST",
+      url: "/cloud-api/auth/logout",
+      headers: { cookie, origin, "x-vera-csrf": csrfToken },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect((await session()).json()).toMatchObject({ authenticated: false });
+  }, 60_000);
   it("rejects wrong callback binding and an expired state even after a login attempt exists", async () => {
     const { login, advance, inject } = await setup();
     const refused = await inject({
@@ -1307,11 +1358,8 @@ describe("browser BFF and catalog authorization", () => {
     });
     expect(refused.statusCode).toBe(303);
     expect(refused.headers.location).toBe("/?signin=failed");
-    expect(
-      refused.cookies.some(
-        (cookie) => cookie.name === LOGIN_COOKIE && cookie.value === "",
-      ),
-    ).toBe(true);
+    // An invalid state cannot identify a transaction to clear.
+    expect(refused.cookies).toEqual([]);
     expect(refused.body).not.toContain("private-code");
     const jsonRefusal = await inject({
       method: "GET",
@@ -1342,7 +1390,7 @@ describe("browser BFF and catalog authorization", () => {
         await inject({
           method: "GET",
           url: callback,
-          headers: { cookie: `${LOGIN_COOKIE}=${"x".repeat(43)}` },
+          headers: { cookie: `${first.cookies[0]!.name}=${"x".repeat(43)}` },
         })
       ).statusCode,
     ).toBe(400);
@@ -1351,7 +1399,9 @@ describe("browser BFF and catalog authorization", () => {
         await inject({
           method: "GET",
           url: callback,
-          headers: { cookie: `${LOGIN_COOKIE}=${first.cookies[0]!.value}` },
+          headers: {
+            cookie: `${first.cookies[0]!.name}=${first.cookies[0]!.value}`,
+          },
         })
       ).statusCode,
     ).toBe(400);
@@ -1365,7 +1415,9 @@ describe("browser BFF and catalog authorization", () => {
         await inject({
           method: "GET",
           url: `/cloud-api/auth/callback?code=alice&state=${new URL(fresh.headers.location as string).searchParams.get("state")}`,
-          headers: { cookie: `${LOGIN_COOKIE}=${fresh.cookies[0]!.value}` },
+          headers: {
+            cookie: `${fresh.cookies[0]!.name}=${fresh.cookies[0]!.value}`,
+          },
         })
       ).statusCode,
     ).toBe(400);
@@ -2563,7 +2615,8 @@ it("durably refuses old cookies and pre-removal login attempts after regrant", a
   const state = new URL(String(pending.headers.location)).searchParams.get(
     "state",
   );
-  const binding = pending.cookies.find((c) => c.name === LOGIN_COOKIE)!.value;
+  const bindingName = loginCookieName(state!);
+  const binding = pending.cookies.find((c) => c.name === bindingName)!.value;
   const status = (cookie: string) =>
     inject({
       method: "GET",
@@ -2592,7 +2645,7 @@ it("durably refuses old cookies and pre-removal login attempts after regrant", a
       await inject({
         method: "GET",
         url: `/cloud-api/auth/callback?state=${state}&code=bob`,
-        headers: { cookie: `${LOGIN_COOKIE}=${binding}` },
+        headers: { cookie: `${bindingName}=${binding}` },
       })
     ).statusCode,
   ).toBe(400);

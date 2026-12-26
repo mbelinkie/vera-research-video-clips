@@ -2193,15 +2193,30 @@
             }
           },
           {
+            "action": "wait",
+            "target": {
+              "role": "button",
+              "name": "Show hidden (1)"
+            }
+          },
+          {
             "action": "click",
             "target": {
               "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Interview, Dr. Lena Ortiz (raw).m4a\"]"
             }
           },
           {
+            "action": "wait",
+            "target": {
+              "role": "button",
+              "name": "Show hidden (2)"
+            }
+          },
+          {
             "action": "click",
             "target": {
-              "selector": "[data-f=\"showhidden\"]"
+              "role": "button",
+              "name": "Show hidden (2)"
             }
           }
         ]
