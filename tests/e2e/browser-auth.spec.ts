@@ -41,6 +41,7 @@ type FakeCode =
   | "bob"
   | "carol"
   | "live276owner"
+  | "rights335owner"
   | "expiry622owner"
   | "expiry622editor"
   | "expiry772owner"
@@ -2843,8 +2844,12 @@ async function saveCaptureRange(
   return receipt;
 }
 
-async function rightsSettingsProject(context: BrowserContext, name: string) {
-  const page = await signIn(context, "alice");
+async function rightsSettingsProject(
+  context: BrowserContext,
+  name: string,
+  code: FakeCode = "alice",
+) {
+  const page = await signIn(context, code);
   const { id } = await json<{ id: string }>(
     await api(context, "/cloud-api/api/projects", "POST", { name }),
   );
@@ -2874,7 +2879,12 @@ test("RS335 rights settings checks the current basis after replaying an unreadab
   browser,
   context,
 }) => {
-  const project = await rightsSettingsProject(context, "Rights replay");
+  // Keep this invitation off Alice's shared rate-limit counter.
+  const project = await rightsSettingsProject(
+    context,
+    "Rights replay",
+    "rights335owner",
+  );
   const bob = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     await signIn(bob, "bob");

@@ -270,6 +270,14 @@ describe("r7 Rights basis", () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(Response.json(unconfirmedRights))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
+          exportsCovered: 0,
+          previousExportsCovered: 0,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(confirmedRights))
       .mockResolvedValueOnce(Response.json(confirmedRights))
       .mockResolvedValueOnce(
         Response.json({
@@ -277,6 +285,7 @@ describe("r7 Rights basis", () => {
           basis: "permission_on_file",
           version: 2,
           exportsCovered: 0,
+          previousExportsCovered: 47,
         }),
       );
     vi.stubGlobal("fetch", fetch);
@@ -292,13 +301,17 @@ describe("r7 Rights basis", () => {
     expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
       basis: "fair_use",
       expectedVersion: 0,
+      expectedExportsCovered: 0,
       idempotencyKey: expect.any(String),
     });
     expect(panel.host.textContent).toContain(
-      "Confirmed by Alex Rivera on 7 Dec 2026 · covers 47 exports so far",
+      "Confirmed by Alex Rivera on 7 Dec 2026 · covers 0 exports so far",
     );
 
     await clickButton("Change basis…");
+    expect(panel.host.textContent).toContain(
+      "Confirmed by Alex Rivera on 7 Dec 2026 · covers 47 exports so far",
+    );
     expect(
       panel.find<HTMLInputElement>('[data-rt-opt="fair_use"] input').disabled,
     ).toBe(true);
@@ -307,14 +320,16 @@ describe("r7 Rights basis", () => {
       "The 47 earlier exports keep Fair use (research and commentary).",
     );
     await clickButton("Cancel");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls[2]![1].method).toBe("GET");
     await clickButton("Change basis…");
     expect(panel.button("Change basis").disabled).toBe(true);
     await pick("permission_on_file");
     await clickButton("Change basis");
-    expect(JSON.parse(fetch.mock.calls[2]![1].body)).toMatchObject({
+    expect(JSON.parse(fetch.mock.calls[4]![1].body)).toMatchObject({
       basis: "permission_on_file",
       expectedVersion: 1,
+      expectedExportsCovered: 47,
       idempotencyKey: expect.any(String),
     });
     expect(panel.find("[data-rt-current]").textContent).toContain(
@@ -325,6 +340,7 @@ describe("r7 Rights basis", () => {
   it("lets a reader see the basis and requires explicit approval to apply a stale change again", async () => {
     const fetch = vi
       .fn()
+      .mockResolvedValueOnce(Response.json(confirmedRights))
       .mockResolvedValueOnce(Response.json(confirmedRights))
       .mockResolvedValueOnce(Response.json(confirmedRights))
       .mockResolvedValueOnce(
@@ -350,8 +366,16 @@ describe("r7 Rights basis", () => {
       .mockResolvedValueOnce(
         Response.json({
           ...confirmedRights,
+          basis: "licensed_or_public_domain",
+          version: 2,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...confirmedRights,
           basis: "permission_on_file",
           version: 3,
+          previousExportsCovered: 47,
         }),
       );
     vi.stubGlobal("fetch", fetch);
@@ -374,11 +398,14 @@ describe("r7 Rights basis", () => {
     expect(panel.find("[data-rt-current]").textContent).toContain(
       "Licensed or public domain",
     );
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(5);
     expect(panel.button("Keep Licensed or public domain")).toBeDefined();
     await clickButton("Apply Permission on file again");
-    const first = JSON.parse(fetch.mock.calls[2]![1].body);
-    const reapplied = JSON.parse(fetch.mock.calls[4]![1].body);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(fetch.mock.calls[5]![1].method).toBe("GET");
+    await clickButton("Change basis");
+    const first = JSON.parse(fetch.mock.calls[3]![1].body);
+    const reapplied = JSON.parse(fetch.mock.calls[6]![1].body);
     expect(reapplied).toMatchObject({
       basis: "permission_on_file",
       expectedVersion: 2,
