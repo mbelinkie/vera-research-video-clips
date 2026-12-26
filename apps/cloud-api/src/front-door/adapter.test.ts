@@ -142,8 +142,15 @@ async function standIn(
     );
     live.set(key, [...(live.get(key) ?? []), side]);
   });
+  const raw: string[] = [];
+  server.on("connection", (socket) => {
+    socket.prependListener("data", (part: Buffer) =>
+      raw.push(part.toString("latin1")),
+    );
+  });
   await listen(server);
   return {
+    raw,
     port: (server.address() as AddressInfo).port,
     seen,
     live,
@@ -1170,6 +1177,22 @@ describe("one busy person (#890)", () => {
     expect(
       (await send(f.port, "GET", document(other), f.headers(who))).status,
     ).toBe(200);
+  });
+
+  it("passes on no body with a GET, so both services agree where a request ends", async () => {
+    const f = await busy();
+    const hidden = `GET ${document(other)}?hidden HTTP/1.1\r\nhost: x\r\n\r\n`;
+    for (const body of [hidden, hidden + "x".repeat(600 * 1024)]) {
+      const headers = {
+        ...f.headers(f.signIn()),
+        "content-length": Buffer.byteLength(body),
+      };
+      expect(
+        (await send(f.port, "GET", document(other), headers, body)).status,
+      ).toBe(200);
+    }
+    expect(f.authoring.raw.join("")).toContain(`GET ${document(other)} HTTP`);
+    expect(f.authoring.raw.join("")).not.toContain("hidden");
   });
 
   it("keeps the place of someone who leaves until Authoring has finished", async () => {

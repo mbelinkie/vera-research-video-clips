@@ -469,7 +469,13 @@ export function registerAuthoringFrontDoor(
     // Authoring starts work on the first line of a request, and goes on after a
     // browser leaves. So it hears of a request only when all of it is here, and
     // the place is held until it answers: leaving early must not start more.
-    const body = large ? undefined : await wholeBody(request);
+    // A GET's body is never passed on, because its length is not either.
+    const body =
+      method === "GET"
+        ? Buffer.alloc(0)
+        : large
+          ? undefined
+          : await wholeBody(request);
     const statement = handover("http", allowed, method, path);
     const headers: OutgoingHttpHeaders = {
       host: authoringHost,
