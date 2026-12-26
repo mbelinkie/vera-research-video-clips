@@ -179,9 +179,27 @@ it("asks, approves and starts one translation over HTTP without leaking spending
   const id = String(asked.body.id);
   const approve = { action: "approve", expectedVersion: 1 };
   expect((await call("jonah", `/${id}/decision`, approve)).status).toBe(403);
-  const approved = await call("mira", `/${id}/decision`, approve);
-  expect(approved.body).toMatchObject({ state: "approved", version: 2 });
-  expect(approved.text).not.toMatch(figures);
+  const spending = (await call("mira", "", undefined, "paid-services")).body;
+  const refusedApproval = await call("mira", `/${id}/decision`, approve);
+  expect([refusedApproval.status, refusedApproval.body.error.code]).toEqual([
+    409,
+    "rights_basis_required",
+  ]);
+  expect((await call("mira")).body.requests).toMatchObject([
+    { id, state: "pending", version: 1 },
+  ]);
+  expect((await call("mira", "", undefined, "paid-services")).body).toEqual(
+    spending,
+  );
+
+  // Simulate an approval predating the rights-basis migration to exercise Start.
+  await db.query(
+    `UPDATE project_paid_service_requests
+     SET state = 'approved', version = 2, decided_by = $2,
+         decided_at = $3, updated_at = $3, expires_at = '2027-01-01T00:00:00Z'
+     WHERE id = $1`,
+    [id, actors.mira!.userId, now().toISOString()],
+  );
 
   const start = {
     expectedVersion: 2,
@@ -214,6 +232,16 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     { id, state: "approved", version: 2 },
   ]);
   await confirmRightsBasis(catalog, actors.mira!, projectId);
+  // Return the fixture to pending to cover the normal approval path as well.
+  await db.query(
+    `UPDATE project_paid_service_requests
+     SET state = 'pending', version = 1, decided_by = NULL,
+         decided_at = NULL, expires_at = NULL WHERE id = $1`,
+    [id],
+  );
+  const approved = await call("mira", `/${id}/decision`, approve);
+  expect(approved.body).toMatchObject({ state: "approved", version: 2 });
+  expect(approved.text).not.toMatch(figures);
   const started = await call("jonah", `/${id}/start`, start);
   expect(started.status).toBe(201);
   expect(started.body).toMatchObject({

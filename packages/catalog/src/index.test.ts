@@ -20808,7 +20808,7 @@ describe("project rights basis", () => {
     fallback: "local" as const,
   };
   const consent = {
-    provider: "online-fixture",
+    provider: "amazon-translate",
     disclosureVersion: 1,
     transcriptTextTransferAccepted: true as const,
   };
@@ -20854,22 +20854,38 @@ describe("project rights basis", () => {
         "UPDATE projects SET rights_basis_version = 0 WHERE id = $1",
         [project.id],
       );
+    await allowFixturePaidTranslation(database, catalog, owner, project.id);
+    await catalog.updateProjectPaidService(owner, project.id, "translation", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 1,
+    });
     await database.query(
       `INSERT INTO language_service_providers
-         (id, service, display_name, adapter_contract_version,
-          configuration_revision, capability_revision, disclosure, pricing, state)
+         (id, service, display_name, adapter_contract_version, configuration_revision,
+          capability_revision, disclosure, pricing, supported_languages, input_modes, state)
        VALUES ('online-fixture', 'transcription', 'Online fixture', 1,
-               'v1', 'v1', '{}', '{}', 'enabled')`,
+               'v1', 'v1', $1, $2, '[]', '["direct_upload"]', 'enabled')`,
+      [
+        JSON.stringify({
+          version: 1,
+          title: "Fixture",
+          summary: "Synthetic audio only.",
+          dataCategories: ["audio_media"],
+          publishedAt: "2026-08-26T12:00:00.000Z",
+        }),
+        JSON.stringify({
+          currency: "USD",
+          unit: "audio_seconds",
+          amountMicros: 1,
+          quantity: 1,
+          effectiveAt: "2026-08-26T12:00:00.000Z",
+        }),
+      ],
     );
-    const accessRequestId = randomUUID();
-    await database.query(
-      `INSERT INTO cloud_provider_access_requests
-         (id, provider_id, service, account_id, disclosure_version,
-          consent_accepted_at, state, decision_by, decision_at)
-       VALUES ($1, 'online-fixture', 'transcription', $2, 1, now(),
-               'approved', $3, now())`,
-      [accessRequestId, researcher.userId, owner.userId],
-    );
+    await catalog.updateProjectPaidService(owner, project.id, "transcription", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 0,
+    });
     const batch = (
       youtubeVideoId: string,
       options: {
@@ -20882,9 +20898,7 @@ describe("project rights basis", () => {
       catalog.createTranscriptionBatch(researcher, {
         projectId: project.id,
         name: youtubeVideoId,
-        ...(options.transcriptionExecutionPolicy
-          ? { transcriptionAccessRequestId: accessRequestId }
-          : {}),
+        acceptedEstimateMicros: 1_000_000,
         options: {
           targetLanguage: "en",
           transcriptionProfile: "default",
@@ -20892,6 +20906,14 @@ describe("project rights basis", () => {
           executionLocation: "local",
           priority: "normal",
           ...options,
+          ...(options.transcriptionExecutionPolicy && {
+            transcriptionConsent: {
+              service: "transcription",
+              providerId: cloudPolicy.providerId,
+              disclosureVersion: 1,
+              consentAccepted: true,
+            },
+          }),
         },
         items: [
           {
@@ -20902,6 +20924,7 @@ describe("project rights basis", () => {
             youtubeVideoId,
             canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
             title: youtubeVideoId,
+            durationMs: 60_000,
             ...(sourceLanguage ? { sourceLanguage } : {}),
           },
         ],

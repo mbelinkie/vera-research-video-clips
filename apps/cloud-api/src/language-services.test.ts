@@ -241,25 +241,6 @@ describe("provider-neutral language-service API", () => {
         expectedVersion: 1,
         idempotencyKey: `enable-${service}`,
       });
-      const access = await controlPlane.requestProviderAccess(user, {
-        providerId,
-        service,
-        disclosureVersion: 1,
-        consentAccepted: true,
-        idempotencyKey: `request-${service}`,
-      });
-      await controlPlane.decideProviderAccess(admin, access.id, {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: `approve-${service}`,
-      });
-      await controlPlane.issueLaunchGrant(user, {
-        providerId,
-        service,
-        accessRequestId: access.id,
-        expectedAccessVersion: 2,
-        idempotencyKey: `grant-${service}`,
-      });
       await catalog.updateProjectPaidService(user, project.id, service, {
         policy: "producers",
         expectedVersion: 0,
@@ -352,6 +333,12 @@ describe("provider-neutral language-service API", () => {
         execution: "cloud",
         providerId: "third-transcribe",
         fallback: "local",
+      },
+      transcriptionConsent: {
+        providerId: "third-transcribe",
+        service: "transcription",
+        disclosureVersion: 1,
+        consentAccepted: true,
       },
     };
     const translation = {

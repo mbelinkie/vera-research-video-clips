@@ -9616,6 +9616,7 @@ export class SharedProjectCatalog {
         await lockPaidServiceMembership(this.database, projectId, actor.userId),
         "manage_project",
       );
+      await this.requireActiveProject(projectId);
       const replay = await this.readGovernanceReplay(
         actor,
         projectId,
@@ -14018,6 +14019,8 @@ export class SharedProjectCatalog {
       }
       let transcriptionGrantId: string | undefined;
       let translationGrantId: string | undefined;
+      if (isPaidBatch(input.options))
+        await requireConfirmedRightsBasis(tx, input.projectId);
       const consents = batchProviderConsents(input.options);
       if (
         input.paidStart &&

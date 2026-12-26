@@ -24,7 +24,7 @@ async function addProject(database: PGlite) {
   return { project, user };
 }
 
-describe("migration 0097 project rights basis", () => {
+describe("migration 0110 project rights basis", () => {
   it("leaves existing projects and exports unconfirmed and otherwise unchanged", async () => {
     const database = new PGlite();
     databases.push(database);
