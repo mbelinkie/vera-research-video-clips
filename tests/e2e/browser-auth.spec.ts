@@ -7789,10 +7789,15 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name is connected so far. Archive and Delete are on the
-        // projects list alone (#980).
+        // Only the name and description are connected so far. Archive and
+        // Delete are on the projects list alone (#980).
         const connected =
-          section === "general" ? [body.getByLabel("Project name")] : [];
+          section === "general"
+            ? [
+                body.getByLabel("Project name"),
+                body.getByRole("textbox", { name: "Description", exact: true }),
+              ]
+            : [];
         await expect(
           panel.locator("[data-closure-open], [data-closure-note]"),
         ).toHaveCount(0);
