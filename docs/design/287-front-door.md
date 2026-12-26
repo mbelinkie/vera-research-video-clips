@@ -232,6 +232,10 @@ with or without Authoring configured.
 - The front door answers from sessions in memory. Since #850 the hosted sign-in is also
   saved in one encrypted file, so a restart keeps it; the Mac-only launcher still ends.
   Every ended session goes through one function, which saves the file and tells Authoring.
+  Explicit browser logout first commits the session-key digest to the catalog (#966).
+  Admission checks that fence even for sessions loaded from a readable stale vault.
+  If the catalog cannot confirm revocation, logout returns an error without clearing
+  the cookie, so the browser can retry. The digest contains no cookie or provider token.
 - While Cognito cannot be reached, a session that is due for renewal is answered 503 and
   its live connection closes. Nobody is signed out, and signing out still works.
 
