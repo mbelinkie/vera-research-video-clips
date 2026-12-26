@@ -1012,7 +1012,8 @@ const loggedExportDeliverySelect = `SELECT
    ON export_success.export_request_id = er.id`;
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
-   invitee.handle AS invitee_handle, pi.inviter_user_id,
+   invitee.handle AS invitee_handle, invitee.display_name AS invitee_display_name,
+   pi.inviter_user_id,
    inviter.handle AS inviter_handle,
    inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
@@ -8261,6 +8262,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     names = false,
+    inviteeNames = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -8280,9 +8282,13 @@ export class SharedProjectCatalog {
     );
     const result = await this.database.query<DbRow>(
       `${projectInvitationSelect}
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
        WHERE pi.project_id = $1
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
-      [projectId],
+      [projectId, actor.userId, actor.externalSubject],
     );
     const emails = names
       ? await this.invitedEmails(actor, projectId)
@@ -8290,7 +8296,18 @@ export class SharedProjectCatalog {
     return result.rows.map((row) => {
       const invitation = mapProjectInvitation(row);
       const invitedEmail = emails?.get(invitation.id);
-      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+      return {
+        ...invitation,
+        ...(names && inviteeNames
+          ? {
+              invitee: {
+                ...invitation.invitee,
+                displayName: String(row.invitee_display_name),
+              },
+            }
+          : {}),
+        ...(invitedEmail ? { invitedEmail } : {}),
+      };
     });
   }
 

@@ -752,6 +752,35 @@ describe("browser BFF and catalog authorization", () => {
     expect(producerList.body).not.toContain("bob@example.com");
     expect(producerList.body).not.toContain("carol@example.com");
 
+    // Existing names=1 clients parse a strict nested invitee shape.
+    expect(producerList.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id,
+          invitee: expect.not.objectContaining({
+            displayName: expect.anything(),
+          }),
+        }),
+      ]),
+    );
+    const expanded = list + "&inviteeNames=1";
+    const named = await call(alice, "GET", expanded);
+    expect(named.statusCode).toBe(200);
+    expect(named.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id,
+          invitee: expect.objectContaining({ displayName: "Dana Evans" }),
+          invitedEmail: "dana@example.com",
+        }),
+      ]),
+    );
+    expect((await call(carol, "GET", expanded)).statusCode).toBe(403);
+    expect((await call(dana, "GET", expanded)).statusCode).toBe(403);
+    expect(
+      (await call(alice, "GET", base + "/invitations?inviteeNames=1")).body,
+    ).not.toContain("displayName");
+
     // The person invited reads the inviter's name, and nobody's address.
     const mine = await call(dana, "GET", "/project-invitations?names=1");
     expect(mine.json()).toEqual([

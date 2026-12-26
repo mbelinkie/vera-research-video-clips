@@ -118,3 +118,45 @@ handle does not exist; an exact nonmember still fails closed. Authoring's
 separate handle validation in the Timeline repository needs a follow-up; it
 is outside this ticket's worktree and must not be assumed compatible until
 that change lands.
+
+## Existing name surfaces (phase four)
+
+The identity-only sign-in flag remains off. This phase does not add an
+invitation-by-Discord-name workflow or a sign-in screen. A future UI links
+an existing account with the CSRF-protected POST link route; the response
+provides a navigation target for the separate provider flow.
+
+- Invitations: catalog `listProjectInvitations` joins the current invitee
+  by UUID under live Producer membership. The new opt-in is
+  `?names=1&inviteeNames=1`; the old `?names=1` shape and unnamed lists
+  stay unchanged for strict installed clients. Own invitations only get
+  the existing opt-in inviter name. Receipts remain name/contact-free.
+  The typed and verified email takes precedence when the existing command
+  hash matches; a by-handle invitation never reveals an address.
+  `invitation-names.ts`, `project-governance.tsx`,
+  `project-members-panel.tsx` and `research-project-settings.tsx` use the
+  authorized name before legacy handle fallback.
+- Members: catalog `listProjectMembers`, `project-members-panel.tsx` and
+  `lifted/vera-project-settings-values.ts` already use current display
+  names. Producers may see a real verified address or the truthful
+  unavailable label; other roles get no contact field.
+- Account: `account-state.ts`, `hosted-main.tsx`, `desktop-main.tsx` and
+  `capture-session.ts` use the canonical UUID/name, not email; public
+  profile subjects for standalone accounts are opaque account UUIDs.
+- Comments and history: `project-library.ts:sourceDiscussion`,
+  `source-discussion.tsx`, `batch-workspace.tsx`, catalog
+  `videoComments` and `youtubeSourceDetails` / `youtube-source-view.tsx`
+  project names via existing user joins. Project video activity receipts
+  join current actor names by UUID. Clip comments, mention snapshots and
+  notices (`createClipComment`, `persistCommentCollaboration`,
+  `mapClipCommentNotice`) keep their recorded name/handle and stable
+  UUID; new events use the current name. Governance events retain actor
+  and target UUIDs. No historical rewrite or provider ID disclosure.
+- Help: `help/pages/invite.md` remains placeholder pending Producer
+  approval (#841); no unapproved text is displayed.
+
+An old client opting into the former names shape receives no new invitee
+field. Clients with the old handle grammar will need the updated client
+before Discord handles with periods or two characters are enabled; this
+is not an authorization or release waiver. The separate Authoring client
+handle rule remains a cross-repository follow-up.

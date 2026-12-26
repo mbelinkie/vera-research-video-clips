@@ -1187,7 +1187,14 @@ export const ProjectInvitationSchema = z
     id: IdSchema,
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
-    invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    invitee: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the authorized Producer list, with the newer opt-in. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
     inviter: z
       .object({
         id: IdSchema,
@@ -1210,6 +1217,7 @@ export const ProjectInvitationSchema = z
 /** Installed apps refuse fields they do not know, so names are asked for. */
 export const ProjectInvitationListQuerySchema = z.object({
   names: z.literal("1").optional(),
+  inviteeNames: z.literal("1").optional(),
 });
 export const CreateProjectInvitationRequestSchema = z
   .object({
