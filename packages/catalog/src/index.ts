@@ -1315,6 +1315,23 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** An idempotent durable fence independent of the local session vault.
+   * Keep the digest even when the vault cannot be replaced or removed. */
+  async revokeBrowserSession(keyDigest: string): Promise<void> {
+    await this.database.query(
+      "INSERT INTO browser_session_revocations (session_key_digest) VALUES ($1) ON CONFLICT DO NOTHING",
+      [keyDigest],
+    );
+  }
+
+  async isBrowserSessionRevoked(keyDigest: string): Promise<boolean> {
+    const result = await this.database.query(
+      "SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $1",
+      [keyDigest],
+    );
+    return result.rows.length !== 0;
+  }
+
   /** Transactionally published login-attempt fence. */
   async pilotAdmissionClock(): Promise<number> {
     const result = await this.database.query<{ generation: string }>(
