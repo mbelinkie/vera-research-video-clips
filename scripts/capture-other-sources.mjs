@@ -8,8 +8,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
+import { expect } from "@playwright/test";
 import { addPdfSource, pdfBytes, PDF_TITLE } from "./composition-openers.mjs";
 import {
+  api,
   launch,
   openAppPage,
   openSources,
@@ -37,6 +39,8 @@ const READY = {
   pdf: (page) => page.getByRole("group", { name: "PDF page 1" }),
 };
 const records = [];
+const CROP_TITLE = "Thermal map, Fairmount block, July.png crop";
+const IMAGE_CROP = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
 
 async function open(page, app, kind, desktop) {
   await openSources(page, app, desktop);
@@ -80,6 +84,23 @@ async function saveCitation(page, publisher) {
 
 const visible = (locator) => locator.first().waitFor(WAIT);
 const absent = async (locator) => assert.equal(await locator.count(), 0);
+
+async function tabTo(page, target) {
+  const focused = target.and(page.locator(":focus"));
+  for (let tabs = 0; tabs < 80 && !(await focused.count()); tabs++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+}
+
+async function openCropWithKeyboard(page) {
+  const crop = page.getByRole("button", { name: "Crop this still" });
+  await expect(crop).toBeEnabled();
+  await tabTo(page, crop);
+  await page.keyboard.press("Enter");
+  await page.locator(".stills-crop-surface").waitFor(WAIT);
+  return crop;
+}
 
 /** Each step throws on the first thing that is not as expected. */
 const walkthroughs = {
@@ -180,26 +201,33 @@ const walkthroughs = {
     );
     await snap("pdf-from-library");
   },
-  image: async ({ page, app, desktop, snap }) => {
+  image: async ({ page, app, desktop, snap, jobName }) => {
     await open(page, app, "image", desktop);
     await visible(page.locator(".stills-panel img, section img"));
     await page.getByRole("button", { name: "Edit metadata" }).click();
-    await page.getByLabel("Credit", { exact: true }).last().fill("City survey");
+    await page
+      .locator(".stills-edit-form")
+      .getByLabel("Credit", { exact: true })
+      .fill("City survey");
     await page.getByRole("button", { name: "Save metadata" }).click();
     await visible(page.getByRole("button", { name: "Edit metadata" }));
-    await page.getByRole("button", { name: "Crop this still" }).click();
-    await page.locator(".stills-crop-surface").waitFor(WAIT);
+    await openCropWithKeyboard(page);
     for (const [name, value] of [
-      ["Width", "0.5"],
-      ["Height", "0.5"],
-    ])
-      await page
-        .getByRole("spinbutton", { name: new RegExp(name, "i") })
-        .last()
-        .fill(value);
-    await page.locator(".stills-crop-surface").scrollIntoViewIfNeeded();
+      ["Left (x)", IMAGE_CROP.x],
+      ["Top (y)", IMAGE_CROP.y],
+      ["Width", IMAGE_CROP.width],
+      ["Height", IMAGE_CROP.height],
+    ]) {
+      const field = page.getByRole("spinbutton", { name, exact: true });
+      await tabTo(page, field);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(String(value));
+      await expect(field).toHaveValue(String(value));
+    }
     await snap("image-crop");
-    await page.getByRole("button", { name: "Save cropped still" }).click();
+    const save = page.getByRole("button", { name: "Save cropped still" });
+    await tabTo(page, save);
+    await page.keyboard.press("Enter");
     await visible(page.getByText(/Still saved/));
     await saveCitation(page, "City Survey Office");
     await page.reload();
@@ -207,9 +235,49 @@ const walkthroughs = {
     await visible(page.getByText("2 saved"));
     await visible(page.locator("summary", { hasText: "City Survey Office" }));
     await visible(page.getByText("City survey"));
-    const detail = await openLibraryItem(page, /Thermal map/);
-    await visible(detail.getByRole("img"));
+    const detail = await openLibraryItem(page, CROP_TITLE);
+    const image = detail.getByRole("img", { name: CROP_TITLE, exact: true });
+    await expect(image).toHaveJSProperty("naturalWidth", 600);
+    await expect(image).toHaveJSProperty("naturalHeight", 400);
+    const itemId = await page
+      .getByRole("region", { name: "Research library" })
+      .getByRole("option", { selected: true })
+      .and(page.locator("[data-row]"))
+      .getAttribute("data-row");
+    assert.ok(itemId, "the Library crop row has no item ID");
+    const request = await api(page.context(), app);
+    const manifest = await request(
+      "GET",
+      `/projects/${app.sampleProject}/stills/${itemId}/assets`,
+    );
+    assert.equal(manifest.provenance.kind, "still_crop");
+    assert.deepEqual(manifest.provenance.crop, IMAGE_CROP);
     await snap("image-library");
+    await detail.getByRole("button", { name: "Open source" }).click();
+    await expect(
+      page
+        .getByRole("region", { name: "Stills", exact: true })
+        .getByRole("img", { name: CROP_TITLE, exact: true }),
+    ).toHaveJSProperty("naturalWidth", 600);
+
+    const crop = await openCropWithKeyboard(page);
+    const width = page.getByRole("spinbutton", { name: "Width", exact: true });
+    await tabTo(page, width);
+    await page.keyboard.press("ArrowDown");
+    await expect(width).toHaveValue("0.99");
+    await page.keyboard.press("Escape");
+    await snap("image-crop-escape");
+    const closed = !(await save.isVisible());
+    const focusReturned =
+      (await crop.and(page.locator(":focus")).count()) === 1;
+    records.push({
+      name: `${jobName}/escape`,
+      result: closed && focusReturned ? "PASS" : "FAIL",
+      error:
+        closed && focusReturned
+          ? undefined
+          : `Escape closed crop: ${closed}; focus returned to Crop this still: ${focusReturned}`,
+    });
   },
   typed: async ({ page, app, desktop, snap }) => {
     await open(page, app, "typed", desktop);
@@ -445,7 +513,7 @@ const READS = {
     "The record includes the first finding.",
     "Checked on page one",
   ],
-  image: [/Thermal map/, "City Survey Office", "City survey"],
+  image: [CROP_TITLE, "City Survey Office", "City survey"],
   typed: [/Typed line Page/, "Second Edition Press", "p. 12"],
   failed: [
     /The contract was cut/,
@@ -471,6 +539,17 @@ async function viewerReads(kind, { page, app, desktop, snap }) {
   await detail.getByRole("button", { name: "Open source" }).click();
   await READY[kind](page).waitFor(WAIT);
   await visible(workspace.getByText(onSource));
+  if (kind === "image") {
+    await expect(
+      workspace.getByRole("img", { name: CROP_TITLE, exact: true }),
+    ).toHaveJSProperty("naturalWidth", 600);
+    await expect(
+      workspace.getByRole("button", { name: "Crop this still" }),
+    ).toBeDisabled();
+    await expect(
+      workspace.getByRole("button", { name: "Save cropped still" }),
+    ).toHaveCount(0);
+  }
   await snap(`${kind}-viewer-from-library`);
 }
 
@@ -553,7 +632,13 @@ for (const [who, options] of [roles[0], roles[2]])
           await page.screenshot({ path: `${out}/${who}-${name}.png` });
         };
         try {
-          await walk({ page, app, snap, ...options });
+          await walk({
+            page,
+            app,
+            snap,
+            ...options,
+            jobName: `save/${who}/${kind}`,
+          });
         } catch (error) {
           await page.screenshot({ path: `${out}/${who}-${kind}-FAILED.png` });
           throw error;
