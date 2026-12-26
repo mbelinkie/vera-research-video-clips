@@ -9768,7 +9768,7 @@ describe("project-video language decisions", () => {
         [grant.importId],
       );
     const beforeReservation = (await importSnapshot()).rows;
-    const reservationRace = racingCatalog(database, store, {
+    const reservationAuthorizationRace = racingCatalog(database, store, {
       beforeWriteTransaction: async () => {
         await database.query(
           "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
@@ -9777,7 +9777,7 @@ describe("project-video language decisions", () => {
       },
     });
     await expect(
-      reservationRace.finalizeManualTimedTranscriptImport(
+      reservationAuthorizationRace.finalizeManualTimedTranscriptImport(
         viewer,
         project.id,
         item.catalogVideoId!,
