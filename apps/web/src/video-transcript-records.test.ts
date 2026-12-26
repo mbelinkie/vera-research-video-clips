@@ -142,8 +142,8 @@ function keyword(n: number, label: string, enabled: boolean) {
         projectId: project,
         keywordId: id(n),
         language: "en",
-        phrase: `Alias ${n}`,
-        normalizedPhrase: `alias ${n}`,
+        phrase: label,
+        normalizedPhrase: label.toLowerCase(),
         enabled: true,
         version: 1,
         createdBy: actor,
@@ -1330,6 +1330,34 @@ describe("useProjectKeywords", () => {
         { signal: expect.any(AbortSignal) },
         undefined,
       ]);
+  });
+
+  it("reads enabled Also matches phrases for both readers without duplicating the label", async () => {
+    const entry = keyword(55, "Canopy", true);
+    const alias = (n: number, phrase: string, enabled: boolean) => ({
+      ...entry.aliases[0]!,
+      id: id(n),
+      phrase,
+      normalizedPhrase: phrase.toLowerCase(),
+      enabled,
+    });
+    entry.aliases.push(
+      alias(156, "tree cover", true),
+      alias(157, "TREE COVER", true),
+      alias(158, "old phrase", false),
+    );
+    const disabled = keyword(56, "Disabled", false);
+    disabled.aliases[0]!.phrase = "hidden phrase";
+    disabled.aliases[0]!.normalizedPhrase = "hidden phrase";
+    const request = vi.fn<ResearchRequest>(async () =>
+      Response.json(catalog([entry, disabled])),
+    );
+    const hook = await keywords(request, true);
+    expect(hook.current).toEqual(["Canopy", "tree cover"]);
+    entry.aliases[1]!.enabled = false;
+    entry.aliases[2]!.enabled = false;
+    await hook.rerender({ enabled: true, refresh: 1 });
+    expect(hook.current).toEqual(["Canopy"]);
   });
 
   it("returns no labels after a failed read", async () => {

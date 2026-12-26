@@ -12,6 +12,7 @@ import {
   TranscriptWordTimingStatusSchema,
   isCurrentClipEvidence,
   languagesEquivalent,
+  normalizeProjectKeywordPhrase,
   worklistYouTubeMediaId,
   type PublishedClipEvidenceTracks,
   type TranscriptWordTimingStatus,
@@ -339,7 +340,7 @@ export function desktopPreferredEvidencePolicy(
     : { state: "not_required" };
 }
 
-/** The project's enabled keyword labels, in the project's order. */
+/** Enabled labels and alternate phrases, in the project's order. */
 export function useProjectKeywords(
   request: ResearchRequest,
   projectId: string,
@@ -347,17 +348,30 @@ export function useProjectKeywords(
   refresh: number,
 ): readonly string[] {
   const loadKeywords = useCallback(
-    async (signal: AbortSignal) =>
-      (
-        await readResearch(
-          request,
-          `${projectPath(projectId)}/keywords`,
-          ProjectKeywordCatalogSchema,
-          { signal },
-        )
-      ).keywords
-        .filter((keyword) => keyword.enabled)
-        .map((keyword) => keyword.label),
+    async (signal: AbortSignal) => {
+      const catalog = await readResearch(
+        request,
+        `${projectPath(projectId)}/keywords`,
+        ProjectKeywordCatalogSchema,
+        { signal },
+      );
+      // The implicit label alias and the same phrase in another language
+      // must not create duplicate chips for the same displayed phrase.
+      const phrases = new Map<string, string>();
+      for (const keyword of catalog.keywords) {
+        if (!keyword.enabled) continue;
+        for (const phrase of [
+          keyword.label,
+          ...keyword.aliases
+            .filter((alias) => alias.enabled)
+            .map((alias) => alias.phrase),
+        ]) {
+          const key = normalizeProjectKeywordPhrase(phrase);
+          if (!phrases.has(key)) phrases.set(key, phrase);
+        }
+      }
+      return [...phrases.values()];
+    },
     [projectId, request],
   );
   return useResearchRead(loadKeywords, enabled, refresh).data ?? [];

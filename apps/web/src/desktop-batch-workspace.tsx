@@ -1116,20 +1116,16 @@ export function BatchWorkspace({
     }
   }
 
-  async function reviewKeywordSuggestion(
-    suggestion: ProjectKeywordSuggestion,
-    action: "approve" | "reject",
-  ) {
+  async function rejectKeywordSuggestion(suggestion: ProjectKeywordSuggestion) {
     if (!projectId || !keywordCatalog) return;
     const targetProjectId = projectId;
     const generation = requestGeneration.current;
-    const reason =
-      action === "reject"
-        ? window.prompt("Optional reason for rejecting this suggestion:")
-        : null;
-    if (action === "reject" && reason === null) return;
+    const reason = window.prompt(
+      "Optional reason for rejecting this suggestion:",
+    );
+    if (reason === null) return;
     const review = {
-      action,
+      action: "reject",
       expectedSuggestionVersion: suggestion.version,
       expectedKeywordSetVersion: keywordCatalog.keywordSetVersion,
       ...(reason?.trim() ? { reason: reason.trim() } : {}),
@@ -1155,9 +1151,7 @@ export function BatchWorkspace({
       );
       if (!isCurrentRequest(generation, targetProjectId)) return;
       setMessage(
-        action === "approve"
-          ? "Keyword suggestion approved; the project keyword-set version advanced."
-          : "Keyword suggestion rejected; the approved keyword set is unchanged.",
+        "Keyword suggestion rejected; the approved keyword set is unchanged.",
       );
       await refreshProject(targetProjectId, selectedBatchId);
     } catch (error) {
@@ -2654,8 +2648,8 @@ export function BatchWorkspace({
               onPhraseChange={setKeywordPhrase}
               onRationaleChange={setKeywordRationale}
               onSuggest={() => void suggestKeyword()}
-              onReview={(suggestion, action) =>
-                void reviewKeywordSuggestion(suggestion, action)
+              onReject={(suggestion) =>
+                void rejectKeywordSuggestion(suggestion)
               }
               onWithdraw={(suggestion) =>
                 void withdrawKeywordSuggestion(suggestion)
@@ -2939,7 +2933,7 @@ export function BatchWorkspace({
   );
 }
 
-function ProjectKeywordSuggestions({
+export function ProjectKeywordSuggestions({
   catalog,
   canManage,
   currentUserId,
@@ -2957,7 +2951,7 @@ function ProjectKeywordSuggestions({
   onPhraseChange,
   onRationaleChange,
   onSuggest,
-  onReview,
+  onReject,
   onWithdraw,
 }: {
   catalog: ProjectKeywordCatalog | undefined;
@@ -2977,10 +2971,7 @@ function ProjectKeywordSuggestions({
   onPhraseChange(value: string): void;
   onRationaleChange(value: string): void;
   onSuggest(): void;
-  onReview(
-    suggestion: ProjectKeywordSuggestion,
-    action: "approve" | "reject",
-  ): void;
+  onReject(suggestion: ProjectKeywordSuggestion): void;
   onWithdraw(suggestion: ProjectKeywordSuggestion): void;
 }) {
   const pending =
@@ -3139,24 +3130,14 @@ function ProjectKeywordSuggestions({
                     </button>
                   ) : null}
                   {canManage ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Approve ${suggestion.phrase}`}
-                        onClick={() => onReview(suggestion, "approve")}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Reject ${suggestion.phrase}`}
-                        onClick={() => onReview(suggestion, "reject")}
-                      >
-                        Reject
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Reject ${suggestion.phrase}`}
+                      onClick={() => onReject(suggestion)}
+                    >
+                      Reject
+                    </button>
                   ) : null}
                 </div>
               </div>
