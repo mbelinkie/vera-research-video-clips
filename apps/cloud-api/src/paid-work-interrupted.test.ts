@@ -42,6 +42,7 @@ import {
   HttpTranscriptionWorkerControlPlane,
 } from "../../worker/src/worker.ts";
 import { readSpending } from "../../../packages/catalog/src/paid-service-limit.ts";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createCloudApi } from "./app.ts";
 
 // Paid work cut off partway (#1021, #1022, #1023): the real API, catalog and
@@ -322,6 +323,7 @@ beforeAll(async () => {
   await runCloudMigrations(db);
   await catalog.registerUser(owner, "Owner", "fixture_owner");
   projectId = (await catalog.createProject(owner, { name: "Harbor" })).id;
+  await confirmRightsBasis(catalog, owner, projectId);
   await control.synchronizeDeployedProviders(
     services.map((service) => ({
       id: `fixture-${service}`,
@@ -631,6 +633,47 @@ describe("a finished paid translation that was not saved (#1022)", () => {
     expect(paid.translation).toBe(1);
     expect(await charged(item, "translation")).toEqual([translationMicros]);
     expect(await englishProvider(item)).toBe("fixture-translation");
+  });
+
+  it("settles and recovers an already-started translation without a confirmed basis", async () => {
+    const item = await start(await newSource(), ["translation"]);
+    const put = objects.put.bind(objects);
+    const store = vi.spyOn(objects, "put").mockImplementation((input) => {
+      if (input.key.includes("english")) throw new Error("Storage is down.");
+      return put(input);
+    });
+    const setVersion = (version: number) =>
+      db.query("UPDATE projects SET rights_basis_version = $1 WHERE id = $2", [
+        version,
+        projectId,
+      ]);
+    // Simulate a provider call started before the rights migration. The
+    // current schema requires confirmation to start a call through the API.
+    duringTranslation = () => setVersion(0);
+    try {
+      await expect(work()).resolves.toBe("failed");
+      expect(
+        await catalog.getProjectRightsBasis(owner, projectId),
+      ).toMatchObject({
+        state: "not_confirmed",
+        version: 0,
+      });
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      store.mockRestore();
+      const failed = await read(item);
+      const retried = await post(
+        `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+        { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+      );
+      expect(retried.status).toBe(200);
+      await expect(work()).resolves.toBe("processed");
+      expect(paid.translation).toBe(1);
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      expect(await englishProvider(item)).toBe("fixture-translation");
+    } finally {
+      store.mockRestore();
+      await setVersion(1);
+    }
   });
 
   /** What Research would hand this worker for the job it holds. */

@@ -1336,7 +1336,7 @@ export class LanguageServiceControlPlane {
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
       // Work queued before a basis was confirmed must not start spending.
-      if (!activeRetry)
+      if (!existing)
         await requireConfirmedRightsBasis(this.#database, input.projectId);
       let holdMicros: number | null = null;
       let approval: JobPaidRequest | undefined;

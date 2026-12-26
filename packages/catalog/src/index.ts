@@ -10073,6 +10073,51 @@ export class SharedProjectCatalog {
     await requireConfirmedRightsBasis(this.database, projectId);
   }
 
+  private async requireRightsBasisForBatchRestart(
+    projectId: string,
+    batchId: string,
+    jobIds: string[],
+  ): Promise<void> {
+    // A retry can recover an active provider operation or publish a result
+    // the job already paid for. Each new provider operation still checks rights.
+    if (jobIds.length) {
+      const { rows: jobs } = await this.database.query<{
+        id: string;
+        translation_provider: string | null;
+      }>(
+        `SELECT id, payload->'translationConsent'->>'provider' AS translation_provider
+         FROM jobs WHERE project_id = $1 AND id = ANY($2::uuid[])`,
+        [projectId, jobIds],
+      );
+      const operationsByJob = jobs.map(({ id, translation_provider }) => [
+        id,
+        ...(translation_provider
+          ? [
+              deterministicProviderOperationId(
+                id,
+                "translation",
+                translation_provider,
+              ),
+            ]
+          : []),
+      ]);
+      const { rows } = await this.database.query<{ id: string }>(
+        `SELECT id FROM cloud_provider_operations
+         WHERE id = ANY($2::uuid[])
+           AND (project_id = $1 OR project_id IS NULL)
+           AND (state IN ('staging', 'submitted', 'running') OR result IS NOT NULL)`,
+        [projectId, operationsByJob.flat()],
+      );
+      const recoverable = new Set(rows.map(({ id }) => id));
+      if (
+        jobs.length === jobIds.length &&
+        operationsByJob.every((ids) => ids.some((id) => recoverable.has(id)))
+      )
+        return;
+    }
+    await requireRightsBasisForBatch(this.database, projectId, batchId);
+  }
+
   async listProjectKeywords(
     actor: AuthenticatedActor,
     projectId: string,
@@ -15231,7 +15276,9 @@ export class SharedProjectCatalog {
             "The transcription job is no longer failed; reload it before retrying.",
           );
         }
-        await requireRightsBasisForBatch(this.database, projectId, batchId);
+        await this.requireRightsBasisForBatchRestart(projectId, batchId, [
+          String(item.job_id),
+        ]);
         await this.recordPilotAdmission(
           String(item.job_id),
           projectId,
@@ -15444,9 +15491,6 @@ export class SharedProjectCatalog {
         );
       }
 
-      if (command.action === "resume" || command.action === "retry_failed")
-        await requireRightsBasisForBatch(this.database, projectId, batchId);
-
       let dispatchStatus = String(batch.dispatch_status);
       if (command.action === "pause_pending") {
         dispatchStatus = "paused";
@@ -15462,6 +15506,16 @@ export class SharedProjectCatalog {
           [updatedAt, batchId],
         );
       } else if (command.action === "resume") {
+        const queued = await this.database.query<{ job_id: string }>(
+          `SELECT DISTINCT job_id FROM transcription_batch_items
+           WHERE batch_id = $1 AND state = 'queued' AND job_id IS NOT NULL`,
+          [batchId],
+        );
+        await this.requireRightsBasisForBatchRestart(
+          projectId,
+          batchId,
+          queued.rows.map((row) => row.job_id),
+        );
         dispatchStatus = "active";
         await this.database.query(
           `UPDATE jobs j
@@ -15557,12 +15611,17 @@ export class SharedProjectCatalog {
         }
       } else if (command.action === "retry_failed") {
         dispatchStatus = "active";
-        const retryJobs = await this.database.query<DbRow>(
+        const retryJobs = await this.database.query<{ job_id: string }>(
           `SELECT DISTINCT job_id
            FROM transcription_batch_items
            WHERE batch_id = $1 AND state = 'failed'
              AND error_retryable = true AND job_id IS NOT NULL`,
           [batchId],
+        );
+        await this.requireRightsBasisForBatchRestart(
+          projectId,
+          batchId,
+          retryJobs.rows.map((row) => row.job_id),
         );
         // Cancellation is not a general resume operation. Only an explicit
         // retry of a retained retryable failure may reactivate a canceled batch.
