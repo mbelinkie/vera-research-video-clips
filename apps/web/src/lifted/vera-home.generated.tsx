@@ -31,6 +31,8 @@ export type LiftedVeraHomeProps = {
     name: ReactNode & ComponentProps<"span">["title"];
     opensLabel: ReactNode;
     desc: ReactNode & ComponentProps<"span">["title"];
+    released: unknown;
+    releaseLabel: ReactNode;
     role: ReactNode;
     owner: unknown;
     rNew: unknown;
@@ -61,6 +63,7 @@ export type LiftedVeraHomeProps = {
     tipOn: unknown;
     tipGroups: readonly { k: ReactNode; names: ReactNode }[];
     memCellStyle: string;
+    menu: ReactNode;
     rowStyle: string;
   }[];
   noMatch: unknown;
@@ -202,6 +205,7 @@ export function LiftedVeraHome({
               <span role="columnheader">{"Research · last update"}</span>
               <span role="columnheader">{"Authoring · last update"}</span>
               <span role="columnheader">{"Members · writers first"}</span>
+              <span role="columnheader" aria-label="Actions"></span>
             </div>
             {list(rows).map((p) => (
               <Fragment key={p.id}>
@@ -262,6 +266,13 @@ export function LiftedVeraHome({
                         {fill(p.desc)}
                       </span>
                     </span>
+                    {p.released ? (
+                      <>
+                        <span className="release-row-label">
+                          {fill(p.releaseLabel)}
+                        </span>
+                      </>
+                    ) : null}
                   </div>
                   <div
                     role="cell"
@@ -526,6 +537,9 @@ export function LiftedVeraHome({
                         </div>
                       </>
                     ) : null}
+                  </div>
+                  <div role="cell" className="release-row-cell">
+                    {fill(p.menu)}
                   </div>
                 </div>
               </Fragment>

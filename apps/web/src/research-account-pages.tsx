@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
@@ -16,6 +16,17 @@ import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ArchivedProjects, useHasArchived } from "./archived-projects.tsx";
+import { ProjectReleaseMenu } from "./project-release-menu.tsx";
+import { ProjectReleaseDialog } from "./project-release-dialog.tsx";
+import {
+  readRelease,
+  sendRelease,
+  type ReleaseMenuAction,
+} from "./project-release.ts";
+import type {
+  ProjectReleaseCommand,
+  ProjectSummary,
+} from "@research-video/contracts";
 
 export function ProfileSetup({
   name,
@@ -118,6 +129,150 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
+    null,
+  );
+  const [toast, setToast] = useState<{
+    text: string;
+    action?: {
+      label: string;
+      projectId: string;
+      command: ProjectReleaseCommand;
+    };
+  } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
+  const releaseOpener = useRef<HTMLButtonElement | null>(null);
+  const releaseAlive = useRef(true);
+  const releaseBusy = useRef(false);
+  const pendingCommand = useRef<ProjectReleaseCommand | null>(null);
+  useEffect(() => {
+    releaseAlive.current = true;
+    return () => {
+      releaseAlive.current = false;
+      clearTimeout(toastTimer.current);
+    };
+  }, []);
+  const notify = (
+    text: string,
+    action?: {
+      label: string;
+      projectId: string;
+      command: ProjectReleaseCommand;
+    },
+  ) => {
+    if (!releaseAlive.current) return;
+    clearTimeout(toastTimer.current);
+    setToast(action ? { text, action } : { text });
+    toastTimer.current = setTimeout(() => setToast(null), 6000);
+  };
+  const closeRelease = () => {
+    setReleaseDialog(null);
+    pendingCommand.current = null;
+    const opener = releaseOpener.current;
+    if (opener?.isConnected) opener.focus();
+    else
+      root.current
+        ?.querySelector<HTMLElement>(
+          "[data-release-menu-trigger], [data-popen], [data-newp-btn]",
+        )
+        ?.focus();
+  };
+  const perform = async (projectId: string, command: ProjectReleaseCommand) => {
+    if (releaseBusy.current)
+      throw new Error("A release change is already in progress.");
+    releaseBusy.current = true;
+    try {
+      const result = await sendRelease(request, projectId, command);
+      if (!releaseAlive.current) return;
+      await onRefresh();
+      if (!releaseAlive.current) return;
+      const revision = result.receipt.revision;
+      if (command.command === "mark")
+        notify("Project released.", {
+          label: "Undo",
+          projectId,
+          command: {
+            command: "undo",
+            expectedRevision: revision,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        });
+      else if (command.command === "undo")
+        notify("Release undone.", {
+          label: "Put it back",
+          projectId,
+          command: {
+            command: "put-back",
+            expectedRevision: revision,
+            undoKey: command.idempotencyKey,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        });
+      else
+        notify(
+          command.command === "put-back"
+            ? "Release restored."
+            : "Video updated.",
+        );
+    } catch (error) {
+      if (releaseAlive.current) await onRefresh().catch(() => {});
+      throw error;
+    } finally {
+      releaseBusy.current = false;
+    }
+  };
+  const handleReleaseAction = async (
+    project: HomeProject,
+    action: ReleaseMenuAction,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (releaseBusy.current || releaseDialog) return;
+    releaseOpener.current = trigger;
+    releaseBusy.current = true;
+    try {
+      const fresh = await readRelease(request, project.id);
+      if (!releaseAlive.current) return;
+      if (
+        fresh.state ||
+        !["owner", "administrator"].includes(fresh.currentUserRole)
+      )
+        throw new Error(
+          "Only Producers can change a release on an open project.",
+        );
+      if (action === "undo" && fresh.release) {
+        // Respect the displayed revision: do not undo a teammate's newer mark.
+        if (project.releaseRevision !== fresh.releaseRevision)
+          throw new Error("The release changed. Refresh and try again.");
+        releaseBusy.current = false;
+        await perform(project.id, {
+          command: "undo",
+          expectedRevision: fresh.releaseRevision!,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      } else if (
+        action === "mark" ||
+        action === "change-video" ||
+        action === "add-video"
+      ) {
+        if (
+          (action === "mark") !== !fresh.release ||
+          (project.releaseRevision !== undefined &&
+            project.releaseRevision !== fresh.releaseRevision)
+        )
+          throw new Error("The release changed. Refresh and try again.");
+        pendingCommand.current = null;
+        setReleaseDialog(fresh);
+      }
+    } catch (e) {
+      if (releaseAlive.current) {
+        notify(e instanceof Error ? e.message : "Could not read the release.");
+        void onRefresh();
+      }
+    } finally {
+      releaseBusy.current = false;
+    }
+  };
   const hasArchived = useHasArchived(
     request,
     status === "ready" && !projects.length,
@@ -174,6 +329,21 @@ export function FirstProjectPage({
           ...(rosters ? { rosters } : {}),
           userId,
           tooltip,
+          renderMenu: (project) => (
+            <ProjectReleaseMenu
+              project={project}
+              open={menuId === project.id}
+              onToggle={(next) => {
+                setTooltip(null);
+                setMenuId((current) =>
+                  next ? project.id : current === project.id ? null : current,
+                );
+              }}
+              onAction={(action, trigger) =>
+                void handleReleaseAction(project, action, trigger)
+              }
+            />
+          ),
           onOpen,
           onQuery: setQuery,
           onSort: setSort,
@@ -220,6 +390,58 @@ export function FirstProjectPage({
           ) : null
         }
       />
+      {releaseDialog && status === "ready" && (
+        <ProjectReleaseDialog
+          project={releaseDialog}
+          request={request}
+          onClose={closeRelease}
+          onSave={async (videoId) => {
+            const command = releaseDialog.release ? "change-video" : "mark";
+            const existing = pendingCommand.current;
+            if (
+              existing &&
+              "videoId" in existing &&
+              existing.videoId !== videoId
+            )
+              throw new Error(
+                "Retry the previous choice before making another change.",
+              );
+            const next = existing ?? {
+              command,
+              expectedRevision: releaseDialog.releaseRevision!,
+              idempotencyKey: crypto.randomUUID(),
+              videoId,
+            };
+            pendingCommand.current = next;
+            await perform(releaseDialog.id, next);
+            pendingCommand.current = null;
+          }}
+        />
+      )}
+      {toast && status === "ready" && (
+        <div className="release-toast" role="status">
+          <span>{toast.text}</span>
+          {toast.action && (
+            <button
+              type="button"
+              onClick={() => {
+                const action = toast.action!;
+                setToast(null);
+                clearTimeout(toastTimer.current);
+                void perform(action.projectId, action.command).catch((e) =>
+                  notify(
+                    e instanceof Error
+                      ? e.message
+                      : "Could not confirm the change.",
+                  ),
+                );
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
+        </div>
+      )}
       {open && status === "ready" && (
         <NewProjectDialog
           onCreate={onCreate}
