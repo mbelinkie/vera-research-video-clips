@@ -11335,7 +11335,7 @@ export class SharedProjectCatalog {
           if (
             submitted.language !== oldPrimary.language ||
             submitted.phrase !== oldPrimary.phrase ||
-            submitted.enabled !== oldPrimary.enabled
+            (oldPrimary.enabled && !submitted.enabled)
           )
             throw new CatalogConflictError(
               "Change the keyword label instead of editing its implicit phrase.",

@@ -27,6 +27,7 @@ import {
   type NormalizedTranscript,
   type ReviseClipRangeRequest,
   type TranscriptManifest,
+  type UpdateProjectKeywordDetailsRequest,
 } from "@research-video/contracts";
 import {
   canonicalJson,
@@ -4327,7 +4328,7 @@ describe("project local processing policy", () => {
         phrase,
         enabled,
       }));
-    const command = {
+    const command: UpdateProjectKeywordDetailsRequest = {
       label: "Atmosphere",
       description: null,
       expectedKeywordVersion: 1,
@@ -4350,7 +4351,7 @@ describe("project local processing policy", () => {
     const receiptCount = async () =>
       Number(
         (
-          await database.query(
+          await database.query<{ count: string }>(
             "SELECT count(*) AS count FROM project_keyword_commands WHERE project_id=$1",
             [project.id],
           )
@@ -4483,7 +4484,7 @@ describe("project local processing policy", () => {
       ]),
     );
     expect(changed.keyword.aliases).toHaveLength(3);
-    expect(await save(command, admin)).toEqual(changed);
+    await expect(save(command, admin)).resolves.toEqual(changed);
     await expect(
       save({ ...command, description: "Different" }, admin),
     ).rejects.toMatchObject({ code: "idempotency_conflict" });
