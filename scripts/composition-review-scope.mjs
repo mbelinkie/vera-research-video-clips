@@ -24,6 +24,7 @@ const screenRules = [
 
 const nonvisualRules = [
   /^\.github\/workflows\//,
+  /^infra\//,
   // These help files are loaded by the app and can change visible text.
   /^(?!help\/(?:pages|empty-screens)\/).+\.md$/,
   /^(?:apps|packages)\/[^/]+\/src\/.+\.test\.tsx?$/,

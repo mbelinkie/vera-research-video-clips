@@ -301,7 +301,6 @@ test("shared or ambiguous paths require all composition review areas", () => {
     "help/empty-screens/sources.md",
     ".github/actions/setup/action.yml",
     "design/fidelity/composition.json",
-    "infra/aws/template.yaml",
     "tests/fixtures/pdf-document.ts",
   ]) {
     assert.deepEqual(areasFor(modified(path)), allAreas, path);
@@ -326,6 +325,7 @@ test("known nonvisual changes need no composition receipt", () => {
     "design/fidelity/composition-review.md",
     ".github/workflows/test.yml",
     "infra/aws/README.md",
+    "infra/aws/template.yaml",
     "apps/web/src/library-detail-export.test.ts",
     "tests/e2e/research-catalog.spec.ts",
   ]) {
