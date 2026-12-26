@@ -955,6 +955,8 @@ test("#286 an archived project being read comes back after signing in again", as
   const page = await home("editor");
   await page.goto(`/p/${id}/research`);
   await expect(page.getByLabel("Target project")).toHaveValue(id);
+  // The name shows before membership is confirmed. Only then is it being read.
+  await expect(page.getByText("No sources match this view.")).toBeVisible();
   const { context } = signedIn.editor;
   const cookies = await context.cookies();
   const recheck = () =>

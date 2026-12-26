@@ -1144,7 +1144,14 @@ function App() {
   const projectsLoaded =
     projectLoad?.generation === generation && projectLoad.status === "loaded";
   useEffect(() => {
-    if (!browserMode || explicitFixture || !sessionUserId || !projectsLoaded)
+    // Only home shows it, so it never competes with opening a project.
+    if (
+      !browserMode ||
+      explicitFixture ||
+      !sessionUserId ||
+      !projectsLoaded ||
+      projectId
+    )
       return;
     const controller = new AbortController();
     // `true`: losing only this request must not take the page away.
@@ -1155,7 +1162,14 @@ function App() {
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [accountRequest, generation, projects, projectsLoaded, sessionUserId]);
+  }, [
+    accountRequest,
+    generation,
+    projectId,
+    projects,
+    projectsLoaded,
+    sessionUserId,
+  ]);
   // Reading an archived project writes nothing (#286). Home does not list one,
   // and bringing it back while it is open reports it then.
   const openedProject = projects.find((project) => project.id === projectId);
