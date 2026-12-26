@@ -396,6 +396,76 @@ describe.each(services)("project authority for paid %s", (service) => {
     });
   });
 
+  it("ties consent to the chosen provider and stops when it is suspended", async () => {
+    await setPolicy(service, "producers");
+    const second = `second-${service}`;
+    await db.query(
+      `INSERT INTO language_service_providers
+         (id, service, display_name, adapter_contract_version,
+          configuration_revision, capability_revision, supported_languages,
+          input_modes, disclosure, pricing, state)
+       SELECT $2, service, display_name, adapter_contract_version,
+              configuration_revision, capability_revision, supported_languages,
+              input_modes, disclosure, pricing, 'enabled'
+       FROM language_service_providers WHERE id = $1`,
+      [providerFor(service), second],
+    );
+    try {
+      const queued = await startJob("owner");
+      const begin = (providerId = providerFor(service)) =>
+        control.beginProviderOperation({
+          ...operation(queued.job_id, queued.grant_id),
+          operationId:
+            service === "transcription"
+              ? queued.job_id
+              : deterministicProviderOperationId(
+                  queued.job_id,
+                  service,
+                  providerId,
+                ),
+          providerId,
+        });
+      const before = await recorded();
+      if (service === "transcription") {
+        const options = paidOptions(service);
+        const mismatched = await post("owner", "transcription-batches", {
+          name: "Paid fixture",
+          inputs: [newSource()],
+          acceptedEstimateMicros: 1_000_000,
+          ...options,
+          transcriptionConsent: {
+            ...("transcriptionConsent" in options
+              ? options.transcriptionConsent
+              : {}),
+            providerId: second,
+          },
+        });
+        expect(mismatched.status).toBe(400);
+      }
+      // Authority for one provider never starts another.
+      await expect(begin(second)).rejects.toMatchObject({
+        code: "paid_terms_changed",
+      });
+      // The service still has an enabled provider, so only this check stops it.
+      await db.query(
+        "UPDATE language_service_providers SET state='suspended' WHERE id=$1",
+        [providerFor(service)],
+      );
+      const refused = await start("owner", service, 1_000_000);
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(refused.status).toBeLessThan(500);
+      await expect(begin()).rejects.toMatchObject({
+        code: "paid_terms_changed",
+      });
+      expect(await recorded()).toEqual(before);
+    } finally {
+      await setProvider(service, "enabled");
+      await db.query("DELETE FROM language_service_providers WHERE id=$1", [
+        second,
+      ]);
+    }
+  });
+
   it("gives a queued job only its own project's current authority", async () => {
     await setPolicy(service, "everyone_except_viewers");
     const mine = await startJob("researcher");
@@ -435,15 +505,15 @@ describe.each(services)("project authority for paid %s", (service) => {
     await setDisclosure(service, 2);
     await expect(begin()).rejects.toThrow(inactive);
     await setDisclosure(service, 1);
+    expect(await recorded()).toEqual(before);
+    // The authority lasts as long as its batch, however long the job waits.
     const started = clock;
     clock = new Date(started.getTime() + 16 * 60_000);
     try {
-      await expect(begin()).rejects.toThrow(inactive);
+      await expect(begin()).resolves.toBeUndefined();
     } finally {
       clock = started;
     }
-    expect(await recorded()).toEqual(before);
-    await expect(begin()).resolves.toBeUndefined();
   });
 
   it("creates and runs no paid work in an archived or deleted project", async () => {

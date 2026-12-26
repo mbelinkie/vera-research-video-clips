@@ -17,6 +17,7 @@ import {
   PaidApprovalUsedError,
   PaidEstimateRoseError,
   PaidServiceDeniedError,
+  PaidTermsChangedError,
   RightsBasisRequiredError,
   type ClaimedTranslationClient,
 } from "./pipeline.ts";
@@ -80,6 +81,8 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
         throw new PaidServiceDeniedError();
       if (parsed.success && parsed.data.error.code === "paid_estimate_rose")
         throw new PaidEstimateRoseError();
+      if (parsed.success && parsed.data.error.code === "paid_terms_changed")
+        throw new PaidTermsChangedError();
       if (parsed.success && parsed.data.error.code === "paid_approval_used")
         throw new PaidApprovalUsedError();
       if (parsed.success && isBudgetDenialCode(parsed.data.error.code))

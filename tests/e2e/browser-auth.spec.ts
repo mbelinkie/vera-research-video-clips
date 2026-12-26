@@ -1464,6 +1464,98 @@ for (const outage of ["renewal", "connection"] as const) {
     };
   };
 
+  if (outage === "connection") {
+    for (const failure of ["offline", "server error"] as const) {
+      test(`967 failed sign-out (${failure}) restores the capture draft only after fresh project admission`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          const tools = await f.draft();
+          const range = await tools.getByLabel("Selected text").textContent();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            failure === "offline"
+              ? route.abort("internetdisconnected")
+              : route.fulfill({ status: 503, json: { error: "unavailable" } }),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await expect(f.page.locator("[data-unavail]")).toContainText(
+            "Your unsaved clip edits are kept in this tab.",
+          );
+          await f.expectNothingPrivate();
+          const membership = f.page.waitForResponse(
+            (response) =>
+              response
+                .url()
+                .endsWith(`/projects/${f.projectId}/my-membership`) &&
+              response.status() === 200,
+          );
+          await f.page.unroute("**/cloud-api/auth/logout");
+          await f.focus();
+          await membership;
+          await expect(f.note).toHaveValue("Unsaved private note");
+          await expect(f.topics).toHaveValue("kept");
+          await expect(tools.getByLabel("Selected text")).toHaveText(range!);
+        } finally {
+          await f.close();
+        }
+      });
+    }
+
+    for (const ending of ["confirmed sign-out", "different account"] as const) {
+      test(`967 failed sign-out never restores a draft after ${ending}`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          await f.draft();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            route.abort("internetdisconnected"),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await f.expectNothingPrivate();
+          await f.page.unroute("**/cloud-api/auth/logout");
+          if (ending === "confirmed sign-out") {
+            // The logout completed elsewhere after this tab lost its response.
+            expect(
+              (await api(f.context, "/cloud-api/auth/logout", "POST")).ok(),
+            ).toBe(true);
+            await f.focus();
+            await expect(
+              f.page.getByRole("heading", { name: "Your session has ended" }),
+            ).toBeVisible();
+          } else {
+            await f.context.clearCookies();
+            await (await signIn(f.context, "signin850other")).close();
+            await f.focus();
+            await expect(signedInAs(f.page, "signin850other")).toBeVisible();
+          }
+          await f.expectNothingPrivate();
+          // Return to the original account and source in the same tab. The
+          // old draft must actually be gone, not just temporarily hidden.
+          await f.context.clearCookies();
+          await (await signIn(f.context, "signin850")).close();
+          await f.focus();
+          await expect(signedInAs(f.page, "signin850")).toBeVisible();
+          await openCaptureSource(f.page, f.projectId, f.sourceId, false);
+          await selectCaptureRange(f.page);
+          await expect(f.note).toHaveValue("");
+          await expect(f.topics).toHaveValue("");
+        } finally {
+          await f.close();
+        }
+      });
+    }
+  }
+
   test(`850 a brief ${outage} failure keeps the range and note, and the page recovers by itself`, async ({
     browser,
   }) => {

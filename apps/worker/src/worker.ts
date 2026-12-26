@@ -577,7 +577,8 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
       attempt,
       code,
       message: budgetDenialMessage(code),
-      retryable: false,
+      // Refused before anything was paid, and the limit can change.
+      retryable: true,
     });
   }
   // Retry failed works once a Producer has confirmed the basis.
@@ -650,7 +651,13 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
                             message:
                               "An earlier word alignment attempt must stop before retrying on this worker.",
                           }
-                        : null;
+                        : code === "paid_terms_changed"
+                          ? {
+                              code,
+                              message:
+                                "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
+                            }
+                          : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",
@@ -660,6 +667,8 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
     retryable:
       !known ||
       code === "pilot_tool_missing" ||
+      // Refused before anything was paid, and the project setting can change.
+      code === "paid_service_not_allowed" ||
       // A private or region-blocked video can come back.
       code === "source_unavailable",
   });

@@ -31,6 +31,8 @@ import {
   type FinalizedObject,
   type KeepOriginalTranscriptRequest,
   type LanguageCapabilityResult,
+  PaidTranslationMissedSchema,
+  type PaidTranslationMissed,
   type ProviderLanguageEvidence,
   type NormalizedTranscript,
   type TranscriptArtifact,
@@ -100,6 +102,7 @@ export interface TranscriptPublicationClient {
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
       wordTiming?: boolean;
+      paidTranslationMissed?: PaidTranslationMissed;
     },
   ): Promise<ActiveTranscriptBundle>;
   /** Saves a foreign original and hands its job to a person to decide. */
@@ -112,6 +115,9 @@ export interface TranscriptPublicationClient {
     attempt: number,
   ): Promise<NormalizedTranscript>;
 }
+
+/** `alreadyPaid` hands back a saved result, so there is nothing to settle. */
+type PaidSpeechToText = SpeechToTextProvider & { alreadyPaid?: true };
 
 export type TranscriptPipelineOptions = {
   captions?: CaptionProvider;
@@ -130,10 +136,7 @@ export type TranscriptPipelineOptions = {
       /** Measured from the acquired audio; absent when unreadable. */
       audioSeconds?: number;
     },
-  ) =>
-    | SpeechToTextProvider
-    | undefined
-    | Promise<SpeechToTextProvider | undefined>;
+  ) => PaidSpeechToText | undefined | Promise<PaidSpeechToText | undefined>;
   finishCloudSpeechToText?: (input: {
     operationId: string;
     attempt: number;
@@ -262,6 +265,16 @@ export class PaidServiceDeniedError extends Error {
   readonly retryable = false;
   constructor() {
     super("This project does not allow this paid service for your role.");
+  }
+}
+
+/** What was accepted at Start no longer stands. Only a new Start can show and
+ * accept the current terms, so Retry failed cannot help. */
+export class PaidTermsChangedError extends Error {
+  readonly code = "paid_terms_changed";
+  readonly retryable = false;
+  constructor() {
+    super("The paid service or its terms changed after this was started.");
   }
 }
 
@@ -460,7 +473,11 @@ export function createTranscriptPipelineExecutor(
         };
       }
       const resolvedEnglish = settledEnglish
-        ? { transcript: settledEnglish, serverArtifacts: [] }
+        ? {
+            transcript: settledEnglish,
+            serverArtifacts: [],
+            paidTranslationMissed: undefined,
+          }
         : await resolveEnglishTranscript(
             options,
             claimed,
@@ -552,6 +569,9 @@ export function createTranscriptPipelineExecutor(
             !requiresTranslation &&
             options.media !== undefined &&
             options.alignment?.supports(source) === true,
+          ...(resolvedEnglish.paidTranslationMissed
+            ? { paidTranslationMissed: resolvedEnglish.paidTranslationMissed }
+            : {}),
         }),
       );
     } catch (error) {
@@ -926,7 +946,7 @@ async function resolveSourceTranscript(
     language: spokenLanguage,
     signal: context.signal,
   };
-  let selectedSpeechToText: SpeechToTextProvider;
+  let selectedSpeechToText: PaidSpeechToText;
   let startedCloud = false;
   let audioSeconds: number | undefined;
   // Admission can refuse before any paid operation exists. Only a successful
@@ -947,7 +967,8 @@ async function resolveSourceTranscript(
       true,
       audioSeconds,
     );
-    startedCloud = policy?.execution === "cloud";
+    startedCloud =
+      policy?.execution === "cloud" && !selectedSpeechToText.alreadyPaid;
   } catch (error) {
     context.signal.throwIfAborted();
     const code =
@@ -1069,7 +1090,7 @@ async function speechToTextForPolicy(
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
   start: boolean,
   audioSeconds?: number,
-): Promise<SpeechToTextProvider> {
+): Promise<PaidSpeechToText> {
   const policy = payload.transcriptionExecutionPolicy;
   if (!policy || policy.execution === "local") {
     if (!options.speechToText) throw new LocalRecognizerUnavailableError();
@@ -1136,7 +1157,12 @@ async function resolveEnglishTranscript(
   uploadedSource:
     (FinalizedObject & { type: "original-normalized" }) | undefined,
   context: TranscriptionExecutionContext,
-) {
+): Promise<{
+  transcript: NormalizedTranscript;
+  serverArtifacts: (FinalizedObject & { type: UploadArtifactType })[];
+  /** Set when paid translation was chosen but the free one made this. */
+  paidTranslationMissed?: PaidTranslationMissed;
+}> {
   if (
     primaryLanguage(source.track.language) ===
     primaryLanguage(payload.targetLanguage)
@@ -1193,8 +1219,13 @@ async function resolveEnglishTranscript(
       if (code === "rights_basis_required") throw error;
       if (context.signal.aborted || !options.translation) throw error;
       // A cloud failure discards all remote partial output and makes exactly one
-      // local attempt. It never selects a second cloud provider.
+      // local attempt. It never selects a second cloud provider, and the result
+      // says that the paid translation is not what made it.
+      const missed = PaidTranslationMissedSchema.safeParse(code);
       return {
+        paidTranslationMissed: missed.success
+          ? missed.data
+          : "paid_translation_failed",
         transcript: await timeTranscriptStage(
           context.timing,
           "translation",
@@ -1205,7 +1236,16 @@ async function resolveEnglishTranscript(
               payload.targetLanguage,
               context.signal,
             ),
-        ),
+        ).catch((localError: unknown) => {
+          // Retry can't lift these refusals, so they must not be hidden behind
+          // a free translator that could not help either.
+          if (
+            !context.signal.aborted &&
+            (code === "paid_terms_changed" || code === "paid_approval_used")
+          )
+            throw error;
+          throw localError;
+        }),
         serverArtifacts: [],
       };
     }
@@ -1529,6 +1569,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
       wordTiming?: boolean;
+      paidTranslationMissed?: PaidTranslationMissed;
     },
   ) {
     const body = WorkerFinalizeTranscriptRequestSchema.parse(input);

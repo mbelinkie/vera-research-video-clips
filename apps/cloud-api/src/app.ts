@@ -3338,6 +3338,8 @@ export function createCloudApi(
       "/api/projects/:projectId/videos/resolve",
       async (request, reply) => {
         const { projectId } = IdParamsSchema.parse(request.params);
+        const actor = await authenticate(request);
+        await catalog.authorizeSourceWrite(actor, projectId);
         const { url } = z
           .object({ url: z.string().trim().min(1) })
           .parse(request.body);
@@ -3346,7 +3348,7 @@ export function createCloudApi(
           normalized.videoId,
         );
         const video = await catalog.addVideo(
-          await authenticate(request),
+          actor,
           projectId,
           {
             youtubeVideoId: normalized.videoId,
@@ -3928,7 +3930,13 @@ export function createCloudApi(
         manifest: body.manifest,
         ...(body.wordTiming ? { wordTiming: true } : {}),
       },
-      { jobId, attempt: body.attempt },
+      {
+        jobId,
+        attempt: body.attempt,
+        ...(body.paidTranslationMissed
+          ? { paidTranslationMissed: body.paidTranslationMissed }
+          : {}),
+      },
     );
     return finalized;
   });
