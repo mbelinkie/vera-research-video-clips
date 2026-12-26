@@ -163,6 +163,12 @@ async function attachSource(
   }
   if (
     targetId &&
+    // A canonical article can have different captures in each project.
+    // Keep the target's page pictures; copy the selected item's evidence
+    // separately below, rather than requiring matching source-wide captures.
+    !(
+      source.kind === "web_page" && typeof source.web_url_canonical === "string"
+    ) &&
     !(await sourceEvidenceMatches(tx, origin, sourceId, target, targetId))
   )
     throw new CatalogConflictError(
