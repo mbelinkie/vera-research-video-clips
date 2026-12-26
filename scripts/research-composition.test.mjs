@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requiredCompositionReviewAreas } from "./composition-review-scope.mjs";
+import {
+  compositionReviewCoverageFailures,
+  requiredCompositionReviewAreas,
+} from "./composition-review-scope.mjs";
 import {
   captureIdentity,
   captureWorkflowIdentity,
@@ -251,9 +254,23 @@ test("screen-local paths select the union of their receipt areas in manifest ord
       "source-video",
       "capture-tools",
       "add-source",
+      "add-source-states",
     ],
   );
 });
+
+for (const path of [
+  "apps/web/src/lifted/add-source-link.generated.tsx",
+  "apps/web/src/lifted/add-source-link.generated.css",
+  "apps/web/src/add-source-short-window.css",
+]) {
+  test(`${path} requires both Add a source captures`, () => {
+    assert.deepEqual(areasFor(modified(path)), [
+      "add-source",
+      "add-source-states",
+    ]);
+  });
+}
 
 test("the hosted File tab requires both Add a source captures", () => {
   for (const extension of ["tsx", "css"]) {
@@ -284,8 +301,10 @@ test("shared or ambiguous paths require all composition review areas", () => {
     "help/empty-screens/sources.md",
     ".github/actions/setup/action.yml",
     "design/fidelity/composition.json",
+    "infra/aws/template.yaml",
     "tests/fixtures/pdf-document.ts",
   ]) {
+    assert.deepEqual(areasFor(modified(path)), allAreas, path);
     assert.deepEqual(
       areasFor(
         modified("apps/web/src/library-detail-export.tsx"),
@@ -306,7 +325,7 @@ test("known nonvisual changes need no composition receipt", () => {
     "specs/active/example.md",
     "design/fidelity/composition-review.md",
     ".github/workflows/test.yml",
-    "infra/aws/template.yaml",
+    "infra/aws/README.md",
     "apps/web/src/library-detail-export.test.ts",
     "tests/e2e/research-catalog.spec.ts",
   ]) {
@@ -323,8 +342,18 @@ test("additions, deletions, moves and copies classify every applicable path", ()
     ["deleted", detail, null, ["library-detail"]],
     ["renamed", doc, detail, ["library-detail"]],
     ["renamed", detail, doc, ["library-detail"]],
-    ["renamed", detail, addSource, ["library-detail", "add-source"]],
-    ["copied", detail, addSource, ["library-detail", "add-source"]],
+    [
+      "renamed",
+      detail,
+      addSource,
+      ["library-detail", "add-source", "add-source-states"],
+    ],
+    [
+      "copied",
+      detail,
+      addSource,
+      ["library-detail", "add-source", "add-source-states"],
+    ],
     ["renamed", doc, "docs/research/moved.md", []],
   ]) {
     assert.deepEqual(areasFor({ status, oldPath, newPath }), expected);
@@ -423,7 +452,7 @@ test("a receipt omitting a changed area cannot narrow the derived scope", () => 
   const affected = areasFor(
     modified("apps/web/src/library-detail-export.tsx"),
     modified("apps/web/src/add-source-short-window.css"),
-  );
+  ).filter((id) => area(id));
   assert.deepEqual(affected, ["library-detail", "add-source"]);
   const { sha, report, receipt } = reviewEvidence(affected);
   assert.deepEqual(
@@ -438,6 +467,39 @@ test("a receipt omitting a changed area cannot narrow the derived scope", () => 
     area("add-source").profiles.map(
       (profile) => `add-source/${profile}: missing or duplicate capture/review`,
     ),
+  );
+});
+
+test("a receipt covering the main report cannot omit a derived separate capture", () => {
+  const changes = changeList(
+    modified("apps/web/src/lifted/add-source-web-file.generated.tsx"),
+  );
+  const affected = requiredCompositionReviewAreas(changes);
+  const mainAreas = affected.filter((id) => area(id));
+  const { sha, report, receipt } = reviewEvidence(mainAreas);
+  assert.deepEqual(
+    reviewFailures(manifest, report, mainAreas, receipt, sha),
+    [],
+  );
+  assert.deepEqual(compositionReviewCoverageFailures(changes, receipt), [
+    "Missing receipt cases for affected area: add-source-states",
+  ]);
+
+  const separateCase = { ...receipt.cases[0], area: "add-source-states" };
+  assert.deepEqual(
+    compositionReviewCoverageFailures(changes, {
+      ...receipt,
+      cases: [...receipt.cases, separateCase],
+    }),
+    [],
+  );
+  assert.deepEqual(compositionReviewCoverageFailures(changes), [
+    "Missing receipt cases for affected area: add-source",
+    "Missing receipt cases for affected area: add-source-states",
+  ]);
+  assert.deepEqual(
+    compositionReviewCoverageFailures(changeList(modified("README.md"))),
+    [],
   );
 });
 

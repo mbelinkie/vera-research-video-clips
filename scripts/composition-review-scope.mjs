@@ -17,18 +17,13 @@ const screenRules = [
     /^apps\/web\/src\/(?:video-transport\.tsx|capture-frame-tools\.tsx|lifted\/(?:video-transport|capture-frame-tools)\.generated\.(?:tsx|css))$/,
   ],
   [
-    ["add-source"],
-    /^apps\/web\/src\/(?:add-source-short-window\.css|lifted\/add-source-link\.generated\.(?:tsx|css))$/,
-  ],
-  [
     ["add-source", "add-source-states"],
-    /^apps\/web\/src\/lifted\/add-source-web-file\.generated\.(?:tsx|css)$/,
+    /^apps\/web\/src\/(?:add-source-short-window\.css|lifted\/add-source-(?:link|web-file)\.generated\.(?:tsx|css))$/,
   ],
 ];
 
 const nonvisualRules = [
   /^\.github\/workflows\//,
-  /^infra\//,
   // These help files are loaded by the app and can change visible text.
   /^(?!help\/(?:pages|empty-screens)\/).+\.md$/,
   /^(?:apps|packages)\/[^/]+\/src\/.+\.test\.tsx?$/,
@@ -108,4 +103,18 @@ export function requiredCompositionReviewAreas(input) {
     }
   }
   return allAreas.filter((id) => required.has(id));
+}
+
+/**
+ * Check that a receipt includes cases for every independently derived area,
+ * including separate captures. This checks area presence only. Evidence
+ * verification uses the corresponding report and capture for each area.
+ */
+export function compositionReviewCoverageFailures(input, receipt) {
+  const required = requiredCompositionReviewAreas(input);
+  const cases = Array.isArray(receipt?.cases) ? receipt.cases : [];
+  const reviewedAreas = new Set(cases.map((review) => review?.area));
+  return required
+    .filter((id) => !reviewedAreas.has(id))
+    .map((id) => `Missing receipt cases for affected area: ${id}`);
 }
