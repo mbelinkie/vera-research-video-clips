@@ -78,6 +78,11 @@ function App() {
   // Kept across projects and screens: only a read that succeeds clears it.
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSources, setKeywordSources] = useState<{
+    scope: object;
+    id: string;
+    label: string;
+  }>();
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
@@ -740,6 +745,22 @@ function App() {
           openToJoin: activeProject.visibility === "open_to_join",
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
+          archived: activeProject.state === "archived",
+          onOpenKeywordSources: (keyword) => {
+            if (currentSourceScope.current !== sourceScope) return;
+            clearNotification();
+            setResearchSource(undefined);
+            setKeywordSources({
+              scope: sourceScope,
+              id: keyword.id,
+              label: keyword.label,
+            });
+            setDestination("videos");
+          },
+          onKeywordsChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setReadAgain((value) => value + 1);
+          },
           onChanged: () => {
             if (currentSourceScope.current === sourceScope)
               setProjectsRefresh((value) => value + 1);
@@ -765,6 +786,7 @@ function App() {
         onTab={(tab) => {
           if (currentSourceScope.current !== sourceScope) return;
           clearNotification();
+          setKeywordSources(undefined);
           setResearchSource(undefined);
           setDestination(tab === "sources" ? "videos" : "clips");
         }}
@@ -786,6 +808,7 @@ function App() {
       onDestinationChange={(next) => {
         clearNotification();
         setResearchSource(undefined);
+        setKeywordSources(undefined);
         setDestination(next);
       }}
       sourceOpen={
@@ -811,6 +834,12 @@ function App() {
                 onCounts={reportCounts}
                 onSync={setProjectSync}
                 readAgain={readAgain}
+                keywordSources={
+                  keywordSources?.scope === sourceScope
+                    ? keywordSources
+                    : undefined
+                }
+                onClearKeywordSources={() => setKeywordSources(undefined)}
                 auth={{ authorization }}
                 browserSession={false}
                 desktopPreferredLanguage={user?.preferredLanguage ?? "en"}

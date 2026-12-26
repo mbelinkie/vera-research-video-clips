@@ -1,0 +1,375 @@
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
+import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
+import {
+  keywordCatalogFixture,
+  keywordFixture,
+  keywordProject,
+  keywordUser,
+  keywordId,
+} from "./test-support/keyword-fixtures.ts";
+
+const changed = vi.fn();
+const source = {
+  projectId: keywordProject,
+  projectName: "Synthetic",
+  selfUserId: keywordUser,
+  openToJoin: false,
+  auth: { authorization: "Bearer synthetic" },
+  onKeywordsChanged: changed,
+};
+let panel: Awaited<ReturnType<typeof renderPanel>> | undefined;
+afterEach(async () => {
+  await panel?.unmount();
+  panel = undefined;
+  changed.mockClear();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("mounted project keywords", () => {
+  it("adds, disables and restores using scoped real request shapes, then invalidates keyword consumers", async () => {
+    const k = keywordFixture(10, "Ocean");
+    const disabled = { ...k, enabled: false, version: 2 };
+    const enabled = { ...k, version: 3 };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture([])))
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 2,
+          keyword: k,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(keywordCatalogFixture([k], false, 2)),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 3,
+          keyword: disabled,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(keywordCatalogFixture([disabled], false, 3)),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 4,
+          keyword: enabled,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(keywordCatalogFixture([enabled], false, 4)),
+      );
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="owner" />,
+    );
+    expect(panel.host.textContent).toContain("No keywords yet");
+    await act(async () =>
+      panel!.type(panel!.find("[data-kw-quick]"), " Ocean "),
+    );
+    await act(async () => {
+      panel!
+        .find("form")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        );
+      panel!
+        .find("form")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(panel.host.textContent).toContain(
+      "Added “Ocean”. Match counts are updating.",
+    );
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
+      label: "Ocean",
+      idempotencyKey: expect.any(String),
+    });
+    await act(async () => panel!.click(panel!.button("Edit")));
+    await act(async () => panel!.click(panel!.button("Disable keyword")));
+    expect(panel.host.textContent).toContain("Not marked while disabled");
+    expect(panel.host.textContent).toContain(
+      "Disabled “Ocean”. It stays in the list, and Research stops marking it.",
+    );
+    await act(async () => panel!.click(panel!.button("Restore")));
+    expect(panel.host.textContent).toContain("No matches");
+    expect(panel.host.textContent).toContain(
+      "Restored “Ocean”. Research marks it again once counts update.",
+    );
+    expect(changed).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls.map((c) => [c[0], c[1].method ?? "GET"])).toEqual([
+      [`/cloud-api/api/projects/${keywordProject}/keywords`, "GET"],
+      [`/cloud-api/api/projects/${keywordProject}/keywords`, "POST"],
+      [`/cloud-api/api/projects/${keywordProject}/keywords`, "GET"],
+      [`/cloud-api/api/projects/${keywordProject}/keywords/${k.id}`, "PATCH"],
+      [`/cloud-api/api/projects/${keywordProject}/keywords`, "GET"],
+      [`/cloud-api/api/projects/${keywordProject}/keywords/${k.id}`, "PATCH"],
+      [`/cloud-api/api/projects/${keywordProject}/keywords`, "GET"],
+    ]);
+  });
+
+  it("reads for read-only members and never exposes write controls on an archived project", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(keywordCatalogFixture())),
+    );
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="viewer" />,
+    );
+    expect(panel.host.textContent).toContain("Ocean");
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    await panel.rerender(
+      <ProjectKeywordsCard
+        source={{ ...source, archived: true }}
+        role="owner"
+      />,
+    );
+    expect(panel.host.textContent).toContain("Ocean");
+    expect(panel.host.querySelector("button")).toBeNull();
+  });
+
+  it("refreshes the membership when a cached Producer write is denied", async () => {
+    const denied = vi.fn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture()))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "project_access_denied",
+              message: "You do not have access to this project.",
+              retryable: false,
+            },
+          },
+          { status: 403 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture()));
+    vi.stubGlobal("fetch", fetch);
+    const scoped = { ...source, onKeywordPermissionDenied: denied };
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={scoped} role="administrator" />,
+    );
+    await act(async () =>
+      panel!.type(panel!.find("[data-kw-quick]"), "Denied"),
+    );
+    await act(async () =>
+      panel!
+        .find("form")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    );
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
+    expect(panel.host.textContent).not.toContain("Retry save");
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    // The parent invalidates the cached role before re-reading the roster.
+    await panel.rerender(
+      <ProjectKeywordsCard source={scoped} role={undefined} />,
+    );
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await panel.rerender(
+      <ProjectKeywordsCard source={scoped} role="researcher" />,
+    );
+    expect(panel.host.textContent).toContain("Ocean");
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores a late read from a switched project and shows no unverified keywords", async () => {
+    const old = deferredResponse();
+    const next = deferredResponse();
+    const fetch = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(next.promise);
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="owner" />,
+    );
+    await panel.rerender(
+      <ProjectKeywordsCard
+        source={{ ...source, projectId: keywordId(99) }}
+        role="owner"
+      />,
+    );
+    await act(async () => old.resolve(Response.json(keywordCatalogFixture())));
+    expect(panel.host.textContent).not.toContain("Ocean");
+    await act(async () =>
+      next.resolve(
+        Response.json({
+          ...keywordCatalogFixture([]),
+          projectId: keywordId(99),
+        }),
+      ),
+    );
+    expect(panel.host.textContent).toContain("No keywords yet");
+  });
+
+  it("retries the same uncertain command, not a second create, and polls only while open", async () => {
+    vi.useFakeTimers();
+    const k = keywordFixture(10, "Ocean");
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture([])))
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 2,
+          keyword: k,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture([k], true, 2)))
+      .mockResolvedValueOnce(
+        Response.json(keywordCatalogFixture([k], false, 2)),
+      );
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={source} role="administrator" />,
+    );
+    await act(async () => panel!.type(panel!.find("[data-kw-quick]"), "Ocean"));
+    await act(async () =>
+      panel!
+        .find("form")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    );
+    expect(changed).not.toHaveBeenCalled();
+    await act(async () => panel!.click(panel!.button("Retry save")));
+    expect(fetch.mock.calls[1]![1].body).toBe(fetch.mock.calls[2]![1].body);
+    expect(panel.host.textContent).toContain("Counting…");
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(panel.host.textContent).toContain("No matches");
+    await panel.unmount();
+    panel = undefined;
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("keyword details and filtering", () => {
+  it("submits one complete versioned edit with a language and navigates by keyword ID", async () => {
+    const k = keywordFixture(10, "Ocean", true, 3);
+    const saved = {
+      ...k,
+      label: "Sea",
+      description: "Water",
+      version: 2,
+      aliases: [
+        {
+          ...k.aliases[0]!,
+          phrase: "Sea",
+          normalizedPhrase: "sea",
+          version: 2,
+        },
+        {
+          ...k.aliases[0]!,
+          id: keywordId(202),
+          phrase: "Mar",
+          normalizedPhrase: "mar",
+          language: "es",
+        },
+      ],
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture([k])))
+      .mockResolvedValueOnce(
+        Response.json({
+          projectId: keywordProject,
+          keywordSetVersion: 2,
+          keyword: saved,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(keywordCatalogFixture([saved], false, 2)),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const navigate = vi.fn();
+    panel = await renderPanel(
+      <ProjectKeywordsCard
+        source={{ ...source, onOpenKeywordSources: navigate }}
+        role="owner"
+      />,
+    );
+    await act(async () => panel!.click(panel!.button("Edit")));
+    await act(async () => panel!.type(panel!.find("[data-kw-f-label]"), "Sea"));
+    await act(async () => panel!.type(panel!.find("textarea"), "Water"));
+    await act(async () => panel!.click(panel!.button("+ Add phrase")));
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Phrase 1"]'), "Mar"),
+    );
+    // Linkedom requires clearing the old option before selecting the next.
+    const language = panel.find<HTMLSelectElement>(
+      '[aria-label="Language for phrase 1"]',
+    );
+    await act(async () => {
+      language.querySelector('option[value="en"]')!.removeAttribute("selected");
+      language
+        .querySelector('option[value="es"]')!
+        .setAttribute("selected", "");
+      language.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    await act(async () =>
+      panel!
+        .find("[data-kw-form]")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    );
+    expect(fetch.mock.calls[1]![0]).toContain(`/keywords/${k.id}/details`);
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
+      label: "Sea",
+      description: "Water",
+      expectedKeywordVersion: 1,
+      aliases: [
+        {
+          id: k.aliases[0]!.id,
+          expectedAliasVersion: 1,
+          phrase: "Ocean",
+          language: "mul",
+          enabled: true,
+        },
+        { phrase: "Mar", language: "es", enabled: true },
+      ],
+    });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(panel.host.textContent).toContain(
+      "Saved “Sea” with 2 phrases. Match counts are updating.",
+    );
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "mar"),
+    );
+    expect(panel.host.textContent).toContain("Showing 1 of 1 · matching “mar”");
+    await act(async () => panel!.click(panel!.find("[data-kw-count]")));
+    expect(navigate).toHaveBeenCalledWith(saved);
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "  no match  "),
+    );
+    expect(panel.host.textContent).toContain("No keywords match “no match”.");
+    await act(async () =>
+      panel!.type(panel!.find('[aria-label="Find keywords"]'), "  "),
+    );
+    const show = panel.find<HTMLSelectElement>('[aria-label="Show keywords"]');
+    await act(async () => {
+      show.querySelector('option[value="all"]')!.removeAttribute("selected");
+      show.querySelector('option[value="off"]')!.setAttribute("selected", "");
+      show.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    expect(panel.host.textContent).toContain("No keywords match this filter.");
+  });
+});
