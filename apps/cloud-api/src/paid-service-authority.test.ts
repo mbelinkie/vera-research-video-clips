@@ -18,6 +18,7 @@ import type {
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createCloudApi } from "./app.ts";
 
 // Project settings, not an account approval, decide who may start paid work.
@@ -166,6 +167,7 @@ beforeAll(async () => {
     await catalog.registerUser(actors[name], name, `fixture_${name}`);
   projectId = (await catalog.createProject(actors.owner, { name: "Harbor" }))
     .id;
+  await confirmRightsBasis(catalog, actors.owner, projectId);
   for (const role of [
     "administrator",
     "editor",
@@ -451,6 +453,7 @@ describe.each(services)("project authority for paid %s", (service) => {
     });
     projectId = project.id;
     try {
+      await confirmRightsBasis(catalog, actors.owner, projectId);
       await setPolicy(service, "producers");
       const { job_id, grant_id } = await startJob("owner");
       const begin = () =>

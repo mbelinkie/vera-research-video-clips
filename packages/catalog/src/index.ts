@@ -9665,7 +9665,8 @@ export class SharedProjectCatalog {
     options: BatchOptions,
   ): Promise<void> {
     if (!isPaidBatch(options)) return;
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "read");
+    await this.requireActiveProject(projectId);
     await requireConfirmedRightsBasis(this.database, projectId);
   }
 
