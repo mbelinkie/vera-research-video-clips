@@ -816,10 +816,9 @@ export async function cutLoggedClips(
     assertPinnedTracks(item);
     prepared.push(item);
   }
-  // Cutting a clip nobody has exported yet is a new media export. A clip with
-  // an export already passed this gate, or predates it.
+  // A foreground cut needs confirmed rights unless this revision was exported.
   if (
-    prepared.some(({ clip }) => clip.exportStatus === "not_requested") &&
+    prepared.some(({ clip }) => clip.exportStatus !== "complete") &&
     !(await deps.catalog.isRightsBasisConfirmed({
       projectId: request.projectId,
       authorization: request.authorization,

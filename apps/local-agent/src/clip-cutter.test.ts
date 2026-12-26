@@ -209,17 +209,23 @@ describe("foreground logged clip cutter", () => {
     const clip = makeClip();
     const f = await fakeCutter([clip]);
     f.catalog.isRightsBasisConfirmed.mockResolvedValue(false);
-    await expect(cutLoggedClips(f.request, f.deps)).rejects.toMatchObject({
+    const refusal = {
       statusCode: 409,
       code: "rights_basis_required",
       message:
         "A Producer must confirm this project's rights basis before paid online work or media export.",
-    });
+    };
+    await expect(cutLoggedClips(f.request, f.deps)).rejects.toMatchObject(
+      refusal,
+    );
+    clip.exportStatus = "queued";
+    await expect(cutLoggedClips(f.request, f.deps)).rejects.toMatchObject(
+      refusal,
+    );
     expect(f.acquirer.acquireAuthorizedVideo).not.toHaveBeenCalled();
     expect(await readdir(f.root)).toEqual([]);
 
-    // A clip that already has an export keeps being cut.
-    clip.exportStatus = "queued";
+    clip.exportStatus = "complete";
     await expect(cutLoggedClips(f.request, f.deps)).resolves.toHaveLength(1);
   });
 
