@@ -3900,7 +3900,13 @@ export function createCloudApi(
         manifest: body.manifest,
         ...(body.wordTiming ? { wordTiming: true } : {}),
       },
-      { jobId, attempt: body.attempt },
+      {
+        jobId,
+        attempt: body.attempt,
+        ...(body.paidTranslationMissed
+          ? { paidTranslationMissed: body.paidTranslationMissed }
+          : {}),
+      },
     );
     return finalized;
   });

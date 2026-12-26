@@ -1558,6 +1558,8 @@ function capabilitySummary(
 function safeBatchError(
   item: CreateTranscriptionBatchResponse["items"][number],
 ) {
+  // The server writes this message itself; no worker text can be in it.
+  if (item.error?.code === "paid_translation_missed") return item.error.message;
   const progress = immediateProgress(item);
   return progress.kind === "failed"
     ? progress.message
