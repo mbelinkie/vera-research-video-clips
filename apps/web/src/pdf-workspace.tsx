@@ -28,6 +28,7 @@ import {
   type LibrarySource,
   type PdfQuoteRequest,
 } from "@research-video/contracts";
+import { maxPdfImagePixels } from "@research-video/contracts/pdf-picture-sizing";
 import { isDesktopRuntime } from "./api-client.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { PdfPage } from "./pdf-page.tsx";
@@ -207,7 +208,7 @@ export function PdfWorkspace({
         useWorkerFetch: false,
         disableWorkerRendering: true,
         useSystemFonts: false,
-        maxImageSize: 16_000_000,
+        maxImageSize: maxPdfImagePixels,
         canvasMaxAreaInBytes: 64_000_000,
         stopAtErrors: true,
         verbosity: VerbosityLevel.ERRORS,
@@ -329,6 +330,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page <= 1 || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page <= 1
+                      ? "Already on the first page."
+                      : undefined
+                }
                 onClick={() => openPage(page - 1)}
               >
                 Previous page
@@ -352,6 +360,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page >= pdf.numPages || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page >= pdf.numPages
+                      ? "Already on the last page."
+                      : undefined
+                }
                 onClick={() => openPage(page + 1)}
               >
                 Next page
@@ -377,6 +392,13 @@ export function PdfWorkspace({
                 <button
                   type="button"
                   disabled={!selected || Boolean(pending)}
+                  aria-description={
+                    pending
+                      ? "Finish logging the current quote first."
+                      : !selected
+                        ? "Select text within a PDF page first."
+                        : undefined
+                  }
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => setPending(selected)}
                 >

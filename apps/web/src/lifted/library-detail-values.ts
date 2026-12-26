@@ -1,3 +1,4 @@
+import { moveMenuFocus } from "../dialog-focus.ts";
 /**
  * The lifted Library detail panel's template values (RS-DF-19c, #262), made
  * from a real Library item and its source with the design's own code
@@ -130,15 +131,8 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
         event.preventDefault();
         event.stopPropagation();
         menu?.onClose();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const items = [
-          ...event.currentTarget.querySelectorAll<HTMLElement>(
-            '[role="menuitem"]',
-          ),
-        ];
-        const at = items.indexOf(event.target as HTMLElement);
-        items[at === 0 ? 1 : 0]?.focus();
+      } else {
+        moveMenuFocus(event.currentTarget, event);
       }
     },
   };

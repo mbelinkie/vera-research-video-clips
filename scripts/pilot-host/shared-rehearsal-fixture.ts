@@ -147,6 +147,13 @@ function syntheticAuthoring(
         [project, user],
       );
       if (!rows[0] || !roles.includes(rows[0].role)) throw new Error("denied");
+      // Everyone may look at an archived project and nobody may change it (#286).
+      const { rows: state } = await client.query<{ state: string }>(
+        "SELECT state FROM public.projects WHERE id=$1",
+        [project],
+      );
+      if (state[0]?.state !== "active" && !roles.includes("viewer"))
+        throw new Error("archived");
       const result = await work(client.query.bind(client), rows[0]);
       await client.query("COMMIT");
       return result;
@@ -487,6 +494,9 @@ export async function startRehearsal() {
         max: 4,
       });
       pool.on("error", () => undefined);
+      // A drill drops its own copy by force, which may still cut a connection
+      // that is between two owners and so has nobody else listening.
+      pool.on("connect", (client) => client.on("error", () => undefined));
       pools.set(name, pool);
     }
     return pool;

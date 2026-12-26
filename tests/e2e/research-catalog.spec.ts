@@ -149,6 +149,7 @@ async function research(
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
+    articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
     markReadFailures?: number;
@@ -198,7 +199,11 @@ async function research(
         value: options.articleTitle ?? "A fixture article",
         state: "automatic",
       },
-      url: confirmed("https://example.org/article"),
+      ...(options.articleUrl === null
+        ? {}
+        : {
+            url: confirmed(options.articleUrl ?? "https://example.org/article"),
+          }),
     },
     details: {
       extraction: options.failedArticle
@@ -700,6 +705,7 @@ async function research(
         details: draft.details,
         id: id(950 + addedSources.length),
         projectId,
+        addedBy: sessionUserId,
         version: 1,
       });
       sources.unshift(saved);
@@ -1364,6 +1370,230 @@ for (const surface of ["Library", "workspace"] as const) {
     });
   }
 }
+
+test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
+  const { sent, addedSources } = await research(page, { localVideo: true });
+  const derivative = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: derivative }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+    (route) =>
+      route.fulfill({
+        json: {
+          transcript: {
+            original: localVideoIdentity,
+            language: "en",
+            model: "fixture",
+            timingPrecision: "cue",
+            segments: [{ startMs: 1000, endMs: 2000, text: "Local footage" }],
+          },
+        },
+      }),
+  );
+
+  // Session and routes are fixture setup. From here no pointer, locator.focus,
+  // fill, or synthetic DOM focus/activation is allowed.
+  async function tabTo(target: Locator) {
+    await expect(target).toBeVisible();
+    await expect(target).toHaveAccessibleName(/\S/);
+    for (let i = 0; i < 100; i++) {
+      if (await target.evaluate((el) => el.ownerDocument.activeElement === el))
+        return;
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  }
+  async function activate(target: Locator) {
+    await tabTo(target);
+    await page.keyboard.press("Enter");
+  }
+  async function enter(target: Locator, value: string) {
+    await tabTo(target);
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(value);
+    await expect(target).toHaveValue(value);
+  }
+
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  await tabTo(add);
+  await expect(add).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  const dialog = sources.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(add);
+  await expect(link).toBeFocused();
+  const submit = dialog.getByRole("button", {
+    name: "Add source",
+    exact: true,
+  });
+  await expect(submit).toHaveAccessibleDescription("Enter a link first.");
+  const url = "https://example.org/keyboard-research";
+  await page.keyboard.type(url);
+  await expect(submit).toHaveAccessibleDescription("");
+  await activate(submit);
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("heading").first()).toContainText(url);
+  expect(addedSources).toEqual([
+    expect.objectContaining({
+      details: expect.objectContaining({ submittedUrl: url }),
+    }),
+  ]);
+
+  await activate(
+    workspace.getByRole("button", { name: /^(← Sources|Back to Sources)$/ }),
+  );
+  await activate(
+    page.getByRole("button", { name: "Fixture local_video", exact: true }),
+  );
+  const video = page.getByLabel("Shared video preview", { exact: true });
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.duration))
+    .toBe(4);
+  await enter(
+    page.getByLabel("Title", { exact: true }).first(),
+    "Keyboard research clip",
+  );
+  await enter(page.getByLabel("In (seconds)"), "1");
+  await enter(page.getByLabel("Out (seconds)"), "2");
+  await enter(page.getByLabel("Topics (comma separated)"), "Keyboard");
+  await enter(
+    page.getByRole("textbox", { name: "Notes", exact: true }),
+    "Keyboard-only fixture",
+  );
+  await activate(page.getByRole("button", { name: "Log clip", exact: true }));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Clip saved to Library." }),
+  ).toBeVisible();
+  expect(sent).toEqual([
+    expect.objectContaining({
+      kind: "clip",
+      sourceId: localVideoId,
+      content: expect.objectContaining({
+        title: "Keyboard research clip",
+        startMs: 1000,
+        endMs: 2000,
+      }),
+    }),
+  ]);
+
+  await activate(
+    page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB),
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option", { name: /Keyboard research clip/ });
+  await expect(row).toBeVisible();
+  // Library is a roving-tabindex listbox. Enter the list, then use ArrowDown
+  // if its active option is not already the newly logged clip.
+  await tabTo(library.locator('[role="option"][tabindex="0"]'));
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 100; i++) {
+    if (await row.evaluate((el) => el.ownerDocument.activeElement === el))
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Library item detail" }),
+  ).toContainText("Keyboard research clip");
+});
+
+test("#914 every dialog here takes focus and gives it back to its opener", async ({
+  page,
+}) => {
+  await research(page, { failedArticle: true });
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${articleId}/reason`,
+    (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          sourceId: articleId,
+          reasonVersion: 0,
+          reason: null,
+        },
+      }),
+  );
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  // Opens with Enter, checks focus moved in, closes, and checks it came back.
+  async function returns(
+    opener: Locator,
+    dialog: Locator,
+    close: () => Promise<void> = () => page.keyboard.press("Escape"),
+  ) {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() =>
+        dialog.evaluate((el) => el.contains(el.ownerDocument.activeElement)),
+      )
+      .toBe(true);
+    await close();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  }
+
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  const adding = sources.getByRole("dialog", { name: "Add a source" });
+  await returns(add, adding);
+  for (const tab of ["Search YouTube", "File", "Typed", "PDF"])
+    await returns(add, adding, async () => {
+      await adding.getByRole("tab", { name: tab, exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    });
+  const bulk = page.getByRole("dialog", { name: /bulk|batch|links/i });
+  await add.press("Enter");
+  await adding.getByRole("button", { name: "Bulk add" }).press("Enter");
+  await expect(bulk).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bulk).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await sources
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .press("Enter");
+  await returns(
+    page.getByRole("button", { name: /^Comments/ }),
+    page.getByRole("dialog", { name: "Source comments" }),
+  );
+  await returns(
+    page.getByRole("button", { name: /Why this|Why added/ }),
+    page.getByRole("dialog", { name: "Why this source is here" }),
+  );
+  const editor = page.getByRole("region", { name: "Typed quotes" });
+  await returns(
+    page.getByRole("button", { name: "Type a quote instead" }),
+    editor,
+    () =>
+      editor.getByRole("button", { name: "Close", exact: true }).press("Enter"),
+  );
+
+  await workspace
+    .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+    .press("Enter");
+  await sources
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .press("Enter");
+  await returns(
+    workspace.getByRole("button", { name: "Type a quote" }),
+    workspace.getByRole("dialog", { name: "Type a quote" }),
+  );
+});
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
@@ -5293,6 +5523,126 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#420 typed Add entry attribution survives reload without relabeling old sources at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page, {
+      attribution: {
+        browserSession: false,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+      beforeOpen: async (records) => {
+        // Keep the attribution fixture's existing Book intact.
+        records.unshift(
+          LibrarySourceSchema.parse({
+            id: id(905),
+            projectId,
+            addedBy: userId,
+            version: 1,
+            kind: "offline",
+            details: { subtype: "print_article" },
+            bibliography: {
+              title: confirmed("Historical print article"),
+              authors: { value: ["Earlier author"], state: "confirmed" },
+              publication: confirmed("Earlier Gazette"),
+            },
+          }),
+        );
+      },
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (name: string) =>
+      catalog.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const assertOldRows = async () => {
+      await expect(
+        row("Fixture offline").getByText("Fixture Press", { exact: true }),
+      ).toBeVisible();
+      await expect(row("Fixture offline")).not.toContainText("typed by");
+      await expect(
+        row("Historical print article").getByText(
+          "Earlier author · Earlier Gazette",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(row("Historical print article")).not.toContainText(
+        "typed by",
+      );
+    };
+    await assertOldRows();
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await dialog
+      .getByLabel("Article title · required")
+      .fill("New print article");
+    await dialog.getByLabel("Byline", { exact: true }).fill("New author");
+    await dialog.getByLabel("Publication or site").fill("New Gazette");
+    await dialog.getByLabel("Publication date").fill("2026");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("A newly typed quotation.");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "New print article" }),
+    ).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: "print_article", entry: "typed" },
+      bibliography: {
+        title: confirmed("New print article"),
+        authors: { value: ["New author"], state: "confirmed" },
+        publication: confirmed("New Gazette"),
+        date: confirmed("2026"),
+      },
+    });
+    expect(
+      sources.find(({ id: sourceId }) => sourceId === id(951)),
+    ).toMatchObject({
+      addedBy: userId,
+      details: { subtype: "print_article", entry: "typed" },
+    });
+    const assertNewRow = async () => {
+      // The development credential has no hosted-session identity; the
+      // admitted roster resolves the saved creator's name.
+      await expect(
+        row("New print article").getByText(
+          "New author · New Gazette, 2026 · typed by Fixture Owner",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    };
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await assertNewRow();
+    await assertOldRows();
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await assertNewRow();
+    await assertOldRows();
+    expect(addedSources).toHaveLength(1);
+  });
+
   test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -5358,7 +5708,7 @@ for (const viewport of [
     expect(addedSources).toHaveLength(1);
     expect(addedSources[0]).toMatchObject({
       kind: "offline",
-      details: { subtype: book ? "book" : "print_article" },
+      details: { subtype: book ? "book" : "print_article", entry: "typed" },
     });
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
@@ -6696,6 +7046,41 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await expect(topics).toHaveCount(0);
 });
 
+const savedOriginalUrl = "https://example.org/article?q=1#section";
+
+async function expectSavedOriginalTab(
+  page: Page,
+  activate: () => Promise<void>,
+) {
+  const context = page.context();
+  // Context routing also covers the initial request of a newly opened tab.
+  await context.route(
+    "https://example.org/**",
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<title>Saved original fixture</title>",
+      }),
+    { times: 1 },
+  );
+  const previousUrl = page.url();
+  const [originalTab] = await Promise.all([
+    context.waitForEvent("page"),
+    activate(),
+  ]);
+  try {
+    await expect(originalTab).toHaveURL(savedOriginalUrl);
+    await expect(originalTab).toHaveTitle("Saved original fixture");
+    expect(await originalTab.evaluate(() => window.opener === null)).toBe(true);
+    await expect(page).toHaveURL(previousUrl);
+    await expect(
+      page.getByText(webPageExtractionMessages.blocked),
+    ).toBeVisible();
+  } finally {
+    await originalTab.close();
+  }
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -6763,7 +7148,11 @@ for (const viewport of [
     test("failed article keeps manual quote bound and no unsupported action writes", async ({
       page,
     }) => {
-      const { sent, sources } = await research(page, { failedArticle: true });
+      const { sent, sources } = await research(page, {
+        role: "researcher",
+        failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
       const writes: string[] = [];
       page.on("request", (request) => {
         if (request.url().includes("/cloud-api/") && request.method() !== "GET")
@@ -6797,21 +7186,11 @@ for (const viewport of [
         ),
       ).toBe(false);
       const original = page.getByRole("button", { name: "Open original" });
-      // Preserve the approved control appearance while refusing an unmounted action.
-      await expect(original).toHaveAttribute("aria-disabled", "true");
+      await expect(original).toBeEnabled();
       await original.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        "Opening the original is not wired in this view.",
-      );
-      await original.press("Enter");
-      await original.press("Space");
-      expect(
-        await original.evaluate((button) =>
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Enter"));
       await expect(retry).toBeVisible();
       await expect(original).toBeVisible();
       expect(writes).toEqual([]);
@@ -6916,20 +7295,29 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
-      await page.getByRole("button", { name: /Why this/ }).click();
+      const opener = page.getByRole("button", { name: /Why this|Why added/ });
+      await opener.click();
       const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await expect(why.getByRole("textbox")).toBeFocused();
       await why.getByRole("textbox").fill("The vote behind the cut");
       await why.getByRole("button", { name: "Save", exact: true }).click();
       await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
-      // Saving removes the focused Save button, so focus is on the page.
+      // Saving removes the focused Save button; focus stays in the popover.
       await page.keyboard.press("Escape");
       await expect(why).toHaveCount(0);
+      await expect(page.locator('[data-f="why"]')).toBeFocused();
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
       const { sent } = await research(page, {
         reader: true,
         failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+          writes.push(request.method());
       });
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
@@ -6940,6 +7328,13 @@ for (const viewport of [
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Try reading it again" }),
+      ).toHaveCount(0);
+      const original = page.getByRole("button", { name: "Open original" });
+      await expect(original).toBeEnabled();
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Space"));
       await page.getByRole("button", { name: "Page picture" }).click();
       await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
         0,
@@ -6948,7 +7343,64 @@ for (const viewport of [
         page.getByRole("region", { name: "Typed quotes" }),
       ).toHaveCount(0);
       expect(sent).toEqual([]);
+      expect(writes).toEqual([]);
     });
+
+    for (const reader of [false, true]) {
+      for (const articleUrl of [null, "mailto:reader@example.org"]) {
+        test(`failed original is unavailable for ${reader ? "Viewer" : "Editor"} with ${articleUrl === null ? "missing" : "non-web"} address`, async ({
+          page,
+        }) => {
+          const { sent } = await research(page, {
+            reader,
+            role: reader ? "viewer" : "researcher",
+            failedArticle: true,
+            articleUrl,
+          });
+          const writes: string[] = [];
+          page.on("request", (request) => {
+            if (
+              request.url().includes("/cloud-api/") &&
+              request.method() !== "GET"
+            )
+              writes.push(request.method());
+          });
+          await page
+            .getByRole("button", { name: "A fixture article", exact: true })
+            .click();
+          const original = page.getByRole("button", { name: "Open original" });
+          await expect(original).toHaveAttribute("aria-disabled", "true");
+          await original.focus();
+          await expect(page.getByRole("tooltip")).toHaveText(
+            "No web address was saved for this source.",
+          );
+          // Record attempted navigation synchronously; disabled activation must not
+          // even call window.open, irrespective of popup timing or browser policy.
+          await page.evaluate(() => {
+            window.open = () => {
+              throw new Error("Unavailable original attempted navigation");
+            };
+          });
+          const pageErrors: string[] = [];
+          page.on("pageerror", (error) => pageErrors.push(error.message));
+          await original.press("Enter");
+          await original.press("Space");
+          expect(
+            await original.evaluate((button) =>
+              button.dispatchEvent(
+                new MouseEvent("click", { bubbles: true, cancelable: true }),
+              ),
+            ),
+          ).toBe(false);
+          await expect(
+            page.getByText(webPageExtractionMessages.blocked),
+          ).toBeVisible();
+          expect(pageErrors).toEqual([]);
+          expect(sent).toEqual([]);
+          expect(writes).toEqual([]);
+        });
+      }
+    }
   });
 }
 
@@ -7269,6 +7721,9 @@ for (const viewport of [
     );
     const wordControl = panel.locator('[data-f="m-words"]');
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
+    await expect(wordControl).toHaveAccessibleDescription(
+      "This page was saved without selectable words. Use Draw box.",
+    );
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
       "This page was saved without selectable words. Use Draw box.",
@@ -7879,6 +8334,9 @@ for (const desktop of [false, true]) {
     refuse = true;
     await tool.press("Enter");
     await fill(secondBox);
+    await panel.locator('[data-dest="__new"]').check();
+    const name = panel.getByRole("textbox", { name: "New group name" });
+    await name.fill("Unsaved after conflict");
     await confirm.click();
     await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
     await assertBox("[data-page-draft]", secondBox);
@@ -7888,8 +8346,19 @@ for (const desktop of [false, true]) {
     await panel
       .getByRole("button", { name: "View latest saved revision" })
       .click();
-    await expect(draft).toHaveCount(0);
+    await expect(confirm).toBeEnabled();
+    await expect(name).toHaveValue("Unsaved after conflict");
+    await assertBox("[data-page-draft]", secondBox);
     expect(writes).toHaveLength(4);
+    refuse = false;
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(5);
+    expect(writes[4]).toMatchObject({
+      kind: "add_group",
+      name: "Unsaved after conflict",
+      region: { box: secondBox },
+    });
   });
 }
 
@@ -13617,6 +14086,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const rail = page.getByRole("complementary", { name: "Player" });
     for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
       const mark = rail.getByRole("button", { name });
+      await expect(mark).toHaveAccessibleDescription(
+        "Read-only — you cannot log clips in this project.",
+      );
       await mark.hover();
       const tip = rail.getByRole("tooltip");
       await expect(tip).toHaveText(
@@ -13655,7 +14127,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     };
     await openVideo(page, true, transcript, false, undefined, noteShown, true);
-    await page.locator('[data-f="why"]').click();
+    const opener = page.locator('[data-f="why"]');
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Why this source is here",
+    });
+    await expect(dialog).toBeVisible();
+    // The locked design keeps focus on Why added while the note is read.
+    await expect(opener).toBeFocused();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
     );
@@ -13663,6 +14143,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await inFullView(note)).toBe(true);
     await page.keyboard.press("Escape");
     await expect(note).toHaveCount(0);
+    await expect(opener).toBeFocused();
   });
 
   test("#794 what New clip says lines up with the rest of the panel", async ({

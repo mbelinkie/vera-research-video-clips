@@ -151,8 +151,8 @@ describe("provider-neutral language-service API", () => {
     );
   });
 
-  it("supports provider-specific request, approval, and one-time launch grant", async () => {
-    const { app } = await fixture();
+  it("retires account authority commands without issuing a new request or grant", async () => {
+    const { app, db } = await fixture();
     const enable = await app.inject({
       method: "POST",
       url: "/api/admin/language-service-providers/third-transcribe/state",
@@ -189,44 +189,121 @@ describe("provider-neutral language-service API", () => {
         idempotencyKey: "request-third-transcribe",
       },
     });
-    expect(requested.statusCode).toBe(201);
-    const request = requested.json();
-
-    const decided = await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${request.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: "approve-third-transcribe",
-      },
-    });
-    expect(decided.statusCode).toBe(200);
-    expect(decided.json().state).toBe("approved");
-
-    const granted = await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-launch-grants",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-transcribe",
-        service: "transcription",
-        accessRequestId: request.id,
-        expectedAccessVersion: 2,
-        idempotencyKey: "grant-third-transcribe",
-      },
-    });
-    expect(granted.statusCode).toBe(201);
-    expect(granted.json()).toMatchObject({
-      providerId: "third-transcribe",
-      service: "transcription",
-      version: 1,
-    });
-    expect(granted.json().grantReference).toMatch(/^lsg_/u);
+    expect(requested.statusCode).toBe(410);
+    expect(requested.json().error.code).toBe(
+      "account_provider_authority_retired",
+    );
+    const historicalId = randomUUID();
+    for (const [url, actor] of [
+      [`/api/admin/cloud-provider-requests/${historicalId}/decision`, "admin"],
+      [`/api/account/cloud-provider-access/${historicalId}/withdraw`, "user"],
+      ["/api/account/cloud-provider-launch-grants", "user"],
+    ]) {
+      const result = await app.inject({
+        method: "POST",
+        url: url!,
+        headers: { authorization: `Bearer ${actor}` },
+        payload: {},
+      });
+      expect(result.statusCode).toBe(410);
+      expect(result.json().error.code).toBe(
+        "account_provider_authority_retired",
+      );
+    }
+    expect(
+      (await db.query("SELECT id FROM cloud_provider_access_requests")).rows,
+    ).toEqual([]);
+    expect(
+      (await db.query("SELECT id FROM cloud_provider_launch_grants")).rows,
+    ).toEqual([]);
   });
 
-  it("persists the exact approved transcription provider on a new batch", async () => {
+  it("saves a provider selection without creating account authority or consent", async () => {
+    const { app, db } = await fixture();
+    await app.inject({
+      method: "POST",
+      url: "/api/admin/language-service-providers/third-translate/state",
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: "enable-for-selection",
+      },
+    });
+    const url = "/api/account/cloud-provider-selection-preferences";
+    const headers = { authorization: "Bearer user" };
+    const payload = {
+      providerId: "third-translate",
+      expectedVersion: 0,
+      idempotencyKey: "save-selection",
+    };
+    const saved = await app.inject({
+      method: "PUT",
+      url: url + "/translation",
+      headers,
+      payload,
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      service: "translation",
+      providerId: "third-translate",
+      version: 1,
+    });
+    expect(saved.json()).not.toHaveProperty("accessRequestId");
+    expect((await app.inject({ method: "GET", url, headers })).json()).toEqual([
+      saved.json(),
+    ]);
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: url + "/translation",
+          headers,
+          payload,
+        })
+      ).json(),
+    ).toEqual(saved.json());
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: url + "/translation",
+          headers,
+          payload: { ...payload, idempotencyKey: "stale-selection" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/account/cloud-provider-preferences",
+          headers,
+        })
+      ).json(),
+    ).toEqual([]);
+    for (const table of [
+      "cloud_provider_access_requests",
+      "cloud_provider_launch_grants",
+    ]) {
+      expect((await db.query(`SELECT id FROM ${table}`)).rows).toEqual([]);
+    }
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: url + "/translation",
+          headers,
+          payload: { expectedVersion: 1, idempotencyKey: "clear-selection" },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await app.inject({ method: "GET", url, headers })).json()).toEqual(
+      [],
+    );
+  });
+
+  it("persists the exact project-authorized transcription provider on a new batch", async () => {
     const { app, db, catalog, admin, user, resolveMetadata } = await fixture();
     const project = await catalog.createProject(user, {
       name: "Provider-specific batch",
@@ -241,42 +318,6 @@ describe("provider-neutral language-service API", () => {
         idempotencyKey: "enable-batch-provider",
       },
     });
-    const requested = await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-requests",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-transcribe",
-        service: "transcription",
-        disclosureVersion: 1,
-        consentAccepted: true,
-        idempotencyKey: "request-batch-provider",
-      },
-    });
-    const access = requested.json();
-    await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${access.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: "approve-batch-provider",
-      },
-    });
-    await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-launch-grants",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-transcribe",
-        service: "transcription",
-        accessRequestId: access.id,
-        expectedAccessVersion: 2,
-        idempotencyKey: "launch-batch-provider",
-      },
-    });
-
     const payload = {
       inputs: ["M7lc1UVf-VE"],
       sourcePolicy: "force-generate",
@@ -285,6 +326,12 @@ describe("provider-neutral language-service API", () => {
         execution: "cloud",
         providerId: "third-transcribe",
         fallback: "local",
+      },
+      transcriptionConsent: {
+        providerId: "third-transcribe",
+        service: "transcription",
+        disclosureVersion: 1,
+        consentAccepted: true,
       },
     };
     const preflight = (overrides: object = {}) =>
@@ -403,12 +450,14 @@ describe("provider-neutral language-service API", () => {
           operations: number;
           attempts: number;
           usage: number;
+          grants: number;
         }>(
           `SELECT (SELECT count(*) FROM transcription_batches) AS batches,
               (SELECT count(*) FROM jobs) AS jobs,
               (SELECT count(*) FROM cloud_provider_operations) AS operations,
               (SELECT count(*) FROM cloud_provider_operation_attempts) AS attempts,
-              (SELECT count(*) FROM cloud_provider_usage) AS usage`,
+              (SELECT count(*) FROM cloud_provider_usage) AS usage,
+              (SELECT count(*) FROM cloud_provider_launch_grants) AS grants`,
         )
       ).rows;
     const completed = randomUUID();
@@ -574,31 +623,6 @@ describe("provider-neutral language-service API", () => {
       policy: "everyone_except_viewers",
       expectedVersion: 2,
     });
-    const translationRequest = await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-requests",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-translate",
-        service: "translation",
-        disclosureVersion: 1,
-        consentAccepted: true,
-        idempotencyKey: "request-batch-translation",
-      },
-    });
-    expect(translationRequest.statusCode).toBe(201);
-    const translationAccess = translationRequest.json();
-    const approvedTranslation = await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${translationAccess.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: "approve-batch-translation",
-      },
-    });
-    expect(approvedTranslation.statusCode).toBe(200);
     const translationConsent = {
       provider: "third-translate",
       disclosureVersion: 1,
@@ -662,13 +686,28 @@ describe("provider-neutral language-service API", () => {
       providerId: "third-transcribe",
       fallback: "local",
     });
-    const stored = await db.query<{
-      transcription_access_request_id: string;
-    }>(
-      "SELECT transcription_access_request_id FROM transcription_batches WHERE id = $1",
+    const stored = await db.query(
+      `SELECT b.transcription_access_request_id, g.project_id, g.account_id,
+              g.provider_id, g.service, g.project_disclosure_version, g.access_request_id
+         FROM transcription_batches b
+         JOIN cloud_provider_launch_grants g ON g.id = b.transcription_grant_id
+         WHERE b.id = $1`,
       [created.json().batch.id],
     );
-    expect(stored.rows[0]?.transcription_access_request_id).toBe(access.id);
+    expect(stored.rows).toEqual([
+      {
+        transcription_access_request_id: null,
+        project_id: project.id,
+        account_id: user.userId,
+        provider_id: "third-transcribe",
+        service: "transcription",
+        project_disclosure_version: 1,
+        access_request_id: null,
+      },
+    ]);
+    expect(
+      (await db.query("SELECT id FROM cloud_provider_access_requests")).rows,
+    ).toEqual([]);
     expect((await setLimit(0, 4)).statusCode).toBe(200);
     const beforeRefusal = await counts();
     resolveMetadata.mockClear();
@@ -706,29 +745,50 @@ describe("provider-neutral language-service API", () => {
       "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
       [project.id, user.userId],
     );
-    await db.query(
-      "UPDATE cloud_provider_launch_grants SET revoked_at=now() WHERE account_id=$1 AND provider_id='third-transcribe'",
-      [user.userId],
-    );
-    const revokedGrant = await create({ reviewId: currentReviewId });
-    expect(revokedGrant.statusCode).toBe(400);
-    expect(revokedGrant.json().error.message).toMatch(/active launch grant/i);
-    expect(await counts()).toEqual(beforeRevocation);
-    const revokedAccess = await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${access.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "revoke",
-        expectedVersion: 2,
-        idempotencyKey: "revoke-reviewed-batch-provider",
-      },
+    // A different or stale disclosure must not use the previous review.
+    for (const [transcriptionConsent, status] of [
+      [undefined, 400],
+      [{ ...payload.transcriptionConsent, disclosureVersion: 2 }, 409],
+      [
+        { ...payload.transcriptionConsent, providerId: "other-transcribe" },
+        400,
+      ],
+    ] as const) {
+      const refused = await create({
+        transcriptionConsent,
+        reviewId: currentReviewId,
+        acceptedEstimateMicros: 90,
+      });
+      expect(refused.statusCode).toBe(status);
+      expect(await counts()).toEqual(beforeRevocation);
+    }
+    // A translation-only Start needs no account access either.
+    const translated = await create({
+      ...free,
+      inputs: ["French00001"],
+      translationConsent,
+      acceptedEstimateMicros: 26,
     });
-    expect(revokedAccess.statusCode).toBe(200);
-    const consentDenied = await create({ reviewId: currentReviewId });
-    expect(consentDenied.statusCode).toBe(400);
-    expect(consentDenied.json().error.message).toMatch(/approved access/i);
-    expect(await counts()).toEqual(beforeRevocation);
+    expect(translated.statusCode).toBe(201);
+    expect(
+      (
+        await db.query(
+          `SELECT g.project_id, g.account_id, g.service, g.provider_id, g.access_request_id, g.project_disclosure_version
+         FROM transcription_batches b JOIN cloud_provider_launch_grants g ON g.id = b.translation_grant_id
+         WHERE b.id = $1`,
+          [translated.json().batch.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        project_id: project.id,
+        account_id: user.userId,
+        service: "translation",
+        provider_id: "third-translate",
+        access_request_id: null,
+        project_disclosure_version: 1,
+      },
+    ]);
     expect(admin.userId).not.toBe(user.userId);
   });
 

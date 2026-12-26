@@ -268,7 +268,7 @@ for (const { width, height, code } of [
       await cycleDialogKeys(page, [projectName, description, cancel, create]);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(header).toBeFocused();
+      await expect(cardAction).toBeFocused();
       await header.press("Enter");
       await expect(projectName).toBeFocused();
       await create.click();
@@ -1463,6 +1463,98 @@ for (const outage of ["renewal", "connection"] as const) {
       },
     };
   };
+
+  if (outage === "connection") {
+    for (const failure of ["offline", "server error"] as const) {
+      test(`967 failed sign-out (${failure}) restores the capture draft only after fresh project admission`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          const tools = await f.draft();
+          const range = await tools.getByLabel("Selected text").textContent();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            failure === "offline"
+              ? route.abort("internetdisconnected")
+              : route.fulfill({ status: 503, json: { error: "unavailable" } }),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await expect(f.page.locator("[data-unavail]")).toContainText(
+            "Your unsaved clip edits are kept in this tab.",
+          );
+          await f.expectNothingPrivate();
+          const membership = f.page.waitForResponse(
+            (response) =>
+              response
+                .url()
+                .endsWith(`/projects/${f.projectId}/my-membership`) &&
+              response.status() === 200,
+          );
+          await f.page.unroute("**/cloud-api/auth/logout");
+          await f.focus();
+          await membership;
+          await expect(f.note).toHaveValue("Unsaved private note");
+          await expect(f.topics).toHaveValue("kept");
+          await expect(tools.getByLabel("Selected text")).toHaveText(range!);
+        } finally {
+          await f.close();
+        }
+      });
+    }
+
+    for (const ending of ["confirmed sign-out", "different account"] as const) {
+      test(`967 failed sign-out never restores a draft after ${ending}`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          await f.draft();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            route.abort("internetdisconnected"),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await f.expectNothingPrivate();
+          await f.page.unroute("**/cloud-api/auth/logout");
+          if (ending === "confirmed sign-out") {
+            // The logout completed elsewhere after this tab lost its response.
+            expect(
+              (await api(f.context, "/cloud-api/auth/logout", "POST")).ok(),
+            ).toBe(true);
+            await f.focus();
+            await expect(
+              f.page.getByRole("heading", { name: "Your session has ended" }),
+            ).toBeVisible();
+          } else {
+            await f.context.clearCookies();
+            await (await signIn(f.context, "signin850other")).close();
+            await f.focus();
+            await expect(signedInAs(f.page, "signin850other")).toBeVisible();
+          }
+          await f.expectNothingPrivate();
+          // Return to the original account and source in the same tab. The
+          // old draft must actually be gone, not just temporarily hidden.
+          await f.context.clearCookies();
+          await (await signIn(f.context, "signin850")).close();
+          await f.focus();
+          await expect(signedInAs(f.page, "signin850")).toBeVisible();
+          await openCaptureSource(f.page, f.projectId, f.sourceId, false);
+          await selectCaptureRange(f.page);
+          await expect(f.note).toHaveValue("");
+          await expect(f.topics).toHaveValue("");
+        } finally {
+          await f.close();
+        }
+      });
+    }
+  }
 
   test(`850 a brief ${outage} failure keeps the range and note, and the page recovers by itself`, async ({
     browser,
@@ -7609,6 +7701,24 @@ for (const { width, height } of [
         panel.locator("[data-otj-box]"),
       ];
       await cycleDialogKeys(owner, membersControls);
+      const memberMenuOpener = panel.getByRole("button", {
+        name: "More actions for bob",
+      });
+      await memberMenuOpener.focus();
+      await owner.keyboard.press("Enter");
+      const memberMenu = panel.getByRole("menu", {
+        name: "More actions for bob",
+      });
+      const menuItems = memberMenu.getByRole("menuitem");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("End");
+      await expect(menuItems.last()).toBeFocused();
+      await owner.keyboard.press("Home");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(memberMenu).toHaveCount(0);
+      await expect(memberMenuOpener).toBeFocused();
+      await expect(panel).toBeVisible();
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
       // Every card's text is for users: no ticket numbers. A card's button
@@ -7624,6 +7734,12 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
+        const deferredControls = cards.locator(
+          "button:disabled, input:disabled, textarea:disabled, select:disabled",
+        );
+        for (const control of await deferredControls.all()) {
+          await expect(control).toHaveAttribute("aria-description", /\S/);
+        }
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );
@@ -7639,6 +7755,8 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
+                // The design's plain button has 10px each side, its red one 12px.
+                padding: button.matches(".ps-btn-danger") ? 12 : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7647,8 +7765,10 @@ for (const { width, height } of [
         );
         for (const button of buttons) {
           expect(button.width, button.name!).toBeLessThan(button.card / 2);
-          // The text, 10px each side and the border.
-          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The text, its padding and the border.
+          expect(button.width, button.name!).toBeLessThan(
+            button.text + 2 * button.padding + 4,
+          );
           // The card's own 12px padding and border.
           if (button.alone)
             expect(button.left, button.name!).toBeCloseTo(13, 0);
@@ -7669,9 +7789,16 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the project's name is connected so far (#286).
+        // Only the name, Archive and Delete are connected so far (#286).
         const connected =
-          section === "general" ? [body.getByLabel("Project name")] : [];
+          section === "general"
+            ? [
+                body.getByLabel("Project name"),
+                ...["archive", "delete"].map((kind) =>
+                  body.locator(`[data-closure-open="${kind}"]`),
+                ),
+              ]
+            : [];
         for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
@@ -8075,6 +8202,56 @@ test("810 a different person signing in never gets the last person's project", a
       .not.toContain("reload-place");
   } finally {
     await context.close();
+  }
+});
+
+test("810 signing in on someone else's ended page opens the new person's own list", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Ended here ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const address = `/p/${project.id}/research`;
+    await expect.poll(() => new URL(page.url()).pathname).toBe(address);
+
+    // Their sign-in ended, and someone else signs in from that page. Sign-in
+    // brings the browser back to the address the page had.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/projects/${project.id}`))
+        asked.push(request.url());
+    });
+    await page.goto(address);
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(asked).toEqual([]);
+
+    // A link someone was sent still says that they have no access.
+    const linked = await signIn(guest, "reload810other");
+    await linked.goto(address);
+    await expect(
+      linked.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(linked.locator("html")).not.toContainText(name);
+  } finally {
+    await context.close();
+    await guest.close();
   }
 });
 

@@ -450,6 +450,7 @@ async function startCloudApiRuntime(
         const issued = await uploadUrlIssuer.issueGetUrl({
           objectKey: stored.key,
           objectVersionId: stored.versionId,
+          projectId: null,
           expiresInSeconds,
         });
         const apiOrigin = (

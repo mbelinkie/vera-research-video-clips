@@ -603,3 +603,41 @@ it("keeps browser listeners limited by default and one member below a project's 
   expect(calls.slice(0, -1).every((status) => status === 200)).toBe(true);
   expect(calls.at(-1)).toBe(429);
 });
+
+// The limits ask who may write before any route runs. An archived project (#286)
+// answers "not now" to that, which must not refuse the request for its route.
+it("286 lets an archived project be restored and deleted, still charging its members", async () => {
+  const f = setup({
+    count: { perPerson: 100, perProject: 4, windowMs: minute },
+  });
+  const { id } = await catalog.createProject(alice, { name: "Archived" });
+  await inviteAndAcceptFixtureMember(catalog, alice, id, bob.userId, "editor");
+  const state = async (who: Person, command: string) => {
+    const { rows } = await db.query<{ version: number }>(
+      "SELECT version FROM projects WHERE id=$1",
+      [id],
+    );
+    return f.post(who, `/api/projects/${id}/state/${command}`, {
+      expectedVersion: rows[0]!.version,
+      idempotencyKey: randomUUID(),
+    });
+  };
+  expect((await state(alice, "archive")).statusCode).toBe(200);
+  // The route's own answers: too small a role, and no changes for now.
+  expect((await state(bob, "restore")).statusCode).toBe(403);
+  expect(refusal(await f.note(bob, id))).toEqual({
+    status: 409,
+    code: "project_archived",
+  });
+  // Someone who isn't a member charges the project nothing.
+  expect((await f.note(outsider, id)).statusCode).toBe(403);
+  expect((await state(alice, "restore")).statusCode).toBe(200);
+  // Those four counted for the project, archived or not.
+  expect(refusal(await f.note(bob, id))).toEqual({
+    status: 429,
+    code: "project_write_limit",
+  });
+  f.advance(minute + 1);
+  expect((await state(alice, "archive")).statusCode).toBe(200);
+  expect((await state(alice, "delete")).statusCode).toBe(200);
+});

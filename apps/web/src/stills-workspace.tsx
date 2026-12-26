@@ -1,3 +1,4 @@
+import { offReason, viewerReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -1648,7 +1649,7 @@ function StillWorkspaceSession({
             <div className="stills-library-panel">
               <div className="panel-heading">
                 <span>Saved stills</span>
-                <span className="precision">
+                <span role="status" className="precision">
                   {loading ? "Loading" : `${items.length} saved`}
                 </span>
               </div>
@@ -1752,6 +1753,18 @@ function StillWorkspaceSession({
                             formBusy ||
                             editBusy
                           }
+                          aria-description={offReason(
+                            [!canWrite, viewerReason],
+                            [formBusy || editBusy, waitReason],
+                            [
+                              !canCropStill(
+                                canWrite,
+                                selectedItem.id,
+                                assetState,
+                              ),
+                              "The picture is not loaded.",
+                            ],
+                          )}
                         >
                           Crop this still
                         </button>
@@ -1776,6 +1789,10 @@ function StillWorkspaceSession({
                           setEditing(!editing);
                         }}
                         disabled={!canWrite || formBusy || editBusy}
+                        aria-description={offReason(
+                          [!canWrite, viewerReason],
+                          [formBusy || editBusy, waitReason],
+                        )}
                       >
                         {editing ? "Cancel edit" : "Edit metadata"}
                       </button>

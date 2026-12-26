@@ -7,11 +7,9 @@ import {
   ApiErrorSchema,
   ProjectSummarySchema,
   UserSchema,
-  type CloudTranslationConsent,
   type DesktopAuthStatus,
   type DesktopNotificationNavigationTarget,
   type ProjectSummary,
-  type TranscriptionExecutionPolicy,
   type User,
 } from "@research-video/contracts";
 
@@ -43,6 +41,7 @@ import {
   BatchTranscriptionProviderPanel,
   PlatformLanguageServicesPanel,
   createLanguageServiceClient,
+  useProjectLanguageServices,
 } from "./language-service-panels.tsx";
 
 function App() {
@@ -51,14 +50,6 @@ function App() {
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
     useState<string>();
   const [authorization, setAuthorization] = useState("");
-  const [transcriptionExecutionPolicy, setTranscriptionExecutionPolicy] =
-    useState<TranscriptionExecutionPolicy>({
-      schemaVersion: 1,
-      execution: "local",
-      fallback: "local",
-    });
-  const [translationConsent, setTranslationConsent] =
-    useState<CloudTranslationConsent>();
   const languageServicesClient = useMemo(
     () =>
       createLanguageServiceClient((path, options) =>
@@ -66,49 +57,6 @@ function App() {
       ),
     [authorization],
   );
-  useEffect(() => {
-    if (!authorization) return;
-    const controller = new AbortController();
-    void Promise.all([
-      languageServicesClient.listAccountAccess(controller.signal),
-      languageServicesClient.listProviderPreferences(controller.signal),
-      languageServicesClient.listEnabledProviders(controller.signal),
-    ])
-      .then(async ([access, preferences, providers]) => {
-        const preference = preferences.find(
-          (entry) => entry.service === "translation",
-        );
-        const approved = preference
-          ? access.find(
-              (entry) =>
-                entry.id === preference.accessRequestId &&
-                entry.providerId === preference.providerId &&
-                entry.service === "translation" &&
-                entry.state === "approved",
-            )
-          : undefined;
-        const provider = approved
-          ? providers.find(
-              (entry) =>
-                entry.id === approved.providerId &&
-                entry.service === "translation" &&
-                entry.state === "enabled",
-            )
-          : undefined;
-        if (!approved || !provider) {
-          setTranslationConsent(undefined);
-          return;
-        }
-        await languageServicesClient.issueLaunchGrant(approved);
-        setTranslationConsent({
-          provider: provider.id,
-          disclosureVersion: provider.disclosure.version,
-          transcriptTextTransferAccepted: true,
-        });
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [authorization, languageServicesClient]);
   const [desktopAuthStatus, setDesktopAuthStatus] =
     useState<DesktopAuthStatus>();
   const [user, setUser] = useState<User>();
@@ -661,6 +609,17 @@ function App() {
     () => ({}),
     [projectId, authorization, user?.id, activeProject?.currentUserRole],
   );
+  const languageChoices = useProjectLanguageServices(
+    languageServicesClient,
+    user ? activeProject?.id : undefined,
+    sourceScope,
+    readAgain,
+  );
+  const {
+    transcriptionExecutionPolicy,
+    transcriptionConsent,
+    translationConsent,
+  } = languageChoices;
   const currentSourceScope = useRef(sourceScope);
   currentSourceScope.current = sourceScope;
   const activeResearchSource =
@@ -723,6 +682,7 @@ function App() {
   const accountSettings = (
     <>
       <AccountLanguageServicesPanel
+        key={user?.id ?? "signed-out"}
         client={languageServicesClient}
         signedIn={Boolean(authorization)}
         preferredLanguage={preferredLanguageDraft}
@@ -730,17 +690,6 @@ function App() {
         message={preferenceMessage}
         onPreferredLanguageChange={setPreferredLanguageDraft}
         onSavePreference={() => void savePreferredLanguage()}
-        onCloudTranslationProviderChange={(provider) =>
-          setTranslationConsent(
-            provider
-              ? {
-                  provider: provider.id,
-                  disclosureVersion: provider.disclosure.version,
-                  transcriptTextTransferAccepted: true,
-                }
-              : undefined,
-          )
-        }
       />
       <PlatformLanguageServicesPanel
         client={languageServicesClient}
@@ -898,13 +847,11 @@ function App() {
                 }}
                 bulkPolicy={{
                   transcriptionExecutionPolicy,
+                  ...(transcriptionConsent ? { transcriptionConsent } : {}),
                   ...(translationConsent ? { translationConsent } : {}),
                   providerSelector: (
                     <BatchTranscriptionProviderPanel
-                      client={languageServicesClient}
-                      signedIn={Boolean(authorization)}
-                      value={transcriptionExecutionPolicy}
-                      onChange={setTranscriptionExecutionPolicy}
+                      choices={languageChoices}
                     />
                   ),
                 }}
@@ -927,12 +874,6 @@ function App() {
             explicitHomeUser.current = undefined;
             setRecentProjectReadyIdentity(undefined);
             setAuthorization(value);
-            setTranscriptionExecutionPolicy({
-              schemaVersion: 1,
-              execution: "local",
-              fallback: "local",
-            });
-            setTranslationConsent(undefined);
             setProjects([]);
             setProjectsLoaded(false);
             selectProject("");
@@ -990,14 +931,10 @@ function App() {
           projects={projects}
           destination={destination}
           transcriptionExecutionPolicy={transcriptionExecutionPolicy}
+          {...(transcriptionConsent ? { transcriptionConsent } : {})}
           {...(translationConsent ? { translationConsent } : {})}
           batchProviderSelector={
-            <BatchTranscriptionProviderPanel
-              client={languageServicesClient}
-              signedIn={Boolean(authorization)}
-              value={transcriptionExecutionPolicy}
-              onChange={setTranscriptionExecutionPolicy}
-            />
+            <BatchTranscriptionProviderPanel choices={languageChoices} />
           }
           {...(activeNotificationTarget
             ? { notificationTarget: activeNotificationTarget }

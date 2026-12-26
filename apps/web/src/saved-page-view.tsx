@@ -175,7 +175,7 @@ function Strip({
           </button>
         </p>
       ) : (
-        <p>Loading picture…</p>
+        <p role="status">Loading picture…</p>
       )}
     </div>
   );

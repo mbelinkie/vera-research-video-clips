@@ -166,6 +166,32 @@ describe("the project's name in Project settings (#286)", () => {
     expect(text()).not.toContain("Saved");
   });
 
+  it("renames again from the newest version, before the list has been read", async () => {
+    const fetch = await open(
+      card("owner"),
+      summary("One", 4),
+      summary("Two", 5),
+    );
+    await type("One");
+    await press("Save name");
+    await type("Two");
+    await press("Save name");
+    expect(body(fetch, 1)).toMatchObject({ name: "Two", expectedVersion: 4 });
+    expect(text()).toContain("Saved · “Two”");
+  });
+
+  it("finishes a save when the panel closes, and still refreshes the list", async () => {
+    const late = deferredResponse();
+    const fetch = await open(card("owner"), late.promise);
+    await type("After");
+    await press("Save name");
+    await panel!.rerender(null);
+    const { signal } = fetch.mock.calls[0]![1] as RequestInit;
+    expect(signal?.aborted ?? false).toBe(false);
+    await act(async () => late.resolve(summary("After", 4)));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
   it("sends once however often it is asked while saving", async () => {
     const late = deferredResponse();
     const fetch = await open(card("owner"), late.promise);

@@ -119,7 +119,12 @@ import {
   type SharedHostContext,
   type StagedPair,
 } from "./shared-host.ts";
-import { restoreLost, type LostInput, type LostReport } from "./shared-lost.ts";
+import {
+  deletedSince,
+  restoreLost,
+  type LostInput,
+  type LostReport,
+} from "./shared-lost.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
@@ -1389,6 +1394,24 @@ export function formatLostReport(report: LostReport): string {
     const account = accounts.find((a) => a.id === id);
     return account ? `${plain(account.name)} (${id})` : (id ?? "nobody");
   };
+  const changes = journal === "lost" ? [] : journal.later;
+  const later = changes.flatMap(({ actions }) => actions);
+  const deleted = deletedSince(changes);
+  const fate = ({
+    id,
+    state,
+    owner,
+    members,
+  }: LostReport["projects"][number]) => {
+    if (state === "closed")
+      return "DELETED before this backup. It stays closed.";
+    const people = `Owner ${nameOf(owner)}, ${members} member(s)`;
+    const since = deleted.get(id);
+    if (!since) return people;
+    return since.confirmed
+      ? `${people}. DELETED since: it will be closed for good and needs no --owner.`
+      : `${people}. PERHAPS DELETED since: the journal does not say whether it finished. It will be left shut with nobody in it, not closed, and needs no --owner.`;
+  };
   return [
     `Backup taken: ${report.takenAt ?? "unknown"}. Everything saved after that is lost.`,
     `Made by Research ${report.releases.research} and Authoring ${report.releases.authoring}.`,
@@ -1407,16 +1430,16 @@ export function formatLostReport(report: LostReport): string {
         ]
       : []),
     journal === "lost"
-      ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was closed since."
-      : `Journal: last changed ${journal.changedAt}, with ${journal.later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
-    ...(journal === "lost" ? [] : journal.later).map(
+      ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was deleted since. A project deleted after this backup opens again for the Owner you name: answer =nobody for any that was."
+      : `Journal: last changed ${journal.changedAt}, with ${later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
+    ...later.map(
       ({ action: a }) =>
         `  ${a.kind}: ${nameOf(a.user)}${"project" in a ? ` in project ${a.project}` : ""}${a.kind === "member-role" ? `, now ${a.nextRole}` : ""}`,
     ),
     "Projects, and their Owner when the backup was made:",
     ...projects.map(
       (p) =>
-        `  ${p.id}  "${plain(p.name)}"${p.kind === "personal" ? " (private)" : ""}  Owner ${nameOf(p.owner)}, ${p.members} member(s)`,
+        `  ${p.id}  "${plain(p.name)}"${p.kind === "personal" ? " (private)" : ""}${p.state === "archived" ? " (archived)" : ""}  ${fate(p)}`,
     ),
     "Accounts:",
     ...accounts.map(

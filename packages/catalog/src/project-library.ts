@@ -1561,6 +1561,18 @@ export class ProjectLibrary {
       let details = input.details;
       if (details) {
         LibrarySourceSchema.parse({ ...current, details });
+        if (current.kind === "offline") {
+          const originalEntry =
+            "entry" in current.details ? current.details.entry : undefined;
+          const proposedEntry = "entry" in details ? details.entry : undefined;
+          if (proposedEntry !== undefined && proposedEntry !== originalEntry)
+            throw new CatalogConflictError(
+              "A source's original entry method cannot be changed.",
+            );
+          // Older clients replace details without knowing the entry method.
+          if (originalEntry !== undefined)
+            details = { ...details, entry: originalEntry };
+        }
         if (current.kind === "pdf") {
           const retained = await tx.query<{ page_count: number }>(
             "SELECT page_count FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2",

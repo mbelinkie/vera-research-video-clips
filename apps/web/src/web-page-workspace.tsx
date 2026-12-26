@@ -1,3 +1,4 @@
+import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -51,9 +52,11 @@ import { LiftedWebPageFailed } from "./lifted/web-page-failed.generated.tsx";
 import {
   webPageFailedValues,
   failedArticleControlReason,
+  safeFailedArticleUrl,
   type FailedValuesData,
 } from "./lifted/web-page-failed-values.ts";
 
+import { isDesktopRuntime } from "./api-client.ts";
 import { readSourcePage } from "./page-workspace-data.ts";
 import {
   captureCropKey,
@@ -74,8 +77,10 @@ function FailedArticle({
   const [tip, setTip] = useState<{
     left: number;
     top: number;
-    reason: string;
+    control: Element;
   }>();
+  const originalUrl = safeFailedArticleUrl(data.source.bibliography.url?.value);
+  const desktop = isDesktopRuntime();
   // The lift has no disabled props for these prototype controls.
   const reasonFor = (control: Element) =>
     failedArticleControlReason(
@@ -88,6 +93,8 @@ function FailedArticle({
             : "edit",
       data.canWrite,
       !!data.onViewInLibrary,
+      originalUrl,
+      desktop,
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
@@ -105,9 +112,10 @@ function FailedArticle({
     setTip({
       left: box.left - frame.left,
       top: box.bottom - frame.top + 6,
-      reason,
+      control,
     });
   }
+  const tipReason = tip && reasonFor(tip.control);
   return (
     <div
       ref={root}
@@ -117,6 +125,16 @@ function FailedArticle({
         if (control && reasonFor(control)) {
           event.preventDefault();
           event.stopPropagation();
+          return;
+        }
+        if (
+          control?.matches(".lift-web-page-failed-1") &&
+          originalUrl &&
+          !desktop
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          window.open(originalUrl, "_blank", "noopener,noreferrer");
         }
       }}
       onPointerOver={pointTo}
@@ -125,13 +143,13 @@ function FailedArticle({
       onBlur={() => setTip(undefined)}
     >
       <LiftedWebPageFailed {...webPageFailedValues(data)} />
-      {tip && (
+      {tip && tipReason && (
         <span
           role="tooltip"
           className="not-available-tip"
           style={{ left: tip.left, top: tip.top }}
         >
-          {tip.reason}
+          {tipReason}
         </span>
       )}
     </div>
@@ -1315,6 +1333,11 @@ function CitationForm({
         <button
           type="submit"
           disabled={busy || conflict || !Object.keys(draft).length}
+          aria-description={offReason(
+            [busy, waitReason],
+            [conflict, "Resolve the conflicting change first."],
+            [!Object.keys(draft).length, "Change a citation field first."],
+          )}
         >
           Save citation
         </button>
