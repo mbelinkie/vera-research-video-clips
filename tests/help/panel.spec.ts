@@ -16,6 +16,8 @@ test("opens, reads, searches and closes Help by mouse", async ({
 }) => {
   const page = await open();
   await openSources(page, app);
+  // Start on a loaded source so the pointer enters Help from the Sources screen.
+  await page.getByRole("button", { name: /^Cooling cities/ }).hover();
   const button = helpButton(page);
   await button.hover();
   await expect(page.getByRole("tooltip")).toHaveText("Help");
