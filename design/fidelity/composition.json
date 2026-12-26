@@ -535,10 +535,6 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"authoring\""
-        },
-        {
-          "file": "research-frame-header.tsx",
-          "text": "Coming later"
         }
       ]
     },
@@ -735,18 +731,6 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"limit\", \"Monthly limit\""
-        }
-      ]
-    },
-    {
-      "id": "settings.keywords",
-      "area": "settings",
-      "control": "Project settings: Keywords",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1008",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"keywords\", \"Keywords\""
         }
       ]
     },
