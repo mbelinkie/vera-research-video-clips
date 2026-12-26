@@ -1017,13 +1017,18 @@ async function resolveSourceTranscript(
     );
   }
   if (startedCloud) {
+    const billedSeconds =
+      audioSeconds ??
+      Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
+        1_000;
     await options.finishCloudSpeechToText?.({
       operationId: claimed.job.id,
       attempt: claimed.lease.attempt,
       state: "succeeded",
-      quantity:
-        Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
-        1_000,
+      // The provider bills the whole recording, not only what was said (#1024).
+      ...(billedSeconds > 0
+        ? { quantity: billedSeconds }
+        : { billed: true as const }),
     });
   }
   const translationCapability = pair
