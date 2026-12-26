@@ -300,7 +300,8 @@ async function pdfWorkspaceScenario(
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
     if (longReport) {
       const progress = workspace.getByRole("status").filter({
-        hasText: /Searching PDF… \d+ of 300 pages/,
+        hasText:
+          /Searching PDF… (?:[0-9]|[1-9][0-9]|[12][0-9]{2}) of 300 pages/,
       });
       const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
       const pageNumber = workspace.getByRole("textbox", {
@@ -345,10 +346,14 @@ async function pdfWorkspaceScenario(
         }),
       ).toBeEnabled();
       await expect(
-        workspace.getByText("+28 no hits", { exact: true }),
+        workspace
+          .locator(".pdf-keyword-row > .pdf-keyword-note")
+          .filter({ hasText: "+28 no hits" }),
       ).toBeVisible();
       await expect(
-        workspace.getByText("30 pages not searched", { exact: true }),
+        workspace
+          .locator(".pdf-keyword-row > .pdf-keyword-note")
+          .filter({ hasText: "30 pages not searched" }),
       ).toBeVisible();
       await expect(progress).toHaveCount(0);
       console.log(
@@ -424,10 +429,14 @@ async function pdfWorkspaceScenario(
         });
         await expect(keyword).toBeEnabled({ timeout: 30_000 });
         await expect(
-          reader.getByText("+1 no hits", { exact: true }),
+          reader
+            .locator(".pdf-keyword-row > .pdf-keyword-note")
+            .filter({ hasText: "+1 no hits" }),
         ).toBeVisible();
         await expect(
-          reader.getByText("1 page not searched", { exact: true }),
+          reader
+            .locator(".pdf-keyword-row > .pdf-keyword-note")
+            .filter({ hasText: "1 page not searched" }),
         ).toBeVisible();
         await keyword.click();
         await expect(
