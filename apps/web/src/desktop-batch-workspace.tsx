@@ -828,7 +828,7 @@ export function BatchWorkspace({
       };
       const submission = batchSubmissionFor(
         batchSubmission.current,
-        batchScope,
+        JSON.stringify([projectId, currentUserId]),
         intent,
       );
       batchSubmission.current = submission;
@@ -845,12 +845,14 @@ export function BatchWorkspace({
         },
       );
       const created = CreateTranscriptionBatchResponseSchema.parse(payload);
+      // Answered, so the same form is a new batch next time, even if the
+      // person has moved to another project since.
+      batchSubmission.current = undefined;
       if (
         created.batch.projectId !== projectId ||
         currentSnapshot.current.scope !== snapshot.scope
       )
         return;
-      batchSubmission.current = undefined;
       setSelectedBatch(created);
       selectBatchId(created.batch.id);
       setBatchName("");

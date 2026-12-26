@@ -66,7 +66,8 @@ export function sameBatchSnapshot(
 }
 
 export type BatchSubmission = Readonly<{
-  scope: BatchScope;
+  /** The project and person. Reconnecting to them must not make a new batch. */
+  scope: string;
   key: string;
   id: string;
 }>;
@@ -74,7 +75,7 @@ export type BatchSubmission = Readonly<{
 /** Keep the same ID after an ambiguous response, not after a different intent. */
 export function batchSubmissionFor(
   previous: BatchSubmission | undefined,
-  scope: BatchScope,
+  scope: string,
   intent: unknown,
   newId: () => string = () => crypto.randomUUID(),
 ): BatchSubmission {

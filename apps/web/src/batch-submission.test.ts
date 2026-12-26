@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { batchSubmissionFor } from "./source-batch-handoff.ts";
 
 it("retains a failed submission ID only for the same scope and intent", () => {
-  const scope = {};
+  const scope = "project A, person A";
   let next = 0;
   const newId = vi.fn(() => String(++next));
   const intent = {
@@ -22,9 +22,9 @@ it("retains a failed submission ID only for the same scope and intent", () => {
     newId,
   );
   expect(changed.id).not.toBe(initial.id);
-  expect(batchSubmissionFor(initial, {}, intent, newId).id).not.toBe(
-    initial.id,
-  );
+  expect(
+    batchSubmissionFor(initial, "project B, person A", intent, newId).id,
+  ).not.toBe(initial.id);
   // Successful response clears the receipt; even identical form contents are new.
   expect(batchSubmissionFor(undefined, scope, intent, newId).id).not.toBe(
     initial.id,

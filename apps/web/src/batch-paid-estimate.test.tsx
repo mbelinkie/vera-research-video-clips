@@ -155,7 +155,11 @@ async function open(
   const root = createRoot(
     document.getElementById("root")! as unknown as HTMLElement,
   );
-  const show = (choices: Choices, handoff = shared.externalInputsRequest) =>
+  const show = (
+    choices: Choices,
+    handoff = shared.externalInputsRequest,
+    at: { projectId?: string; batchScope?: object } = {},
+  ) =>
     act(async () => {
       const paid = {
         transcriptionExecutionPolicy: choices.policy,
@@ -169,6 +173,7 @@ async function open(
           <HostedBatchWorkspace
             {...({
               ...shared,
+              ...at,
               externalInputsRequest: handoff,
               ...paid,
               autoConnect: false,
@@ -179,6 +184,7 @@ async function open(
           <DesktopBatchWorkspace
             {...({
               ...shared,
+              ...at,
               externalInputsRequest: handoff,
               ...paid,
               destination: "videos",
@@ -200,6 +206,15 @@ async function open(
     act(async () => {
       button(name).dispatchEvent(new window.Event("click", { bubbles: true }));
     });
+  const type = (selector: string, value: string) =>
+    act(async () => {
+      // React loaded before this document existed, so it can't see typing
+      // here. Hand the new text to the field's own handler instead.
+      const props = Object.entries(document.querySelector(selector)!).find(
+        ([key]) => key.startsWith("__reactProps"),
+      )![1] as { onChange(event: unknown): void };
+      props.onChange({ target: { value } });
+    });
   await show(first);
   return {
     created,
@@ -209,18 +224,17 @@ async function open(
     /** The same link again, as a new request from the person. */
     addLinkAgain: (choices: Choices) =>
       show(choices, { scope: batchScope, inputs: [link] }),
+    /** Connect fails, which clears the project, and then works again. */
+    reconnect: async (choices: Choices) => {
+      await show(choices, shared.externalInputsRequest, {
+        projectId: "",
+        batchScope: {},
+      });
+      await show(choices, shared.externalInputsRequest, { batchScope: {} });
+    },
     typeName: (value: string) =>
-      act(async () => {
-        const input = document.querySelector<HTMLInputElement>(
-          ".batch-create-card input:not([type])",
-        )!;
-        // React loaded before this document existed, so it can't see typing
-        // here. Hand the new text to the field's own handler instead.
-        const props = Object.entries(input).find(([key]) =>
-          key.startsWith("__reactProps"),
-        )![1] as { onChange(event: unknown): void };
-        props.onChange({ target: { value } });
-      }),
+      type(".batch-create-card input:not([type])", value),
+    typeLinks: (value: string) => type(".batch-create-card textarea", value),
     card: () => document.querySelector(".batch-create-card")!.textContent!,
     /** The line directly under the Create batch row. */
     besideCreate: () =>
@@ -385,6 +399,24 @@ describe("retrying a desktop batch after a lost response (#976)", () => {
       inputs: [link],
     });
     expect(screen.created[3]!.submissionId).not.toBe(ids[0]);
+    await screen.close();
+  });
+
+  it("repeats the submission after reconnecting to the same project", async () => {
+    const choices = { policy: local };
+    const screen = await open("desktop", choices, { paidEstimate: null });
+    await screen.reconnect(choices);
+    await screen.typeLinks(link);
+    screen.server.loseResponses = 1;
+    await screen.press("Preflight");
+    await screen.press("Create batch");
+    await screen.reconnect(choices);
+    await screen.press("Preflight");
+    await screen.press("Create batch");
+    expect(screen.created).toHaveLength(2);
+    expect(screen.created[1]!.submissionId).toBe(
+      screen.created[0]!.submissionId,
+    );
     await screen.close();
   });
 
