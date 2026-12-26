@@ -1147,7 +1147,8 @@ function App() {
     if (!browserMode || explicitFixture || !sessionUserId || !projectsLoaded)
       return;
     const controller = new AbortController();
-    void accountRequest("/api/home", { signal: controller.signal })
+    // `true`: losing only this request must not take the page away.
+    void accountRequest("/api/home", { signal: controller.signal }, true)
       .then((payload) => {
         if (!controller.signal.aborted)
           setHomeState({ generation, own: OwnHomeStateSchema.parse(payload) });
@@ -1155,14 +1156,31 @@ function App() {
       .catch(() => undefined);
     return () => controller.abort();
   }, [accountRequest, generation, projects, projectsLoaded, sessionUserId]);
+  // Reading an archived project writes nothing (#286). Home does not list one,
+  // and bringing it back while it is open reports it then.
+  const openedProject = projects.find((project) => project.id === projectId);
+  const reportsOpened =
+    openedProject !== undefined &&
+    !("state" in openedProject && openedProject.state === "archived");
   // Research is this person's last-used mode from here on.
   useEffect(() => {
-    if (!browserMode || explicitFixture || !projectId || !openedEpoch) return;
-    void accountRequest(`/api/projects/${projectId}/opened`, {
-      method: "POST",
-      body: JSON.stringify({ mode: "research", admissionEpoch: openedEpoch }),
-    }).catch(() => undefined);
-  }, [accountRequest, projectId, openedEpoch]);
+    if (
+      !browserMode ||
+      explicitFixture ||
+      !projectId ||
+      !openedEpoch ||
+      !reportsOpened
+    )
+      return;
+    void accountRequest(
+      `/api/projects/${projectId}/opened`,
+      {
+        method: "POST",
+        body: JSON.stringify({ mode: "research", admissionEpoch: openedEpoch }),
+      },
+      true,
+    ).catch(() => undefined);
+  }, [accountRequest, projectId, openedEpoch, reportsOpened]);
   const readOwnAdmission = useCallback(
     async (
       id: string,

@@ -8711,6 +8711,27 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await expect(row(bob)).toBeVisible();
     await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
 
+    // Losing only these requests costs the markers, never the page.
+    await b!.route(
+      /\/cloud-api\/api\/(?:home|projects\/[^/]+\/opened)$/u,
+      (r) => r.abort(),
+    );
+    const lost = bob.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/api/home"),
+    );
+    await bob.reload();
+    await lost;
+    await expect(row(bob)).toContainText("Opens in Research");
+    const unreported = bob.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/opened"),
+    );
+    await row(bob).locator("[data-popen]").click();
+    await unreported;
+    await expect(bob.locator("[data-toptitle]")).toHaveText(name);
+    await b!.unroute(/\/cloud-api\/api\/(?:home|projects\/[^/]+\/opened)$/u);
+    await bob.locator("[data-vera-home]").click();
+    await expect(row(bob)).toBeVisible();
+
     // A name of someone else's project is free; one's own is not.
     const create = async (page: Page) => {
       await page.locator("[data-newp-btn]").click();
