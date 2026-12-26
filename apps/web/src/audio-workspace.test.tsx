@@ -1,0 +1,625 @@
+import { act } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  LibrarySourceSchema,
+  LibraryItemSchema,
+  ProjectKeywordCatalogSchema,
+} from "@research-video/contracts";
+import { normalizeGeneratedTranscript } from "@research-video/transcript";
+import { AddAudioFields } from "./add-source-panels.tsx";
+import { addAudio, emptyAddDetails } from "./add-source-intake.ts";
+import {
+  AudioWorkspace,
+  AudioTranscriptStatus,
+  audioKeywordHits,
+} from "./audio-workspace.tsx";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
+import type { AudioSelectionTarget } from "./source-route.ts";
+import type { ResearchRequest } from "./research-library-data.ts";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const sourceId = "22222222-2222-4222-8222-222222222222";
+const userId = "33333333-3333-4333-8333-333333333333";
+const time = "2026-12-15T00:00:00.000Z";
+const sha256 = "a".repeat(64);
+const source = LibrarySourceSchema.parse({
+  id: sourceId,
+  projectId,
+  version: 1,
+  kind: "audio",
+  bibliography: { title: { value: "Synthetic audio", state: "confirmed" } },
+  details: { role: "speech" },
+});
+const saved = LibraryItemSchema.parse({
+  id: "44444444-4444-4444-8444-444444444444",
+  projectId,
+  sourceId,
+  createdBy: userId,
+  kind: "audio",
+  version: 1,
+  createdAt: time,
+  updatedAt: time,
+  notes: "",
+  topics: ["Field recording"],
+  content: {
+    title: "Previously logged",
+    startMs: 500,
+    endMs: 1200,
+    role: "music",
+  },
+});
+const speech = {
+  audioSha256: sha256,
+  language: "en",
+  model: "synthetic",
+  segments: [
+    { startMs: 500, endMs: 1200, text: "Maple trees." },
+    { startMs: 1400, endMs: 1800, text: "Maple leaves." },
+  ],
+};
+const manifest = {
+  durationMs: 12000,
+  peaks: Array.from({ length: 256 }, () => 0.4),
+  origin: { kind: "url" },
+  playbackDurationMs: 12000,
+  playbackSha256: sha256,
+  mimeType: "audio/wav",
+};
+const keyword = {
+  id: "55555555-5555-4555-8555-555555555555",
+  projectId,
+  label: "Maple",
+  enabled: true,
+  version: 1,
+  createdBy: { userId, handle: "researcher", displayName: "Researcher" },
+  createdAt: time,
+  updatedAt: time,
+  matchCount: 100,
+  sourceCount: 20,
+  aliases: [
+    {
+      id: "66666666-6666-4666-8666-666666666666",
+      projectId,
+      keywordId: "55555555-5555-4555-8555-555555555555",
+      language: "en",
+      phrase: "Maple",
+      normalizedPhrase: "maple",
+      enabled: true,
+      version: 1,
+      createdBy: { userId, handle: "researcher", displayName: "Researcher" },
+      createdAt: time,
+      updatedAt: time,
+    },
+  ],
+};
+function keywordCatalog() {
+  return ProjectKeywordCatalogSchema.parse({
+    projectId,
+    keywordSetVersion: 1,
+    counts: {
+      updating: false,
+      pendingSourceCount: 0,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    },
+    phraseConflicts: [],
+    suggestions: [],
+    keywords: [keyword],
+  });
+}
+function workspace(
+  request: ResearchRequest,
+  canWrite: boolean,
+  openSelection?: AudioSelectionTarget,
+  onLogged = vi.fn(),
+) {
+  return (
+    <AudioWorkspace
+      request={request}
+      source={source}
+      canWrite={canWrite}
+      userId={userId}
+      file={undefined}
+      onRelinked={vi.fn()}
+      onLogged={onLogged}
+      openSelection={openSelection}
+    />
+  );
+}
+function fakeRead(
+  transcript: () => Promise<Response>,
+  wrongFirstReceipt = false,
+) {
+  let writes = 0;
+  return vi.fn<ResearchRequest>(async (path, init) => {
+    if (path.endsWith("/items") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      writes++;
+      return Response.json({
+        ...saved,
+        content:
+          wrongFirstReceipt && writes === 1
+            ? { ...body.content, endMs: body.content.endMs - 1 }
+            : body.content,
+        topics: body.topics,
+        notes: body.notes,
+      });
+    }
+    if (path.endsWith("/transcript")) return transcript();
+    if (path.endsWith("/playback"))
+      return new Response(new Blob(["synthetic"], { type: "audio/wav" }));
+    if (path.endsWith("/keywords")) return Response.json(keywordCatalog());
+    if (path.includes("/items?")) return Response.json([saved]);
+    if (path.endsWith("/members") || path.endsWith("/clip-tags"))
+      return Response.json([]);
+    if (path.endsWith("/audio/" + sourceId)) return Response.json(manifest);
+    throw new Error("Unexpected request " + path);
+  });
+}
+describe("approved Sound layout values", () => {
+  it("counts actual matches, not project-wide counters or design examples", async () => {
+    const transcript = await normalizeGeneratedTranscript({
+      videoId: sourceId,
+      language: speech.language,
+      model: speech.model,
+      provider: "whisper.cpp",
+      segments: speech.segments,
+    });
+    expect(
+      audioKeywordHits(transcript, ["Maple", "Oak"]).map(
+        ({ label, matches }) => [label, matches.length],
+      ),
+    ).toEqual([
+      ["Maple", 2],
+      ["Oak", 0],
+    ]);
+    expect(audioKeywordHits(undefined, ["Maple"])[0]?.matches).toEqual([]);
+  });
+  it("shows dark status content, with retry only for a failed read", () => {
+    const pending = renderToStaticMarkup(
+      <AudioTranscriptStatus error={undefined} onRetry={vi.fn()} />,
+    );
+    expect(pending).toContain("Transcript pending");
+    expect(pending).not.toContain("Try again");
+    expect(pending).not.toContain("audio-speech");
+    const failed = renderToStaticMarkup(
+      <AudioTranscriptStatus error="read failed" onRetry={vi.fn()} />,
+    );
+    expect(failed).toContain("Transcript unavailable");
+    expect(failed).toContain("Try again");
+  });
+  it("keeps the player, writer form and saved list mounted as words arrive", async () => {
+    const pending = deferredResponse();
+    const request = fakeRead(() => pending.promise);
+    const panel = await renderPanel(workspace(request, true));
+    try {
+      const left = panel.find(".audio-transcript-pane");
+      const right = panel.find(".audio-right-pane");
+      const form = panel.find("form.audio-form");
+      const player = panel.find(".audio-player");
+      expect(left.textContent).toContain("Transcript pending");
+      expect(left.querySelector(".audio-speech")).toBeNull();
+      expect(right.textContent).toContain("Previously logged");
+      expect(right.textContent).toContain("Music");
+      expect(panel.host.querySelector("select")).toBeNull();
+      await act(async () =>
+        pending.resolve(Response.json({ transcript: speech })),
+      );
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(left.querySelector(".audio-speech")?.textContent).toContain(
+          "Maple",
+        );
+        expect(left.querySelector(".audio-keywords")?.textContent).toContain(
+          "Maple 2",
+        );
+      });
+      expect(panel.find(".audio-transcript-pane")).toBe(left);
+      expect(panel.find(".audio-right-pane")).toBe(right);
+      expect(panel.find("form.audio-form")).toBe(form);
+      expect(panel.find(".audio-player")).toBe(player);
+      expect(left.querySelector(".audio-speech")?.textContent).toContain(
+        "Maple",
+      );
+      expect(left.querySelector(".audio-keywords")?.textContent).toContain(
+        "Maple",
+      );
+      expect(left.querySelector(".audio-keywords")?.textContent).not.toContain(
+        "100",
+      );
+      expect(
+        left.querySelector('[aria-label="Search transcript"]'),
+      ).not.toBeNull();
+      expect(right.textContent).toContain("Previously logged");
+      await act(async () => {
+        panel.type(
+          panel.find<HTMLInputElement>(
+            "form input[required]:not([type=number])",
+          ),
+          "New clip",
+        );
+        panel.type(
+          panel.find<HTMLInputElement>('input[name="speaker"]'),
+          "  Speaker  ",
+        );
+        panel.type(panel.find<HTMLTextAreaElement>("textarea"), "A note");
+      });
+      await act(async () => {
+        form.dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        );
+      });
+      const write = request.mock.calls.find(
+        ([path, init]) => path.endsWith("/items") && init?.method === "POST",
+      );
+      expect(write).toBeDefined();
+      expect(JSON.parse(String(write?.[1]?.body))).toMatchObject({
+        content: {
+          title: "New clip",
+          startMs: 0,
+          endMs: 12000,
+          speaker: "Speaker",
+        },
+        notes: "A note",
+        kind: "audio",
+        sourceId,
+      });
+      expect(JSON.parse(String(write?.[1]?.body)).content).not.toHaveProperty(
+        "role",
+      );
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("rejects a wrong range receipt, retaining the same retry key until a verified save", async () => {
+    const request = fakeRead(
+      async () => Response.json({ transcript: null }),
+      true,
+    );
+    const logged = vi.fn();
+    const panel = await renderPanel(
+      workspace(request, true, undefined, logged),
+    );
+    try {
+      const form = panel.find("form.audio-form");
+      await act(async () =>
+        panel.type(
+          panel.find<HTMLInputElement>(
+            "form input[required]:not([type=number])",
+          ),
+          "A clip",
+        ),
+      );
+      const submit = () =>
+        form.dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        );
+      await act(async () => {
+        submit();
+      });
+      expect(panel.host.textContent).toContain(
+        "The saved audio selection did not match",
+      );
+      expect(logged).not.toHaveBeenCalled();
+      await act(async () => {
+        submit();
+      });
+      const writes = request.mock.calls
+        .filter(
+          ([path, init]) => path.endsWith("/items") && init?.method === "POST",
+        )
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+      expect(logged).toHaveBeenCalledOnce();
+      expect(panel.host.textContent).toContain("Audio selection saved.");
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("opens a verified range once, allows local edits, then accepts a distinct intent", async () => {
+    const request = fakeRead(async () => Response.json({ transcript: null }));
+    const target: AudioSelectionTarget = {
+      kind: "audio_selection",
+      intentId: "first",
+      projectId,
+      sourceId,
+      itemId: saved.id,
+      startMs: 500,
+      endMs: 1200,
+    };
+    const panel = await renderPanel(workspace(request, true, target));
+    try {
+      const bound = () =>
+        panel.find('[aria-label="In handle"]').getAttribute("aria-valuenow");
+      expect(bound()).toBe("500");
+      await act(async () => panel.click(panel.find('[aria-label="In later"]')));
+      expect(bound()).toBe("600");
+      await panel.rerender(workspace(request, true, { ...target }));
+      expect(bound()).toBe("600");
+      await panel.rerender(
+        workspace(request, true, {
+          ...target,
+          intentId: "second",
+          startMs: 800,
+        }),
+      );
+      expect(bound()).toBe("800");
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+      await panel.rerender(
+        workspace(request, true, {
+          ...target,
+          intentId: "invalid",
+          endMs: 12001,
+        }),
+      );
+      expect(panel.host.textContent).toContain(
+        "outside the known sound duration",
+      );
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("lets a Viewer read and listen without offering a clip form or role choices", async () => {
+    const request = fakeRead(async () => Response.json({ transcript: speech }));
+    const panel = await renderPanel(workspace(request, false));
+    try {
+      expect(panel.host.querySelector("form.audio-form")).toBeNull();
+      expect(panel.host.querySelector("select")).toBeNull();
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(
+          panel.host.querySelector(".audio-speech")?.textContent,
+        ).toContain("Maple");
+      });
+      expect(panel.host.querySelector(".audio-player")).not.toBeNull();
+      expect(panel.host.textContent).toContain("Previously logged");
+    } finally {
+      await panel.unmount();
+    }
+  });
+});
+
+describe("role-free audio intake", () => {
+  it("does not render or initialize a source role choice", () => {
+    const details = { ...emptyAddDetails(), title: "Synthetic" };
+    expect(details).not.toHaveProperty("role");
+    for (const file of [false, true]) {
+      const markup = renderToStaticMarkup(
+        <AddAudioFields
+          file={file}
+          details={details}
+          busy={false}
+          onChange={vi.fn()}
+          onEnter={vi.fn()}
+        />,
+      );
+      expect(markup).toContain("Source name");
+      expect(markup).not.toContain("Source role");
+      expect(markup).not.toContain("adda-role");
+      expect(markup).not.toContain("<select");
+    }
+  });
+  it("sends a roleless URL import even with a restored old role draft, keeping legacy source reads", async () => {
+    const request = vi.fn<ResearchRequest>(async () => Response.json(source));
+    const details = {
+      ...emptyAddDetails(),
+      title: "  Synthetic  ",
+      role: "speech",
+    };
+    await expect(
+      addAudio(
+        {
+          request,
+          projectId,
+          key: "audio-intent",
+          signal: new AbortController().signal,
+        },
+        "https://example.test/sound.wav",
+        details,
+      ),
+    ).resolves.toMatchObject({ id: sourceId });
+    const payload = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+    expect(payload).toEqual({
+      title: "Synthetic",
+      url: "https://example.test/sound.wav",
+      idempotencyKey: "audio-intent",
+    });
+    expect(source.details).toHaveProperty("role", "speech");
+  });
+});
+
+describe("live automatic Sound workspace", () => {
+  const policy = {
+    projectId,
+    policy: { state: "automatic", version: 1 },
+    workload: {
+      queuedJobs: 0,
+      activeJobs: 0,
+      queuedKnownDurationMs: 0,
+      activeKnownDurationMs: 0,
+      queuedUnknownDurationCount: 0,
+      activeUnknownDurationCount: 0,
+      unprocessedActiveVideoCount: 0,
+    },
+  };
+  function Mounted({
+    request,
+    canWrite,
+    selected = source,
+  }: {
+    request: ResearchRequest;
+    canWrite: boolean;
+    selected?: typeof source;
+  }) {
+    const controller = useAudioTranscriptController(
+      request,
+      projectId,
+      userId,
+      canWrite,
+      false,
+    );
+    return (
+      <AudioWorkspace
+        request={request}
+        source={selected}
+        canWrite={canWrite}
+        userId={userId}
+        file={undefined}
+        onRelinked={vi.fn()}
+        onLogged={vi.fn()}
+        transcriptController={controller}
+      />
+    );
+  }
+  it("starts pending audio automatically, refreshes ready words and preserves the log form", async () => {
+    let state = "pending";
+    const recognizing = deferredResponse();
+    const base = fakeRead(async () =>
+      Response.json({ transcript: state === "ready" ? speech : null }),
+    );
+    const request = vi.fn<ResearchRequest>(async (path, init, target) => {
+      if (path.endsWith("/local-processing")) return Response.json(policy);
+      if (path.endsWith("/transcript/status"))
+        return Response.json({
+          state,
+          active: false,
+          attempt: state === "pending" ? 0 : 1,
+        });
+      if (path.endsWith("/transcript") && init?.method === "POST") {
+        const response = await recognizing.promise;
+        state = "ready";
+        return response;
+      }
+      return base(path, init, target);
+    });
+    const panel = await renderPanel(<Mounted request={request} canWrite />);
+    try {
+      const form = panel.find("form.audio-form");
+      await vi.waitFor(() =>
+        expect(
+          request.mock.calls.filter(([, init]) => init?.method === "POST"),
+        ).toHaveLength(1),
+      );
+      await act(async () => recognizing.resolve(Response.json(speech)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(
+          panel.host.querySelector(".audio-speech")?.textContent,
+        ).toContain("Maple");
+      });
+      expect(panel.find("form.audio-form")).toBe(form);
+      expect(
+        request.mock.calls.filter(([, init]) => init?.method === "POST"),
+      ).toHaveLength(1);
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("a Viewer reads durable silence but never starts recognition or sees a mutation retry", async () => {
+    const base = fakeRead(async () => Response.json({ transcript: null }));
+    const request = vi.fn<ResearchRequest>(async (path, init, target) =>
+      path.endsWith("/transcript/status")
+        ? Response.json({ state: "no_speech", active: false, attempt: 1 })
+        : base(path, init, target),
+    );
+    const panel = await renderPanel(
+      <Mounted request={request} canWrite={false} />,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(panel.host.textContent).toContain("No speech detected"),
+      );
+      expect(panel.host.querySelector("form.audio-form")).toBeNull();
+      expect(panel.host.textContent).not.toContain("Try again");
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+      expect(
+        request.mock.calls.some(([path]) => path.endsWith("local-processing")),
+      ).toBe(false);
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("does not auto-retry terminal recognition failure; retry is a distinct action", async () => {
+    const base = fakeRead(async () => Response.json({ transcript: null }));
+    let state = "unavailable";
+    const request = vi.fn<ResearchRequest>(async (path, init, target) => {
+      if (path.endsWith("/local-processing")) return Response.json(policy);
+      if (path.endsWith("/transcript/status"))
+        return Response.json({ state, active: false, attempt: 1 });
+      if (path.endsWith("/transcript") && init?.method === "POST") {
+        state = "no_speech";
+        return Response.json(null);
+      }
+      return base(path, init, target);
+    });
+    const panel = await renderPanel(<Mounted request={request} canWrite />);
+    try {
+      await vi.waitFor(() =>
+        expect(panel.host.textContent).toContain("Transcript unavailable"),
+      );
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+      await act(async () => panel.click(panel.button("Try again")));
+      await vi.waitFor(() =>
+        expect(panel.host.textContent).toContain("No speech detected"),
+      );
+      const writes = request.mock.calls.filter(
+        ([, init]) => init?.method === "POST",
+      );
+      expect(writes).toHaveLength(1);
+      expect(JSON.parse(String(writes[0]?.[1]?.body))).toEqual({
+        mode: "url",
+        retry: true,
+      });
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("one missing-original notice remains read-only for Viewer and uses checksum picker for writer", async () => {
+    const base = fakeRead(async () => Response.json({ transcript: speech }));
+    const request = vi.fn<ResearchRequest>(async (path, init, target) =>
+      path.endsWith("/audio/" + sourceId)
+        ? Response.json({
+            ...manifest,
+            origin: { kind: "file", originalSha256: sha256 },
+            playbackDurationMs: 1000,
+          })
+        : base(path, init, target),
+    );
+    const viewer = await renderPanel(
+      <Mounted request={request} canWrite={false} />,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(
+          viewer.host.querySelectorAll(".audio-missing-original"),
+        ).toHaveLength(1),
+      );
+      expect(viewer.host.textContent).not.toContain("Find the file");
+      expect(viewer.host.textContent).not.toContain("Relink the original for");
+    } finally {
+      await viewer.unmount();
+    }
+    const writer = await renderPanel(<Mounted request={request} canWrite />);
+    try {
+      await vi.waitFor(() =>
+        expect(
+          writer.host.querySelectorAll(".audio-missing-original"),
+        ).toHaveLength(1),
+      );
+      expect(writer.button("Find the file…")).toBeDefined();
+      expect(writer.host.querySelector('input[type="file"]')).not.toBeNull();
+    } finally {
+      await writer.unmount();
+    }
+  });
+});

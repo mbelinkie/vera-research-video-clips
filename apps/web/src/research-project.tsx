@@ -53,6 +53,7 @@ import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
 import { AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import {
@@ -184,13 +185,24 @@ export function ResearchProject({
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const audioTarget =
+    openTarget?.kind === "audio_selection" ? openTarget : undefined;
   const sourceTarget =
-    openTarget?.kind === "local_clip" ? undefined : openTarget;
+    openTarget?.kind === "local_clip" || openTarget?.kind === "audio_selection"
+      ? undefined
+      : openTarget;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
+  );
+  const audioTranscripts = useAudioTranscriptController(
+    request,
+    projectId,
+    userId,
+    canWrite,
+    localImport,
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
@@ -1031,7 +1043,9 @@ export function ResearchProject({
           className={
             framed || earlyPlayback
               ? "research-source-workspace research-source-workspace--video"
-              : "research-source-workspace"
+              : source?.kind === "audio"
+                ? "research-source-workspace research-source-workspace--audio"
+                : "research-source-workspace"
           }
           aria-label="Source workspace"
         >
@@ -1386,19 +1400,19 @@ export function ResearchProject({
           {source?.kind === "audio" && (
             <AudioWorkspace
               key={source.id}
+              openSelection={audioTarget}
+              transcriptController={audioTranscripts}
               request={request}
               source={source}
               canWrite={canWrite}
               userId={userId}
               refreshFromProject={refresh}
-              localSpeech={localImport}
               file={
                 localAudio?.sourceId === source.id ? localAudio.file : undefined
               }
               onRelinked={(file) =>
                 setLocalAudio({ sourceId: source.id, file })
               }
-              onSourceChange={sourceChanged}
               onLogged={bump}
             />
           )}

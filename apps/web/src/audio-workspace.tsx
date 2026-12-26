@@ -1,21 +1,31 @@
 import { offReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
-import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useId,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { z } from "zod";
 import {
   AudioAssetManifestSchema,
-  AudioRoleSchema,
   AudioSpeechTranscriptSchema,
+  AudioTranscriptStatusSchema,
+  type AudioTranscriptStatus as TranscriptJobStatus,
   CreateItemRequestSchema,
   LibraryItemSchema,
-  LibrarySourceSchema,
   MaxAudioBytes,
   type LibrarySource,
   type LibraryItem,
+  type NormalizedTranscript,
 } from "@research-video/contracts";
 import {
   deriveTranscriptSelection,
   normalizeGeneratedTranscript,
+  searchTranscriptOccurrences,
   type TranscriptSelectionBoundary,
 } from "@research-video/transcript";
 import {
@@ -23,14 +33,7 @@ import {
   audioRoles,
   audioTime,
   type AudioRange,
-  type AudioRole,
 } from "./audio-player.tsx";
-import { prepareLocalAudio } from "./audio-waveform.ts";
-import { LiftedAudioSelectionCard } from "./lifted/audio-selection-card.generated.tsx";
-import {
-  audioSelectionCardValues,
-  plainCardText,
-} from "./lifted/audio-selection-card-values.ts";
 import {
   researchError,
   useResearchMutation,
@@ -41,9 +44,7 @@ import {
   listItems,
   projectPath,
   readResearch,
-  ResearchRequestError,
   verifyItem,
-  verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
@@ -51,12 +52,20 @@ import {
   recordAuthorDescription,
 } from "./video-rail-records.ts";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
+import { registeredFile, useLocalOriginal } from "./local-file-player.tsx";
+
+import { useProjectKeywords } from "./video-transcript-records.ts";
 import {
-  LocalOriginalStatus,
-  localFilePath,
-  registeredFile,
-  useLocalOriginal,
-} from "./local-file-player.tsx";
+  moveAudioBound,
+  validAudioRange,
+  type AudioBound,
+} from "./audio-range.ts";
+import {
+  matchesAudioTarget,
+  type AudioSelectionTarget,
+} from "./source-route.ts";
+import { type AudioTranscriptController } from "./audio-transcript-controller.ts";
+import "./audio-workspace.css";
 
 export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
 
@@ -69,40 +78,76 @@ export async function originalChecksum(file: File) {
   ).join("");
 }
 
-function RoleField({
-  value,
-  label,
-  onChange,
-  disabled,
-}: {
-  value: AudioRole | "";
-  label: string;
-  onChange(value: AudioRole | ""): void;
-  disabled?: boolean;
-}) {
-  return (
-    <label>
-      {label}
-      <select
-        value={value}
-        onChange={(event) =>
-          onChange(
-            event.target.value ? AudioRoleSchema.parse(event.target.value) : "",
-          )
-        }
-        disabled={disabled}
-      >
-        <option value="">No role</option>
-        {Object.entries(audioRoles).map(([role, title]) => (
-          <option key={role} value={role}>
-            {title}
-          </option>
-        ))}
-      </select>
-    </label>
+/** The catalog deduplicates topics and uses project dictionary capitalization. */
+function normalizedAudioTopics(topics: readonly string[]) {
+  return JSON.stringify(
+    [
+      ...new Set(
+        topics.map((topic) =>
+          topic.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
+        ),
+      ),
+    ].sort(),
   );
 }
 
+export function audioKeywordHits(
+  transcript: NormalizedTranscript | undefined,
+  keywords: readonly string[],
+) {
+  return keywords.map((label) => ({
+    label,
+    matches: searchTranscriptOccurrences(transcript, label),
+  }));
+}
+
+export function AudioTranscriptStatus({
+  error,
+  status,
+  canWrite = true,
+  onRetry,
+}: {
+  error: string | undefined;
+  status?: TranscriptJobStatus | undefined;
+  canWrite?: boolean;
+  onRetry(): void;
+}) {
+  const unavailable = status?.state === "unavailable" || Boolean(error);
+  const silent = status?.state === "no_speech";
+  return (
+    <div
+      className="audio-transcript-status"
+      role={unavailable ? "alert" : "status"}
+    >
+      <strong>
+        {silent
+          ? "No speech detected"
+          : unavailable
+            ? "Transcript unavailable"
+            : status?.active
+              ? "Transcribing…"
+              : "Transcript pending"}
+      </strong>
+      <p>
+        {silent
+          ? "No words were detected. You can still listen and log clips."
+          : unavailable
+            ? "VERA couldn’t read the words. You can still listen and log clips."
+            : "The words will appear here when they’re ready. You can listen and log clips now."}
+      </p>
+      {unavailable && (error || canWrite) && (
+        <button type="button" onClick={onRetry}>
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+const pendingPoll = {
+  intervalMs: 4000,
+  while: (status: TranscriptJobStatus) => status.state === "pending",
+};
 const transcriptResponse = z.object({
   transcript: AudioSpeechTranscriptSchema.nullable(),
 });
@@ -140,24 +185,24 @@ export function AudioWorkspace({
   request,
   source,
   canWrite,
-  localSpeech,
   userId,
   refreshFromProject = 0,
   file,
   onRelinked,
-  onSourceChange,
   onLogged,
+  openSelection,
+  transcriptController,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
   canWrite: boolean;
-  localSpeech: boolean;
   userId?: string | undefined;
   refreshFromProject?: number;
   file: File | undefined;
   onRelinked(file: File): void;
-  onSourceChange(source: LibrarySource): void;
   onLogged(): void;
+  openSelection?: AudioSelectionTarget | undefined;
+  transcriptController?: AudioTranscriptController | undefined;
 }) {
   const { id, projectId } = source;
   const reference = registeredFile(source);
@@ -166,14 +211,12 @@ export function AudioWorkspace({
     projectId,
     reference ? id : undefined,
   );
-  const fullPlayback = Boolean(file || original.url);
-  const sourceRole = AudioRoleSchema.safeParse(
-    "role" in source.details ? source.details.role : undefined,
-  ).data;
+
   const project = projectPath(projectId);
   const path = `${project}/audio/${id}`;
   const transcriptPath = `${path}/transcript`;
   const player = useRef<HTMLAudioElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
   const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
   const [selectionIntent, setSelectionIntent] = useExpiryField(
     audioDraftKey + ":intent",
@@ -203,31 +246,40 @@ export function AudioWorkspace({
     canWrite,
     "Audio selection name",
   );
-  const [role, setRole] = useExpiryField<AudioRole | "" | undefined>(
-    audioDraftKey + ":role",
-    undefined,
-    canWrite,
-    "Audio selection role",
-  );
-  const [sourceRoleDraft, setSourceRoleDraft] = useState<{
-    value: AudioRole | "";
-    baseline: LibrarySource;
-  }>();
-  const [sourceRoleReview, setSourceRoleReview] = useState<LibrarySource>();
-  const [sourceRoleConflict, setSourceRoleConflict] = useState(false);
   const [topics, setTopics] = useExpiryField(
     audioDraftKey + ":topics",
     "",
     canWrite,
     "Audio selection Topics",
   );
+  const [speaker, setSpeaker] = useExpiryField(
+    audioDraftKey + ":speaker",
+    "",
+    canWrite,
+    "Audio selection speaker",
+  );
+  const [notes, setNotes] = useExpiryField(
+    audioDraftKey + ":notes",
+    "",
+    canWrite,
+    "Audio selection note",
+  );
+  const [openedRange, setOpenedRange] = useState<AudioRange>();
+  const handledOpen = useRef<string | undefined>(undefined);
+  const [openError, setOpenError] = useState("");
+  const [seekTarget, setSeekTarget] = useState<{
+    intentId: string;
+    ms: number;
+  }>();
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [transcriptRefresh, setTranscriptRefresh] = useState(0);
   const [sourceRetry, setSourceRetry] = useState(0);
   const [relinkError, setRelinkError] = useState("");
+  const [originalPlaybackFallback, setOriginalPlaybackFallback] =
+    useState(false);
   const [relinking, setRelinking] = useState(false);
-  const [busy, setBusy] = useState<"save" | "role" | "speech">();
+  const [busy, setBusy] = useState<"save">();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const write = useResearchMutation();
@@ -242,6 +294,33 @@ export function AudioWorkspace({
     true,
     sourceRetry,
   );
+  useEffect(() => {
+    if (
+      !manifest ||
+      !openSelection ||
+      handledOpen.current === openSelection.intentId
+    )
+      return;
+    handledOpen.current = openSelection.intentId;
+    if (!matchesAudioTarget(openSelection, source, manifest.durationMs)) {
+      setOpenedRange(undefined);
+      setSeekTarget(undefined);
+      setOpenError(
+        "The saved audio range is outside the known sound duration or has changed.",
+      );
+      return;
+    }
+    setOpenError("");
+    if (canWrite) changeIntent();
+    setOpenedRange({
+      startMs: openSelection.startMs,
+      endMs: openSelection.endMs,
+    });
+    setSeekTarget({
+      intentId: openSelection.intentId,
+      ms: openSelection.startMs,
+    });
+  }, [manifest, openSelection, source, canWrite]);
   const readTranscript = useCallback(
     async (signal: AbortSignal) => {
       const { transcript } = await readResearch(
@@ -265,8 +344,70 @@ export function AudioWorkspace({
   const transcript = useResearchRead(
     readTranscript,
     Boolean(manifest),
-    transcriptRefresh,
+    transcriptRefresh + refreshFromProject,
   );
+  const readStatus = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        transcriptPath + "/status",
+        AudioTranscriptStatusSchema,
+        { signal },
+      ),
+    [request, transcriptPath],
+  );
+  const job = useResearchRead(
+    readStatus,
+    Boolean(manifest && transcriptController && !transcript.data),
+    transcriptRefresh +
+      refreshFromProject +
+      (transcriptController?.revision ?? 0),
+    pendingPoll,
+  );
+  const startTranscript = transcriptController?.start;
+  const jobTarget = useMemo(
+    () =>
+      manifest
+        ? {
+            sourceId: id,
+            manifest,
+            registered: Boolean(reference),
+            originalAvailable: original.status === "available",
+            file,
+          }
+        : undefined,
+    [manifest, id, reference, original.status, file],
+  );
+  useEffect(() => {
+    if (job.data?.state === "ready" && !transcript.data)
+      setTranscriptRefresh((value) => value + 1);
+  }, [job.data?.state, transcript.data]);
+  useEffect(() => {
+    if (
+      canWrite &&
+      !transcript.data &&
+      jobTarget &&
+      job.data?.state === "pending" &&
+      !job.data.active
+    )
+      startTranscript?.(jobTarget);
+  }, [
+    canWrite,
+    transcript.data,
+    jobTarget,
+    job.data,
+    startTranscript,
+    transcriptController?.revision,
+  ]);
+  function retryTranscript() {
+    if (
+      canWrite &&
+      jobTarget &&
+      (job.data?.state === "unavailable" || transcriptController?.errorFor(id))
+    )
+      startTranscript?.(jobTarget, true);
+    setTranscriptRefresh((value) => value + 1);
+  }
   const loadSelections = useCallback(
     (signal: AbortSignal) =>
       readAudioSelections(request, projectId, id, page, signal),
@@ -297,17 +438,28 @@ export function AudioWorkspace({
     refresh,
   );
 
-  function editRange(next: Selection) {
-    changeIntent();
+  function editRange(next: Selection, preserveProvenance = false) {
+    setOpenedRange(undefined);
+    if (canWrite) changeIntent();
     const track = transcript.data?.track;
     setRangeDraft({
       range: next,
-      ...(next.excerpt && track
-        ? { trackId: track.id, contentSha256: track.contentSha256 }
-        : {}),
+      ...(preserveProvenance && next.excerpt
+        ? {
+            ...(rangeDraft?.trackId ? { trackId: rangeDraft.trackId } : {}),
+            ...(rangeDraft?.contentSha256
+              ? { contentSha256: rangeDraft.contentSha256 }
+              : {}),
+          }
+        : next.excerpt && track
+          ? { trackId: track.id, contentSha256: track.contentSha256 }
+          : {}),
     });
   }
-  const range = rangeDraft?.range;
+  function editBounds(next: AudioRange) {
+    editRange({ ...range, ...next }, true);
+  }
+  const range: Selection | undefined = openedRange ?? rangeDraft?.range;
   const selectionUnverified = Boolean(
     range?.excerpt &&
     (!transcript.data ||
@@ -350,7 +502,7 @@ export function AudioWorkspace({
   }
 
   async function mutate(
-    action: "save" | "role" | "speech",
+    action: "save",
     work: (signal: AbortSignal) => Promise<void>,
   ) {
     if (write.current) return;
@@ -370,139 +522,20 @@ export function AudioWorkspace({
     }
   }
 
-  function saveSourceRole(value: AudioRole | "", baseline: LibrarySource) {
-    if (write.current) return;
-    setSourceRoleDraft({ value, baseline });
-    void mutate("role", async (signal) => {
-      try {
-        const updated = verifySource(
-          await readResearch(
-            request,
-            `${project}/sources/${id}`,
-            LibrarySourceSchema,
-            {
-              ...jsonWrite("PATCH", {
-                expectedVersion: baseline.version,
-                details: { ...baseline.details, role: value || undefined },
-              }),
-              signal,
-            },
-          ),
-          projectId,
-          id,
-        );
-        if (!signal.aborted) {
-          onSourceChange(updated);
-          setSourceRoleDraft(undefined);
-          setSourceRoleConflict(false);
-          setSourceRoleReview(undefined);
-        }
-      } catch (caught) {
-        if (
-          !signal.aborted &&
-          caught instanceof ResearchRequestError &&
-          caught.status === 409
-        ) {
-          setSourceRoleConflict(true);
-          setSourceRoleReview(undefined);
-        }
-        throw caught;
-      }
-    });
-  }
-
-  function reloadSourceRole() {
-    void mutate("role", async (signal) => {
-      const latest = verifySource(
-        await readResearch(
-          request,
-          `${project}/sources/${id}`,
-          LibrarySourceSchema,
-          { signal, cache: "no-store" },
-        ),
-        projectId,
-        id,
-      );
-      if (!signal.aborted) {
-        onSourceChange(latest);
-        setSourceRoleReview(latest);
-      }
-    });
-  }
-
-  function transcribe() {
-    if (!manifest) return;
-    void mutate("speech", async (signal) => {
-      if (reference) {
-        await readResearch(
-          request,
-          localFilePath(projectId, id) + "/transcript",
-          AudioSpeechTranscriptSchema,
-          { method: "POST", signal },
-          "local",
-        );
-        if (!signal.aborted) setTranscriptRefresh((value) => value + 1);
-        return;
-      }
-      let input:
-        | { mode: "url" }
-        | {
-            mode: "file" | "kept_audio";
-            transcript: z.infer<typeof AudioSpeechTranscriptSchema>;
-          } = { mode: "url" };
-      if (localSpeech) {
-        const fileOrigin = manifest.origin.kind === "file";
-        let original: Blob | undefined = file;
-        if (!fileOrigin) {
-          const response = await request(`${path}/playback`, { signal });
-          if (!response.ok) throw new Error("The kept audio is unavailable.");
-          original = await response.blob();
-        }
-        if (!original) return;
-        try {
-          input = {
-            mode: fileOrigin ? "file" : "kept_audio",
-            transcript: await readResearch(
-              request,
-              transcriptPath,
-              AudioSpeechTranscriptSchema,
-              {
-                method: "POST",
-                headers: { "content-type": "application/octet-stream" },
-                body: original,
-                signal,
-              },
-              "local",
-            ),
-          };
-        } catch (error) {
-          if (
-            fileOrigin ||
-            !(error instanceof ResearchRequestError) ||
-            error.status !== 503
-          )
-            throw error;
-        }
-      } else if (manifest.origin.kind === "file") {
-        return;
-      }
-      signal.throwIfAborted();
-      await readResearch(request, transcriptPath, AudioSpeechTranscriptSchema, {
-        ...jsonWrite("POST", input),
-        signal,
-      });
-      if (!signal.aborted) setTranscriptRefresh((value) => value + 1);
-    });
-  }
-
   function seek(ms: number) {
-    if (
-      player.current &&
-      manifest &&
-      ms <= (fullPlayback ? manifest.durationMs : manifest.playbackDurationMs)
-    ) {
-      player.current.currentTime = ms / 1000;
-    }
+    setSeekTarget({ intentId: crypto.randomUUID(), ms });
+  }
+  function mark(bound: AudioBound) {
+    const audio = player.current;
+    if (manifest && audio && audio.readyState > 0)
+      editBounds(
+        moveAudioBound(
+          selection,
+          bound,
+          Math.round(audio.currentTime * 1000),
+          manifest.durationMs,
+        ),
+      );
   }
   function selectWords(
     anchor: TranscriptSelectionBoundary,
@@ -524,13 +557,12 @@ export function AudioWorkspace({
         text: passage.text,
       },
     });
-    setRole("speech");
     seek(passage.exportStartMs);
   }
 
   function save(event: FormEvent) {
     event.preventDefault();
-    if (selectionUnverified) return;
+    if (!canWrite || selectionUnverified) return;
     void mutate("save", async (signal) => {
       const result = CreateItemRequestSchema.safeParse({
         kind: "audio",
@@ -541,18 +573,24 @@ export function AudioWorkspace({
           startMs: selection.startMs,
           endMs: selection.endMs,
           text: selectionText,
-          role: (role ?? sourceRole) || undefined,
+          speaker: speaker.trim() || undefined,
         },
+        notes,
         topics: topics
           .split(",")
           .map((topic) => topic.trim())
           .filter(Boolean),
       });
-      if (!manifest || !result.success || selection.endMs > manifest.durationMs)
+      if (
+        !manifest ||
+        !result.success ||
+        result.data.kind !== "audio" ||
+        selection.endMs > manifest.durationMs
+      )
         throw new Error(
           "Enter a name, valid in and out points, and Topics of up to 80 characters.",
         );
-      verifyItem(
+      const receipt = verifyItem(
         await readResearch(request, `${project}/items`, LibraryItemSchema, {
           ...jsonWrite("POST", result.data),
           signal,
@@ -561,8 +599,25 @@ export function AudioWorkspace({
         id,
       );
       if (signal.aborted) return;
+      if (
+        receipt.kind !== "audio" ||
+        receipt.content.startMs !== result.data.content.startMs ||
+        receipt.content.endMs !== result.data.content.endMs ||
+        receipt.content.title !== result.data.content.title ||
+        receipt.content.speaker !== result.data.content.speaker ||
+        receipt.content.text !== result.data.content.text ||
+        receipt.content.role !== undefined ||
+        receipt.notes !== result.data.notes ||
+        normalizedAudioTopics(receipt.topics) !==
+          normalizedAudioTopics(result.data.topics)
+      )
+        throw new Error(
+          "The saved audio selection did not match this request. Try again.",
+        );
       changeIntent();
       setName("");
+      setSpeaker("");
+      setNotes("");
       setPage(0);
       setRefresh((value) => value + 1);
       setMessage("Audio selection saved.");
@@ -570,452 +625,563 @@ export function AudioWorkspace({
     });
   }
 
-  const validRange =
-    selection.startMs >= 0 &&
-    selection.startMs < selection.endMs &&
-    selection.endMs <= (manifest?.durationMs ?? 0);
+  const validRange = validAudioRange(selection, manifest?.durationMs ?? 0);
+  const formRef = useRef<HTMLFormElement>(null);
+  const keywords = useProjectKeywords(
+    request,
+    projectId,
+    Boolean(transcript.data),
+    refreshFromProject,
+  );
+  const [query, setQuery] = useState("");
+  const [matchIndex, setMatchIndex] = useState(0);
+  const keywordHits = useMemo(
+    () => audioKeywordHits(transcript.data ?? undefined, keywords),
+    [transcript.data, keywords],
+  );
+  const matches = useMemo(
+    () => searchTranscriptOccurrences(transcript.data ?? undefined, query),
+    [transcript.data, query],
+  );
+  const highlights = useMemo(
+    () => (query.trim() ? matches : keywordHits.flatMap((hit) => hit.matches)),
+    [matches, keywordHits, query],
+  );
+  const selectedTokenIds = useMemo(() => {
+    if (!transcript.data || !selectionText || !excerpt) return undefined;
+    const ids = new Set(
+      transcript.data.segments
+        .filter(
+          (segment) =>
+            segment.startMs >= excerpt.startMs &&
+            segment.endMs <= excerpt.endMs,
+        )
+        .map((segment) => segment.id),
+    );
+    return new Set(
+      transcript.data.tokens
+        .filter((token) => ids.has(token.segmentId))
+        .map((token) => token.id),
+    );
+  }, [transcript.data, selectionText, excerpt]);
+  const activeMatch = matches[matchIndex % Math.max(1, matches.length)];
+  function find(value: string) {
+    setQuery(value);
+    setMatchIndex(0);
+  }
+  function navigateMatch(step: number) {
+    setMatchIndex(
+      (current) =>
+        (current + step + matches.length) % Math.max(1, matches.length),
+    );
+  }
   return (
     <section
-      className="research-detail audio-workspace"
+      className="audio-workspace"
       aria-label="Audio workspace"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.repeat ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          (event.target instanceof window.HTMLElement &&
+            event.target.closest(
+              "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=menu],[role=dialog],[role=alertdialog]",
+            ))
+        )
+          return;
+        const key = event.key.toLowerCase();
+        if (key === "i" || key === "o") {
+          event.preventDefault();
+          mark(key === "i" ? "startMs" : "endMs");
+        }
+        if (
+          key === "c" &&
+          canWrite &&
+          validRange &&
+          !selectionUnverified &&
+          !busy
+        ) {
+          event.preventDefault();
+          formRef.current?.requestSubmit();
+        }
+      }}
     >
-      {!manifest &&
-        (manifestError ? (
-          <p role="alert">
-            {manifestError}{" "}
-            <button
-              type="button"
-              onClick={() => setSourceRetry(sourceRetry + 1)}
-            >
-              Try again
-            </button>
-          </p>
-        ) : (
-          <p role="status">Loading waveform…</p>
-        ))}
-      {manifest && (
-        <>
-          <AudioPlayer
-            request={request}
-            path={path}
-            manifest={manifest}
-            player={player}
-            file={file}
-            originalUrl={original.url}
-            onOriginalError={original.refresh}
-            originalChecks={original.checks}
-            range={validRange ? selection : undefined}
-          />
-          {reference && (
-            <>
-              <p className="muted">
-                {reference.format.toUpperCase()} ·{" "}
-                {audioTime(manifest.durationMs)}
-              </p>
-              <LocalOriginalStatus original={original} canWrite={canWrite} />
-            </>
-          )}
-          {manifest.origin.kind === "file" && !reference && (
-            <>
-              <label>
-                {file ? "Relink original again" : "Relink original"}
-                <input
-                  type="file"
-                  accept={acceptAudio}
-                  disabled={relinking || Boolean(busy)}
-                  onChange={(event) => {
-                    const original = event.currentTarget.files?.[0];
-                    event.currentTarget.value = "";
-                    if (original) void relink(original);
-                  }}
-                />
-              </label>
-              {file && <p className="muted">Original linked on this device.</p>}
-              {relinking && <p role="status">Verifying original…</p>}
-              {relinkError && <p role="alert">{relinkError}</p>}
-            </>
-          )}
-          {canWrite && (
-            <>
-              <RoleField
-                label="Source role"
-                value={sourceRoleDraft?.value ?? sourceRole ?? ""}
-                disabled={Boolean(busy) || Boolean(sourceRoleDraft)}
-                onChange={(value) => saveSourceRole(value, source)}
+      <div className="audio-transcript-pane">
+        {transcript.data ? (
+          <>
+            <div className="audio-transcript-search">
+              <input
+                aria-label="Search transcript"
+                placeholder="Search transcript"
+                value={query}
+                onChange={(event) => find(event.target.value)}
               />
-              {sourceRoleDraft && (
-                <div aria-label="Source role draft">
-                  <p>Your role choice has not been confirmed.</p>
-                  {sourceRoleConflict ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={reloadSourceRole}
-                      >
-                        Reload saved role
-                      </button>
-                      {sourceRoleReview && (
-                        <>
-                          <p>
-                            Saved role:{" "}
-                            {("role" in sourceRoleReview.details &&
-                              sourceRoleReview.details.role) ||
-                              "(none)"}
-                          </p>
+              <button
+                type="button"
+                aria-label="Previous match"
+                disabled={!matches.length}
+                onClick={() => navigateMatch(-1)}
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                aria-label="Next match"
+                disabled={!matches.length}
+                onClick={() => navigateMatch(1)}
+              >
+                ›
+              </button>
+              {query.trim() && (
+                <span role="status">
+                  {matches.length
+                    ? `${(matchIndex % matches.length) + 1} / ${matches.length}`
+                    : "No matches"}
+                </span>
+              )}
+            </div>
+            <div className="audio-keywords" aria-label="Keywords">
+              <span className="audio-section-label">Keywords</span>
+              {keywordHits
+                .filter((hit) => hit.matches.length)
+                .map((hit) => (
+                  <button
+                    type="button"
+                    key={hit.label}
+                    onClick={() => find(hit.label)}
+                    aria-pressed={query === hit.label}
+                  >
+                    {hit.label} <span>{hit.matches.length}</span>
+                  </button>
+                ))}
+              {keywordHits.some((hit) => !hit.matches.length) && (
+                <span>
+                  +{keywordHits.filter((hit) => !hit.matches.length).length} no
+                  hits
+                </span>
+              )}
+            </div>
+            <section aria-label="Speech transcript" className="audio-speech">
+              <p className="audio-timing-note">
+                Approximate cue timing. Click a sentence to select it, or
+                Shift-click to extend the passage. Adjust in and out as needed.
+              </p>
+              <VirtualTranscript
+                segments={transcript.data.segments}
+                tokens={transcript.data.tokens}
+                follow={false}
+                wrapCues
+                searchMatches={highlights}
+                {...(selectedTokenIds ? { selectedTokenIds } : {})}
+                {...(activeMatch
+                  ? { activeSearchMatchId: activeMatch.id }
+                  : {})}
+                onWordSelect={(word, extend) => {
+                  const cue = { segmentId: word.segmentId };
+                  if (!extend || !wordAnchor.current) wordAnchor.current = cue;
+                  selectWords(wordAnchor.current, cue);
+                }}
+                onFollowSuspended={() => {}}
+                onSeek={seek}
+                onSelect={selectWords}
+              />
+            </section>
+          </>
+        ) : (
+          <AudioTranscriptStatus
+            error={
+              transcript.error ||
+              job.error ||
+              (job.data?.state === "pending" && !job.data.active
+                ? transcriptController?.errorFor(id)
+                : undefined)
+            }
+            status={job.data}
+            canWrite={canWrite}
+            onRetry={retryTranscript}
+          />
+        )}
+      </div>
+      <div className="audio-right-pane">
+        {!manifest &&
+          (manifestError ? (
+            <p role="alert">
+              {manifestError}{" "}
+              <button
+                type="button"
+                onClick={() => setSourceRetry((value) => value + 1)}
+              >
+                Try again
+              </button>
+            </p>
+          ) : (
+            <p role="status">Loading waveform…</p>
+          ))}
+        {manifest && (
+          <>
+            <div className="audio-transport-pane">
+              <AudioPlayer
+                request={request}
+                path={path}
+                manifest={manifest}
+                player={player}
+                file={file}
+                originalUrl={original.url}
+                onOriginalError={original.refresh}
+                originalChecks={original.checks}
+                hideOriginalNotice
+                onOriginalFallback={setOriginalPlaybackFallback}
+                range={validRange ? selection : undefined}
+                onRange={editBounds}
+                seekTarget={seekTarget}
+              />
+              {manifest.origin.kind === "file" && (
+                <>
+                  {reference && (
+                    <p className="muted">
+                      {reference.format.toUpperCase()} ·{" "}
+                      {audioTime(manifest.durationMs)}
+                    </p>
+                  )}
+                  {(originalPlaybackFallback ||
+                    !(reference ? original.status === "available" : file)) && (
+                    <div className="audio-missing-original" role="status">
+                      <p>
+                        Original not available here. You can listen to the
+                        shared preview ({audioTime(manifest.playbackDurationMs)}
+                        ), read any transcript and saved clips, and{" "}
+                        {canWrite ? "log ranges." : "view logged ranges."}
+                      </p>
+                      {canWrite && (!reference || original.path) && (
+                        <button
+                          type="button"
+                          disabled={relinking || original.pending}
+                          onClick={() =>
+                            reference
+                              ? void original.relink()
+                              : filePicker.current?.click()
+                          }
+                        >
+                          Find the file…
+                        </button>
+                      )}
+                      {reference && original.status === "unavailable" && (
+                        <button type="button" onClick={original.refresh}>
+                          Check again
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {canWrite &&
+                    !originalPlaybackFallback &&
+                    (reference ? original.status === "available" : file) && (
+                      <details className="audio-original-menu">
+                        <summary aria-label="Sound actions">⋯</summary>
+                        <button
+                          type="button"
+                          disabled={relinking || original.pending}
+                          onClick={() =>
+                            reference
+                              ? void original.relink()
+                              : filePicker.current?.click()
+                          }
+                        >
+                          Find the file…
+                        </button>
+                      </details>
+                    )}
+                  {canWrite && !reference && (
+                    <input
+                      hidden
+                      ref={filePicker}
+                      type="file"
+                      accept={acceptAudio}
+                      onChange={(event) => {
+                        const selected = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (selected) void relink(selected);
+                      }}
+                    />
+                  )}
+                  {(relinking || original.pending) && (
+                    <p role="status">Verifying original…</p>
+                  )}
+                  {(relinkError || original.error) && (
+                    <p role="alert">{relinkError || original.error}</p>
+                  )}
+                </>
+              )}
+            </div>
+            {canWrite && (
+              <form ref={formRef} className="audio-form" onSubmit={save}>
+                <h3>New clip</h3>
+                <label>
+                  Name
+                  <input
+                    required
+                    placeholder="What’s in this part?"
+                    maxLength={500}
+                    value={name}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      changeIntent();
+                    }}
+                  />
+                </label>
+                <div className="audio-bounds">
+                  {(["startMs", "endMs"] as const).map((bound, index) => (
+                    <div key={bound}>
+                      <label>
+                        {index ? "Out (seconds)" : "In (seconds)"}
+                        <input
+                          type="number"
+                          min="0"
+                          max={manifest.durationMs / 1000}
+                          step="0.001"
+                          required
+                          value={
+                            Number.isNaN(selection[bound])
+                              ? ""
+                              : selection[bound] / 1000
+                          }
+                          onChange={(event) =>
+                            editBounds({
+                              startMs: selection.startMs,
+                              endMs: selection.endMs,
+                              [bound]: Math.round(
+                                event.target.valueAsNumber * 1000,
+                              ),
+                            })
+                          }
+                        />
+                      </label>
+                      <div className="audio-nudge">
+                        {[-100, 100].map((delta) => (
                           <button
+                            key={delta}
                             type="button"
-                            disabled={Boolean(busy)}
+                            aria-label={
+                              (index ? "Out" : "In") +
+                              (delta < 0 ? " earlier" : " later")
+                            }
                             onClick={() =>
-                              saveSourceRole(
-                                sourceRoleDraft.value,
-                                sourceRoleReview,
+                              editBounds(
+                                moveAudioBound(
+                                  selection,
+                                  bound,
+                                  selection[bound] + delta,
+                                  manifest.durationMs,
+                                ),
                               )
                             }
                           >
-                            Apply my choice to reviewed version
+                            {delta < 0 ? "‹" : "›"}
                           </button>
-                        </>
-                      )}
-                    </>
-                  ) : (
+                        ))}
+                      </div>
+                      <button type="button" onClick={() => mark(bound)}>
+                        {index ? "Set out from player" : "Set in from player"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {selectionText && <blockquote>{selectionText}</blockquote>}
+                <label>
+                  Speaker
+                  <input
+                    name="speaker"
+                    value={speaker}
+                    maxLength={300}
+                    onChange={(event) => {
+                      setSpeaker(event.target.value);
+                      changeIntent();
+                    }}
+                  />
+                </label>
+                <label>
+                  Topics
+                  <input
+                    value={topics}
+                    placeholder="Separate with commas"
+                    list={topicsList}
+                    onChange={(event) => {
+                      setTopics(event.target.value);
+                      changeIntent();
+                    }}
+                  />
+                  <datalist id={topicsList}>
+                    {existingTopics?.map((topic) => (
+                      <option key={topic} value={topic} />
+                    ))}
+                  </datalist>
+                </label>
+                <label>
+                  Note
+                  <textarea
+                    name="note"
+                    value={notes}
+                    maxLength={20000}
+                    onChange={(event) => {
+                      setNotes(event.target.value);
+                      changeIntent();
+                    }}
+                  />
+                </label>
+                {selectionUnverified && (
+                  <p role="status">
+                    The previous transcript selection has not been verified.
+                    Select it again, or{" "}
                     <button
                       type="button"
-                      disabled={Boolean(busy)}
                       onClick={() =>
-                        saveSourceRole(
-                          sourceRoleDraft.value,
-                          sourceRoleDraft.baseline,
-                        )
+                        editRange({
+                          startMs: selection.startMs,
+                          endMs: selection.endMs,
+                        })
                       }
                     >
-                      Retry source role
+                      use time bounds only
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={Boolean(busy)}
-                    onClick={() => {
-                      setSourceRoleDraft(undefined);
-                      setSourceRoleReview(undefined);
-                      setSourceRoleConflict(false);
-                    }}
-                  >
-                    Discard role draft
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-          {(sourceRole === "speech" || transcript.data) && (
-            <section aria-label="Speech transcript" className="audio-speech">
-              <h3>Speech transcript</h3>
-              {transcript.error && (
-                <p role="alert">
-                  {transcript.error}{" "}
-                  <button
-                    type="button"
-                    onClick={() => setTranscriptRefresh(transcriptRefresh + 1)}
-                  >
-                    Try again
-                  </button>
-                </p>
-              )}
-              {transcript.data ? (
-                <>
-                  <p className="muted">
-                    Approximate cue timing. Click a word, then Shift-click
-                    another to select a passage. Adjust in and out as needed.
+                    .
                   </p>
-                  <VirtualTranscript
-                    segments={transcript.data.segments}
-                    tokens={transcript.data.tokens}
-                    follow={false}
-                    wrapCues
-                    {...(canWrite
-                      ? {
-                          onWordSelect: (
-                            word: TranscriptSelectionBoundary,
-                            extend: boolean,
-                          ) => {
-                            if (!extend || !wordAnchor.current)
-                              wordAnchor.current = word;
-                            selectWords(wordAnchor.current, word);
-                          },
-                        }
-                      : {})}
-                    onFollowSuspended={() => {}}
-                    onSeek={seek}
-                    onSelect={canWrite ? selectWords : () => {}}
-                  />
-                </>
-              ) : (
-                transcript.loaded &&
-                canWrite &&
-                (manifest.origin.kind === "file" &&
-                (reference ? !original.path : !localSpeech) ? (
-                  <p>
-                    Open this source in Research on your workstation to
-                    transcribe the original.
-                  </p>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={
-                      Boolean(busy) ||
-                      (manifest.origin.kind === "file" && !fullPlayback)
-                    }
-                    onClick={transcribe}
-                  >
-                    {busy === "speech"
-                      ? "Transcribing…"
-                      : "Transcribe speech and share with project"}
-                  </button>
-                ))
-              )}
-              {transcript.loaded && !transcript.data && !canWrite && (
-                <p>No transcript yet.</p>
-              )}
-            </section>
-          )}
-          {canWrite && (
-            <form className="audio-form" onSubmit={save}>
-              <h3>New audio selection</h3>
-              <label>
-                Selection name{" "}
-                <input
-                  required
-                  maxLength={500}
-                  value={name}
-                  onChange={(event) => {
-                    setName(event.target.value);
-                    changeIntent();
-                  }}
-                />
-              </label>
-              <div className="audio-bounds">
-                {(["startMs", "endMs"] as const).map((bound, index) => (
-                  <div key={bound}>
-                    <label>
-                      {index ? "Out (seconds)" : "In (seconds)"}
-                      <input
-                        type="number"
-                        min="0"
-                        max={manifest.durationMs / 1000}
-                        step="0.001"
-                        required
-                        value={
-                          Number.isNaN(selection[bound])
-                            ? ""
-                            : selection[bound] / 1000
-                        }
-                        onChange={(event) =>
-                          editRange({
-                            ...selection,
-                            [bound]: Math.round(
-                              event.target.valueAsNumber * 1000,
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const audio = player.current;
-                        if (audio && audio.readyState > 0)
-                          editRange({
-                            ...selection,
-                            [bound]: Math.min(
-                              manifest.durationMs,
-                              Math.round(audio.currentTime * 1000),
-                            ),
-                          });
-                      }}
-                    >
-                      {index ? "Set out from player" : "Set in from player"}
-                    </button>
-                  </div>
-                ))}
-              </div>
-              {selectionText && <blockquote>{selectionText}</blockquote>}
-              <RoleField
-                label="Selection role"
-                value={role ?? sourceRole ?? ""}
-                onChange={(value) => {
-                  setRole(value);
-                  changeIntent();
-                }}
-              />
-              <label>
-                Topics (comma-separated)
-                <input
-                  value={topics}
-                  list={topicsList}
-                  onChange={(event) => {
-                    setTopics(event.target.value);
-                    changeIntent();
-                  }}
-                />
-                <datalist id={topicsList}>
-                  {existingTopics?.map((topic) => (
-                    <option key={topic} value={topic} />
-                  ))}
-                </datalist>
-              </label>
-              <div className="audio-card-context">
-                <LiftedAudioSelectionCard
-                  {...plainCardText(
-                    audioSelectionCardValues({
-                      durationMs: manifest.durationMs,
-                      range: selection,
-                      name,
-                      sourceRole,
-                      role,
-                      transcript: transcript.error
-                        ? "error"
-                        : transcript.data
-                          ? "ready"
-                          : transcript.loaded
-                            ? "absent"
-                            : "loading",
-                      excerpt: selectionText,
-                    }),
-                  )}
-                />
-              </div>
-              {selectionUnverified && (
-                <p role="status">
-                  The previous transcript selection has not been verified.
-                  Select it again, or{" "}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      editRange({
-                        startMs: selection.startMs,
-                        endMs: selection.endMs,
-                      })
-                    }
-                  >
-                    use time bounds only
-                  </button>
-                  .
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={Boolean(busy) || !validRange || selectionUnverified}
-                aria-description={
-                  busy
-                    ? "Wait for the current operation to finish."
-                    : !validRange
-                      ? "Enter a valid start and end time."
-                      : selectionUnverified
-                        ? "Select the transcript range again or use time bounds only."
-                        : undefined
-                }
-              >
-                {busy === "save" ? "Saving…" : "Save selection"}
-              </button>
-            </form>
-          )}
-        </>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {message && <p role="status">{message}</p>}
-      <section aria-label="Saved audio selections">
-        <h3>Saved selections</h3>
-        {selections.error && (
-          <p role="alert">
-            {selections.error}{" "}
-            <button type="button" onClick={() => setRefresh(refresh + 1)}>
-              Try again
-            </button>
-          </p>
-        )}
-        {selections.data?.length === 0 && (
-          <p className="muted">No selections yet.</p>
-        )}
-        {Boolean(selections.data?.length) && (
-          <ul className="audio-selections">
-            {selections.data?.map(
-              (item) =>
-                item.kind === "audio" && (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      aria-description={recordAuthorDescription(
-                        item.createdBy,
-                        userId,
-                        memberName,
-                      )}
-                      onClick={() => {
-                        editRange({
-                          startMs: item.content.startMs,
-                          endMs: item.content.endMs,
-                          // Saved records have export bounds only. Conservatively
-                          // retain their text only while those bounds are covered.
-                          excerpt: item.content.text
-                            ? {
-                                startMs: item.content.startMs,
-                                endMs: item.content.endMs,
-                                text: item.content.text,
-                              }
-                            : undefined,
-                        });
-                        seek(item.content.startMs);
-                      }}
-                    >
-                      {item.content.title ?? "Audio selection"}
-                    </button>
-                    <span>
-                      {audioTime(item.content.startMs)}–
-                      {audioTime(item.content.endMs)}
-                      {item.content.role
-                        ? ` · ${audioRoles[item.content.role]}`
-                        : ""}
-                    </span>
-                    {item.content.text && <p>{item.content.text}</p>}
-                    {item.topics.length > 0 && (
-                      <p className="research-topics">
-                        {item.topics.join(" · ")}
-                      </p>
-                    )}
-                  </li>
-                ),
+                )}
+                <button
+                  type="submit"
+                  disabled={Boolean(busy) || !validRange || selectionUnverified}
+                  aria-description={
+                    busy
+                      ? "Wait for the current operation to finish."
+                      : !validRange
+                        ? "Enter a valid start and end time."
+                        : selectionUnverified
+                          ? "Select the transcript range again or use time bounds only."
+                          : undefined
+                  }
+                >
+                  {busy === "save" ? "Saving…" : "Log clip"}
+                </button>
+              </form>
             )}
-          </ul>
+          </>
         )}
-        {(page > 0 || selections.data?.length === itemPageSize) && (
-          <div className="research-pagination">
-            <button
-              type="button"
-              disabled={page === 0}
-              aria-description={offReason([
-                page === 0,
-                "Already on the first page.",
-              ])}
-              onClick={() => setPage(page - 1)}
-            >
-              Previous
-            </button>
-            <span>Page {page + 1}</span>
-            <button
-              type="button"
-              disabled={
-                selections.data?.length !== itemPageSize || page >= 3333
-              }
-              aria-description={offReason([
-                selections.data?.length !== itemPageSize || page >= 3333,
-                "Already on the last page.",
-              ])}
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </button>
-          </div>
-        )}
-      </section>
+        {openError && <p role="alert">{openError}</p>}
+        {error && <p role="alert">{error}</p>}
+        {message && <p role="status">{message}</p>}
+        <section aria-label="Saved audio selections">
+          <h3>
+            Logged from this sound
+            {page === 0 && selections.data
+              ? ` · ${selections.data.length}${selections.data.length === itemPageSize ? "+" : ""}`
+              : ""}
+          </h3>
+          {selections.error && (
+            <p role="alert">
+              {selections.error}{" "}
+              <button type="button" onClick={() => setRefresh(refresh + 1)}>
+                Try again
+              </button>
+            </p>
+          )}
+          {selections.data?.length === 0 && (
+            <p className="muted">No clips logged yet.</p>
+          )}
+          {Boolean(selections.data?.length) && (
+            <ul className="audio-selections">
+              {selections.data?.map(
+                (item) =>
+                  item.kind === "audio" && (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        aria-description={recordAuthorDescription(
+                          item.createdBy,
+                          userId,
+                          memberName,
+                        )}
+                        onClick={() => {
+                          editRange({
+                            startMs: item.content.startMs,
+                            endMs: item.content.endMs,
+                            // Saved records have export bounds only. Conservatively
+                            // retain their text only while those bounds are covered.
+                            excerpt: item.content.text
+                              ? {
+                                  startMs: item.content.startMs,
+                                  endMs: item.content.endMs,
+                                  text: item.content.text,
+                                }
+                              : undefined,
+                          });
+                          seek(item.content.startMs);
+                        }}
+                      >
+                        {item.content.title ?? "Audio selection"}
+                      </button>
+                      <span className="audio-saved-author">
+                        {item.createdBy === userId
+                          ? "You"
+                          : memberName(item.createdBy)}{" "}
+                        {item.createdAt && (
+                          <time dateTime={item.createdAt}>
+                            {new Date(item.createdAt).toLocaleDateString()}
+                          </time>
+                        )}
+                      </span>
+                      <span>
+                        {audioTime(item.content.startMs)}–
+                        {audioTime(item.content.endMs)}
+                        {item.content.role
+                          ? ` · ${audioRoles[item.content.role]}`
+                          : ""}
+                      </span>
+                      {item.content.speaker && <p>{item.content.speaker}</p>}
+                      {item.content.text && <p>{item.content.text}</p>}
+                      {item.notes && <p>{item.notes}</p>}
+                      {item.topics.length > 0 && (
+                        <p className="research-topics">
+                          {item.topics.join(" · ")}
+                        </p>
+                      )}
+                    </li>
+                  ),
+              )}
+            </ul>
+          )}
+          {(page > 0 || selections.data?.length === itemPageSize) && (
+            <div className="research-pagination">
+              <button
+                type="button"
+                disabled={page === 0}
+                aria-description={offReason([
+                  page === 0,
+                  "Already on the first page.",
+                ])}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </button>
+              <span>Page {page + 1}</span>
+              <button
+                type="button"
+                disabled={
+                  selections.data?.length !== itemPageSize || page >= 3333
+                }
+                aria-description={offReason([
+                  selections.data?.length !== itemPageSize || page >= 3333,
+                  "Already on the last page.",
+                ])}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </section>
+      </div>
     </section>
   );
 }

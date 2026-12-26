@@ -10,8 +10,14 @@ import {
   AudioPeakCount,
   MaxAudioBytes,
   type AudioSpeechTranscript,
+  AudioTranscriptClaimSchema,
+  type AudioTranscriptLease,
 } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
+import {
+  LibraryAudioNoSpeech,
+  LibraryAudioSpeechError,
+} from "@research-video/providers/library-audio-speech";
 import { InvalidAudio } from "@research-video/providers/library-audio-media";
 import { CaptureDenied } from "@research-video/providers/public-egress";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
@@ -464,6 +470,46 @@ it("publishes only the preview for a file and saves a named Library selection", 
   expect(listed.json()).toMatchObject([
     { content: payload.content, topics: ["Edit", "Room tone"] },
   ]);
+  // New Sound clips are role-free; attribution and note use the canonical item.
+  const roleless = {
+    idempotencyKey: "roleless-sound-metadata",
+    kind: "audio",
+    sourceId: source.id,
+    content: {
+      title: "Named passage",
+      startMs: 1000,
+      endMs: 2000,
+      speaker: "Synthetic speaker",
+      text: "Synthetic words.",
+    },
+    notes: "Synthetic note",
+    topics: ["Sound metadata"],
+  };
+  const viewerWrite = await cloud.inject({
+    method: "POST",
+    url: projectPath + "/items",
+    headers: auth(viewer),
+    payload: roleless,
+  });
+  expect(viewerWrite.statusCode, viewerWrite.body).toBe(403);
+  const metadata = await cloud.inject({
+    method: "POST",
+    url: projectPath + "/items",
+    headers: auth(owner),
+    payload: roleless,
+  });
+  expect(metadata.statusCode, metadata.body).toBe(201);
+  const readback = await cloud.inject({
+    url: projectPath + "/items/" + metadata.json().id,
+    headers: auth(viewer),
+  });
+  expect(readback.statusCode, readback.body).toBe(200);
+  expect(readback.json()).toMatchObject({
+    content: roleless.content,
+    notes: roleless.notes,
+    topics: roleless.topics,
+  });
+  expect(readback.json().content).not.toHaveProperty("role");
   const invalid = await cloud.inject({
     method: "POST",
     url: projectPath + "/items",
@@ -560,9 +606,9 @@ it("does not publish a source if its stored playback cannot be verified", async 
   ).toEqual(before.rows);
 });
 
-it("stores Speech transcript text for project readers and binds it to the original", async () => {
+it("stores a role-independent claimed transcript for readers and binds it to the original", async () => {
   const source = (
-    await importFile("speech-fixture", { role: "speech" })
+    await importFile("speech-fixture", { role: undefined })
   ).json();
   const path = `${audioPath}/${source.id}/transcript`;
   const transcript: AudioSpeechTranscript = {
@@ -573,6 +619,7 @@ it("stores Speech transcript text for project readers and binds it to the origin
       { startMs: 17_000, endMs: 22_000, text: "Recorded beyond the preview" },
     ],
   };
+  const lease = await claimLease(path, "file", originalSha256);
   const publish = (
     user: string,
     changes: Partial<AudioSpeechTranscript> = {},
@@ -581,7 +628,11 @@ it("stores Speech transcript text for project readers and binds it to the origin
       method: "POST",
       url: path,
       headers: auth(user),
-      payload: { mode: "file", transcript: { ...transcript, ...changes } },
+      payload: {
+        mode: "file",
+        lease,
+        transcript: { ...transcript, ...changes },
+      },
     });
   const read = (user: string) =>
     cloud.inject({ url: path, headers: auth(user) });
@@ -600,9 +651,7 @@ it("stores Speech transcript text for project readers and binds it to the origin
   ).toBe(409);
   const saved = await publish(owner);
   expect(saved.statusCode, saved.body).toBe(200);
-  expect((await publish(owner, { model: "another-run" })).json()).toEqual(
-    transcript,
-  );
+  expect((await publish(owner, { model: "another-run" })).statusCode).toBe(409);
   expect((await read(viewer)).json()).toEqual({ transcript });
   const attemptedRemoteTranscription = await cloud.inject({
     method: "POST",
@@ -795,6 +844,24 @@ it.each(["file", "url"] as const)(
   },
 );
 
+async function claimLease(
+  path: string,
+  origin: "file" | "url",
+  audioSha256: string,
+  retry = false,
+): Promise<AudioTranscriptLease> {
+  const claimed = await cloud.inject({
+    method: "POST",
+    url: path + "/claim",
+    headers: auth(owner),
+    payload: { origin, audioSha256, durationMs, retry },
+  });
+  expect(claimed.statusCode, claimed.body).toBe(200);
+  const lease = AudioTranscriptClaimSchema.parse(claimed.json()).lease;
+  expect(lease).not.toBeNull();
+  return lease!;
+}
+
 it.each(["file", "kept_audio", "url"] as const)(
   "binds %s transcript mode to verified speech and preserves the first transcript",
   async (mode) => {
@@ -811,7 +878,15 @@ it.each(["file", "kept_audio", "url"] as const)(
     const post = (payload: object, user = owner) =>
       cloud.inject({ method: "POST", url: path, headers: auth(user), payload });
     const read = () => cloud.inject({ url: path, headers: auth(viewer) });
-    const payload = mode === "url" ? { mode } : { mode, transcript: expected };
+    // Use a separate claim for guard tests even for host mode, then explicitly
+    // defer it before the host acquires its own lease.
+    const lease = await claimLease(
+      path,
+      isFile ? "file" : "url",
+      expected.audioSha256,
+    );
+    const payload =
+      mode === "url" ? { mode } : { mode, lease, transcript: expected };
     const before = await storedAudioRows();
     const empty = await read();
     expect(empty.statusCode, empty.body).toBe(200);
@@ -822,13 +897,15 @@ it.each(["file", "kept_audio", "url"] as const)(
     prepare.mockClear();
     expect((await post(payload, viewer)).statusCode).toBe(403);
     for (const wrong of [
-      { mode: isFile ? "kept_audio" : "file", transcript: expected },
+      { mode: isFile ? "kept_audio" : "file", lease, transcript: expected },
       {
         mode: isFile ? "file" : "kept_audio",
+        lease,
         transcript: { ...expected, audioSha256: "a".repeat(64) },
       },
       {
         mode: isFile ? "file" : "kept_audio",
+        lease,
         transcript: {
           ...expected,
           segments: [{ ...expected.segments[0]!, endMs: durationMs + 1 }],
@@ -852,6 +929,15 @@ it.each(["file", "kept_audio", "url"] as const)(
     });
     expect(await storedAudioRows()).toEqual(before);
     expect(publicTranscriber).not.toHaveBeenCalled();
+    if (mode === "url") {
+      const deferred = await cloud.inject({
+        method: "POST",
+        url: path + "/complete",
+        headers: auth(owner),
+        payload: { ...lease, outcome: "deferred" },
+      });
+      expect(deferred.statusCode, deferred.body).toBe(200);
+    }
     const saved = await post(payload);
     const accepted =
       mode === "url"
@@ -870,10 +956,10 @@ it.each(["file", "kept_audio", "url"] as const)(
     const replay = await post(
       mode === "url"
         ? payload
-        : { mode, transcript: { ...expected, model: "replacement" } },
+        : { mode, lease, transcript: { ...expected, model: "replacement" } },
     );
-    expect(replay.statusCode, replay.body).toBe(200);
-    expect(replay.json()).toEqual(accepted);
+    expect(replay.statusCode, replay.body).toBe(mode === "url" ? 200 : 409);
+    if (mode === "url") expect(replay.json()).toEqual(accepted);
     const fetched = await read();
     expect(fetched.statusCode, fetched.body).toBe(200);
     expect(fetched.headers["cache-control"]).toBe("private, no-store");
@@ -928,7 +1014,12 @@ it("refuses a real foreign source inside a project the caller owns", async () =>
   prepare.mockClear();
   const get = vi.spyOn(store, "get");
   try {
-    for (const suffix of ["", "/playback", "/transcript"]) {
+    for (const suffix of [
+      "",
+      "/playback",
+      "/transcript",
+      "/transcript/status",
+    ]) {
       const response = await cloud.inject({
         url: path + suffix,
         headers: auth(outsider),
@@ -942,9 +1033,24 @@ it("refuses a real foreign source inside a project the caller owns", async () =>
       { mode: "url" },
       {
         mode: "kept_audio",
+        lease: {
+          origin: "url",
+          audioSha256: playbackHash(fullAudio),
+          durationMs,
+          token: randomUUID(),
+        },
         transcript: transcriptFor(playbackHash(fullAudio)),
       },
-      { mode: "file", transcript: transcriptFor(originalSha256) },
+      {
+        mode: "file",
+        lease: {
+          origin: "file",
+          audioSha256: originalSha256,
+          durationMs,
+          token: randomUUID(),
+        },
+        transcript: transcriptFor(originalSha256),
+      },
     ]) {
       const response = await cloud.inject({
         method: "POST",
@@ -973,11 +1079,10 @@ it("refuses a real foreign source inside a project the caller owns", async () =>
   expect(original.json()).toEqual({ transcript: null });
 });
 
-it("refuses remote transcription of a file or non-speech source and missing transcriber", async () => {
+it("refuses remote transcription of a file and missing transcriber", async () => {
   const file = await importFile("remote-file-refusal", { role: "speech" });
-  const ambience = await urlSpeech("remote-non-speech", "ambience");
   const speech = await urlSpeech("remote-unavailable");
-  for (const response of [file, ambience, speech])
+  for (const response of [file, speech])
     expect(response.statusCode, response.body).toBe(201);
   const noTranscriber = createCloudApi({
     catalog: new SharedProjectCatalog(db, store),
@@ -997,12 +1102,6 @@ it("refuses remote transcription of a file or non-speech source and missing tran
         file,
         400,
         "Relink the original in the workstation app to transcribe this file.",
-      ],
-      [
-        cloud,
-        ambience,
-        409,
-        "Set the source role to Speech before transcribing.",
       ],
       [
         noTranscriber,
@@ -1104,4 +1203,119 @@ it("refuses a valid by-reference audio registration in pilot mode before publica
     put.mockRestore();
     await pilot.close();
   }
+});
+
+it("claims before host recognition, does not run it twice, and durably distinguishes no speech from failure", async () => {
+  const imported = await urlSpeech("automatic-role-independent", "ambience");
+  expect(imported.statusCode, imported.body).toBe(201);
+  const path =
+    audioPath + "/" + imported.json<{ id: string }>().id + "/transcript";
+  const identity = {
+    origin: "url",
+    audioSha256: playbackHash(fullAudio),
+    durationMs,
+  };
+  const post = (url: string, payload: object, user = owner) =>
+    cloud.inject({
+      method: "POST",
+      url: path + url,
+      headers: auth(user),
+      payload,
+    });
+  const status = async () =>
+    (
+      await cloud.inject({ url: path + "/status", headers: auth(viewer) })
+    ).json();
+  expect(await status()).toEqual({
+    state: "pending",
+    attempt: 0,
+    active: false,
+  });
+  expect((await post("/claim", identity, viewer)).statusCode).toBe(403);
+  expect(
+    (
+      await post("", {
+        mode: "kept_audio",
+        transcript: transcriptFor(identity.audioSha256),
+      })
+    ).statusCode,
+  ).toBe(400);
+  publicTranscriber.mockClear();
+  let started!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  publicTranscriber.mockImplementationOnce(async (_sourceId, bytes) => {
+    started();
+    await pending;
+    throw new LibraryAudioNoSpeech(playbackHash(bytes));
+  });
+  // Fastify's injection thenable starts only when awaited.
+  const first = Promise.resolve(post("", { mode: "url" }));
+  await entered;
+  try {
+    expect(await status()).toEqual({
+      state: "pending",
+      attempt: 1,
+      active: true,
+    });
+    const second = await post("/claim", identity);
+    expect(second.statusCode, second.body).toBe(200);
+    expect(second.json()).toEqual({
+      status: { state: "pending", attempt: 1, active: true },
+      lease: null,
+    });
+    expect(publicTranscriber).toHaveBeenCalledTimes(1);
+  } finally {
+    finish();
+    const complete = await first;
+    expect(complete.statusCode, complete.body).toBe(200);
+  }
+  expect(await status()).toEqual({
+    state: "no_speech",
+    attempt: 1,
+    active: false,
+  });
+  expect((await post("/claim", { ...identity, retry: true })).json()).toEqual({
+    status: { state: "no_speech", attempt: 1, active: false },
+    lease: null,
+  });
+  expect((await post("", { mode: "url", retry: true })).statusCode).toBe(200);
+  expect(publicTranscriber).toHaveBeenCalledTimes(1);
+
+  const failureSource = await urlSpeech(
+    "automatic-recognition-failure",
+    "ambience",
+  );
+  expect(failureSource.statusCode, failureSource.body).toBe(201);
+  const failurePath =
+    audioPath + "/" + failureSource.json<{ id: string }>().id + "/transcript";
+  const retryHost = (retry = false) =>
+    cloud.inject({
+      method: "POST",
+      url: failurePath,
+      headers: auth(owner),
+      payload: { mode: "url", retry },
+    });
+  publicTranscriber.mockImplementationOnce(async () => {
+    throw new LibraryAudioSpeechError(422, "Synthetic recognition failed.");
+  });
+  expect((await retryHost()).statusCode).toBe(422);
+  const failed = await cloud.inject({
+    url: failurePath + "/status",
+    headers: auth(viewer),
+  });
+  expect(failed.json()).toEqual({
+    state: "unavailable",
+    attempt: 1,
+    active: false,
+  });
+  expect((await retryHost()).statusCode).toBe(202);
+  expect(publicTranscriber).toHaveBeenCalledTimes(2);
+  expect((await retryHost(true)).statusCode).toBe(200);
+  expect(publicTranscriber).toHaveBeenCalledTimes(3);
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { normalizeGeneratedTranscript } from "@research-video/transcript";
 import type { CommandRunner } from "./captions-local.ts";
 import {
   WhisperCppSpeechToTextProvider,
+  WhisperLibraryNoSpeech,
   createSpeechToTextProvider,
   createSpeechTranslationProvider,
 } from "./speech-whisper-cpp.ts";
@@ -488,4 +490,56 @@ describe("WhisperCppSpeechToTextProvider", () => {
       await rm(scratch, { recursive: true, force: true });
     }
   });
+});
+
+it("distinguishes valid empty Library recognition from failed and ordinary video recognition", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "whisper-library-no-speech-"));
+  try {
+    let output: unknown = { result: { language: "en" }, transcription: [] };
+    const run = vi.fn<CommandRunner["run"]>(async (_exe, args) => {
+      await writeFile(
+        args[args.indexOf("-of") + 1]! + ".json",
+        JSON.stringify(output),
+      );
+      return { stdout: "", stderr: "" };
+    });
+    const provider = new WhisperCppSpeechToTextProvider({
+      modelPath: "/models/fixture.bin",
+      modelName: "fixture",
+      runner: { run },
+    });
+    const recognize = () =>
+      provider.transcribeLibrarySource({
+        sourceId: randomUUID(),
+        wav: Uint8Array.of(1, 2, 3),
+        scratchDirectory: folder,
+      });
+    await expect(recognize()).rejects.toBeInstanceOf(WhisperLibraryNoSpeech);
+    for (const invalid of [
+      { result: {}, transcription: [] },
+      { result: { language: "en" } },
+      {
+        result: { language: "en" },
+        transcription: [{ offsets: { from: 0, to: 0 }, text: "wrong" }],
+      },
+    ]) {
+      output = invalid;
+      const error = await recognize().catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(WhisperLibraryNoSpeech);
+    }
+    output = { result: { language: "en" }, transcription: [] };
+    const video = join(folder, "audio.wav");
+    await writeFile(video, "fixture");
+    // Ordinary video recognition has always returned a normalized empty
+    // track; only Library audio assigns the new typed terminal outcome.
+    const ordinary = await provider.transcribe({
+      videoId: "M7lc1UVf-VE",
+      inputPath: video,
+    });
+    expect(ordinary.track.language).toBe("en");
+    expect(ordinary.segments).toEqual([]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });

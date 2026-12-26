@@ -148,6 +148,9 @@ const whisperCppLanguageCodes = new Set([
   "zh",
 ]);
 
+/** Only a successful Library recognition with a valid, empty transcription array. */
+export class WhisperLibraryNoSpeech extends Error {}
+
 export class WhisperCppSpeechToTextProvider
   implements SpeechToTextProvider, SpeechTranslationProvider
 {
@@ -275,6 +278,7 @@ export class WhisperCppSpeechToTextProvider
       inputPath: "-",
       outputDirectory: input.scratchDirectory,
       stdin: input.wav,
+      libraryAudio: true,
     });
   }
 
@@ -285,6 +289,7 @@ export class WhisperCppSpeechToTextProvider
     signal?: AbortSignal;
     outputDirectory?: string;
     stdin?: Uint8Array;
+    libraryAudio?: true;
   }) {
     if (
       input.language &&
@@ -299,6 +304,8 @@ export class WhisperCppSpeechToTextProvider
       language: whisperLanguage(input.language),
     });
     const parsed = parseWhisperJson(json, input.language);
+    if (input.libraryAudio && parsed.segments.length === 0)
+      throw new WhisperLibraryNoSpeech();
     return normalizeGeneratedTranscript({
       videoId: input.videoId,
       language: parsed.language,

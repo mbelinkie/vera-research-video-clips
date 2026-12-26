@@ -13,7 +13,10 @@ import {
   monoPcmWave,
   type WithVerifiedAudioFile,
 } from "./library-audio-media.ts";
-import { WhisperCppSpeechToTextProvider } from "./speech-whisper-cpp.ts";
+import {
+  WhisperCppSpeechToTextProvider,
+  WhisperLibraryNoSpeech,
+} from "./speech-whisper-cpp.ts";
 
 export type LibraryAudioTranscriber = (
   sourceId: string,
@@ -38,6 +41,13 @@ export class LibraryAudioSpeechError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+
+/** Verified, successfully decoded input and successful empty recognition. */
+export class LibraryAudioNoSpeech extends LibraryAudioSpeechError {
+  constructor(readonly audioSha256: string) {
+    super(422, "No speech was detected in this audio.");
   }
 }
 
@@ -70,6 +80,8 @@ export function createLibraryAudioTranscriber(options: {
       // and cancellation), not to Whisper's generic recognition error.
       const { pcm } = await decode();
       signal?.throwIfAborted();
+      if (!pcm.length)
+        throw new LibraryAudioSpeechError(422, "The audio is empty.");
       try {
         const folder = await mkdtemp(join(tmpdir(), "research-audio-"));
         try {
@@ -91,7 +103,7 @@ export function createLibraryAudioTranscriber(options: {
           if (!segments.length)
             throw new LibraryAudioSpeechError(
               422,
-              "No speech was detected in this audio.",
+              "Speech timing does not match the audio.",
             );
           return AudioSpeechTranscriptSchema.parse({
             audioSha256: audioSha256(),
@@ -104,6 +116,8 @@ export function createLibraryAudioTranscriber(options: {
         }
       } catch (error) {
         signal?.throwIfAborted();
+        if (error instanceof WhisperLibraryNoSpeech)
+          throw new LibraryAudioNoSpeech(audioSha256());
         if (error instanceof LibraryAudioSpeechError) throw error;
         throw new LibraryAudioSpeechError(
           422,
@@ -129,6 +143,7 @@ export function createLibraryAudioTranscriber(options: {
         signal,
       );
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof LibraryAudioSpeechError) throw error;
       throw new LibraryAudioSpeechError(
         422,
