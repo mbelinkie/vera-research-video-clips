@@ -128,7 +128,6 @@ async function attachAudioEvidence(page: Page, state: string) {
     body: await page.screenshot(),
     contentType: "image/png",
   });
-
 }
 
 async function research(
@@ -5493,8 +5492,12 @@ for (const fixture of [
       await choose.setInputFiles(file!);
       await expect(dialog.getByRole("alert")).toHaveCount(0);
       if (fixture.endpoint.startsWith("/audio")) {
-        await expect(dialog.getByLabel(fixture.name!)).toHaveValue("Street sound");
-        await expect(dialog.getByLabel(/(?:source|audio) role/i)).toHaveCount(0);
+        await expect(dialog.getByLabel(fixture.name!)).toHaveValue(
+          "Street sound",
+        );
+        await expect(dialog.getByLabel(/(?:source|audio) role/i)).toHaveCount(
+          0,
+        );
       }
     }
     if ("name" in fixture)
