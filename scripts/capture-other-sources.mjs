@@ -41,6 +41,7 @@ const READY = {
 const records = [];
 const CROP_TITLE = "Thermal map, Fairmount block, July.png crop";
 const IMAGE_CROP = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+const FULL_IMAGE = { x: 0, y: 0, width: 1, height: 1 };
 
 async function open(page, app, kind, desktop) {
   await openSources(page, app, desktop);
@@ -100,6 +101,25 @@ async function openCropWithKeyboard(page) {
   await page.keyboard.press("Enter");
   await page.locator(".stills-crop-surface").waitFor(WAIT);
   return crop;
+}
+
+async function imagePixelDigest(image, region) {
+  return image.evaluate(async (element, { x, y, width, height }) => {
+    await element.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = element.naturalWidth;
+    canvas.height = element.naturalHeight;
+    const context = canvas.getContext("2d");
+    context.drawImage(element, 0, 0);
+    const { data } = context.getImageData(
+      x * canvas.width,
+      y * canvas.height,
+      width * canvas.width,
+      height * canvas.height,
+    );
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(digest));
+  }, region);
 }
 
 /** Each step throws on the first thing that is not as expected. */
@@ -212,6 +232,11 @@ const walkthroughs = {
     await page.getByRole("button", { name: "Save metadata" }).click();
     await visible(page.getByRole("button", { name: "Edit metadata" }));
     await openCropWithKeyboard(page);
+    const editor = page.locator(".stills-crop-editor");
+    const expectedPixels = await imagePixelDigest(
+      editor.getByRole("img"),
+      IMAGE_CROP,
+    );
     for (const [name, value] of [
       ["Left (x)", IMAGE_CROP.x],
       ["Top (y)", IMAGE_CROP.y],
@@ -239,6 +264,11 @@ const walkthroughs = {
     const image = detail.getByRole("img", { name: CROP_TITLE, exact: true });
     await expect(image).toHaveJSProperty("naturalWidth", 600);
     await expect(image).toHaveJSProperty("naturalHeight", 400);
+    assert.deepEqual(
+      await imagePixelDigest(image, FULL_IMAGE),
+      expectedPixels,
+      "Library crop pixels differ from the selected region of the original still",
+    );
     const itemId = await page
       .getByRole("region", { name: "Research library" })
       .getByRole("option", { selected: true })
@@ -267,7 +297,7 @@ const walkthroughs = {
     await expect(width).toHaveValue("0.99");
     await page.keyboard.press("Escape");
     await snap("image-crop-escape");
-    const closed = !(await save.isVisible());
+    const closed = !(await editor.isVisible());
     const focusReturned =
       (await crop.and(page.locator(":focus")).count()) === 1;
     records.push({
