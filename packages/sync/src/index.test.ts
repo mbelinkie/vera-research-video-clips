@@ -1495,6 +1495,66 @@ function workspaceServiceFor(fixture: ReturnType<typeof workspaceBundle>) {
   };
 }
 
+it("keeps an imported transcript's original manifest and target-owned verified cache identity", async () => {
+  const fixture = workspaceBundle({ directEnglish: true });
+  const target = randomUUID(),
+    targetVersion = randomUUID();
+  const imported = ActiveTranscriptBundleSchema.parse({
+    ...fixture.bundle,
+    transcriptVersionId: targetVersion,
+    publication: {
+      projectId: fixture.projectId,
+      transcriptVersionId: fixture.bundle.transcriptVersionId,
+      catalogProjectId: target,
+    },
+  });
+  const directory = mkdtempSync(join(tmpdir(), "imported-transcript-cache-"));
+  const database = openLocalDatabase(join(directory, "local.sqlite"));
+  try {
+    runLocalMigrations(database);
+    const cache = new VerifiedTranscriptCache(
+      database,
+      {
+        download: async (descriptor) =>
+          fixture.bytes.get(descriptor.objectKey)!,
+      },
+      join(directory, "cache"),
+    );
+    const resolver = new SharedFirstTranscriptResolver(
+      { getActiveTranscript: async () => imported },
+      cache,
+    );
+    const capability = "fixture-target-offline-capability";
+    const resolution = await resolver.resolve(
+      target,
+      fixture.catalogVideoId,
+      capability,
+    );
+    expect(resolution.bundle.manifest).toEqual(fixture.bundle.manifest);
+    expect(resolution.cachePath).toContain(target);
+    resolver.authorize(resolution);
+    expect(
+      cache.findOfflineAuthorized({
+        projectId: target,
+        catalogVideoId: fixture.catalogVideoId,
+        authorizationScopeSha256: createHash("sha256")
+          .update(capability)
+          .digest("hex"),
+      }).bundle,
+    ).toMatchObject({
+      transcriptVersionId: targetVersion,
+      manifest: fixture.bundle.manifest,
+      publication: imported.publication,
+    });
+    await expect(
+      resolver.resolve(fixture.projectId, fixture.catalogVideoId),
+    ).rejects.toBeInstanceOf(LocalCacheIntegrityError);
+  } finally {
+    database.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function workspaceBundle(
   options: {
     directEnglish?: boolean;
