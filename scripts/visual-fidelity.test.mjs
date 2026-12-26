@@ -3550,6 +3550,83 @@ test("772 captures only the real in-project expiry notice at both nominal sizes"
   assert.equal(region.app.selector, '[data-notice="expired"]');
 });
 
+test("903 the expiry notice accepts only the four approved Research lines", () => {
+  const id = "research.account.signin-session-expired";
+  const applied = inputs.exceptions.exceptions.filter((e) =>
+    (e.applies ?? [e]).some((part) => part.region === id),
+  );
+  assert.deepEqual(
+    applied.map((e) => e.id),
+    ["session-expired-research-words"],
+  );
+  const [exception] = applied;
+  assert.equal(
+    exception.approval.link,
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/903#issuecomment-8049382835",
+  );
+  assert.deepEqual(
+    exception.applies.map((part) => [part.region, part.viewport]),
+    [
+      [id, "1280x800"],
+      [id, "1024x768"],
+    ],
+  );
+  for (const part of exception.applies) {
+    assert.deepEqual(Object.keys(part).sort(), [
+      "pixels",
+      "region",
+      "structure",
+      "viewport",
+    ]);
+    assert.deepEqual(Object.keys(part.structure), ["ignore"]);
+    // Each words or width difference is accepted for one exact pair of values.
+    assert.deepEqual(
+      part.structure.ignore.map(({ path, properties, values, ...rest }) => {
+        assert.deepEqual(rest, {});
+        assert.equal(values.length, 1);
+        return [path, properties.join(), values[0].design, values[0].app];
+      }),
+      [
+        [
+          "div>div:1>span:0>span:0",
+          "text",
+          "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+          "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:",
+        ],
+        [
+          "div>div:1>ul:1>li:0>span:0",
+          "text",
+          "Row 4 · “The tide gauge has read high since spring”",
+          "Source address",
+        ],
+        ["div>div:1>ul:1>li:0>span:0", "box.width", 318.98, 96.38],
+        [
+          "div>div:1>ul:1>li:1>span:0",
+          "text",
+          "Row 9 · “Two readings a day, logged by hand until 2019”",
+          "Source reason",
+        ],
+        ["div>div:1>ul:1>li:1>span:0", "box.width", 345.25, 89.19],
+        [
+          "div>div:1>span:2>span:0",
+          "text",
+          "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+          "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project.",
+        ],
+        ["div>div:1>span:2>span:0", "box.width", 517.25, 473.84],
+      ],
+    );
+    // One mask per printed line of changed text; none reaches an edge or corner.
+    assert.deepEqual(part.pixels.rectangles, [
+      { x: 17, y: 67, width: 193, height: 11 },
+      { x: 35, y: 93, width: 319, height: 13 },
+      { x: 35, y: 114, width: 345, height: 13 },
+      { x: 117, y: 140, width: 417, height: 13 },
+      { x: 173, y: 159, width: 46, height: 13 },
+    ]);
+  }
+});
+
 test("772 rejects full-page or reduced-viewport expiry comparisons", () => {
   for (const mutate of [
     (r) => {
