@@ -118,6 +118,215 @@ async function signIn(
   return page;
 }
 
+const discordFixtureEnabled = process.env.VERA1047_BROWSER_DISCORD === "1";
+
+async function beginFakeDiscord(context: BrowserContext, link = false) {
+  const response = link
+    ? await api(context, "/cloud-api/auth/discord/link", "POST")
+    : await context.request.get("/cloud-api/auth/discord/login", {
+        maxRedirects: 0,
+      });
+  expect(response.status()).toBe(link ? 200 : 303);
+  const url = new URL(
+    link ? (await response.json()).authorizeUrl : response.headers().location!,
+  );
+  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.searchParams.get("scope")).toBe("identify");
+  expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+  expect(url.searchParams.get("state")?.length).toBe(43);
+  return (
+    "/cloud-api/auth/discord/callback?state=" +
+    encodeURIComponent(url.searchParams.get("state")!)
+  );
+}
+
+test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
+  browser,
+}) => {
+  test.skip(
+    discordFixtureEnabled,
+    "Run with the default-off synthetic fixture",
+  );
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    for (const prefix of ["", "/cloud-api"]) {
+      for (const [method, route] of [
+        ["GET", "login"],
+        ["GET", "callback"],
+        ["POST", "link"],
+        ["HEAD", "login"],
+      ] as const) {
+        const response = await context.request.fetch(
+          prefix + "/auth/discord/" + route,
+          { method, maxRedirects: 0 },
+        );
+        expect(response.status()).toBe(404);
+      }
+    }
+    await signIn(context, "alice");
+  } finally {
+    await context.close();
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+  browser,
+}) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
+  const linked = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    // Never navigate to either synthetic IdP; the callback is a real HTTPS
+    // navigation using the browser's actual binding and session cookies.
+    const rejected = await unknown.request.get(
+      (await beginFakeDiscord(unknown)) + "&code=unknown",
+      { maxRedirects: 0, headers: { accept: "application/json" } },
+    );
+    expect(rejected.status()).toBe(403);
+    expect((await rejected.json()).error.code).toBe("discord_not_approved");
+    expect(await session(unknown)).toMatchObject({
+      authenticated: false,
+      registered: false,
+    });
+    expect(
+      (await unknown.request.get("/cloud-api/api/projects")).status(),
+    ).toBe(401);
+    expect(
+      (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
+    ).toBe(401);
+
+    await signIn(owner, "alice");
+    const ownerId = (await session(owner)).user!.id;
+    const projects = await json<
+      Array<{ id: string; name: string; currentUserRole: string }>
+    >(await api(owner, "/cloud-api/api/projects"));
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    )!;
+    const privateProject = projects.find(
+      (project) => project.name === "RS1047 private",
+    )!;
+    expect(shared).toBeDefined();
+    expect(privateProject).toBeDefined();
+
+    const guestPage = await guest.newPage();
+    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const identity = await session(guest);
+    expect(identity).toMatchObject({
+      authenticated: true,
+      registered: true,
+      user: { displayName: "approved.discord" },
+    });
+    const guestId = identity.user!.id;
+    expect(JSON.stringify(identity)).not.toContain("9007199254741001");
+    expect(JSON.stringify(identity)).not.toContain("synthetic-discord-access");
+    expect(JSON.stringify(identity)).not.toContain("synthetic-discord-refresh");
+    expect(
+      (await guest.cookies()).find(
+        (cookie) => cookie.name === "__Host-vera_session",
+      ),
+    ).toMatchObject({
+      secure: true,
+      httpOnly: true,
+      sameSite: "Lax",
+      path: "/",
+    });
+    expect(await json(await api(guest, "/cloud-api/api/projects"))).toEqual([
+      expect.objectContaining({ id: shared.id, currentUserRole: "viewer" }),
+    ]);
+    expect(
+      (
+        await api(
+          guest,
+          "/cloud-api/api/projects/" + privateProject.id + "/clips",
+        )
+      ).status(),
+    ).toBe(403);
+    const membersPath = "/cloud-api/api/projects/" + shared.id + "/members";
+    const roster = await json<Member[]>(await api(owner, membersPath));
+    expect(roster.find((member) => member.userId === guestId)).toMatchObject({
+      displayName: "approved.discord",
+      verifiedEmail: null,
+      role: "viewer",
+    });
+    const before = await json<{ handle: string }>(
+      await api(guest, "/cloud-api/api/session/profile"),
+    );
+    expect((await api(guest, "/cloud-api/auth/logout", "POST")).ok()).toBe(
+      true,
+    );
+    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=renamed");
+    await expect(signedInAs(guestPage, "renamed.discord")).toBeVisible();
+    expect((await session(guest)).user).toEqual({
+      id: guestId,
+      displayName: "renamed.discord",
+    });
+    expect(
+      await json(await api(guest, "/cloud-api/api/session/profile")),
+    ).toMatchObject({ handle: before.handle });
+    expect(
+      (await json<Member[]>(await api(owner, membersPath))).find(
+        (member) => member.userId === guestId,
+      ),
+    ).toMatchObject({
+      displayName: "renamed.discord",
+      verifiedEmail: null,
+      role: "viewer",
+    });
+
+    const link = await beginFakeDiscord(owner, true);
+    const result = await owner.request.get(link + "&code=linked", {
+      maxRedirects: 0,
+    });
+    expect(result.status()).toBe(303);
+    expect(result.headers().location).toBe("/?signin=discord_linked");
+    expect((await session(owner)).user!.id).toBe(ownerId);
+    expect(
+      (
+        await owner.request.get(link + "&code=linked", { maxRedirects: 0 })
+      ).status(),
+    ).toBe(400);
+    const linkedPage = await linked.newPage();
+    await linkedPage.goto((await beginFakeDiscord(linked)) + "&code=linked");
+    await expect(signedInAs(linkedPage, "alice")).toBeVisible();
+    expect((await session(linked)).user).toEqual({
+      id: ownerId,
+      displayName: "alice",
+    });
+    expect(await json(await api(linked, "/cloud-api/api/projects"))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: shared.id, currentUserRole: "owner" }),
+        expect.objectContaining({
+          id: privateProject.id,
+          currentUserRole: "owner",
+        }),
+      ]),
+    );
+    expect(
+      (await json<Member[]>(await api(linked, membersPath))).find(
+        (member) => member.userId === ownerId,
+      ),
+    ).toMatchObject({
+      displayName: "alice",
+      verifiedEmail: "alice@example.test",
+    });
+  } finally {
+    await Promise.all([
+      owner.close(),
+      guest.close(),
+      unknown.close(),
+      linked.close(),
+    ]);
+  }
+});
+
 for (const { width, height, code } of [
   { width: 1280, height: 800, code: "onboarding573wide" },
   { width: 1024, height: 768, code: "onboarding573compact" },
