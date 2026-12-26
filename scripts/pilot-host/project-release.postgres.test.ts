@@ -367,4 +367,41 @@ describe("project release on disposable PostgreSQL", () => {
       3,
     );
   });
+
+  it("refuses a change or undo made from an older view, so nobody's edit is lost", async () => {
+    const owner = await person("First editor");
+    const producer = await person("Second editor");
+    const id = (await catalog.createProject(owner, { name: "Two editors" })).id;
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      producer.userId,
+      "administrator",
+    );
+    await catalog.changeProjectRelease(owner, id, request("mark", 0));
+    // Both opened the window at revision 1. The first to save wins.
+    await catalog.changeProjectRelease(
+      producer,
+      id,
+      request("change-video", 1, video.videoId),
+      video,
+    );
+    const stale: ProjectReleaseCommand[] = [
+      request("change-video", 1),
+      { command: "undo", expectedRevision: 1, idempotencyKey: randomUUID() },
+    ];
+    for (const command of stale) {
+      await expect(
+        other.prepareProjectRelease(owner, id, command),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      await expect(
+        other.changeProjectRelease(owner, id, command),
+      ).rejects.toMatchObject({ statusCode: 409 });
+    }
+    expect(await catalog.getProjectSummary(owner, id)).toMatchObject({
+      releaseRevision: 2,
+      release: { video },
+    });
+  });
 });
