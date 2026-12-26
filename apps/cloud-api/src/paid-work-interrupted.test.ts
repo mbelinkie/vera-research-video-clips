@@ -175,14 +175,18 @@ const one = (batch: CreateTranscriptionBatchResponse) => batch.items[0]!;
 type Item = ReturnType<typeof one>;
 const read = async (item: Item) =>
   one(await catalog.getTranscriptionBatch(owner, projectId, item.batchId));
-const cancel = async (item: Item) => {
-  const { version } = await read(item);
-  const response = await post(
-    `transcription-batches/${item.batchId}/items/${item.id}/cancel`,
-    { idempotencyKey: randomUUID(), expectedVersion: version },
-  );
-  expect(response.status).toBe(200);
-};
+/** The worker's heartbeat may change the item first, so this reloads it. */
+const cancel = (item: Item) =>
+  expect
+    .poll(async () => {
+      const { version } = await read(item);
+      const response = await post(
+        `transcription-batches/${item.batchId}/items/${item.id}/cancel`,
+        { idempotencyKey: randomUUID(), expectedVersion: version },
+      );
+      return response.status;
+    })
+    .toBe(200);
 const wait = (minutes: number) => {
   clock = new Date(clock.getTime() + minutes * 60_000);
 };
