@@ -26,7 +26,9 @@ import {
   type RetainedProjectScope,
 } from "./project-expiry-state.ts";
 import { memberRequestError } from "./project-settings-command.ts";
+import { canEditSourceCaptions } from "./project-source-captions-settings.ts";
 import {
+  DESCRIPTION_SAVE_DRAFT,
   ProjectDraftContext,
   ProjectDraftRegistry,
   projectDraftLabels,
@@ -1083,9 +1085,15 @@ function App() {
   const activeAdmissionRef = useRef(activeAdmission);
   activeAdmissionRef.current = activeAdmission;
   const accountRequest = useCallback(
-    async (path: string, init: RequestInit = {}, membershipRead = false) => {
-      if (!accountScope.current(generation))
-        throw new Error("Account changed.");
+    async (
+      path: string,
+      init: RequestInit = {},
+      membershipRead = false,
+      readCurrent?: () => boolean,
+    ) => {
+      const active = () =>
+        accountScope.current(generation) && (readCurrent?.() ?? true);
+      if (!active()) throw new Error("Account changed.");
       const response = await cloudFetch(
         "/cloud-api" + path,
         {
@@ -1099,21 +1107,16 @@ function App() {
         {
           authorization,
           csrfToken,
-          isCurrent: () => accountScope.current(generation),
+          isCurrent: active,
           onUnavailable: (reason) => {
-            if (
-              accountScope.current(generation) &&
-              (!membershipRead || reason === "expired")
-            )
+            if (active() && (!membershipRead || reason === "expired"))
               loseSession(reason);
           },
         },
       );
-      if (!accountScope.current(generation))
-        throw new Error("Account changed.");
+      if (!active()) throw new Error("Account changed.");
       const payload: unknown = await response.json().catch(() => undefined);
-      if (!accountScope.current(generation))
-        throw new Error("Account changed.");
+      if (!active()) throw new Error("Account changed.");
       if (signInUnconfirmed(response.status, payload)) setSignInPaused(true);
       if (!response.ok) throw memberRequestError(response.status, payload);
       return payload;
@@ -2790,12 +2793,15 @@ function App() {
   const projectDraftRegistry = useMemo(() => {
     if (!browserMode || !activeAdmission) return;
     const recovered = readmittedProjectExpiry.current;
-    return new ProjectDraftRegistry(
+    const registry = new ProjectDraftRegistry(
       recovered?.generation === generation &&
         sameAdmission(recovered.scope, activeAdmission)
         ? recovered.drafts
         : undefined,
     );
+    if (!canEditSourceCaptions(requestAdmissionRole))
+      registry.consume(DESCRIPTION_SAVE_DRAFT);
+    return registry;
     // Identity/epoch/role, not the membership response object, define the owner.
   }, [
     generation,
@@ -2836,6 +2842,39 @@ function App() {
       requestAdmissionRole,
     ],
   );
+  async function refreshDescriptionSummary(project: (typeof projects)[number]) {
+    const navigation = homeOpen.current;
+    const active = () =>
+      projectRequestCurrent() && homeOpen.current === navigation;
+    if (!active()) return;
+    try {
+      const path =
+        project.state === "archived"
+          ? "/api/projects?state=archived"
+          : "/api/projects";
+      const summaries = ProjectSummarySchema.array().parse(
+        await accountRequest(path, {}, true, active),
+      );
+      const summary = summaries.find(({ id }) => id === project.id);
+      if (
+        !summary ||
+        summary.currentUserRole !== requestAdmissionRole ||
+        !active()
+      )
+        return;
+      setProjects((current) =>
+        active()
+          ? current.map((row) =>
+              row.id === summary.id && row.version <= summary.version
+                ? summary
+                : row,
+            )
+          : current,
+      );
+    } catch {
+      // Keep the last known summary if this background read cannot finish.
+    }
+  }
   const hideResearchTools =
     researchTab !== "sources" || Boolean(activeProject && activeReceipt);
 
@@ -3077,6 +3116,7 @@ function App() {
         settings={{
           projectId: activeProject.id,
           projectName: activeProject.name,
+          projectDescription: activeProject.description,
           selfUserId: session.user.id,
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
@@ -3085,6 +3125,8 @@ function App() {
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,
           onChanged: () => void refreshAccountProjects(),
+          onDescriptionOpen: () =>
+            void refreshDescriptionSummary(activeProject),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         account={{

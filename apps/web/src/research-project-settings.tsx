@@ -42,6 +42,7 @@ import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
   projectName: string;
+  projectDescription?: string | undefined;
   selfUserId: string;
   openToJoin: boolean;
   projectVersion?: number | undefined;
@@ -49,6 +50,7 @@ export type ProjectSettingsSource = Readonly<{
   archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
+  onDescriptionOpen?: (() => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;

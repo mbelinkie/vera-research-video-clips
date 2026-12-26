@@ -7789,10 +7789,15 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name is connected so far. Archive and Delete are on the
-        // projects list alone (#980).
+        // Only the name and description are connected so far. Archive and
+        // Delete are on the projects list alone (#980).
         const connected =
-          section === "general" ? [body.getByLabel("Project name")] : [];
+          section === "general"
+            ? [
+                body.getByLabel("Project name"),
+                body.getByRole("textbox", { name: "Description", exact: true }),
+              ]
+            : [];
         await expect(
           panel.locator("[data-closure-open], [data-closure-note]"),
         ).toHaveCount(0);
@@ -8099,6 +8104,168 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   } finally {
     await owner.close();
     await member.close();
+  }
+});
+
+async function openDescriptionInGear(page: Page) {
+  await page.locator("[data-gear]").click();
+  await page.locator('#tl-settings [data-set-nav="general"]').click();
+}
+
+test("735 a Producer resolves a stale description in the Research gear and sees it after reload", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string; version: number }>(
+      await api(context, accessListPath, "POST", {
+        name: `Description ${crypto.randomUUID()}`,
+        description: "Original outline",
+      }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Original outline");
+    await expect(description).toBeEditable();
+    await description.fill("Updated outline\nSecond line");
+    await json(
+      await api(
+        context,
+        `${accessListPath}/${project.id}/description`,
+        "PATCH",
+        {
+          description: "A teammate’s outline",
+          expectedVersion: project.version,
+          idempotencyKey: crypto.randomUUID(),
+        },
+      ),
+    );
+    await card.getByRole("button", { name: "Save description" }).click();
+    await expect(card.getByRole("alert")).toContainText("A teammate’s outline");
+    await expect(description).toHaveValue("Updated outline\nSecond line");
+    await card.getByRole("button", { name: "Apply again" }).click();
+    await expect(card.getByRole("status")).toHaveText("Saved");
+
+    await page.reload();
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Updated outline\nSecond line");
+  } finally {
+    await context.close();
+  }
+});
+
+test("735 a lost description save response can be retried after session recovery", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string; version: number }>(
+      await api(context, accessListPath, "POST", {
+        name: `Description ${crypto.randomUUID()}`,
+        description: "Original outline",
+      }),
+    );
+    const path = `**${accessListPath}/${project.id}/description`;
+    const attempts: (string | null)[] = [];
+    await page.route(path, async (route) => {
+      attempts.push(route.request().postData());
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      if (attempts.length === 1) await route.abort("failed");
+      else await route.fulfill({ response });
+    });
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await openDescriptionInGear(page);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await description.fill("  Updated outline  ");
+    await card.getByRole("button", { name: "Save description" }).click();
+    await expect(
+      page.getByRole("heading", { name: "VERA is unavailable" }),
+    ).toBeVisible();
+    await expect(description).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Try now" }).click();
+    await expect(page.getByLabel("Target project")).toHaveValue(project.id);
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("  Updated outline  ");
+    await expect(card.getByRole("alert")).toContainText("didn’t confirm");
+    expect(attempts).toHaveLength(1);
+    await card.getByRole("button", { name: "Try again" }).click();
+    await expect(card.getByRole("status")).toHaveText("Saved");
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toBe(attempts[0]);
+    const projects = await json<
+      { id: string; description: string; version: number }[]
+    >(await api(context, accessListPath));
+    expect(projects.find(({ id }) => id === project.id)).toMatchObject({
+      description: "Updated outline",
+      version: project.version + 1,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("735 reopening the description reads a save completed after switching projects", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const finishSave = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [first, other] = await Promise.all(
+      ["Original outline", "Other outline"].map(async (description) =>
+        json<{ id: string }>(
+          await api(context, accessListPath, "POST", {
+            name: `Description ${crypto.randomUUID()}`,
+            description,
+          }),
+        ),
+      ),
+    );
+    const path = `**${accessListPath}/${first!.id}/description`;
+    await page.route(path, async (route) => {
+      await finishSave.promise;
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ response });
+    });
+    await page.goto("/");
+    await openProjectInUi(page, first!.id);
+    await openDescriptionInGear(page);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await description.fill("Updated outline");
+    const started = page.waitForRequest(path);
+    await card.getByRole("button", { name: "Save description" }).click();
+    await started;
+    await page.locator("#tl-settings [data-set-close]").click();
+
+    await openProjectInUi(page, other!.id);
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Other outline");
+    const completed = page.waitForResponse(path);
+    finishSave.release();
+    expect((await completed).status()).toBe(200);
+    await expect(description).toHaveValue("Other outline");
+    await expect(card.getByRole("status")).toHaveCount(0);
+    await page.locator("#tl-settings [data-set-close]").click();
+
+    await openProjectInUi(page, first!.id);
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Updated outline");
+  } finally {
+    finishSave.release();
+    await context.close();
   }
 });
 

@@ -20,6 +20,7 @@ type DraftValue =
   | { [key: string]: DraftValue };
 type Entry = { value: DraftValue; label?: string };
 export type ProjectDraftSnapshot = ReadonlyMap<string, Entry>;
+export const DESCRIPTION_SAVE_DRAFT = "settings:description-save";
 
 function copy(value: unknown): DraftValue {
   if (
