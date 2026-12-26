@@ -10,6 +10,7 @@ import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
+export * from "./library-import.js";
 export * from "./pdf.js";
 export * from "./page-capture.js";
 export * from "./saved-page.js";
@@ -5753,14 +5754,39 @@ export const AddEnglishSubtitlesRequestSchema = z.strictObject({
     .max(20 * 1024 * 1024),
 });
 
-export const ActiveTranscriptBundleSchema = z.object({
-  transcriptVersionId: IdSchema,
-  manifest: TranscriptManifestSchema,
-  manifestObject: FinalizedObjectSchema.extend({
-    type: z.literal("manifest"),
-  }),
-  downloads: z.array(TranscriptDownloadTargetSchema).min(2),
-});
+export const ActiveTranscriptBundleSchema = z
+  .object({
+    transcriptVersionId: IdSchema,
+    // Only a target-owned imported catalog version carries publication identity.
+    // The immutable manifest still names the original publication.
+    publication: z
+      .object({
+        projectId: IdSchema,
+        transcriptVersionId: IdSchema,
+        catalogProjectId: IdSchema,
+      })
+      .strict()
+      .optional(),
+    manifest: TranscriptManifestSchema,
+    manifestObject: FinalizedObjectSchema.extend({
+      type: z.literal("manifest"),
+    }),
+    downloads: z.array(TranscriptDownloadTargetSchema).min(2),
+  })
+  .superRefine((bundle, context) => {
+    if (
+      bundle.publication &&
+      (bundle.publication.projectId !== bundle.manifest.projectId ||
+        bundle.publication.transcriptVersionId !== bundle.manifest.id ||
+        bundle.publication.transcriptVersionId === bundle.transcriptVersionId)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Imported transcript publication identity does not match its manifest.",
+      });
+    }
+  });
 
 export const ProjectKeywordScanInputSnapshotSchema = z
   .object({
@@ -5777,8 +5803,11 @@ export const ProjectKeywordScanInputSnapshotSchema = z
       snapshot.job.attempt !== snapshot.attempt ||
       snapshot.transcript.transcriptVersionId !==
         snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.id !== snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.projectId !== snapshot.job.projectId ||
+      snapshot.transcript.manifest.id !==
+        (snapshot.transcript.publication?.transcriptVersionId ??
+          snapshot.job.transcriptVersionId) ||
+      (snapshot.transcript.publication?.catalogProjectId ??
+        snapshot.transcript.manifest.projectId) !== snapshot.job.projectId ||
       snapshot.transcript.manifest.catalogVideoId !==
         snapshot.job.projectVideoId
     ) {
@@ -7610,6 +7639,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** Stable for retries of one explicit batch submission. */
+    submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
   });
@@ -10090,6 +10121,9 @@ export const LoggedExportCanceledSchema = z
       });
     }
   });
+
+/** The refusal code for an export whose project this person can no longer reach. */
+export const LoggedExportAccessEndedCode = "logged_export_access_ended";
 
 export const ProcessAcceptedLoggedExportRequestSchema = z
   .object({

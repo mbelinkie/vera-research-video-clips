@@ -7,9 +7,11 @@ import {
   type IncomingMessage,
   type OutgoingHttpHeaders,
 } from "node:http";
-import type { Duplex } from "node:stream";
+import { Transform, type Duplex } from "node:stream";
 
 const HANDSHAKE_TIMEOUT_MS = 10_000;
+/** How long edits that were held back may still follow a browser that left. */
+const LAST_EDITS_MS = 30_000;
 /** `MESSAGE.clientUpdate` in Authoring's project-collaboration/src/protocol.ts:
  * the only client message a person causes by editing. Presence is renewed and
  * heartbeats are answered by an idle tab too, so neither counts as activity. */
@@ -22,54 +24,106 @@ export type LiveConnection = {
   destroy(): void;
 };
 
-/** Finds messages that submit an edit. Reads frame headers and each message's
- * first byte in place; never alters or keeps data. */
-export function editObserver(onEdit: () => void): (chunk: Buffer) => void {
-  // The longest header is 2 + 8 + 4 bytes, plus the first payload byte.
+/** The other messages a browser sends: what it has, presence, and "ready to be
+ * locked". Anything else is paced, so an edit cannot be dressed up as nothing. */
+const NOT_AN_EDIT = new Set([0, 3, 9]);
+/** An empty pong. Authoring drops a connection whose pong is 10 seconds late. */
+const PONG = Buffer.from([0x8a, 0x80, 0, 0, 0, 0]);
+const PONG_EVERY_MS = 5_000;
+
+/**
+ * Passes the browser's bytes on unchanged, and finds the messages that submit an
+ * edit from frame headers and each message's first byte. While `pace` names a
+ * wait, that edit and everything behind it is held here, and then in the browser:
+ * it can be late, but not refused or out of order (#890). The browser's own pong
+ * may be held as well, so one is sent for it meanwhile.
+ */
+export function editPacer(
+  onEdit: () => void,
+  pace: () => number = () => 0,
+): Transform {
+  // The longest header is 2 + 8 + 4 bytes, plus the first payload byte. It is
+  // passed on whole, so a pong never lands inside another frame.
   const header = Buffer.alloc(15);
   let held = 0;
   let needed = 2;
   let skip = 0;
-  return (chunk) => {
-    let at = 0;
-    while (at < chunk.length) {
-      if (skip > 0) {
-        const step = Math.min(skip, chunk.length - at);
-        skip -= step;
-        at += step;
-        continue;
-      }
-      while (held < needed && at < chunk.length) header[held++] = chunk[at++]!;
-      if (held < needed) return;
-      const short = header[1]! & 0x7f;
-      const extended = short === 126 ? 2 : short === 127 ? 8 : 0;
-      const masked = (header[1]! & 0x80) !== 0;
-      const start = 2 + extended + (masked ? 4 : 0);
-      if (held < start) {
-        needed = start;
-        continue;
-      }
-      const length =
-        extended === 0
-          ? short
-          : extended === 2
-            ? header.readUInt16BE(2)
-            : Number(header.readBigUInt64BE(2));
-      const binary = (header[0]! & 0x0f) === 2 && length > 0;
-      if (binary && held === start) {
-        needed = start + 1;
-        continue;
-      }
-      if (
-        binary &&
-        (header[start]! ^ (masked ? header[start - 4]! : 0)) === CLIENT_EDIT
-      )
-        onEdit();
-      skip = length - (binary ? 1 : 0);
-      held = 0;
-      needed = 2;
-    }
-  };
+  let lastPong = -Infinity;
+  let timer: NodeJS.Timeout | undefined;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      let at = 0;
+      const passHeader = () => {
+        this.push(Buffer.from(header.subarray(0, held)));
+        held = 0;
+        needed = 2;
+      };
+      const waitTurn = () => {
+        const wait = pace();
+        if (wait <= 0) return false;
+        if (Date.now() - lastPong >= PONG_EVERY_MS) {
+          lastPong = Date.now();
+          this.push(PONG);
+        }
+        timer = setTimeout(() => {
+          if (waitTurn()) return;
+          passHeader();
+          read();
+        }, wait);
+        return true;
+      };
+      const read = () => {
+        while (at < chunk.length) {
+          if (skip > 0) {
+            const step = Math.min(skip, chunk.length - at);
+            this.push(chunk.subarray(at, at + step));
+            skip -= step;
+            at += step;
+            continue;
+          }
+          while (held < needed && at < chunk.length)
+            header[held++] = chunk[at++]!;
+          if (held < needed) break;
+          const short = header[1]! & 0x7f;
+          const extended = short === 126 ? 2 : short === 127 ? 8 : 0;
+          const masked = (header[1]! & 0x80) !== 0;
+          const start = 2 + extended + (masked ? 4 : 0);
+          if (held < start) {
+            needed = start;
+            continue;
+          }
+          const length =
+            extended === 0
+              ? short
+              : extended === 2
+                ? header.readUInt16BE(2)
+                : Number(header.readBigUInt64BE(2));
+          const opcode = header[0]! & 0x0f;
+          const binary = opcode === 2 && length > 0;
+          if (binary && held === start) {
+            needed = start + 1;
+            continue;
+          }
+          const type = header[start]! ^ (masked ? header[start - 4]! : 0);
+          skip = length - (binary ? 1 : 0);
+          if (binary && type === CLIENT_EDIT) onEdit();
+          const paced =
+            (binary && !NOT_AN_EDIT.has(type)) || (opcode === 0 && length > 0);
+          if (paced && waitTurn()) return;
+          passHeader();
+        }
+        done();
+      };
+      read();
+    },
+    flush(done) {
+      done(null, held ? Buffer.from(header.subarray(0, held)) : undefined);
+    },
+    destroy(error, done) {
+      clearTimeout(timer);
+      done(error);
+    },
+  });
 }
 
 const reasons: Record<number, string> = {
@@ -104,9 +158,14 @@ export function joinLiveConnection(options: {
   /** Is this really Authoring? Asked before a byte crosses either way. */
   trusted?: (response: IncomingMessage) => boolean;
   onEdit?: () => void;
+  /** Milliseconds this person's next edit still has to wait; 0 lets it pass. */
+  pace?: () => number;
+  /** Authoring has answered, or never will. May be called more than once. */
+  onAnswer?: () => void;
 }): LiveConnection {
   const { request, socket, head } = options;
   let upstream: Duplex | undefined;
+  const pacer = editPacer(options.onEdit ?? (() => undefined), options.pace);
   let settle!: () => void;
   const closed = new Promise<void>((resolve) => {
     settle = resolve;
@@ -139,28 +198,56 @@ export function joinLiveConnection(options: {
   const destroy = () => {
     outgoing.destroy();
     upstream?.destroy();
+    pacer.destroy();
     socket.destroy();
   };
-  const finished = () => {
+  let answered = false;
+  const heard = () => {
+    answered = true;
     clearTimeout(timer);
-    // `close` on one side means no more bytes can cross. Drop the other.
+    options.onAnswer?.();
+  };
+  const finished = () => {
+    // Authoring goes on with a handshake whose browser has left. It is over when
+    // Authoring answers or its time is up, or leaving early would start more.
+    if (!answered) return;
+    // `close` on one side means no more bytes can cross. Drop the other, once
+    // it has the edits that were already typed.
     if (!socket.destroyed) socket.destroy();
-    if (upstream && !upstream.destroyed) upstream.destroy();
-    if (!upstream) outgoing.destroy();
-    settle();
+    if (!upstream || upstream.destroyed) {
+      outgoing.destroy();
+      pacer.destroy();
+      settle();
+      return;
+    }
+    const side = upstream;
+    const last = setTimeout(() => side.destroy(), LAST_EDITS_MS);
+    last.unref();
+    side.once("finish", () => side.destroy());
+    side.once("close", () => {
+      clearTimeout(last);
+      pacer.destroy();
+      settle();
+    });
+    if (side.writableFinished) side.destroy();
+    else pacer.end();
   };
   socket.once("close", finished);
-  socket.on("error", destroy);
+  socket.on("error", () => socket.destroy());
   outgoing.once("error", () => {
-    if (!upstream) refuseUpgrade(socket, 503);
+    if (upstream) return;
+    heard();
+    if (socket.destroyed) finished();
+    else refuseUpgrade(socket, 503);
   });
   outgoing.once("response", (response) => {
-    clearTimeout(timer);
+    heard();
     response.resume();
-    refuseUpgrade(socket, response.statusCode ?? 503);
+    if (socket.destroyed) finished();
+    else refuseUpgrade(socket, response.statusCode ?? 503);
   });
   outgoing.once("upgrade", (response, opened, first) => {
-    clearTimeout(timer);
+    heard();
     upstream = opened;
     opened.on("error", destroy);
     // Bytes already queued for the browser, such as the close frame that says
@@ -174,6 +261,7 @@ export function joinLiveConnection(options: {
     });
     if (socket.destroyed) {
       destroy();
+      finished();
       return;
     }
     if (options.trusted && !options.trusted(response)) {
@@ -202,16 +290,10 @@ export function joinLiveConnection(options: {
     }
     socket.write(answer.join("\r\n") + "\r\n\r\n");
     if (first.length) socket.write(first);
-    if (options.onEdit) {
-      const observe = editObserver(options.onEdit);
-      if (head.length) observe(head);
-      socket.on("data", observe);
-    }
-    if (head.length) opened.write(head);
-    socket.pipe(opened);
+    if (head.length) pacer.write(head);
+    socket.pipe(pacer).pipe(opened);
     opened.pipe(socket);
   });
   outgoing.end();
-  if (socket.destroyed) finished();
   return { closed, destroy };
 }

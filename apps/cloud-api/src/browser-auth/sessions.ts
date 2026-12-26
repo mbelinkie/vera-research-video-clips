@@ -134,6 +134,7 @@ export class MemorySessionStore {
     return id && session
       ? {
           key: digestSecret(id),
+          subject: session.subject,
           csrf: session.csrf,
           lastMomentMs: this.lastMomentMs(session),
         }

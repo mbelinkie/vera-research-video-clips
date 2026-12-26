@@ -46,6 +46,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -547,6 +548,7 @@ import {
   CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   editorialConflict,
+  CatalogExportAccessEndedError,
   CatalogProjectArchivedError,
   CatalogProjectBusyError,
   CatalogStaleChangeError,
@@ -574,6 +576,7 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
@@ -583,6 +586,7 @@ export {
   CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   CatalogProjectArchivedError,
+  CatalogExportAccessEndedError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
@@ -662,6 +666,7 @@ export interface CreateClaimedTranscriptUploadInput {
 }
 
 export interface CreateTranscriptionBatchInput {
+  submission?: { id: string; fingerprint: string };
   chromeRequestId?: string;
   youtubeDetails?: YouTubeCaptureDetails;
   submissionComment?: string;
@@ -778,6 +783,17 @@ const sameFinalizedObject = (
   left.objectVersionId === right.objectVersionId &&
   left.byteSize === right.byteSize &&
   left.sha256 === right.sha256;
+
+/** The same content at the same address. A retry uploads its source again, which
+ * makes a new stored version of identical bytes (#1022). */
+const sameStoredContent = (
+  left: Parameters<typeof sameFinalizedObject>[0],
+  right: Parameters<typeof sameFinalizedObject>[1],
+) =>
+  sameFinalizedObject(left, {
+    ...right,
+    objectVersionId: left.objectVersionId,
+  });
 
 type ClipLibraryCursor = {
   projectId: string;
@@ -2432,7 +2448,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery)
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale or unauthorized.",
         );
       const cancelIntent = await this.database.query<{ requested_at: unknown }>(
@@ -2581,7 +2599,9 @@ export class SharedProjectCatalog {
           nowDate.getTime() ||
         new Date(iso(execution.expires_at)).getTime() <= nowDate.getTime()
       ) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The logged export execution lease is stale or unauthorized.",
         );
       }
@@ -2701,7 +2721,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery)
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale or unauthorized.",
         );
       assertLoggedExportCanceledMatchesRequest(delivery, parsed.result);
@@ -2927,7 +2949,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale, mismatched, or unauthorized.",
         );
       }
@@ -3135,7 +3159,9 @@ export class SharedProjectCatalog {
       );
       const delivery = deliveryResult.rows[0];
       if (!delivery) {
-        throw new CatalogConflictError(
+        throw await this.acceptedExportRefusal(
+          actor,
+          parsed,
           "The accepted export delivery is stale, mismatched, or unauthorized.",
         );
       }
@@ -3622,6 +3648,27 @@ export class SharedProjectCatalog {
     await this.database.query(
       "DELETE FROM chrome_capture_connections WHERE user_id=$1 AND ($2::text IS NULL OR key_digest=$2)",
       [actor.userId, digest ?? null],
+    );
+  }
+
+  async importLibrary(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    input: LibraryImportRequest,
+  ) {
+    const now = this.now().toISOString();
+    return this.transaction(() =>
+      importLibraryRecords(
+        this.sql,
+        actor,
+        targetProjectId,
+        input,
+        now,
+        (id) => this.authorizeLocked(actor, id, "write"),
+        (id, clipId) => this.readClipCandidate(id, clipId),
+        (id, videoId, versionId) =>
+          this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+      ),
     );
   }
 
@@ -14298,6 +14345,37 @@ export class SharedProjectCatalog {
     });
   }
 
+  private async findBatchSubmission(
+    actor: AuthenticatedActor,
+    projectId: string,
+    submission: NonNullable<CreateTranscriptionBatchInput["submission"]>,
+  ): Promise<string | undefined> {
+    const { rows } = await this.database.query<{
+      id: string;
+      submission_fingerprint: string;
+    }>(
+      "SELECT id, submission_fingerprint FROM transcription_batches WHERE project_id=$1 AND created_by=$2 AND submission_id=$3",
+      [projectId, actor.userId, submission.id],
+    );
+    const saved = rows[0];
+    if (saved && saved.submission_fingerprint !== submission.fingerprint)
+      throw new CatalogConflictError(
+        "This batch submission ID was already used for different inputs.",
+      );
+    return saved?.id;
+  }
+
+  /** Resolve a committed retry before provider calls or changing estimates. */
+  async replayTranscriptionBatch(
+    actor: AuthenticatedActor,
+    projectId: string,
+    submission: NonNullable<CreateTranscriptionBatchInput["submission"]>,
+  ): Promise<CreateTranscriptionBatchResponse | undefined> {
+    await this.authorize(actor, projectId, "write");
+    const id = await this.findBatchSubmission(actor, projectId, submission);
+    return id ? this.getTranscriptionBatch(actor, projectId, id) : undefined;
+  }
+
   async createTranscriptionBatch(
     actor: AuthenticatedActor,
     input: CreateTranscriptionBatchInput,
@@ -14508,7 +14586,25 @@ export class SharedProjectCatalog {
           await tx.query("SELECT id FROM projects WHERE id = $1 FOR UPDATE", [
             input.projectId,
           ]);
+        else if (input.submission)
+          await tx.query(
+            "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+            [input.projectId],
+          );
         await this.authorizeLocked(actor, input.projectId, "write");
+        if (input.submission) {
+          // The project lock above serializes simultaneous submissions, including
+          // across API processes. A unique index is the durable backstop.
+          const prior = await this.findBatchSubmission(
+            actor,
+            input.projectId,
+            input.submission,
+          );
+          if (prior) {
+            batchId = prior;
+            return;
+          }
+        }
         if (input.paidStart) {
           const claim = await this.paidRequests.claimStart(
             input.projectId,
@@ -14600,6 +14696,12 @@ export class SharedProjectCatalog {
         transcriptionGrantId,
         translationGrantId,
       );
+      if (input.submission) {
+        await tx.query(
+          "UPDATE transcription_batches SET submission_id=$1, submission_fingerprint=$2 WHERE id=$3",
+          [input.submission.id, input.submission.fingerprint, batchId],
+        );
+      }
       for (const item of input.items) {
         let sourceDisposition: "created" | "reused" | undefined;
         const catalogVideoId = await this.insertTranscriptionBatchItem(
@@ -16893,19 +16995,22 @@ export class SharedProjectCatalog {
         return this.loadManualTimedTranscriptImportStatus(importId);
       }
       const takeoverToken = randomUUID();
-      const resumed = await this.database.query<DbRow>(
-        `UPDATE manual_timed_transcript_imports
+      const resumed = await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
+        return this.database.query<DbRow>(
+          `UPDATE manual_timed_transcript_imports
          SET finalization_token = $1, finalization_started_at = $2,
              version = version + 1
          WHERE id = $3 AND state = 'finalizing' AND finalization_token = $4
          RETURNING *`,
-        [
-          takeoverToken,
-          this.now().toISOString(),
-          importId,
-          importRow.finalization_token,
-        ],
-      );
+          [
+            takeoverToken,
+            this.now().toISOString(),
+            importId,
+            importRow.finalization_token,
+          ],
+        );
+      });
       if (!resumed.rows[0]) {
         return this.loadManualTimedTranscriptImportStatus(importId);
       }
@@ -16977,6 +17082,7 @@ export class SharedProjectCatalog {
     let reserved = resuming;
     if (!resuming)
       await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
         const locked = await this.database.query<DbRow>(
           `SELECT state, expires_at, finalize_idempotency_key,
                   finalize_request_sha256
@@ -17092,6 +17198,7 @@ export class SharedProjectCatalog {
       });
 
       await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
         const locked = await this.database.query<DbRow>(
           `SELECT mi.*, pv.version AS current_project_video_version,
                 v.duration_ms AS current_duration_ms,
@@ -17404,6 +17511,7 @@ export class SharedProjectCatalog {
     const activatedAt = this.now().toISOString();
     let status: ManualTimedTranscriptActivationStatus | undefined;
     await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const projectVideo = await this.database.query<DbRow>(
         `SELECT pv.version, pv.active_transcript_version_id,
                 pv.current_language_decision_id,
@@ -17940,7 +18048,7 @@ export class SharedProjectCatalog {
     if (!receipt) return undefined;
     if (
       receipt.uploadId !== input.uploadId ||
-      !sameFinalizedObject(
+      !sameStoredContent(
         FinalizedObjectSchema.parse(receipt.sourceArtifact),
         input.sourceArtifact,
       ) ||
@@ -18247,7 +18355,7 @@ export class SharedProjectCatalog {
           !sourceManifest ||
           !normalizedManifest ||
           !subtitleManifest ||
-          !sameFinalizedObject(sourceReceipt.data, sourceManifest) ||
+          !sameStoredContent(sourceReceipt.data, sourceManifest) ||
           !sameFinalizedObject(normalizedReceipt.data, normalizedManifest) ||
           !sameFinalizedObject(subtitleReceipt.data, subtitleManifest)
         ) {
@@ -18699,7 +18807,7 @@ export class SharedProjectCatalog {
          WHERE project_id = $1 AND video_id = $2 AND lineage_id = $3
        ) known`,
       [
-        base.manifest.projectId,
+        String(job.project_id),
         base.manifest.catalogVideoId,
         base.manifest.lineageId,
       ],
@@ -18710,7 +18818,7 @@ export class SharedProjectCatalog {
       track: { ...aligned.track, version },
     };
     const id = randomUUID();
-    const prefix = `projects/${base.manifest.projectId}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
+    const prefix = `projects/${String(job.project_id)}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
     const artifacts = [
       await this.putTranscriptArtifact(
         prefix,
@@ -18728,6 +18836,7 @@ export class SharedProjectCatalog {
     const at = this.now().toISOString();
     const manifest = TranscriptManifestSchema.parse({
       ...base.manifest,
+      projectId: String(job.project_id),
       id,
       version,
       timingPrecision: transcript.track.timingPrecision,
@@ -18763,12 +18872,12 @@ export class SharedProjectCatalog {
       const translated = await this.database.query(
         `SELECT 1 FROM transcript_translation_lineages
          WHERE base_transcript_version_id = $1 LIMIT 1`,
-        [base.manifest.id],
+        [base.transcriptVersionId],
       );
       const published =
         translated.rows.length === 0 &&
         String(current.rows[0]?.active_transcript_version_id) ===
-          base.manifest.id;
+          base.transcriptVersionId;
       if (published) {
         await this.activateTranscriptVersion(
           manifest,
@@ -18784,7 +18893,7 @@ export class SharedProjectCatalog {
            FROM transcription_batches b
            WHERE b.id = i.batch_id AND b.project_id = $3
              AND i.active_transcript_version_id = $4`,
-          [id, at, manifest.projectId, base.manifest.id],
+          [id, at, manifest.projectId, base.transcriptVersionId],
         );
         await this.tightenClips(
           actor,
@@ -19118,39 +19227,50 @@ export class SharedProjectCatalog {
       JSON.stringify(manifest),
       json,
     );
-    await this.transaction(async () => {
-      const current = this.translationStatus(
-        await this.lockKeptOriginal(projectId, youtubeVideoId, at),
-      );
-      if (current.state === "canceling")
-        throw new CatalogConflictError(
-          "The translation is still being canceled. Try again in a moment.",
+    let publicationPrepared = false;
+    try {
+      await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
+        const current = this.translationStatus(
+          await this.lockKeptOriginal(projectId, youtubeVideoId, at),
         );
-      if (["waiting", "translating", "ready"].includes(current.state))
-        throw new CatalogConflictError(
-          current.state === "ready"
-            ? "This video already has an English transcript."
-            : "Cancel the translation before adding subtitles.",
+        if (current.state === "canceling")
+          throw new CatalogConflictError(
+            "The translation is still being canceled. Try again in a moment.",
+          );
+        if (["waiting", "translating", "ready"].includes(current.state))
+          throw new CatalogConflictError(
+            current.state === "ready"
+              ? "This video already has an English transcript."
+              : "Cancel the translation before adding subtitles.",
+          );
+        await this.activateTranscriptVersion(
+          manifest,
+          manifestObject,
+          `english-subtitles:${id}`,
+          at,
         );
-      await this.activateTranscriptVersion(
-        manifest,
-        manifestObject,
-        `english-subtitles:${id}`,
-        at,
-      );
-      await this.database.query(
-        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
-        [at, kept.job_id],
-      );
-      await this.database.query(
-        `UPDATE transcription_batch_items
+        await this.database.query(
+          "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+          [at, kept.job_id],
+        );
+        await this.database.query(
+          `UPDATE transcription_batch_items
          SET state = 'ready_for_review', active_transcript_version_id = $1,
              error_code = NULL, error_message = NULL, error_retryable = NULL,
              version = version + 1, updated_at = $2
          WHERE job_id = $3 AND state IN ('blocked', 'failed')`,
-        [id, at, kept.job_id],
-      );
-    });
+          [id, at, kept.job_id],
+        );
+        publicationPrepared = true;
+      });
+    } catch (error) {
+      // A lost COMMIT response can leave a published manifest. Only remove
+      // objects when the transaction callback itself did not finish.
+      if (!publicationPrepared)
+        await deleteUnpublishedVersions(this.store, unpublished);
+      throw error;
+    }
     return this.getActiveTranscript(actor, projectId, catalogVideoId);
   }
 
@@ -19432,17 +19552,18 @@ export class SharedProjectCatalog {
     const payload = WordTimingJobPayloadSchema.parse(
       typeof job.payload === "string" ? JSON.parse(job.payload) : job.payload,
     );
-    const { manifest } = await this.loadTranscriptBundleByVersion(
-      String(job.project_id),
-      payload.catalogVideoId,
-      payload.transcriptVersionId,
-    );
+    const { manifest, transcriptVersionId } =
+      await this.loadTranscriptBundleByVersion(
+        String(job.project_id),
+        payload.catalogVideoId,
+        payload.transcriptVersionId,
+      );
     const transcript = await this.readPublishedNormalizedTrack(
       manifest,
       payload.youtubeVideoId,
       "english",
     );
-    return { payload, base: { manifest, transcript } };
+    return { payload, base: { manifest, transcript, transcriptVersionId } };
   }
 
   async getActiveTranscript(
@@ -19496,17 +19617,21 @@ export class SharedProjectCatalog {
     if (!video?.activeTranscriptVersionId)
       throw new CatalogNotFoundError("No active transcript found.");
     try {
-      const { manifest } = await this.loadTranscriptBundleByVersion(
-        projectId,
-        video.catalogVideoId,
-        video.activeTranscriptVersionId,
-      );
+      const { manifest, transcriptVersionId } =
+        await this.loadTranscriptBundleByVersion(
+          projectId,
+          video.catalogVideoId,
+          video.activeTranscriptVersionId,
+        );
       const transcript = await this.readPublishedNormalizedTrack(
         manifest,
         youtubeVideoId,
         "english",
       );
-      return { transcriptVersionId: manifest.id.toLowerCase(), transcript };
+      return {
+        transcriptVersionId: transcriptVersionId.toLowerCase(),
+        transcript,
+      };
     } catch (error) {
       if (error instanceof CatalogNotFoundError) throw error;
       throw new TranscriptIntegrityError(
@@ -19767,13 +19892,15 @@ export class SharedProjectCatalog {
     }
     const { preferredLanguage } = await this.getCurrentUser(actor);
     let manifest: ActiveTranscriptBundle["manifest"];
+    let catalogVersionId: string;
     let english: NormalizedTranscript;
     try {
-      ({ manifest } = await this.loadTranscriptBundleByVersion(
-        projectId,
-        video.catalogVideoId,
-        transcriptVersionId ?? video.activeTranscriptVersionId,
-      ));
+      ({ manifest, transcriptVersionId: catalogVersionId } =
+        await this.loadTranscriptBundleByVersion(
+          projectId,
+          video.catalogVideoId,
+          transcriptVersionId ?? video.activeTranscriptVersionId,
+        ));
       english = await this.readPublishedNormalizedTrack(
         manifest,
         youtubeVideoId,
@@ -19791,7 +19918,7 @@ export class SharedProjectCatalog {
       );
     }
     const result: PublishedClipEvidenceTracks = {
-      transcriptVersionId: manifest.id.toLowerCase(),
+      transcriptVersionId: catalogVersionId.toLowerCase(),
       preferredLanguage,
       english,
     };
@@ -19844,7 +19971,7 @@ export class SharedProjectCatalog {
       [
         projectId,
         video.catalogVideoId,
-        manifest.id,
+        catalogVersionId,
         original.track.id,
         original.track.contentSha256,
         primaryLanguage(preferredLanguage),
@@ -19856,7 +19983,7 @@ export class SharedProjectCatalog {
     const identity = DerivedTranslationIdentitySchema.parse({
       projectId,
       catalogVideoId: video.catalogVideoId,
-      baseTranscriptVersionId: manifest.id,
+      baseTranscriptVersionId: catalogVersionId,
       originalTrackId: original.track.id,
       originalContentSha256: original.track.contentSha256,
       targetLanguage: String(lineage.target_language),
@@ -19935,7 +20062,7 @@ export class SharedProjectCatalog {
   ): Promise<ActiveTranscriptBundle> {
     const result = await this.database.query<DbRow>(
       `SELECT tv.id, tv.manifest_object_key, tv.manifest_object_version_id,
-              tv.manifest_sha256, ta.byte_size
+              tv.manifest_sha256, ta.byte_size, tv.published_project_id, tv.published_version_id
        FROM transcript_versions tv
        JOIN transcript_artifacts ta
          ON ta.transcript_version_id = tv.id AND ta.artifact_type = 'manifest'
@@ -19956,8 +20083,8 @@ export class SharedProjectCatalog {
       JSON.parse(new TextDecoder().decode(bytes)),
     );
     if (
-      manifest.id !== transcriptVersionId ||
-      manifest.projectId !== projectId ||
+      manifest.id !== String(row.published_version_id ?? transcriptVersionId) ||
+      manifest.projectId !== String(row.published_project_id ?? projectId) ||
       manifest.catalogVideoId !== catalogVideoId
     ) {
       throw new TranscriptIntegrityError(
@@ -19974,6 +20101,29 @@ export class SharedProjectCatalog {
         return { ...artifact, objectVersionId: artifact.objectVersionId };
       },
     );
+    if (row.published_project_id != null) {
+      const retained = await this.database.query<DbRow>(
+        "SELECT artifact_type,object_key,object_version_id,byte_size,sha256 FROM transcript_artifacts WHERE transcript_version_id=$1",
+        [transcriptVersionId],
+      );
+      if (
+        retained.rows.length !== descriptors.length ||
+        descriptors.some(
+          (descriptor) =>
+            !retained.rows.some(
+              (artifact) =>
+                artifact.artifact_type === descriptor.type &&
+                artifact.object_key === descriptor.objectKey &&
+                artifact.object_version_id === descriptor.objectVersionId &&
+                Number(artifact.byte_size) === descriptor.byteSize &&
+                artifact.sha256 === descriptor.sha256,
+            ),
+        )
+      )
+        throw new TranscriptIntegrityError(
+          "Imported transcript artifact bindings do not match their publication.",
+        );
+    }
     const downloads = await Promise.all(
       descriptors.map(async (artifact) => ({
         ...artifact,
@@ -19987,6 +20137,15 @@ export class SharedProjectCatalog {
     );
     return ActiveTranscriptBundleSchema.parse({
       transcriptVersionId,
+      ...(row.published_project_id != null
+        ? {
+            publication: {
+              projectId: String(row.published_project_id),
+              transcriptVersionId: String(row.published_version_id),
+              catalogProjectId: projectId,
+            },
+          }
+        : {}),
       manifest,
       manifestObject,
       downloads,
@@ -22394,9 +22553,12 @@ export class SharedProjectCatalog {
       [earlier.rows.flatMap(operationIds)],
     );
     const mayStillCharge = new Set(charging.rows.map((row) => String(row.id)));
-    // Retry recovers what these may still be charged for.
-    const recoverable = earlier.rows.find((job) =>
-      operationIds(job).some((id) => mayStillCharge.has(id)),
+    // Retry recovers what these may still be charged for. A canceled job has no
+    // Retry; its cost is settled without it (#1023).
+    const recoverable = earlier.rows.find(
+      (job) =>
+        job.state !== "canceled" &&
+        operationIds(job).some((id) => mayStillCharge.has(id)),
     );
     if (recoverable) return String(recoverable.idempotency_key);
     const newestKey = String(newest.idempotency_key);
@@ -23288,6 +23450,44 @@ export class SharedProjectCatalog {
 
   /** #286: an accepted export is never handed out twice, so it may finish while
    * its project is archived. The guard still refuses a deleted project. */
+  /** Only the worker that holds this exact accepted delivery is told that its
+   * access ended. Every other mismatch stays the ordinary conflict. */
+  private async acceptedExportRefusal(
+    actor: AuthenticatedActor,
+    held: {
+      deliveryId: string;
+      workerId: string;
+      workerEpoch: number;
+      generation: number;
+      reservationToken: string;
+    },
+    message: string,
+  ): Promise<CatalogConflictError> {
+    const { rows } = await this.database.query(
+      `SELECT 1 FROM logged_export_deliveries d
+       JOIN registered_export_workers w ON w.id = d.worker_id
+       JOIN export_requests er ON er.id = d.export_request_id
+       WHERE d.id = $2 AND d.worker_id = $3 AND d.worker_epoch = $4
+         AND d.generation = $5 AND d.reservation_token = $6
+         AND d.accepted_at IS NOT NULL AND w.owner_user_id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM project_members m
+           WHERE m.project_id = er.project_id AND m.user_id = $1
+         )`,
+      [
+        actor.userId,
+        held.deliveryId,
+        held.workerId,
+        held.workerEpoch,
+        held.generation,
+        held.reservationToken,
+      ],
+    );
+    return rows[0]
+      ? new CatalogExportAccessEndedError()
+      : new CatalogConflictError(message);
+  }
+
   private async finishAcceptedExport() {
     await this.database.query(
       "SELECT pg_catalog.set_config('vera.finish_export', 'on', true)",

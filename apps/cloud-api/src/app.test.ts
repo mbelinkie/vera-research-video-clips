@@ -6455,6 +6455,202 @@ describe("cloud API", () => {
     ).toEqual([{ id: sourceId }]);
   });
 
+  it("replays a named desktop batch submission without creating a duplicate", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const videoId = "R715Fixture";
+    const canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+    const resolved: string[] = [];
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async (id) => {
+          resolved.push(id);
+          return {
+            videoId: id,
+            title: "R715 synthetic",
+            sourceLanguage: "en",
+            durationMs: 90000,
+          };
+        },
+      },
+    });
+    apps.add(app);
+    const userId = randomUUID();
+    const authorization = `Bearer ${userId}|fixture:r715-owner`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers: { authorization },
+          payload: { displayName: "R715 Owner" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Ordinary single-link" },
+    });
+    expect(project.statusCode).toBe(201);
+    const projectId = project.json<{ id: string }>().id;
+    const path = `/api/projects/${projectId}/transcription-batches`;
+    const payload = {
+      name: "Immediate review",
+      inputs: [canonicalUrl],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+    };
+    const submissionId = randomUUID();
+    const submit = (body: object) =>
+      app.inject({
+        method: "POST",
+        url: path,
+        headers: { authorization },
+        payload: body,
+      });
+    const first = await submit({ ...payload, submissionId });
+    expect(first.statusCode).toBe(201);
+    const providerCalls = [...resolved];
+    const replay = await submit({
+      ...payload,
+      submissionId,
+      reviewId: randomUUID(),
+    });
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json().batch.id).toBe(first.json().batch.id);
+    expect(replay.json().items).toEqual(first.json().items);
+    expect(resolved).toEqual(providerCalls);
+    const countBatches = async () =>
+      (
+        await database.query(
+          "SELECT id FROM transcription_batches WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows.length;
+    expect(await countBatches()).toBe(1);
+    // Checking the same batch again can change the price it was shown.
+    const repriced = await submit({
+      ...payload,
+      submissionId,
+      acceptedEstimateMicros: 1_240_000,
+    });
+    expect(repriced.statusCode).toBe(201);
+    expect(repriced.json().batch.id).toBe(first.json().batch.id);
+    const changed = await submit({
+      ...payload,
+      name: "Different",
+      submissionId,
+    });
+    expect(changed.statusCode).toBe(409);
+    expect(await countBatches()).toBe(1);
+    const fresh = await submit({ ...payload, submissionId: randomUUID() });
+    expect(fresh.statusCode).toBe(201);
+    expect(fresh.json().batch.id).not.toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(2);
+
+    // A new API/catalog instance has no review cache or in-memory receipt.
+    const restarted = createCloudApi({
+      catalog: new SharedProjectCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+      ),
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async () => {
+          throw new Error("Replay must not resolve provider metadata");
+        },
+      },
+    });
+    apps.add(restarted);
+    const afterRestart = await restarted.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: { ...payload, submissionId },
+    });
+    expect(afterRestart.statusCode).toBe(201);
+    expect(afterRestart.json().batch.id).toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(2);
+
+    const member = {
+      userId: randomUUID(),
+      externalSubject: "fixture:976-member",
+    };
+    const owner = { userId, externalSubject: "fixture:r715-owner" };
+    await catalog.registerUser(member, "Batch member");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      member.userId,
+      "editor",
+    );
+    const submitAsMember = () =>
+      app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          authorization: `Bearer ${member.userId}|${member.externalSubject}`,
+        },
+        payload: { ...payload, submissionId },
+      });
+    const memberBatch = await submitAsMember();
+    expect(memberBatch.statusCode).toBe(201);
+    expect(memberBatch.json().batch.id).not.toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(3);
+    const membership = (await catalog.listMembers(owner, projectId)).find(
+      (row) => row.userId === member.userId,
+    )!;
+    await catalog.changeMemberRole(
+      owner,
+      projectId,
+      member.userId,
+      "viewer",
+      membership.version,
+    );
+    expect((await submitAsMember()).statusCode).toBe(403);
+    expect(await countBatches()).toBe(3);
+
+    const otherProject = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Another project" },
+    });
+    const otherId = otherProject.json<{ id: string }>().id;
+    const elsewhere = await app.inject({
+      method: "POST",
+      url: `/api/projects/${otherId}/transcription-batches`,
+      headers: { authorization },
+      payload: { ...payload, submissionId },
+    });
+    expect(elsewhere.statusCode).toBe(201);
+    expect(elsewhere.json().batch).toMatchObject({ projectId: otherId });
+    expect(elsewhere.json().batch.id).not.toBe(first.json().batch.id);
+
+    const together = { ...payload, submissionId: randomUUID() };
+    const [left, right] = await Promise.all([
+      submit(together),
+      submit(together),
+    ]);
+    expect([left.statusCode, right.statusCode]).toEqual([201, 201]);
+    expect(left.json().batch.id).toBe(right.json().batch.id);
+    expect(await countBatches()).toBe(4);
+  });
+
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(

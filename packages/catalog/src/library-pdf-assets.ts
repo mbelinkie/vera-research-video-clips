@@ -27,6 +27,8 @@ type PdfAsset = {
   versionId: string;
   sha256: string;
   byteSize: number;
+  published_project_id?: string | null;
+  published_owner_id?: string | null;
 };
 
 class PdfUnavailable extends Error {
@@ -75,7 +77,7 @@ export async function readPdfDocumentRow(
   forUpdate = false,
 ) {
   const { rows } = await tx.query<PdfAsset & { pageCount: number }>(
-    `SELECT object_key AS key, object_version_id AS "versionId", sha256, byte_size AS "byteSize", page_count AS "pageCount"
+    `SELECT object_key AS key, object_version_id AS "versionId", sha256, byte_size AS "byteSize", page_count AS "pageCount", published_project_id, published_owner_id
      FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2${forUpdate ? " FOR UPDATE" : ""}`,
     [projectId, sourceId],
   );
@@ -95,7 +97,7 @@ export async function readPdfPageRow(
   page: number,
 ) {
   const { rows } = await tx.query<PdfAsset>(
-    `SELECT object_key AS key, object_version_id AS "versionId", sha256, byte_size AS "byteSize"
+    `SELECT object_key AS key, object_version_id AS "versionId", sha256, byte_size AS "byteSize", published_project_id, published_owner_id
      FROM library_pdf_pages WHERE project_id=$1 AND source_id=$2 AND page_number=$3`,
     [projectId, sourceId, page],
   );
@@ -109,7 +111,7 @@ export async function readPdfAsset(
   ref: PdfAsset,
   page?: number,
 ) {
-  const key = `${assetPath(projectId, sourceId, page)}/${ref.sha256}`;
+  const key = `${assetPath(ref.published_project_id ?? projectId, ref.published_owner_id ?? sourceId, page)}/${ref.sha256}`;
   if (
     ref.key !== key ||
     !ref.versionId ||
