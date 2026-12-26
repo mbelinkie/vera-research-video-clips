@@ -2,13 +2,14 @@ import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import { createBrowserAuth } from "./routes.ts";
-import { SESSION_COOKIE } from "./sessions.ts";
+import { MAX_PENDING_LOGINS, SESSION_COOKIE } from "./sessions.ts";
 import type { IdentityProvider } from "./provider.ts";
 
 const origin = "https://research.example";
 
 async function browser() {
-  const now = () => 1000;
+  let time = 1000;
+  const now = () => time;
   const exchange = vi.fn(async (code: string) => ({
     subject: `cognito:${code}`,
     accessToken: "access",
@@ -22,7 +23,10 @@ async function browser() {
     revoke: async () => {},
     logoutUrl: () => "https://idp.example/logout",
   };
+  const revoked = new Set<string>();
   const catalog = {
+    revokeBrowserSession: async (key: string) => void revoked.add(key),
+    isBrowserSessionRevoked: async (key: string) => revoked.has(key),
     pilotAdmissionClock: async () => 0,
     subjectAdmission: async () => ({ disabled: false, generation: 0 }),
     associateVerifiedMemberEmail: async () => {},
@@ -80,7 +84,8 @@ async function browser() {
       returnTo,
     };
   }
-  return { app, jar, request, start, exchange };
+  const advance = (ms: number) => void (time += ms);
+  return { app, jar, request, start, exchange, revoked, advance };
 }
 
 it.each([false, true])(
@@ -182,7 +187,7 @@ it("leaves other bindings alone on malformed callbacks", async () => {
 });
 
 it("clears all pending browser bindings on explicit sign-out", async () => {
-  const { app, jar, request, start, exchange } = await browser();
+  const { app, jar, request, start, exchange, revoked } = await browser();
   try {
     const signedIn = await start("/");
     expect((await request(signedIn.callback)).statusCode).toBe(303);
@@ -197,10 +202,79 @@ it("clears all pending browser bindings on explicit sign-out", async () => {
       "x-vera-csrf": csrfToken,
     });
     expect(result.statusCode).toBe(200);
+    expect(revoked.size).toBe(1);
     expect([...jar.keys()]).toEqual(["unrelated"]);
     expect((await request(first.callback)).statusCode).toBe(400);
     expect((await request(second.callback)).statusCode).toBe(400);
     expect(exchange).toHaveBeenCalledTimes(1);
+  } finally {
+    await app.close();
+  }
+});
+
+it("refuses an expired callback and leaves a newer sign-in alone", async () => {
+  const { app, jar, request, start, exchange, advance } = await browser();
+  try {
+    const first = await start("/first");
+    advance(299_999);
+    const second = await start("/second");
+    advance(1);
+    const expired = await request(first.callback);
+    expect(expired.statusCode).toBe(400);
+    expect(
+      expired.cookies.map((cookie) => [cookie.name, cookie.maxAge]),
+    ).toEqual([[first.binding.name, 0]]);
+    expect(exchange).not.toHaveBeenCalled();
+    expect([...jar.keys()]).toEqual([second.binding.name]);
+    expect((await request(second.callback)).headers.location).toBe("/second");
+  } finally {
+    await app.close();
+  }
+});
+
+it("keeps a bounded number of pending sign-ins, dropping only the oldest", async () => {
+  const { app, jar, request, start } = await browser();
+  try {
+    const signedIn = await start("/");
+    await request(signedIn.callback);
+    const flows = [];
+    // Far more than the oversized-header limit would allow unbounded.
+    for (let n = 0; n < 80; n++) flows.push(await start(`/${n}`));
+    const kept = flows.slice(-MAX_PENDING_LOGINS);
+    expect([...jar.keys()]).toEqual([
+      SESSION_COOKIE,
+      ...kept.map((flow) => flow.binding.name),
+    ]);
+    // Existing access survives, a dropped sign-in fails, the rest complete.
+    expect((await request("/api/session")).json()).toMatchObject({
+      authenticated: true,
+    });
+    expect((await request(flows[0]!.callback)).statusCode).toBe(400);
+    for (const flow of kept)
+      expect((await request(flow.callback)).headers.location).toBe(
+        flow.returnTo,
+      );
+    expect([...jar.keys()]).toEqual([SESSION_COOKIE]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("recovers a browser whose pending sign-ins already fill the header", async () => {
+  const { app, request } = await browser();
+  try {
+    const names = Array.from(
+      { length: 70 },
+      (_, n) => `__Host-vera_login_${n.toString(16).padStart(64, "0")}`,
+    );
+    const crowded = names.map((name) => `${name}=${"x".repeat(43)}`).join("; ");
+    expect(crowded.length).toBeGreaterThan(8192);
+    const response = await request("/auth/login", crowded);
+    expect(
+      response.cookies
+        .filter((cookie) => cookie.maxAge === 0)
+        .map((cookie) => cookie.name),
+    ).toEqual(names.slice(0, 70 - MAX_PENDING_LOGINS + 1));
   } finally {
     await app.close();
   }

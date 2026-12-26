@@ -14,15 +14,29 @@ const LOGIN_COOKIE_PREFIX = `${LEGACY_LOGIN_COOKIE}_`;
 export const loginCookieName = (state: string) =>
   LOGIN_COOKIE_PREFIX + digestSecret(state);
 
-/** Logout clears all pending browser bindings, including the pre-upgrade name. */
-export function loginCookieNames(header: string | undefined): string[] {
-  if (!header || header.length > 8192) return [LEGACY_LOGIN_COOKIE];
-  const names = header
+/** Unfinished sign-ins one browser may hold. Each adds about 130 bytes to every
+ * request, and readCookie refuses an oversized header, session included. */
+export const MAX_PENDING_LOGINS = 8;
+
+/** Names only, in the order the browser sent them, which is oldest first. An
+ * oversized header is still read, so that a crowded browser can recover. */
+function pendingLoginCookies(header: string | undefined): string[] {
+  const names = (header ?? "")
     .split(";")
     .map((part) => part.trim().split("=", 1)[0]!)
     .filter((name) => /^__Host-vera_login_[a-f0-9]{64}$/u.test(name));
-  return [LEGACY_LOGIN_COOKIE, ...new Set(names)];
+  return [...new Set(names)];
 }
+
+/** The oldest bindings to drop so that one more sign-in fits the limit. */
+export const surplusLoginCookies = (header: string | undefined): string[] =>
+  pendingLoginCookies(header).slice(0, 1 - MAX_PENDING_LOGINS);
+
+/** Logout clears all pending browser bindings, including the pre-upgrade name. */
+export const loginCookieNames = (header: string | undefined): string[] => [
+  LEGACY_LOGIN_COOKIE,
+  ...pendingLoginCookies(header),
+];
 const cookieFlags = "Path=/; Secure; HttpOnly; SameSite=Lax";
 export const cookieHeader = (
   name: string,

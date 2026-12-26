@@ -24,6 +24,7 @@ import {
   clearCookie,
   cookieHeader,
   readCookie,
+  surplusLoginCookies,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
@@ -351,10 +352,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const admissionClock = await options.catalog.pilotAdmissionClock();
         const login = beginLogin(now(), query.returnTo);
         await attempts.put({ ...login.pending, admissionClock });
-        reply.header(
-          "set-cookie",
+        reply.header("set-cookie", [
           cookieHeader(loginCookieName(login.state), login.browserBinding, 300),
-        );
+          ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+        ]);
         return reply.code(303).redirect(
           options.provider.authorizeUrl({
             state: login.state,

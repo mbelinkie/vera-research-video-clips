@@ -1300,6 +1300,55 @@ describe("browser BFF and catalog authorization", () => {
     },
     60_000,
   );
+  it("completes two tabs' sign-ins and signs out against the real catalog", async () => {
+    const { inject } = await setup();
+    const begin = async (returnTo: string) => {
+      const begun = await inject({
+        method: "GET",
+        url: `/cloud-api/auth/login?returnTo=${encodeURIComponent(returnTo)}`,
+      });
+      const state = new URL(String(begun.headers.location)).searchParams.get(
+        "state",
+      );
+      return {
+        returnTo,
+        callback: `/cloud-api/auth/callback?state=${state}&code=alice`,
+        cookie: `${begun.cookies[0]!.name}=${begun.cookies[0]!.value}`,
+      };
+    };
+    const first = await begin("/first");
+    const second = await begin("/second");
+    let cookie = `${first.cookie}; ${second.cookie}`;
+    for (const flow of [first, second]) {
+      const done = await inject({
+        method: "GET",
+        url: flow.callback,
+        headers: { cookie },
+      });
+      expect(done.statusCode).toBe(303);
+      expect(done.headers.location).toBe(flow.returnTo);
+      const session = done.cookies.find((c) => c.name === SESSION_COOKIE)!;
+      cookie = `${SESSION_COOKIE}=${session.value}; ${second.cookie}`;
+    }
+    const session = () =>
+      inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        headers: { cookie },
+      });
+    const { authenticated, csrfToken } = (await session()).json<{
+      authenticated: boolean;
+      csrfToken: string;
+    }>();
+    expect(authenticated).toBe(true);
+    const logout = await inject({
+      method: "POST",
+      url: "/cloud-api/auth/logout",
+      headers: { cookie, origin, "x-vera-csrf": csrfToken },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect((await session()).json()).toMatchObject({ authenticated: false });
+  }, 60_000);
   it("rejects wrong callback binding and an expired state even after a login attempt exists", async () => {
     const { login, advance, inject } = await setup();
     const refused = await inject({
