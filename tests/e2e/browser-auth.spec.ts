@@ -8446,9 +8446,11 @@ for (const viewport of [
   }, testInfo) => {
     const a = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
     const b = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+    const c = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
     const reference = process.env.VERA279_R2_REFERENCE
       ? await browser.newContext({ viewport })
       : undefined;
+    let noticeMayExist = false;
     try {
       const ref = reference ? await reference.newPage() : undefined;
       if (ref) {
@@ -8471,6 +8473,23 @@ for (const viewport of [
       }
       const alice = await signIn(a, "alice");
       const bob = await signIn(b, "bob");
+      const carol = await signIn(c, "carol");
+      const privateName = `Private downtime fixture ${crypto.randomUUID()}`;
+      const project = await json<{ id: string }>(
+        await api(a, "/cloud-api/api/projects", "POST", { name: privateName }),
+      );
+      await carol.goto(
+        `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
+      );
+      const denied = carol.getByRole("heading", {
+        name: "You don’t have access to this project",
+      });
+      const deniedStrip = carol.locator("[data-downtime='1']");
+      await expect(denied).toBeVisible();
+      await expect(deniedStrip).toHaveCount(0);
+      await expect(carol.getByText(privateName, { exact: true })).toHaveCount(
+        0,
+      );
       await expect(
         bob.getByRole("button", { name: "Account options" }),
       ).toHaveCount(0);
@@ -8538,6 +8557,7 @@ for (const viewport of [
         body: await dialog.screenshot(),
         contentType: "image/png",
       });
+      noticeMayExist = true;
       await alice.getByRole("button", { name: "Show notice" }).click();
       await expect(
         alice.getByText("VERA will be offline Thursday 2–4 pm", {
@@ -8549,6 +8569,47 @@ for (const viewport of [
         bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
       ).toBeVisible();
       const strip = bob.locator("[data-downtime='1']");
+      // #283: a signed-in nonmember following a private link sees the same
+      // host-wide notice without gaining access to the linked project.
+      await carol.reload();
+      await expect(denied).toBeVisible();
+      await expect(deniedStrip).toHaveCount(1);
+      await expect(deniedStrip).toBeVisible();
+      await expect(deniedStrip).toContainText(
+        "VERA will be offline Thursday 2–4 pm",
+      );
+      await expect(carol.getByText(privateName, { exact: true })).toHaveCount(
+        0,
+      );
+      await expect(
+        carol.locator(".research-frame-header + [data-downtime='1'] + main"),
+      ).toBeVisible();
+      const deniedRect = await deniedStrip.boundingBox();
+      const cardRect = await denied.boundingBox();
+      expect(deniedRect).not.toBeNull();
+      expect(cardRect).not.toBeNull();
+      expect(deniedRect!.x).toBeGreaterThanOrEqual(0);
+      expect(deniedRect!.x + deniedRect!.width).toBeLessThanOrEqual(
+        viewport.width,
+      );
+      expect(deniedRect!.y + deniedRect!.height).toBeLessThanOrEqual(
+        cardRect!.y,
+      );
+      await expect(deniedStrip).toHaveCSS(
+        "background-color",
+        "rgb(38, 33, 23)",
+      );
+      await expect(
+        deniedStrip.getByRole("button", { name: "Dismiss" }),
+      ).toHaveCSS("height", "26px");
+      await testInfo.attach("r2-denied-notice-window", {
+        body: await carol.screenshot(),
+        contentType: "image/png",
+      });
+      await deniedStrip.getByRole("button", { name: "Dismiss" }).click();
+      await carol.reload();
+      await expect(denied).toBeVisible();
+      await expect(deniedStrip).toHaveCount(0);
       await expect(strip).toHaveCSS("background-color", "rgb(38, 33, 23)");
       await expect(strip).toHaveCSS("border-bottom-color", "rgb(58, 48, 22)");
       await expect(strip).toHaveCSS("color", "rgb(244, 225, 185)");
@@ -8610,15 +8671,34 @@ for (const viewport of [
       await expect(
         bob.getByText("Updated downtime", { exact: true }),
       ).toBeVisible();
+      await carol.reload();
+      await expect(denied).toBeVisible();
+      await expect(deniedStrip).toHaveCount(1);
+      await expect(deniedStrip).toContainText("Updated downtime");
       await open();
       await alice.getByRole("button", { name: "Remove notice" }).click();
       await bob.reload();
       await expect(
         bob.getByText("Updated downtime", { exact: true }),
       ).toHaveCount(0);
+      await carol.reload();
+      await expect(denied).toBeVisible();
+      await expect(deniedStrip).toHaveCount(0);
+      await expect(carol.getByText(privateName, { exact: true })).toHaveCount(
+        0,
+      );
+      noticeMayExist = false;
     } finally {
+      if (noticeMayExist) {
+        try {
+          await json(await api(a, "/cloud-api/api/planned-downtime", "DELETE"));
+        } catch (error) {
+          console.warn("Unable to clear synthetic downtime fixture", error);
+        }
+      }
       await a.close();
       await b.close();
+      await c.close();
       await reference?.close();
     }
   });
