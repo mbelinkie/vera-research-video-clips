@@ -288,4 +288,94 @@ describe("HttpClaimedTranslationClient", () => {
       }),
     ).rejects.toThrow("Cloud translation is currently unavailable.");
   });
+
+  const question = {
+    jobId: "019fbb95-cd76-7920-93fa-e23ba755ee35",
+    attempt: 1,
+    consent: {
+      provider: "amazon-translate",
+      disclosureVersion: 1,
+      transcriptTextTransferAccepted: true,
+    },
+    uploadId: "019fbb95-cd76-7920-93fa-e23ba755ee36",
+    sourceArtifact,
+    targetLanguage: "en",
+  } as const;
+  const answer = {
+    transcript: translated,
+    normalizedArtifact,
+    subtitleArtifact,
+  };
+
+  // #1022: the paid work may be done, so no answer is never a failure.
+  it("asks the same question again when no answer from Research arrives", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(
+        new Response("<html>Bad gateway</html>", { status: 502 }),
+      )
+      .mockResolvedValueOnce(new Response('{"transcript":', { status: 200 }))
+      .mockResolvedValueOnce(Response.json(answer));
+    const client = new HttpClaimedTranslationClient({
+      baseUrl: "https://api.example.test",
+      authorization: "Bearer fixture",
+      fetcher,
+      retryDelaysMs: [0, 0, 0],
+    });
+    await expect(client.translate(question)).resolves.toEqual(answer);
+    expect(new Set(fetcher.mock.calls.map(([, init]) => init?.body)).size).toBe(
+      1,
+    );
+  });
+
+  it.each([
+    [
+      "no answer ever arrives",
+      () => Promise.reject(new TypeError("fetch failed")),
+    ],
+    [
+      "the paid result is saved but not delivered",
+      async () =>
+        Response.json(
+          {
+            error: {
+              code: "paid_translation_saved",
+              message: "Saved.",
+              retryable: false,
+            },
+          },
+          { status: 409 },
+        ),
+    ],
+  ])("leaves it to a retry when %s", async (_, fetcher) => {
+    const client = new HttpClaimedTranslationClient({
+      baseUrl: "https://api.example.test",
+      authorization: "Bearer fixture",
+      fetcher,
+      retryDelaysMs: [0],
+    });
+    await expect(client.translate(question)).rejects.toMatchObject({
+      code: "paid_translation_unconfirmed",
+      retryable: true,
+    });
+  });
+
+  it("stops asking once its worker stops", async () => {
+    const stop = new AbortController();
+    const reason = new Error("lease lost");
+    const fetcher = vi.fn(async () => {
+      stop.abort(reason);
+      throw new TypeError("fetch failed");
+    });
+    const client = new HttpClaimedTranslationClient({
+      baseUrl: "https://api.example.test",
+      authorization: "Bearer fixture",
+      fetcher,
+    });
+    await expect(
+      client.translate({ ...question, signal: stop.signal }),
+    ).rejects.toBe(reason);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
 });
