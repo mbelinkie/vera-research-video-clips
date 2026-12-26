@@ -183,6 +183,99 @@ describe("language-service control plane", () => {
     );
   });
 
+  it("prepares explicit project consent without issuing grants or spending", async () => {
+    const { admin, catalog, database, user } = await fixture();
+    const projectId = randomUUID();
+    await database.query(
+      "INSERT INTO projects (id,name,created_by) VALUES ($1,'Fixture',$2)",
+      [projectId, user.userId],
+    );
+    await database.query(
+      "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'owner')",
+      [projectId, user.userId],
+    );
+    await catalog.synchronizeDeployedProviders([
+      descriptor("fixture-translate"),
+      descriptor("fixture-transcribe", "transcription"),
+      descriptor("draft-translate"),
+    ]);
+    for (const providerId of ["fixture-translate", "fixture-transcribe"]) {
+      await catalog.updateProviderState(admin, providerId, {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: `enable-${providerId}`,
+      });
+    }
+    for (const service of ["translation", "transcription"] as const) {
+      const consent = {
+        providerId:
+          service === "translation"
+            ? "fixture-translate"
+            : "fixture-transcribe",
+        service,
+        disclosureVersion: 1,
+        consentAccepted: true as const,
+      };
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, consent),
+      ).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "approval_required",
+      });
+      await database.query(
+        "INSERT INTO project_paid_service_policies(project_id,service,policy,version) VALUES ($1,$2,'producers',1)",
+        [projectId, service],
+      );
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, consent),
+      ).resolves.toEqual({
+        projectId,
+        accountId: user.userId,
+        providerId: consent.providerId,
+        service,
+        disclosureVersion: 1,
+        consentAcceptedAt: "2026-08-26T15:00:00.000Z",
+      });
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, {
+          ...consent,
+          disclosureVersion: 2,
+        }),
+      ).rejects.toThrow("disclosure has changed");
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, {
+          ...consent,
+          providerId: "draft-translate",
+        }),
+      ).rejects.toThrow("not enabled");
+      await expect(
+        catalog.prepareProjectProviderConsent(admin, projectId, consent),
+      ).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "not_for_viewers",
+      });
+      await database.query(
+        "UPDATE project_paid_service_policies SET policy='off' WHERE project_id=$1 AND service=$2",
+        [projectId, service],
+      );
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, consent),
+      ).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "off",
+      });
+    }
+    for (const table of [
+      "cloud_provider_access_requests",
+      "cloud_provider_launch_grants",
+      "cloud_provider_operations",
+    ]) {
+      expect((await database.query(`SELECT id FROM ${table}`)).rows).toEqual(
+        [],
+      );
+    }
+  });
+
   it("stores an account preference only for its exact approved provider and clears it optimistically", async () => {
     const { admin, catalog, user } = await fixture();
     await catalog.synchronizeDeployedProviders([

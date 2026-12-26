@@ -9,7 +9,7 @@ import {
   type CatalogHorizontalMeasurement,
 } from "../fixtures/catalog-content-stress.ts";
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
-import { clickTranscriptWord } from "./transcript-word.ts";
+import { clickTranscriptWord, transcriptWordPoint } from "./transcript-word.ts";
 import {
   actionCoverageProblems,
   sampleActionCoverage,
@@ -543,6 +543,9 @@ async function research(
       return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
+    // Pages saved before their words were kept (#865).
+    if (method === "GET" && /^\/sources\/[^/]+\/saved-pages$/u.test(path))
+      return route.fulfill({ json: [] });
     const scopedSources =
       scope === projectId
         ? sources
@@ -697,6 +700,7 @@ async function research(
         details: draft.details,
         id: id(950 + addedSources.length),
         projectId,
+        addedBy: sessionUserId,
         version: 1,
       });
       sources.unshift(saved);
@@ -1287,6 +1291,20 @@ for (const surface of ["Library", "workspace"] as const) {
           .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
           .toBe(2);
         await expect(selection).toBeDisabled();
+        if (surface === "Library") {
+          const player = detail.locator(".audio-player");
+          await expect(detail.locator(".audio-player + p")).toHaveText(
+            "Ambient audio",
+          );
+          await expect(selection).toHaveCSS("height", "30px");
+          await expect(selection).toHaveCSS("font-size", "12.5px");
+          await expect(selection).toHaveCSS("opacity", "0.5");
+          await expect(preview).toHaveCSS("font-size", "12px");
+          await expect(player.locator(".audio-time-labels")).toHaveCSS(
+            "color",
+            "rgb(154, 161, 171)",
+          );
+        }
         expect(originalRequests).toBe(1);
         expect(availabilityRequests).toBeGreaterThan(checksAtFirstLoad);
         recheckReleased = true;
@@ -1347,6 +1365,230 @@ for (const surface of ["Library", "workspace"] as const) {
     });
   }
 }
+
+test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
+  const { sent, addedSources } = await research(page, { localVideo: true });
+  const derivative = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: derivative }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+    (route) =>
+      route.fulfill({
+        json: {
+          transcript: {
+            original: localVideoIdentity,
+            language: "en",
+            model: "fixture",
+            timingPrecision: "cue",
+            segments: [{ startMs: 1000, endMs: 2000, text: "Local footage" }],
+          },
+        },
+      }),
+  );
+
+  // Session and routes are fixture setup. From here no pointer, locator.focus,
+  // fill, or synthetic DOM focus/activation is allowed.
+  async function tabTo(target: Locator) {
+    await expect(target).toBeVisible();
+    await expect(target).toHaveAccessibleName(/\S/);
+    for (let i = 0; i < 100; i++) {
+      if (await target.evaluate((el) => el.ownerDocument.activeElement === el))
+        return;
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  }
+  async function activate(target: Locator) {
+    await tabTo(target);
+    await page.keyboard.press("Enter");
+  }
+  async function enter(target: Locator, value: string) {
+    await tabTo(target);
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(value);
+    await expect(target).toHaveValue(value);
+  }
+
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  await tabTo(add);
+  await expect(add).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  const dialog = sources.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(add);
+  await expect(link).toBeFocused();
+  const submit = dialog.getByRole("button", {
+    name: "Add source",
+    exact: true,
+  });
+  await expect(submit).toHaveAccessibleDescription("Enter a link first.");
+  const url = "https://example.org/keyboard-research";
+  await page.keyboard.type(url);
+  await expect(submit).toHaveAccessibleDescription("");
+  await activate(submit);
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("heading").first()).toContainText(url);
+  expect(addedSources).toEqual([
+    expect.objectContaining({
+      details: expect.objectContaining({ submittedUrl: url }),
+    }),
+  ]);
+
+  await activate(
+    workspace.getByRole("button", { name: /^(← Sources|Back to Sources)$/ }),
+  );
+  await activate(
+    page.getByRole("button", { name: "Fixture local_video", exact: true }),
+  );
+  const video = page.getByLabel("Shared video preview", { exact: true });
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.duration))
+    .toBe(4);
+  await enter(
+    page.getByLabel("Title", { exact: true }).first(),
+    "Keyboard research clip",
+  );
+  await enter(page.getByLabel("In (seconds)"), "1");
+  await enter(page.getByLabel("Out (seconds)"), "2");
+  await enter(page.getByLabel("Topics (comma separated)"), "Keyboard");
+  await enter(
+    page.getByRole("textbox", { name: "Notes", exact: true }),
+    "Keyboard-only fixture",
+  );
+  await activate(page.getByRole("button", { name: "Log clip", exact: true }));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Clip saved to Library." }),
+  ).toBeVisible();
+  expect(sent).toEqual([
+    expect.objectContaining({
+      kind: "clip",
+      sourceId: localVideoId,
+      content: expect.objectContaining({
+        title: "Keyboard research clip",
+        startMs: 1000,
+        endMs: 2000,
+      }),
+    }),
+  ]);
+
+  await activate(
+    page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB),
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option", { name: /Keyboard research clip/ });
+  await expect(row).toBeVisible();
+  // Library is a roving-tabindex listbox. Enter the list, then use ArrowDown
+  // if its active option is not already the newly logged clip.
+  await tabTo(library.locator('[role="option"][tabindex="0"]'));
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 100; i++) {
+    if (await row.evaluate((el) => el.ownerDocument.activeElement === el))
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Library item detail" }),
+  ).toContainText("Keyboard research clip");
+});
+
+test("#914 every dialog here takes focus and gives it back to its opener", async ({
+  page,
+}) => {
+  await research(page, { failedArticle: true });
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${articleId}/reason`,
+    (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          sourceId: articleId,
+          reasonVersion: 0,
+          reason: null,
+        },
+      }),
+  );
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  // Opens with Enter, checks focus moved in, closes, and checks it came back.
+  async function returns(
+    opener: Locator,
+    dialog: Locator,
+    close: () => Promise<void> = () => page.keyboard.press("Escape"),
+  ) {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() =>
+        dialog.evaluate((el) => el.contains(el.ownerDocument.activeElement)),
+      )
+      .toBe(true);
+    await close();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  }
+
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  const adding = sources.getByRole("dialog", { name: "Add a source" });
+  await returns(add, adding);
+  for (const tab of ["Search YouTube", "File", "Typed", "PDF"])
+    await returns(add, adding, async () => {
+      await adding.getByRole("tab", { name: tab, exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    });
+  const bulk = page.getByRole("dialog", { name: /bulk|batch|links/i });
+  await add.press("Enter");
+  await adding.getByRole("button", { name: "Bulk add" }).press("Enter");
+  await expect(bulk).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bulk).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await sources
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .press("Enter");
+  await returns(
+    page.getByRole("button", { name: /^Comments/ }),
+    page.getByRole("dialog", { name: "Source comments" }),
+  );
+  await returns(
+    page.getByRole("button", { name: /Why this|Why added/ }),
+    page.getByRole("dialog", { name: "Why this source is here" }),
+  );
+  const editor = page.getByRole("region", { name: "Typed quotes" });
+  await returns(
+    page.getByRole("button", { name: "Type a quote instead" }),
+    editor,
+    () =>
+      editor.getByRole("button", { name: "Close", exact: true }).press("Enter"),
+  );
+
+  await workspace
+    .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+    .press("Enter");
+  await sources
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .press("Enter");
+  await returns(
+    workspace.getByRole("button", { name: "Type a quote" }),
+    workspace.getByRole("dialog", { name: "Type a quote" }),
+  );
+});
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
@@ -1594,6 +1836,10 @@ for (const viewport of [
       return panel;
     };
     const panel = await openFile();
+    const picker = panel.getByRole("button", { name: "File from this Mac" });
+    await expect(picker).toHaveCSS("height", "30px");
+    await expect(picker).toHaveCSS("font-size", "12.5px");
+    await expect(picker).toHaveCSS("font-weight", "600");
     await test.info().attach("desktop-file-add", {
       body: await dialog.screenshot(),
       contentType: "image/png",
@@ -4623,7 +4869,20 @@ test("Bulk add menus sit side by side without overlapping (#814)", async ({
   await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await catalog.getByRole("button", { name: "+ Add source" }).click();
-  await catalog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulkAdd = catalog.getByRole("button", {
+    name: "Bulk add",
+    exact: true,
+  });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(bulkAdd).toHaveCSS("height", "30px");
+    await expect(bulkAdd).toHaveCSS("font-size", "12.5px");
+    await expect(bulkAdd).toHaveCSS("font-weight", "600");
+  }
+  await bulkAdd.click();
   const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
   for (const viewport of [
     { width: 1280, height: 800 },
@@ -5259,6 +5518,126 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#420 typed Add entry attribution survives reload without relabeling old sources at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page, {
+      attribution: {
+        browserSession: false,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+      beforeOpen: async (records) => {
+        // Keep the attribution fixture's existing Book intact.
+        records.unshift(
+          LibrarySourceSchema.parse({
+            id: id(905),
+            projectId,
+            addedBy: userId,
+            version: 1,
+            kind: "offline",
+            details: { subtype: "print_article" },
+            bibliography: {
+              title: confirmed("Historical print article"),
+              authors: { value: ["Earlier author"], state: "confirmed" },
+              publication: confirmed("Earlier Gazette"),
+            },
+          }),
+        );
+      },
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (name: string) =>
+      catalog.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const assertOldRows = async () => {
+      await expect(
+        row("Fixture offline").getByText("Fixture Press", { exact: true }),
+      ).toBeVisible();
+      await expect(row("Fixture offline")).not.toContainText("typed by");
+      await expect(
+        row("Historical print article").getByText(
+          "Earlier author · Earlier Gazette",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(row("Historical print article")).not.toContainText(
+        "typed by",
+      );
+    };
+    await assertOldRows();
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await dialog
+      .getByLabel("Article title · required")
+      .fill("New print article");
+    await dialog.getByLabel("Byline", { exact: true }).fill("New author");
+    await dialog.getByLabel("Publication or site").fill("New Gazette");
+    await dialog.getByLabel("Publication date").fill("2026");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("A newly typed quotation.");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "New print article" }),
+    ).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: "print_article", entry: "typed" },
+      bibliography: {
+        title: confirmed("New print article"),
+        authors: { value: ["New author"], state: "confirmed" },
+        publication: confirmed("New Gazette"),
+        date: confirmed("2026"),
+      },
+    });
+    expect(
+      sources.find(({ id: sourceId }) => sourceId === id(951)),
+    ).toMatchObject({
+      addedBy: userId,
+      details: { subtype: "print_article", entry: "typed" },
+    });
+    const assertNewRow = async () => {
+      // The development credential has no hosted-session identity; the
+      // admitted roster resolves the saved creator's name.
+      await expect(
+        row("New print article").getByText(
+          "New author · New Gazette, 2026 · typed by Fixture Owner",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    };
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await assertNewRow();
+    await assertOldRows();
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await assertNewRow();
+    await assertOldRows();
+    expect(addedSources).toHaveLength(1);
+  });
+
   test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -5324,7 +5703,7 @@ for (const viewport of [
     expect(addedSources).toHaveLength(1);
     expect(addedSources[0]).toMatchObject({
       kind: "offline",
-      details: { subtype: book ? "book" : "print_article" },
+      details: { subtype: book ? "book" : "print_article", entry: "typed" },
     });
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
@@ -6882,14 +7261,17 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
-      await page.getByRole("button", { name: /Why this/ }).click();
+      const opener = page.getByRole("button", { name: /Why this|Why added/ });
+      await opener.click();
       const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await expect(why.getByRole("textbox")).toBeFocused();
       await why.getByRole("textbox").fill("The vote behind the cut");
       await why.getByRole("button", { name: "Save", exact: true }).click();
       await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
-      // Saving removes the focused Save button, so focus is on the page.
+      // Saving removes the focused Save button; focus stays in the popover.
       await page.keyboard.press("Escape");
       await expect(why).toHaveCount(0);
+      await expect(page.locator('[data-f="why"]')).toBeFocused();
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -6919,7 +7301,7 @@ for (const viewport of [
 }
 
 const pageQuoteHint =
-  "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines.";
+  "Draw a box on the page picture, or choose Draw box to enter pixel coordinates. Choose a group to see its outlines.";
 const pageViewingHint =
   "Viewing only. Choose a group to see its outlines on the page.";
 
@@ -7230,13 +7612,17 @@ for (const viewport of [
     await expect(hole).toHaveAttribute("width", "30");
     await expect(hole).toHaveAttribute("height", "40");
     await expect(panel.locator('[data-f="m-box"]')).toHaveAttribute(
-      "aria-disabled",
+      "aria-pressed",
       "true",
     );
-    const wordControl = panel.locator('[data-f="m-box"]');
+    const wordControl = panel.locator('[data-f="m-words"]');
+    await expect(wordControl).toHaveAttribute("aria-disabled", "true");
+    await expect(wordControl).toHaveAccessibleDescription(
+      "This page was saved without selectable words. Use Draw box.",
+    );
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
-      "This Page editing workflow is not mounted.",
+      "This page was saved without selectable words. Use Draw box.",
     );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");
@@ -7600,6 +7986,264 @@ test("RS-DF-24 Page group controls write the displayed head and retain the pictu
   ]);
 });
 
+for (const desktop of [false, true]) {
+  test(`RS-DF-24 slice 1 saved box workflow ${desktop ? "Desktop" : "Web"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await research(page, { desktop });
+    const pageId = id(6140);
+    const groupId = id(6141);
+    const prefix = `/cloud-api/api/projects/${projectId}`;
+    const width = 1200;
+    const height = 1400;
+    const raster = await sharp({
+      create: { width, height, channels: 3, background: "#f9f8f5" },
+    })
+      .png()
+      .toBuffer();
+    type Box = { x: number; y: number; width: number; height: number };
+    type Region = { id: string; kind: "box"; shape: "box"; box: Box };
+    const groups: { id: string; name: string; regions: Region[] }[] = [
+      { id: groupId, name: "Existing group", regions: [] },
+    ];
+    let revision = 1;
+    let refuse = false;
+    const writes: unknown[] = [];
+    const head = () => ({
+      revision,
+      revisionHash: "sha256:" + String(revision).repeat(64),
+    });
+    const receipt = () => ({
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head: head(),
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...head(),
+        capture: {
+          captureId: id(6142),
+          rasterDigest:
+            "sha256:" + createHash("sha256").update(raster).digest("hex"),
+          width,
+          height,
+        },
+        groups,
+      },
+    });
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => route.fulfill({ json: receipt() }),
+    );
+    await page.route(
+      `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
+      (route) => route.fulfill({ contentType: "image/png", body: raster }),
+    );
+    await page.route(`**${prefix}/pages/${pageId}/edits`, (route) => {
+      expect(route.request().method()).toBe("POST");
+      const body = route.request().postDataJSON();
+      expect(body.expected).toEqual(head());
+      expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+      const edit = body.edit;
+      writes.push(edit);
+      if (refuse) {
+        revision++;
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "conflict",
+              message: "Saved Page changed.",
+              retryable: false,
+            },
+          },
+        });
+      }
+      if (edit.kind === "add_region")
+        groups.find((g) => g.id === edit.groupId)!.regions.push(edit.region);
+      else if (edit.kind === "add_group")
+        groups.push({
+          id: edit.groupId,
+          name: edit.name,
+          regions: [edit.region],
+        });
+      else if (edit.kind === "set_region_geometry")
+        groups
+          .find((g) => g.id === edit.groupId)!
+          .regions.find((r) => r.id === edit.regionId)!.box = edit.box;
+      else throw new Error("Unexpected Page edit");
+      revision++;
+      return route.fulfill({ json: receipt() });
+    });
+    const panel = page.locator(".research-page-workspace");
+    const picture = panel.getByRole("img", { name: "Saved page picture" });
+    const open = async () => {
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Page picture", exact: true })
+        .click();
+      await expect(picture).toBeVisible();
+    };
+    await open();
+    const draft = panel.locator('[data-f="draft"]');
+    const confirm = panel.locator('[data-f="confirm"]');
+    const tool = panel.locator('[data-f="m-box"]');
+    await expect(tool).toHaveAttribute("aria-pressed", "true");
+    await expect(panel.locator('[data-f="m-words"]')).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    const bounds = (await panel.locator("[data-page-raster]").boundingBox())!;
+    const x = Math.ceil(bounds.x) + 30;
+    const y = Math.ceil(bounds.y) + 30;
+    await page.mouse.click(x, y);
+    await expect(draft).toHaveCount(0);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 55, y + 40);
+    await page.mouse.up();
+    const expectedBox = {
+      x: Math.floor(((x - bounds.x) * width) / bounds.width),
+      y: Math.floor(((y - bounds.y) * height) / bounds.height),
+      width:
+        Math.ceil(((x + 55 - bounds.x) * width) / bounds.width) -
+        Math.floor(((x - bounds.x) * width) / bounds.width),
+      height:
+        Math.ceil(((y + 40 - bounds.y) * height) / bounds.height) -
+        Math.floor(((y - bounds.y) * height) / bounds.height),
+    };
+    const assertBox = async (selector: string, box: Box) => {
+      for (const [axis, value] of Object.entries(box))
+        await expect(panel.locator(selector)).toHaveAttribute(
+          axis,
+          String(value),
+        );
+    };
+    await assertBox("[data-page-draft]", expectedBox);
+    await panel.locator(`[data-dest="${groupId}"]`).check();
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(1);
+    const first = groups[0]!.regions[0]!;
+    expect(writes[0]).toEqual({
+      kind: "add_region",
+      groupId,
+      region: {
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+        kind: "box",
+        shape: "box",
+        box: expectedBox,
+      },
+    });
+    await assertBox(`[data-page-region="${first.id}"]`, expectedBox);
+    const fields = panel.getByRole("group", {
+      name: "Drawn box in native pixels",
+    });
+    const fill = async (box: Box) => {
+      for (const [name, value] of Object.entries({
+        X: box.x,
+        Y: box.y,
+        Width: box.width,
+        Height: box.height,
+      }))
+        await fields
+          .getByRole("spinbutton", { name, exact: true })
+          .fill(String(value));
+    };
+    const secondBox = { x: 40, y: 70, width: 100, height: 80 };
+    await tool.press("Enter");
+    await fill(secondBox);
+    await panel.locator('[data-dest="__new"]').check();
+    await panel
+      .getByRole("textbox", { name: "New group name" })
+      .fill("New highlight");
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(2);
+    const second = groups[1]!.regions[0]!;
+    expect(writes[1]).toEqual({
+      kind: "add_group",
+      groupId: groups[1]!.id,
+      name: "New highlight",
+      region: { id: second.id, kind: "box", shape: "box", box: secondBox },
+    });
+    expect(groups[1]!.id).not.toBe(groupId);
+    await assertBox(`[data-page-region="${second.id}"]`, secondBox);
+    await panel
+      .getByRole("button", { name: /^New highlight, 1 region/ })
+      .click();
+    await panel.locator(`[data-edit="${second.id}"]`).click();
+    await expect(panel.locator('[data-f="dest"]')).toHaveCount(0);
+    const changed = { ...secondBox, x: 55, width: 120 };
+    await fill(changed);
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(3);
+    expect(writes[2]).toEqual({
+      kind: "set_region_geometry",
+      groupId: groups[1]!.id,
+      regionId: second.id,
+      box: changed,
+    });
+    await assertBox(`[data-page-region="${second.id}"]`, changed);
+    await tool.press("Enter");
+    await fill(secondBox);
+    await page.keyboard.press("Escape");
+    await expect(draft).toHaveCount(0);
+    await tool.press("Enter");
+    await fill(secondBox);
+    await panel.locator('[data-f="cancel"]').click();
+    await expect(draft).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+    await page.reload();
+    if (!desktop) {
+      await page
+        .getByLabel("Development session credential")
+        .fill(`Bearer ${userId}|fixture:research`);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      // Web restores the source from the URL; Desktop returns to Sources.
+      await page
+        .getByRole("region", { name: "Source workspace" })
+        .getByRole("button", { name: "Page picture", exact: true })
+        .click();
+      await expect(picture).toBeVisible();
+    } else {
+      await open();
+    }
+    for (const zoom of ["z-fit", "z-full"]) {
+      await panel.locator(`[data-f="${zoom}"]`).click();
+      await assertBox(`[data-page-region="${first.id}"]`, expectedBox);
+      await assertBox(`[data-page-region="${second.id}"]`, changed);
+      const rasterBounds = (await panel
+        .locator("[data-page-raster]")
+        .boundingBox())!;
+      if (zoom === "z-full") expect(rasterBounds.width).toBeCloseTo(width, 0);
+      else expect(rasterBounds.width).toBeLessThan(width);
+    }
+    const saved = structuredClone(groups);
+    refuse = true;
+    await tool.press("Enter");
+    await fill(secondBox);
+    await confirm.click();
+    await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
+    await assertBox("[data-page-draft]", secondBox);
+    expect(groups).toEqual(saved);
+    expect(writes).toHaveLength(4);
+    await expect(confirm).toBeDisabled();
+    await panel
+      .getByRole("button", { name: "View latest saved revision" })
+      .click();
+    await expect(draft).toHaveCount(0);
+    expect(writes).toHaveLength(4);
+  });
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -7703,6 +8347,17 @@ for (const viewport of [
       "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+    if (reader) {
+      await expect(
+        panel.locator('[data-f="m-box"], [data-f="m-words"], [data-edit]'),
+      ).toHaveCount(0);
+      const bounds = (await panel.locator("[data-page-raster]").boundingBox())!;
+      await page.mouse.move(bounds.x + 30, bounds.y + 30);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 60, bounds.y + 60);
+      await page.mouse.up();
+      await expect(panel.locator('[data-f="draft"]')).toHaveCount(0);
+    }
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(views).toBeInViewport();
     const initial = await expectPagePictureGeometry(panel, viewport);
@@ -10665,9 +11320,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       .click();
     const detail = page.getByRole("region", { name: "Library item detail" });
     const metadata = detail.getByRole("region", { name: "Clip metadata" });
-    await metadata
-      .getByRole("button", { name: "Edit notes and Topics" })
-      .click();
+    const editButton = metadata.getByRole("button", {
+      name: "Edit notes and Topics",
+    });
+    await expect(editButton).toHaveCSS("height", "30px");
+    await expect(editButton).toHaveCSS("font-size", "12.5px");
+    await expect(editButton).toHaveCSS("justify-self", "start");
+    await editButton.click();
     await expect(metadata.getByLabel("Notes", { exact: true })).toBeFocused();
     await metadata
       .getByLabel("Notes", { exact: true })
@@ -12054,7 +12713,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("pick");
       await button("Show Korean").click();
       await expect(f.text).toContainText(lines[0]!);
-      await expect(f.strip).toContainText("To pick a clip, show English.");
+      await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
     });
@@ -12135,11 +12794,102 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { timeout: 12_000 },
       );
       await expect(f.text).toContainText("Hello everyone");
-      // Clips are picked in the preferred language, so say where.
-      await expect(f.strip).toContainText("To pick a clip, show Korean.");
+      // Either published track can supply a clip.
+      await expect(f.strip).not.toContainText("To pick a clip");
+      const tools = page
+        .getByRole("complementary", { name: "Player" })
+        .locator('[data-f="tools"]');
+      const sent: any[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        sent.push(body);
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993 + sent.length),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              Reflect.set(window, "copiedCapture", value);
+            },
+          },
+        });
+      });
+      const logWords = async (
+        expected: string,
+        trackId: string,
+        count: number,
+      ) => {
+        if (count === 1) {
+          // Drag across the displayed English without switching to Korean.
+          const start = await transcriptWordPoint(f.text, "Hello");
+          const end = await transcriptWordPoint(f.text, "everyone");
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 5 });
+          await page.mouse.up();
+        } else {
+          await f.text.focus();
+          await f.text.press("Shift+ArrowRight");
+          await f.text.press("Shift+ArrowRight");
+        }
+        await expect(tools.getByLabel("Selected text")).toHaveText(
+          `“${expected}”`,
+        );
+        await tools.getByRole("button", { name: "Copy with citation" }).click();
+        await expect(
+          page.getByText("Copied with citation.", { exact: true }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => Reflect.get(window, "copiedCapture")),
+        ).toBe(
+          `“${expected}”\n0:00.0 – 5:00.0\nA fixture video. YouTube, https://www.youtube.com/watch?v=M7lc1UVf-VE&t=0`,
+        );
+        const log = tools.getByRole("button", { name: /Log clip/ });
+        await expect(log).toBeEnabled();
+        await log.click();
+        await expect.poll(() => sent.length).toBe(count);
+        expect(sent[count - 1].clip.selection).toMatchObject({
+          trackId,
+          transcriptStartMs: 0,
+          transcriptEndMs: 300_000,
+        });
+        await expect(
+          page.getByText(
+            "Logged to Research fixture. No export was requested.",
+          ),
+        ).toBeVisible();
+        await f.text.press("Escape");
+      };
+      await logWords("Hello everyone", english.track.id, 1);
       await f.strip.getByRole("button", { name: "Show Korean" }).click();
       await expect(f.text).toContainText(lines[0]!);
       await expect(f.strip).not.toContainText("To pick a clip");
+      await logWords(lines[0]!, original.track.id, 2);
+      expect(sent[0].clip.languageEvidence).toMatchObject({
+        native: { trackId: original.track.id, text: lines[0] },
+        english: { trackId: english.track.id, text: "Hello everyone" },
+      });
+      expect(sent[1].clip.languageEvidence).toEqual(
+        sent[0].clip.languageEvidence,
+      );
       await f.strip.getByRole("button", { name: "Show English" }).click();
       await expect(f.text).toContainText("Hello everyone");
       // Opened again later, the preferred language leads.
@@ -12344,9 +13094,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await expect(f.strip).toContainText("Translated from Korean", {
           timeout: 12_000,
         });
-        // The longest message: it also says where to pick clips.
+        // The translation warning remains visible when showing the original.
         await f.strip.getByRole("button", { name: "Show Korean" }).click();
-        await expect(f.strip).toContainText("To pick a clip, show English.");
+        await expect(f.strip).not.toContainText("To pick a clip");
         expect(await covered(), "translated").toEqual([]);
       });
   });
@@ -13218,6 +13968,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const rail = page.getByRole("complementary", { name: "Player" });
     for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
       const mark = rail.getByRole("button", { name });
+      await expect(mark).toHaveAccessibleDescription(
+        "Read-only — you cannot log clips in this project.",
+      );
       await mark.hover();
       const tip = rail.getByRole("tooltip");
       await expect(tip).toHaveText(
@@ -13256,7 +14009,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     };
     await openVideo(page, true, transcript, false, undefined, noteShown, true);
-    await page.locator('[data-f="why"]').click();
+    const opener = page.locator('[data-f="why"]');
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Why this source is here",
+    });
+    await expect(dialog).toBeVisible();
+    // The locked design keeps focus on Why added while the note is read.
+    await expect(opener).toBeFocused();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
     );
@@ -13264,6 +14025,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await inFullView(note)).toBe(true);
     await page.keyboard.press("Escape");
     await expect(note).toHaveCount(0);
+    await expect(opener).toBeFocused();
   });
 
   test("#794 what New clip says lines up with the rest of the panel", async ({

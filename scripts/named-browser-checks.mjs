@@ -42,13 +42,14 @@ export const namedChecks = Object.freeze([
   descriptor({
     id: "session-expiry",
     config: auth,
-    grep: "RS-DF-22 rebuilt Capture Frame|RS-772",
+    grep: "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure",
     expected: expected(authProject, authFile, [
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses different account",
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
       "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
       "RS-772 an unsaved Library clip note and Topics edit come back after signing in again",
       "RS-772 a different person finds nothing of the earlier person's project on the page, in the address, in storage or in memory",
+      "850 a brief connection failure keeps the range and note, and the page recovers by itself",
     ]),
   }),
   descriptor({

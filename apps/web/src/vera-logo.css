@@ -1,0 +1,33 @@
+.vera-logo {
+  display: block;
+  flex: none;
+}
+
+.vera-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 80px;
+  margin: 0;
+  color: #c3c8d0;
+  font:
+    400 13.5px/1.4 Inter,
+    sans-serif;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vera-loading path {
+    animation: vera-loading 1.4s ease-in-out infinite;
+  }
+
+  .vera-loading path + path {
+    animation-delay: 0.7s;
+  }
+}
+
+@keyframes vera-loading {
+  50% {
+    opacity: 0.3;
+  }
+}

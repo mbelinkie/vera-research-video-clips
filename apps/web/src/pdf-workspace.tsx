@@ -20,6 +20,7 @@ import {
 } from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  ApiErrorSchema,
   LibraryItemSchema,
   PdfQuoteRequestSchema,
   PdfSha256Schema,
@@ -28,7 +29,9 @@ import {
   type PdfQuoteRequest,
 } from "@research-video/contracts";
 import { isDesktopRuntime } from "./api-client.ts";
-import { PdfHighlights, PdfPage } from "./pdf-page.tsx";
+import { PdfHighlights } from "./pdf-highlights.tsx";
+import { PdfPage } from "./pdf-page.tsx";
+import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 import { initialPdfSelection, updatePdfSelection } from "./pdf-selection.ts";
 import {
   researchError,
@@ -45,6 +48,7 @@ import {
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 const assetPaths = import.meta.glob<string>(
   [
@@ -90,11 +94,14 @@ async function readAsset(
     response.headers.get("content-type")?.split(";")[0] !== mime
   ) {
     const body = await response.json().catch(() => undefined);
+    signal.throwIfAborted();
+    const parsed = ApiErrorSchema.safeParse(body);
     throw new ResearchRequestError(
       response.status,
       typeof body?.error?.message === "string"
         ? body.error.message
         : "This PDF asset is unavailable.",
+      !response.ok && parsed.success ? parsed.data.error.code : undefined,
     );
   }
   return response;
@@ -124,16 +131,15 @@ export function PdfWorkspace({
     sha256?: string;
     error?: string;
     refused?: boolean;
+    notRetained?: boolean;
   }>();
   const [retry, setRetry] = useState(0);
   const registry = useContext(ProjectDraftContext);
   const pdfKey = `pdf:${sourceId}:${source.version}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
   const [zoom, setZoom] = useExpiryField(pdfKey + ":zoom", 1);
-  const [{ content: selected, outside }, dispatchSelection] = useReducer(
-    updatePdfSelection,
-    initialPdfSelection,
-  );
+  const [{ content: selected, outside, problem }, dispatchSelection] =
+    useReducer(updatePdfSelection, initialPdfSelection);
   const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
@@ -210,16 +216,28 @@ export function PdfWorkspace({
       loaded = true;
       if (!controller.signal.aborted) setView({ pdf, sha256 });
     }
-    void load().catch((error: unknown) => {
-      releaseWorker();
-      if (!controller.signal.aborted)
-        setView({
-          error: researchError(error, "This PDF could not be opened."),
-          refused:
+    // In development StrictMode immediately disposes the first effect. Avoid
+    // starting a document request for that discarded mount.
+    void Promise.resolve()
+      .then(load)
+      .catch((error: unknown) => {
+        releaseWorker();
+        if (!controller.signal.aborted) {
+          const notRetained =
             error instanceof ResearchRequestError &&
-            [401, 403].includes(error.status),
-        });
-    });
+            error.status === 404 &&
+            error.code === "pdf_not_retained";
+          setView({
+            error: notRetained
+              ? "This source has no stored PDF. Add the PDF again from Sources to select and log new passages."
+              : researchError(error, "This PDF could not be opened."),
+            notRetained,
+            refused:
+              error instanceof ResearchRequestError &&
+              [401, 403].includes(error.status),
+          });
+        }
+      });
     return () => {
       controller.abort();
       if (loaded && loading)
@@ -281,17 +299,19 @@ export function PdfWorkspace({
       {view?.error && (
         <p role="alert">
           {view.error}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              dispatchSelection({ kind: "reset" });
-              setPending(undefined);
-              setSaved(undefined);
-              setRetry((value) => value + 1);
-            }}
-          >
-            Retry
-          </button>
+          {!view.notRetained && (
+            <button
+              type="button"
+              onClick={() => {
+                dispatchSelection({ kind: "reset" });
+                setPending(undefined);
+                setSaved(undefined);
+                setRetry((value) => value + 1);
+              }}
+            >
+              Retry
+            </button>
+          )}
         </p>
       )}
       {!view && <p role="status">Opening PDF…</p>}
@@ -309,6 +329,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page <= 1 || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page <= 1
+                      ? "Already on the first page."
+                      : undefined
+                }
                 onClick={() => openPage(page - 1)}
               >
                 Previous page
@@ -332,6 +359,13 @@ export function PdfWorkspace({
               <button
                 type="button"
                 disabled={page >= pdf.numPages || Boolean(pending)}
+                aria-description={
+                  pending
+                    ? "Finish logging the current quote first."
+                    : page >= pdf.numPages
+                      ? "Already on the last page."
+                      : undefined
+                }
                 onClick={() => openPage(page + 1)}
               >
                 Next page
@@ -357,6 +391,13 @@ export function PdfWorkspace({
                 <button
                   type="button"
                   disabled={!selected || Boolean(pending)}
+                  aria-description={
+                    pending
+                      ? "Finish logging the current quote first."
+                      : !selected
+                        ? "Select text within a PDF page first."
+                        : undefined
+                  }
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => setPending(selected)}
                 >
@@ -368,6 +409,10 @@ export function PdfWorkspace({
               <div role="status">
                 {outside &&
                   "Select text within a single PDF page to log a quote."}
+                {problem === "too-long" &&
+                  "This selection is too long (maximum 100,000 characters). Select a shorter passage to log a quote."}
+                {problem === "too-many-rectangles" &&
+                  "This selection has too many text fragments (maximum 200). Select a smaller passage to log a quote."}
               </div>
             )}
             <PdfPage
@@ -384,12 +429,25 @@ export function PdfWorkspace({
         )
       )}
       {pending && canWrite && sha256 && !view?.error && (
-        <PdfQuoteForm
+        <SelectedQuoteForm
+          name="PDF quote"
           request={request}
           path={`${base}/quotes`}
           source={source}
-          selection={pending}
-          documentSha256={sha256}
+          fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}:${JSON.stringify(pending.highlight)}`}
+          text={pending.text}
+          place={`Page ${pending.highlight.page}`}
+          read={({ speaker, speakerTitle, ...rest }) =>
+            PdfQuoteRequestSchema.safeParse({
+              ...rest,
+              documentSha256: sha256,
+              content: {
+                ...pending,
+                ...(speaker ? { speaker } : {}),
+                ...(speakerTitle ? { speakerTitle } : {}),
+              },
+            })
+          }
           onClose={() => {
             document.getSelection()?.removeAllRanges();
             setPending(undefined);
@@ -409,7 +467,7 @@ export function PdfWorkspace({
         <section className="research-quotes" aria-label="Saved PDF quotes">
           <div className="research-toolbar">
             <h3>Saved quotes</h3>
-            {saved && (
+            {saved && !view?.notRetained && (
               <button
                 type="button"
                 onClick={() => openPage(previewPage ?? page)}
@@ -507,7 +565,7 @@ function SavedPdfPage({
     };
   }, [path, request]);
   if (error) return <p role="alert">{error}</p>;
-  if (!url) return <p role="status">Loading the saved page…</p>;
+  if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
 
   return (
     <div className="pdf-page pdf-saved-page">
@@ -517,168 +575,5 @@ function SavedPdfPage({
       />
       <PdfHighlights highlight={quote.content.highlight} />
     </div>
-  );
-}
-
-function PdfQuoteForm({
-  request,
-  path,
-  source,
-  selection,
-  documentSha256,
-  onClose,
-  onSaved,
-}: {
-  request: ResearchRequest;
-  path: string;
-  source: LibrarySource;
-  selection: PdfQuoteRequest["content"];
-  documentSha256: string;
-  onClose(): void;
-  onSaved(quote: Quote): void;
-}) {
-  const fieldKey = `pdf-quote:${source.id}:${source.version}:${documentSha256}:${JSON.stringify(selection.highlight)}`;
-  const [key, setKey] = useExpiryField(
-    fieldKey + ":intent",
-    () => crypto.randomUUID(),
-    true,
-    undefined,
-    true,
-  );
-  const [speaker, setSpeaker] = useExpiryField(
-    fieldKey + ":speaker",
-    "",
-    true,
-    "PDF quote speaker",
-  );
-  const [speakerTitle, setSpeakerTitle] = useExpiryField(
-    fieldKey + ":speaker-title",
-    "",
-    true,
-    "PDF quote speaker",
-  );
-  const [topics, setTopics] = useExpiryField(
-    fieldKey + ":topics",
-    "",
-    true,
-    "PDF quote Topics",
-  );
-  const [notes, setNotes] = useExpiryField(
-    fieldKey + ":notes",
-    "",
-    true,
-    "PDF quote note",
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const write = useResearchMutation();
-  const speakerInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    speakerInput.current?.focus();
-  }, []);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (write.current) return;
-    const fields = new FormData(event.currentTarget);
-    const speaker = String(fields.get("speaker")).trim();
-    const speakerTitle = String(fields.get("speakerTitle")).trim();
-    const body = PdfQuoteRequestSchema.safeParse({
-      idempotencyKey: key,
-      documentSha256,
-      content: {
-        ...selection,
-        ...(speaker ? { speaker } : {}),
-        ...(speakerTitle ? { speakerTitle } : {}),
-      },
-      notes: fields.get("notes"),
-      topics: String(fields.get("topics"))
-        .split(",")
-        .map((topic) => topic.trim())
-        .filter(Boolean),
-    });
-    if (!body.success) {
-      setError(body.error.issues[0]?.message ?? "Check the quote fields.");
-      return;
-    }
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const item = verifyItem(
-        await readResearch(request, path, LibraryItemSchema, {
-          ...jsonWrite("POST", body.data),
-          signal: controller.signal,
-        }),
-        source.projectId,
-        source.id,
-      );
-      if (item.kind !== "quote")
-        throw new Error("The server did not return a quote.");
-      if (!controller.signal.aborted) onSaved(item);
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(researchError(caught, "The PDF quote could not be saved."));
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-      write.current = null;
-    }
-  }
-  return (
-    <form
-      className="research-quote-form pdf-quote-form"
-      aria-label="Log PDF quote"
-      onChange={() => setKey(crypto.randomUUID())}
-      onSubmit={(event) => void save(event)}
-    >
-      <blockquote>{selection.text}</blockquote>
-      <p>Page {selection.highlight.page}</p>
-      <fieldset disabled={busy}>
-        <label>
-          Speaker name{" "}
-          <input
-            ref={speakerInput}
-            name="speaker"
-            maxLength={300}
-            value={speaker}
-            onChange={(event) => setSpeaker(event.target.value)}
-          />
-        </label>
-        <label>
-          Speaker title{" "}
-          <input
-            name="speakerTitle"
-            maxLength={300}
-            value={speakerTitle}
-            onChange={(event) => setSpeakerTitle(event.target.value)}
-          />
-        </label>
-        <label>
-          Topics{" "}
-          <input
-            name="topics"
-            placeholder="Comma-separated Topics"
-            value={topics}
-            onChange={(event) => setTopics(event.target.value)}
-          />
-        </label>
-        <label>
-          Note{" "}
-          <textarea
-            name="notes"
-            maxLength={20_000}
-            value={notes}
-            onChange={(event) => setNotes(event.target.value)}
-          />
-        </label>
-        <div className="research-toolbar">
-          <button type="submit">{busy ? "Saving…" : "Save quote"}</button>
-          <button type="button" onClick={onClose}>
-            Cancel
-          </button>
-        </div>
-      </fieldset>
-      {error && <p role="alert">{error}</p>}
-    </form>
   );
 }

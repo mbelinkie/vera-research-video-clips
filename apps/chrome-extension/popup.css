@@ -79,6 +79,25 @@ button:disabled {
   font: 2rem monospace;
   letter-spacing: 0.12em;
 }
+#whole-page {
+  margin: 0.8rem 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #53857d;
+  border-radius: 0.25rem;
+}
+#whole-page.careful {
+  border-color: #a08748;
+}
+#whole-page p {
+  margin: 0;
+}
+#whole-page progress {
+  width: 100%;
+  accent-color: #175b50;
+}
+#whole-page-title {
+  font-weight: 600;
+}
 
 [hidden] {
   display: none !important;

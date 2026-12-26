@@ -534,6 +534,8 @@ export const APP_STATES = new Set([
   "add",
   "add-file-desktop",
   "library-still",
+  "library-audio",
+  "library-unavailable",
   "library-export",
   "source-article",
   "source-page-workspace",
@@ -571,6 +573,30 @@ export function validatePageWorkspacePreset(
       entry === "page-workspace" &&
       authority === "research-pages-r5",
     `${label}: invalid Page workspace preset for ${design}/${entry}`,
+  );
+}
+
+const MEMBERS_ROSTER_PRESETS = new Set([
+  "members-20",
+  "members-long",
+  "members-owner-long",
+  "members-pending",
+]);
+
+// The accepted r7 Project settings file keeps the approved roster presets and
+// its own apply(name), but its State menu does not list them (#918). A mapping
+// can only name the preset for its own app state, never supply code or data.
+export function validateMembersRosterPreset(label, region) {
+  const preset = region.design?.membersRosterPreset;
+  if (preset === undefined) return;
+  invariant(
+    MEMBERS_ROSTER_PRESETS.has(preset) &&
+      region.app?.state === preset &&
+      region.id === "research.account." + preset &&
+      region.authority === "tl1106-settings-r7" &&
+      region.reference?.design === "tl1106-settings-r7" &&
+      region.reference.entry === "default",
+    `${label}: invalid Members roster preset`,
   );
 }
 
@@ -688,16 +714,19 @@ export function validateRegionMap(map, references) {
       region.reference.entry,
       region.authority,
     );
+    validateMembersRosterPreset(label, region);
     // A floating panel's rounded corners show the page behind it, which is not
     // part of the panel. This blanks that page on both sides; it masks nothing
-    // of the panel. Only the #632 Members panels may use it.
+    // of the panel. Only the Members panels locked
+    // against r7 (#735) may use it.
     if (region.plainBackdrop !== undefined)
       invariant(
         region.plainBackdrop === true &&
-          region.authority === "tl1104-shell-r2-research-632" &&
+          region.authority === "tl1106-settings-r7" &&
+          region.id.startsWith("research.account.members-") &&
           region.design.selector === '[data-pop="settings"]' &&
           region.app?.selector === '[data-pop="settings"]',
-        `${label}: plainBackdrop requires a #632 Members settings panel`,
+        `${label}: plainBackdrop requires an r7 Members settings panel`,
       );
     // The four full-page sign-in comparisons represent browser content, not TL1104's
     // simulated desktop chrome. Do not allow this layout mode to silently
@@ -708,11 +737,7 @@ export function validateRegionMap(map, references) {
         region.design.browserViewport === true &&
           region.kind === "region" &&
           region.authority === reference.id &&
-          reference.id ===
-            ({
-              "signin-failed": "tl1104-shell-r2-research-631",
-              "signin-unavailable": "tl1104-shell-r2-research-802",
-            }[state] ?? "tl1104-shell-r2") &&
+          reference.id === "tl1104-shell-r2-research-848" &&
           region.reference.entry === "default" &&
           [
             "signin-welcome",

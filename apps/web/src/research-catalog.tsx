@@ -1,3 +1,4 @@
+import { describeOff, offReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -61,6 +62,8 @@ import {
   type YouTubePlayerHandle,
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
+import { emptyScreen, HelpEmpty } from "./help/help-empty.tsx";
+import { useWorkMedia } from "./help/work-width.ts";
 import { useCompact } from "./video-source-head.tsx";
 import { LiftedStillDetail } from "./lifted/still-detail.generated.tsx";
 import {
@@ -156,6 +159,7 @@ import {
   researchPageSize,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 export const sourceKinds: Record<SourceKind, string> = {
   youtube: "YouTube",
@@ -235,6 +239,7 @@ export function ResearchCatalog({
   canWrite = false,
   viewer = false,
   canHide = false,
+  onOpenSources,
   userId,
   libraryTarget,
   onLibraryTargetHandled,
@@ -245,6 +250,8 @@ export function ResearchCatalog({
   webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
+  /** Where an empty Library sends people. */
+  onOpenSources?: (() => void) | undefined;
   webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryItemTarget | undefined;
@@ -858,6 +865,17 @@ export function ResearchCatalog({
     // A chip or Show all goes away when pressed: focus moves to Search.
     setFocusTarget(focusSearch ? '[data-f="search"]' : "");
   }
+  const unavailableReason = (control: Element) =>
+    libraryUnavailableReason(
+      control.matches('[data-f="act-mine"]')
+        ? "mine"
+        : control.matches('[data-f="mi-delete"]')
+          ? "delete"
+          : control.matches('[data-f="qp-edit"]')
+            ? "edit"
+            : "menu",
+      canWrite,
+    );
   const notWired = [
     ...notAvailableControls({ userId }),
     ...detailNotAvailable(canWrite, true, true),
@@ -876,6 +894,7 @@ export function ResearchCatalog({
     )) {
       if (!unavailable.length || !element.matches(unavailable.join(", "))) {
         element.removeAttribute("aria-disabled");
+        element.removeAttribute("aria-description");
         delete element.dataset.libraryUnavailable;
       }
     }
@@ -885,6 +904,7 @@ export function ResearchCatalog({
     )) {
       element.setAttribute("aria-disabled", "true");
       element.dataset.libraryUnavailable = "true";
+      element.setAttribute("aria-description", unavailableReason(element));
     }
   });
   const [tip, setTip] = useState<{
@@ -897,13 +917,6 @@ export function ResearchCatalog({
     const frame = viewRef.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    const kind = control.matches('[data-f="act-mine"]')
-      ? "mine"
-      : control.matches('[data-f="mi-delete"]')
-        ? "delete"
-        : control.matches('[data-f="qp-edit"]')
-          ? "edit"
-          : "menu";
     const top = box.bottom - frame.top + 6;
     setTip({
       // Open away from the nearer side, or the window's edge cuts it off.
@@ -911,7 +924,7 @@ export function ResearchCatalog({
         box.left + box.right > frame.left + frame.right
           ? { right: frame.right - box.right, top }
           : { left: box.left - frame.left, top },
-      reason: libraryUnavailableReason(kind, canWrite),
+      reason: unavailableReason(control),
     });
   };
 
@@ -1730,13 +1743,35 @@ export function ResearchCatalog({
     );
   }
 
+  // Nothing has been added at all, which is not the same as nothing matching.
+  // Help's words for it, once they are approved, replace the list (#840).
+  const nothingYet = sources
+    ? counts?.visible === 0 &&
+      counts.hidden === 0 &&
+      sourceRows?.length === 0 &&
+      !listingHidden &&
+      sk === "any" &&
+      !query &&
+      !filters.query &&
+      !filters.topic
+    : snapshot?.length === 0 &&
+      data?.length === 0 &&
+      !narrowed &&
+      !query &&
+      !arrivals.length &&
+      !targetError;
+  const emptyWords =
+    nothingYet && !error
+      ? emptyScreen(sources ? "sources-empty" : "library-empty")
+      : undefined;
+
   return (
     <section
       className="research-catalog"
       hidden={!visible}
       aria-label={sources ? "Research sources" : "Research library"}
     >
-      {sources && (
+      {sources && !emptyWords && (
         <div className="research-toolbar research-sources-toolbar">
           <label className="research-search">
             Search
@@ -1773,138 +1808,157 @@ export function ResearchCatalog({
             onFocus={(event) => setAddFocus(pointToAdd(event))}
             onBlur={() => setAddFocus(undefined)}
           >
-            <LiftedSourcesListWithHideStatus
-              {...liftedSourcesListValues({
-                sk,
-                hasPdf: sk === "PDF" || pdfViews.includes(pdfView),
-                shown: sourceRows?.length ?? 0,
-                visible: counts?.visible ?? 0,
-                hidden: hiddenCount,
-                filtered: sk !== "any" || !!filters.query || !!filters.topic,
-                showHidden: listingHidden,
-                note,
-                canUndo: canHide && !!undoSource,
-                wide,
-                onKind: (value) => update("kind", value === "any" ? "" : value),
-                onToggleHidden: () => {
-                  setShowHidden(!listingHidden);
-                  setFilters((current) => ({ ...current, page: 0 }));
-                  setFocusTarget("");
-                  setNote("");
-                  setUndoSource(undefined);
-                },
-                onAdd: () => {
-                  if (!viewer) setAddOpen(true);
-                },
-                onUndo: () => {
-                  if (undoSource) void toggleHidden(undoSource, true);
-                },
-              })}
-              {...(!counts
-                ? {
-                    sShownLabel: countsRead.error
-                      ? "Source counts unavailable"
-                      : "Loading source counts…",
-                    hasHidden: false,
-                  }
-                : {})}
-              hideStatus={
-                <>
-                  {!!(filters.page || data?.length === researchPageSize) && (
-                    <div
-                      className="research-pagination"
-                      aria-label="Result pages"
-                    >
-                      <button
-                        type="button"
-                        disabled={!filters.page}
-                        onClick={() => turnPage("previous")}
+            {emptyWords ? (
+              <HelpEmpty
+                words={emptyWords}
+                count="0 sources"
+                field="addsrc"
+                onAction={canWrite ? () => setAddOpen(true) : undefined}
+              />
+            ) : (
+              <LiftedSourcesListWithHideStatus
+                {...liftedSourcesListValues({
+                  sk,
+                  hasPdf: sk === "PDF" || pdfViews.includes(pdfView),
+                  shown: sourceRows?.length ?? 0,
+                  visible: counts?.visible ?? 0,
+                  hidden: hiddenCount,
+                  filtered: sk !== "any" || !!filters.query || !!filters.topic,
+                  showHidden: listingHidden,
+                  note,
+                  canUndo: canHide && !!undoSource,
+                  wide,
+                  onKind: (value) =>
+                    update("kind", value === "any" ? "" : value),
+                  onToggleHidden: () => {
+                    setShowHidden(!listingHidden);
+                    setFilters((current) => ({ ...current, page: 0 }));
+                    setFocusTarget("");
+                    setNote("");
+                    setUndoSource(undefined);
+                  },
+                  onAdd: () => {
+                    if (!viewer) setAddOpen(true);
+                  },
+                  onUndo: () => {
+                    if (undoSource) void toggleHidden(undoSource, true);
+                  },
+                })}
+                {...(!counts
+                  ? {
+                      sShownLabel: countsRead.error
+                        ? "Source counts unavailable"
+                        : "Loading source counts…",
+                      hasHidden: false,
+                    }
+                  : {})}
+                hideStatus={
+                  <>
+                    {!!(filters.page || data?.length === researchPageSize) && (
+                      <div
+                        className="research-pagination"
+                        aria-label="Result pages"
                       >
-                        Previous
-                      </button>
-                      <span>Page {filters.page + 1}</span>
-                      <button
-                        type="button"
-                        disabled={
-                          data?.length !== researchPageSize ||
-                          filters.page >= 3333
-                        }
-                        onClick={() => turnPage("next")}
-                      >
-                        Next
-                      </button>
+                        <button
+                          type="button"
+                          disabled={!filters.page}
+                          aria-description={offReason([
+                            !filters.page,
+                            "Already on the first page.",
+                          ])}
+                          onClick={() => turnPage("previous")}
+                        >
+                          Previous
+                        </button>
+                        <span>Page {filters.page + 1}</span>
+                        <button
+                          type="button"
+                          disabled={
+                            data?.length !== researchPageSize ||
+                            filters.page >= 3333
+                          }
+                          aria-description={offReason([
+                            data?.length !== researchPageSize ||
+                              filters.page >= 3333,
+                            "Already on the last page.",
+                          ])}
+                          onClick={() => turnPage("next")}
+                        >
+                          Next
+                        </button>
+                      </div>
+                    )}
+                    <LiftedSourceHideStatus
+                      {...liftedSourceHideStatusValues({
+                        note,
+                        canUndo: canHide && !!undoSource,
+                        onUndo: () => {
+                          if (undoSource) void toggleHidden(undoSource, true);
+                        },
+                      })}
+                    />
+                  </>
+                }
+                sListRef={listRef}
+                sourceRows={
+                  !sourceRows && (error || countsRead.error) ? (
+                    <div role="listitem" className="research-sources-message">
+                      <p role="alert">
+                        {error ?? countsRead.error}{" "}
+                        <button
+                          type="button"
+                          onClick={() => setRetry((value) => value + 1)}
+                        >
+                          Try again
+                        </button>
+                      </p>
                     </div>
-                  )}
-                  <LiftedSourceHideStatus
-                    {...liftedSourceHideStatusValues({
-                      note,
-                      canUndo: canHide && !!undoSource,
-                      onUndo: () => {
-                        if (undoSource) void toggleHidden(undoSource, true);
-                      },
-                    })}
-                  />
-                </>
-              }
-              sListRef={listRef}
-              sourceRows={
-                !sourceRows && (error || countsRead.error) ? (
-                  <div role="listitem" className="research-sources-message">
-                    <p role="alert">
-                      {error ?? countsRead.error}{" "}
-                      <button
-                        type="button"
-                        onClick={() => setRetry((value) => value + 1)}
-                      >
-                        Try again
-                      </button>
-                    </p>
-                  </div>
-                ) : !sourceRows ? (
-                  <div role="listitem" className="research-sources-message">
-                    <p role="status">Loading sources…</p>
-                  </div>
-                ) : sourceRows.length === 0 ? (
-                  <div role="listitem" className="research-sources-message">
-                    <p>No sources match this view.</p>
-                  </div>
-                ) : (
-                  sourceRows.map((source) => {
-                    const evidence = processing.error
-                      ? undefined
-                      : processing.data;
-                    return (
-                      <VisibleSourceRow
-                        key={source.id}
-                        source={source}
-                        projectId={projectId}
-                        request={request}
-                        userId={userId}
-                        memberList={memberList}
-                        enabled={active && visible && !error && !refused}
-                        refresh={refresh + retry}
-                        transcriptReady={
-                          evidence?.transcriptReadyIds.has(source.id) === true
-                        }
-                        item={evidence?.items.get(source.id)}
-                        wide={wide}
-                        fresh={arrivalIds?.has(source.id) ?? false}
-                        canWrite={canWrite && active && visible}
-                        onOpen={() => {
-                          if (!error && !refused && onOpenSourceReceipt)
-                            onOpenSourceReceipt(source);
-                          else onOpenSource(source.id);
-                        }}
-                        onToggleHidden={() => void toggleHidden(source)}
-                        onProcessingRefresh={() =>
-                          setProcessingRefresh((value) => value + 1)
-                        }
-                      />
-                    );
-                  })
-                )
-              }
-            />
+                  ) : !sourceRows ? (
+                    <div role="listitem" className="research-sources-message">
+                      <VeraLoading>Loading sources…</VeraLoading>
+                    </div>
+                  ) : sourceRows.length === 0 ? (
+                    <div role="listitem" className="research-sources-message">
+                      <p>No sources match this view.</p>
+                    </div>
+                  ) : (
+                    sourceRows.map((source) => {
+                      const evidence = processing.error
+                        ? undefined
+                        : processing.data;
+                      return (
+                        <VisibleSourceRow
+                          key={source.id}
+                          source={source}
+                          projectId={projectId}
+                          request={request}
+                          userId={userId}
+                          memberList={memberList}
+                          enabled={active && visible && !error && !refused}
+                          refresh={refresh + retry}
+                          transcriptReady={
+                            evidence?.transcriptReadyIds.has(source.id) === true
+                          }
+                          item={evidence?.items.get(source.id)}
+                          wide={wide}
+                          fresh={arrivalIds?.has(source.id) ?? false}
+                          canWrite={canWrite && active && visible}
+                          onOpen={() => {
+                            if (!error && !refused && onOpenSourceReceipt)
+                              onOpenSourceReceipt(source);
+                            else onOpenSource(source.id);
+                          }}
+                          onToggleHidden={() => void toggleHidden(source)}
+                          onProcessingRefresh={() =>
+                            setProcessingRefresh((value) => value + 1)
+                          }
+                        />
+                      );
+                    })
+                  )
+                }
+              />
+            )}
             {active && visible && addOpen && renderAddDialog?.(closeAdd)}
             {viewer && addTip && (
               <span role="tooltip" className="not-available-tip" style={addTip}>
@@ -1923,309 +1977,329 @@ export function ResearchCatalog({
           onFocus={pointTo}
           onBlur={() => setTip(undefined)}
         >
-          <LiftedLibraryView
-            {...liftedLibraryViewValues({
-              filters: { ...filters, updatedSince },
-              previousSeenAt,
-              onNewUnavailable: () => {
-                if (!currentVisit?.error) pendingNew.current = visitScope;
-                setItemNote(
-                  currentVisit?.error
-                    ? "Unable to read Library visit. Reopen Library to try again."
-                    : "Loading Library visit…",
-                );
-              },
-              searchText: query,
-              sort: filters.sort,
-              onSort: (sort) => {
-                if (sort !== filters.sort) filterLibrary({ sort });
-              },
-              userId,
-              loggerName: (id) => memberName(id) || "a member",
-              total: itemTotal,
-              matched: itemMatched,
-              hiddenCount: hiddenItems,
-              showHidden: libHidden,
-              onShowHidden: showHiddenItems,
-              note: itemNote,
-              onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
-              onSearch: (text) => {
-                onLibraryTargetHandled?.();
-                onNotificationHandled?.();
-                setTargetError("");
-                setShowArrival(undefined);
-                setQuery(text.slice(0, 500));
-              },
-              onFilter: filterLibrary,
-              onClearSearch: () => {
-                setQuery("");
-                filterLibrary({ query: "" }, true);
-              },
-              onReset: () => {
-                pendingNew.current = undefined;
-                setQuery("");
-                setLibHidden(false);
-                filterLibrary(
-                  {
-                    kind: "",
-                    topic: "",
-                    query: "",
-                    logger: "",
-                    exportStatus: "",
-                    updatedSince: undefined,
-                  },
-                  true,
-                );
-              },
-            })}
-            arrivals={
-              <LiftedLibraryArrivals
-                hasLive={!!arrivals.length && !!memberList}
-                liveText={arrivalText(arrivals, memberName)}
-                liveShow={showNewItems}
-              />
-            }
-            libraryBody={
-              <div className="research-library-main">
-                {/* Topic and Logger have no control in r14: today's filters
+          {emptyWords ? (
+            <HelpEmpty words={emptyWords} onAction={onOpenSources} />
+          ) : (
+            <LiftedLibraryView
+              {...liftedLibraryViewValues({
+                filters: { ...filters, updatedSince },
+                previousSeenAt,
+                onNewUnavailable: () => {
+                  if (!currentVisit?.error) pendingNew.current = visitScope;
+                  setItemNote(
+                    currentVisit?.error
+                      ? "Unable to read Library visit. Reopen Library to try again."
+                      : "Loading Library visit…",
+                  );
+                },
+                searchText: query,
+                sort: filters.sort,
+                onSort: (sort) => {
+                  if (sort !== filters.sort) filterLibrary({ sort });
+                },
+                userId,
+                loggerName: (id) => memberName(id) || "a member",
+                total: itemTotal,
+                matched: itemMatched,
+                hiddenCount: hiddenItems,
+                showHidden: libHidden,
+                onShowHidden: showHiddenItems,
+                note: itemNote,
+                onUndo:
+                  canWrite && undoItem ? () => void undoHide() : undefined,
+                onSearch: (text) => {
+                  onLibraryTargetHandled?.();
+                  onNotificationHandled?.();
+                  setTargetError("");
+                  setShowArrival(undefined);
+                  setQuery(text.slice(0, 500));
+                },
+                onFilter: filterLibrary,
+                onClearSearch: () => {
+                  setQuery("");
+                  filterLibrary({ query: "" }, true);
+                },
+                onReset: () => {
+                  pendingNew.current = undefined;
+                  setQuery("");
+                  setLibHidden(false);
+                  filterLibrary(
+                    {
+                      kind: "",
+                      topic: "",
+                      query: "",
+                      logger: "",
+                      exportStatus: "",
+                      updatedSince: undefined,
+                    },
+                    true,
+                  );
+                },
+              })}
+              arrivals={
+                <LiftedLibraryArrivals
+                  hasLive={!!arrivals.length && !!memberList}
+                  liveText={arrivalText(arrivals, memberName)}
+                  liveShow={showNewItems}
+                />
+              }
+              libraryBody={
+                <div className="research-library-main">
+                  {/* Topic and Logger have no control in r14: today's filters
                     stay here, under the design's toolbar. */}
-                <div className="research-toolbar research-library-more">
-                  <label>
-                    Topic
-                    <select
-                      value={filters.topic}
-                      onChange={(event) => update("topic", event.target.value)}
-                    >
-                      <option value="">All Topics</option>
-                      {topics.map((topic) => (
-                        <option key={topic}>{topic}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Export status
-                    <select
-                      value={filters.exportStatus}
-                      onChange={(event) =>
-                        update("exportStatus", event.target.value)
-                      }
-                    >
-                      <option value="">All statuses</option>
-                      {ClipExportStatusSchema.options.map((status) => (
-                        <option key={status} value={status}>
-                          {status.replaceAll("_", " ")}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Logger
-                    <select
-                      value={filters.logger}
-                      onChange={(event) => update("logger", event.target.value)}
-                    >
-                      <option value="">All loggers</option>
-                      {members.map(({ user }) => (
-                        <option key={user.id} value={user.id}>
-                          {user.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {textSizeControl}
-                </div>
-                {error && (
-                  <p role="alert">
-                    {error}{" "}
-                    <button
-                      type="button"
-                      onClick={() => setRetry((value) => value + 1)}
-                    >
-                      Try again
-                    </button>
-                  </p>
-                )}
-                {targetError && <p role="alert">{targetError}</p>}
-                {clipNotification &&
-                  (notificationRead.error ||
-                    refused ||
-                    snapshotRead.refused ||
-                    selectedRead.refused) && (
+                  <div className="research-toolbar research-library-more">
+                    <label>
+                      Topic
+                      <select
+                        value={filters.topic}
+                        onChange={(event) =>
+                          update("topic", event.target.value)
+                        }
+                      >
+                        <option value="">All Topics</option>
+                        {topics.map((topic) => (
+                          <option key={topic}>{topic}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Export status
+                      <select
+                        value={filters.exportStatus}
+                        onChange={(event) =>
+                          update("exportStatus", event.target.value)
+                        }
+                      >
+                        <option value="">All statuses</option>
+                        {ClipExportStatusSchema.options.map((status) => (
+                          <option key={status} value={status}>
+                            {status.replaceAll("_", " ")}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Logger
+                      <select
+                        value={filters.logger}
+                        onChange={(event) =>
+                          update("logger", event.target.value)
+                        }
+                      >
+                        <option value="">All loggers</option>
+                        {members.map(({ user }) => (
+                          <option key={user.id} value={user.id}>
+                            {user.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {textSizeControl}
+                  </div>
+                  {error && (
                     <p role="alert">
-                      The notification target is no longer available.
+                      {error}{" "}
+                      <button
+                        type="button"
+                        onClick={() => setRetry((value) => value + 1)}
+                      >
+                        Try again
+                      </button>
                     </p>
                   )}
-                {clipNotification &&
-                  !notificationRead.data &&
-                  !notificationRead.error &&
-                  !refused &&
-                  !snapshotRead.refused && (
-                    <p role="status">Opening notification target…</p>
+                  {targetError && <p role="alert">{targetError}</p>}
+                  {clipNotification &&
+                    (notificationRead.error ||
+                      refused ||
+                      snapshotRead.refused ||
+                      selectedRead.refused) && (
+                      <p role="alert">
+                        The notification target is no longer available.
+                      </p>
+                    )}
+                  {clipNotification &&
+                    !notificationRead.data &&
+                    !notificationRead.error &&
+                    !refused &&
+                    !snapshotRead.refused && (
+                      <p role="status">Opening notification target…</p>
+                    )}
+                  {clipNotification &&
+                    selectedItem?.id === notificationRead.data?.item.id &&
+                    notificationRead.data &&
+                    !notificationRead.error && (
+                      <div role="status">
+                        {notificationRead.data.comment ? (
+                          <>
+                            Mentioned clip comment:{" "}
+                            {notificationRead.data.comment.body}
+                            {notificationRead.data.comment.sourceTimeMs !==
+                              undefined &&
+                              ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
+                          </>
+                        ) : (
+                          "Opened the exact export notification clip."
+                        )}
+                      </div>
+                    )}
+                  {(!itemRows || target) && !error && (
+                    <p role="status">Loading {tab}…</p>
                   )}
-                {clipNotification &&
-                  selectedItem?.id === notificationRead.data?.item.id &&
-                  notificationRead.data &&
-                  !notificationRead.error && (
-                    <div role="status">
-                      {notificationRead.data.comment ? (
-                        <>
-                          Mentioned clip comment:{" "}
-                          {notificationRead.data.comment.body}
-                          {notificationRead.data.comment.sourceTimeMs !==
-                            undefined &&
-                            ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
-                        </>
-                      ) : (
-                        "Opened the exact export notification clip."
+                  {data?.length === 0 && (
+                    <p>
+                      No {libHidden ? "hidden" : "logged"} items match this
+                      view.
+                    </p>
+                  )}
+                  {!target && (itemRows || selectedItem) && (
+                    <div
+                      className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
+                    >
+                      <div
+                        role="listbox"
+                        aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
+                        className="research-library-list"
+                        ref={libraryListRef}
+                        onKeyDown={moveInList}
+                      >
+                        {itemRows?.map((item, index) => (
+                          <LibraryRow
+                            key={JSON.stringify([projectId, userId, item.id])}
+                            thumbnailVisible={thumbnailVisible(item.id)}
+                            request={request}
+                            item={item}
+                            loggedBy={memberName(item.createdBy)}
+                            fresh={
+                              (arrivalIds?.has(item.id) ?? false) ||
+                              (!!previousSeenAt &&
+                                !!userId &&
+                                Date.parse(item.updatedAt) >
+                                  Date.parse(previousSeenAt) &&
+                                !(
+                                  item.createdBy === userId &&
+                                  item.version === 1
+                                ))
+                            }
+                            open={!target && item.id === selectedItemId}
+                            focusable={item.id === rowTabStop}
+                            peek={item.id === peekId}
+                            low={index >= itemRows.length - 2 && index > 1}
+                            onOpen={() => {
+                              onLibraryTargetHandled?.();
+                              onNotificationHandled?.();
+                              setTargetError("");
+                              setFocusId(item.id);
+                              setPeekId("");
+                              setSelectedItemId(item.id);
+                            }}
+                            onPeek={(on) => setPeekId(on ? item.id : "")}
+                          />
+                        ))}
+                      </div>
+                      {selectedItem && (
+                        <LibraryDetail
+                          key={selectedItem.id}
+                          request={request}
+                          webClipExports={webClipExports && active && visible}
+                          desktopExportAuthorization={
+                            active && visible
+                              ? desktopExportAuthorization
+                              : undefined
+                          }
+                          item={selectedItem}
+                          loggedBy={memberName(selectedItem.createdBy)}
+                          index={selectedPlace.index}
+                          count={selectedPlace.count}
+                          hasPrevious={!!selectedPlace.previous}
+                          hasNext={!!selectedPlace.next}
+                          docked={!compact}
+                          canWrite={canWrite && active && visible}
+                          renderQuotePersonEditor={renderQuotePersonEditor}
+                          canHide={canWrite}
+                          onHide={(hide) => void hideItem(selectedItem, hide)}
+                          onDelete={
+                            canWrite &&
+                            active &&
+                            visible &&
+                            selectedItem.kind === "quote" &&
+                            !deletingQuote
+                              ? () => void deleteQuote(selectedItem)
+                              : undefined
+                          }
+                          onMetadataSaved={() => setRetry((value) => value + 1)}
+                          topicSuggestions={topics}
+                          audioFile={
+                            localAudio?.sourceId === selectedItem.sourceId
+                              ? localAudio.file
+                              : undefined
+                          }
+                          onClose={closeDetail}
+                          onStep={stepItem}
+                          clipTargets={active && visible}
+                          onOpenSource={(target) => {
+                            if (selectedItem.kind === "page" && onOpenPage)
+                              return onOpenPage(selectedItem.sourceId);
+                            const comment =
+                              clipNotification?.kind === "mention" &&
+                              notificationRead.data?.item.id ===
+                                selectedItem.id &&
+                              !notificationRead.error
+                                ? notificationRead.data.comment
+                                : undefined;
+                            onOpenSource(
+                              selectedItem.sourceId,
+                              target?.kind === "clip" &&
+                                target.clipId === comment?.clipId &&
+                                comment.sourceTimeMs !== undefined
+                                ? {
+                                    ...target,
+                                    sourceTimeMs: comment.sourceTimeMs,
+                                  }
+                                : target,
+                            );
+                          }}
+                        />
                       )}
                     </div>
                   )}
-                {(!itemRows || target) && !error && (
-                  <p role="status">Loading {tab}…</p>
-                )}
-                {data?.length === 0 && (
-                  <p>
-                    No {libHidden ? "hidden" : "logged"} items match this view.
-                  </p>
-                )}
-                {!target && (itemRows || selectedItem) && (
-                  <div
-                    className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
-                  >
+                  {libraryPaged && (
                     <div
-                      role="listbox"
-                      aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
-                      className="research-library-list"
-                      ref={libraryListRef}
-                      onKeyDown={moveInList}
+                      className="research-pagination"
+                      aria-label="Result pages"
                     >
-                      {itemRows?.map((item, index) => (
-                        <LibraryRow
-                          key={JSON.stringify([projectId, userId, item.id])}
-                          thumbnailVisible={thumbnailVisible(item.id)}
-                          request={request}
-                          item={item}
-                          loggedBy={memberName(item.createdBy)}
-                          fresh={
-                            (arrivalIds?.has(item.id) ?? false) ||
-                            (!!previousSeenAt &&
-                              !!userId &&
-                              Date.parse(item.updatedAt) >
-                                Date.parse(previousSeenAt) &&
-                              !(
-                                item.createdBy === userId && item.version === 1
-                              ))
-                          }
-                          open={!target && item.id === selectedItemId}
-                          focusable={item.id === rowTabStop}
-                          peek={item.id === peekId}
-                          low={index >= itemRows.length - 2 && index > 1}
-                          onOpen={() => {
-                            onLibraryTargetHandled?.();
-                            onNotificationHandled?.();
-                            setTargetError("");
-                            setFocusId(item.id);
-                            setPeekId("");
-                            setSelectedItemId(item.id);
-                          }}
-                          onPeek={(on) => setPeekId(on ? item.id : "")}
-                        />
-                      ))}
+                      <button
+                        type="button"
+                        disabled={!filters.page}
+                        aria-description={offReason([
+                          !filters.page,
+                          "Already on the first page.",
+                        ])}
+                        onClick={() => update("page", filters.page - 1)}
+                      >
+                        Previous
+                      </button>
+                      <span>Page {filters.page + 1}</span>
+                      <button
+                        type="button"
+                        disabled={
+                          data?.length !== researchPageSize ||
+                          filters.page >= 3333
+                        }
+                        aria-description={offReason([
+                          data?.length !== researchPageSize ||
+                            filters.page >= 3333,
+                          "Already on the last page.",
+                        ])}
+                        onClick={() => update("page", filters.page + 1)}
+                      >
+                        Next
+                      </button>
                     </div>
-                    {selectedItem && (
-                      <LibraryDetail
-                        key={selectedItem.id}
-                        request={request}
-                        webClipExports={webClipExports && active && visible}
-                        desktopExportAuthorization={
-                          active && visible
-                            ? desktopExportAuthorization
-                            : undefined
-                        }
-                        item={selectedItem}
-                        loggedBy={memberName(selectedItem.createdBy)}
-                        index={selectedPlace.index}
-                        count={selectedPlace.count}
-                        hasPrevious={!!selectedPlace.previous}
-                        hasNext={!!selectedPlace.next}
-                        docked={!compact}
-                        canWrite={canWrite && active && visible}
-                        renderQuotePersonEditor={renderQuotePersonEditor}
-                        canHide={canWrite}
-                        onHide={(hide) => void hideItem(selectedItem, hide)}
-                        onDelete={
-                          canWrite &&
-                          active &&
-                          visible &&
-                          selectedItem.kind === "quote" &&
-                          !deletingQuote
-                            ? () => void deleteQuote(selectedItem)
-                            : undefined
-                        }
-                        onMetadataSaved={() => setRetry((value) => value + 1)}
-                        topicSuggestions={topics}
-                        audioFile={
-                          localAudio?.sourceId === selectedItem.sourceId
-                            ? localAudio.file
-                            : undefined
-                        }
-                        onClose={closeDetail}
-                        onStep={stepItem}
-                        clipTargets={active && visible}
-                        onOpenSource={(target) => {
-                          if (selectedItem.kind === "page" && onOpenPage)
-                            return onOpenPage(selectedItem.sourceId);
-                          const comment =
-                            clipNotification?.kind === "mention" &&
-                            notificationRead.data?.item.id ===
-                              selectedItem.id &&
-                            !notificationRead.error
-                              ? notificationRead.data.comment
-                              : undefined;
-                          onOpenSource(
-                            selectedItem.sourceId,
-                            target?.kind === "clip" &&
-                              target.clipId === comment?.clipId &&
-                              comment.sourceTimeMs !== undefined
-                              ? {
-                                  ...target,
-                                  sourceTimeMs: comment.sourceTimeMs,
-                                }
-                              : target,
-                          );
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
-                {libraryPaged && (
-                  <div
-                    className="research-pagination"
-                    aria-label="Result pages"
-                  >
-                    <button
-                      type="button"
-                      disabled={!filters.page}
-                      onClick={() => update("page", filters.page - 1)}
-                    >
-                      Previous
-                    </button>
-                    <span>Page {filters.page + 1}</span>
-                    <button
-                      type="button"
-                      disabled={
-                        data?.length !== researchPageSize ||
-                        filters.page >= 3333
-                      }
-                      onClick={() => update("page", filters.page + 1)}
-                    >
-                      Next
-                    </button>
-                  </div>
-                )}
-              </div>
-            }
-          />
+                  )}
+                </div>
+              }
+            />
+          )}
           {tip && (
             <span
               role="tooltip"
@@ -2354,20 +2428,7 @@ function useCatalogScrollAnchor(
 
 /** The design's sWide: the window is at least 900 CSS pixels wide. */
 function useWide() {
-  const query = "(min-width: 900px)";
-  const [wide, setWide] = useState(
-    () =>
-      typeof window.matchMedia !== "function" ||
-      window.matchMedia(query).matches,
-  );
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia(query);
-    const change = () => setWide(media.matches);
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  return wide;
+  return useWorkMedia("(min-width: 900px)", true);
 }
 
 export function commentLabel(count: { total: number; unread: number }) {
@@ -2604,9 +2665,18 @@ function LibraryDetail({
   useLayoutEffect(() => {
     const button =
       section.current?.querySelector<HTMLElement>('[data-f="qp-edit"]');
-    if (canEditPerson && !editingPerson)
+    if (canEditPerson && !editingPerson) {
       button?.removeAttribute("aria-disabled");
-    else button?.setAttribute("aria-disabled", "true");
+      button?.removeAttribute("aria-description");
+    } else {
+      button?.setAttribute("aria-disabled", "true");
+      button?.setAttribute(
+        "aria-description",
+        editingPerson
+          ? "Finish editing the person first."
+          : libraryUnavailableReason("edit", canWrite),
+      );
+    }
     if (!canEditPerson) {
       setPersonEdit(undefined);
     }
@@ -2614,7 +2684,7 @@ function LibraryDetail({
       restoreEditFocus.current = false;
       if (canEditPerson) button?.focus();
     }
-  }, [canEditPerson, editingPerson]);
+  }, [canEditPerson, editingPerson, canWrite]);
   const [copyError, setCopyError] = useState("");
   const copyAttempt = useRef(0);
   useLayoutEffect(() => {
@@ -2664,13 +2734,40 @@ function LibraryDetail({
   useLayoutEffect(() => {
     const root = section.current;
     const more = root?.querySelector<HTMLElement>('[data-f="item-menu"]');
-    if (canHide) more?.removeAttribute("aria-disabled");
-    else more?.setAttribute("aria-disabled", "true");
+    if (canHide) {
+      more?.removeAttribute("aria-disabled");
+      more?.removeAttribute("aria-description");
+    } else {
+      more?.setAttribute("aria-disabled", "true");
+      more?.setAttribute(
+        "aria-description",
+        libraryUnavailableReason("menu", canWrite),
+      );
+    }
     const remove = root?.querySelector<HTMLElement>('[data-f="mi-delete"]');
-    if (onDelete && canWrite && item.kind === "quote")
+    if (onDelete && canWrite && item.kind === "quote") {
       remove?.removeAttribute("aria-disabled");
-    else remove?.setAttribute("aria-disabled", "true");
+      remove?.removeAttribute("aria-description");
+    } else {
+      remove?.setAttribute("aria-disabled", "true");
+      remove?.setAttribute(
+        "aria-description",
+        libraryUnavailableReason("delete", canWrite),
+      );
+    }
   }, [canHide, menuOpen, onDelete, canWrite, item.kind]);
+  // The lifted Previous and Next have no slot for why they are off.
+  useLayoutEffect(() => {
+    for (const [name, reason] of [
+      ["prev", "Already on the first item."],
+      ["next", "Already on the last item."],
+    ] as const) {
+      const button = section.current?.querySelector<HTMLButtonElement>(
+        `button[data-f="${name}"]`,
+      );
+      describeOff(button, offReason([button?.disabled, reason]));
+    }
+  });
   useEffect(() => {
     if (menuOpen)
       section.current
@@ -2810,10 +2907,22 @@ function LibraryDetail({
             : null
         }
         pagePreview={
-          item.kind === "page" && (
-            <LiftedLibraryPagePreview
-              d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+          // The lifted preview slot precedes the excerpt for both media kinds.
+          item.kind === "audio" ? (
+            <AudioItemPlayer
+              item={item}
+              request={request}
+              file={audioFile}
+              originalUrl={original.url}
+              onOriginalError={original.refresh}
+              originalChecks={original.checks}
             />
+          ) : (
+            item.kind === "page" && (
+              <LiftedLibraryPagePreview
+                d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+              />
+            )
           )
         }
         platformActions={
@@ -2912,16 +3021,6 @@ function LibraryDetail({
                   pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
-            {item.kind === "audio" && (
-              <AudioItemPlayer
-                item={item}
-                request={request}
-                file={audioFile}
-                originalUrl={original.url}
-                onOriginalError={original.refresh}
-                originalChecks={original.checks}
-              />
-            )}
           </>
         }
       />
@@ -2952,7 +3051,12 @@ function AudioItemPlayer({
     [path, request],
   );
   const { data, error } = useResearchRead(load);
-  if (error) return <p className="muted">{error}</p>;
+  if (error)
+    return (
+      <p role="alert" className="muted">
+        {error}
+      </p>
+    );
   if (!data) return <p role="status">Loading waveform…</p>;
   return (
     <AudioPlayer

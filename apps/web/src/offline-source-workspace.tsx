@@ -141,9 +141,11 @@ export function OfflineSourceWorkspace({
       if (unavailable) {
         button.setAttribute("aria-disabled", "true");
         button.dataset.offlineUnavailable = "true";
+        button.setAttribute("aria-description", unavailable);
       } else {
         button.removeAttribute("aria-disabled");
         delete button.dataset.offlineUnavailable;
+        button.removeAttribute("aria-description");
       }
     }
     const targetId = pendingOfflineQuoteFocus(source, receipt);

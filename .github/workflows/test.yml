@@ -1,18 +1,20 @@
 name: Test
 
 # Runs the full check on every PR and on main. Free on public repositories.
+# main-test.yml starts main's run every three hours when main has moved, and at a
+# merge while main is red or when the newest run started more than three hours ago.
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Main keeps one waiting run and never interrupts a running one. A new push to
+# a PR still cancels that PR's previous run.
 concurrency:
-  group: test-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The required "Check" is the last job of this group. Its parts run side by
@@ -80,7 +82,7 @@ jobs:
       - name: Build the web app
         run: npm run build:web
       - name: Workspace browser tests
-        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium --shard=${{ matrix.shard }}
+        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts tests/e2e/saved-page-words.spec.ts --project=chromium --shard=${{ matrix.shard }}
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"
@@ -164,6 +166,14 @@ jobs:
         run: npm run test:research-276:ci
       - name: Session expiry draft recovery (HTTPS BFF)
         run: node scripts/run-named-browser-check.mjs session-expiry
+      - name: Upload the outage strip and unavailable page pictures (#308)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unavailable-state
+          path: out/unavailable
+          if-no-files-found: warn
+          retention-days: 30
       - name: Signed-in browser session tests (attribution)
         run: node scripts/run-named-browser-check.mjs attribution
         env:

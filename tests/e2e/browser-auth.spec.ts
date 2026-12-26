@@ -30,6 +30,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
   | "alice"
@@ -267,7 +268,7 @@ for (const { width, height, code } of [
       await cycleDialogKeys(page, [projectName, description, cancel, create]);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(header).toBeFocused();
+      await expect(cardAction).toBeFocused();
       await header.press("Enter");
       await expect(projectName).toBeFocused();
       await create.click();
@@ -1330,6 +1331,10 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
   });
 }
 
+// Uploaded by CI, so the outage states can be compared with the design (#308).
+const picture = (page: Page, name: string) =>
+  page.screenshot({ path: `out/unavailable/${name}.png`, fullPage: true });
+
 for (const outage of ["renewal", "connection"] as const) {
   // "renewal": the real API answers 503 because the identity provider is gone.
   // "connection": nothing reaches the API, as when the Mac restarts it.
@@ -1385,6 +1390,10 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(note).toHaveValue("Unsaved private note");
         await expect(retry).toBeVisible();
       } else {
+        const header = page.locator(".research-frame-header");
+        await expect(header).toBeVisible();
+        const headerBounds = await header.boundingBox();
+        expect(headerBounds).not.toBeNull();
         await page.route(everything, (route) =>
           route.fulfill({
             status: 502,
@@ -1396,9 +1405,32 @@ for (const outage of ["renewal", "connection"] as const) {
         await expect(
           page.getByRole("heading", { name: "VERA is unavailable" }),
         ).toBeVisible();
-        await expect(page.locator("main[data-signin]")).toContainText(
+        const strip = page.locator("[data-unavail]");
+        await expect(strip).toContainText(
           "Your unsaved clip edits are kept in this tab.",
         );
+        const stripBounds = await strip.boundingBox();
+        expect(stripBounds).not.toBeNull();
+        expect(
+          Math.abs(stripBounds!.y - headerBounds!.y - headerBounds!.height),
+        ).toBeLessThanOrEqual(1);
+        const frame = page.locator("[data-unavailable-project-presentation]");
+        await expect(frame).toBeVisible();
+        await expect(frame).toHaveAttribute("inert", "");
+        await expect(frame).toHaveAttribute("aria-hidden", "true");
+        await expect(frame).not.toContainText("Unsaved private note");
+        await expect(
+          frame.locator("button,input,textarea,video,iframe"),
+        ).toHaveCount(0);
+        await expect(frame).toHaveText("");
+        // The header's sync dot is held red, never the green of "Synced".
+        const colors = await frame
+          .locator("div")
+          .evaluateAll((boxes) =>
+            boxes.map((box) => getComputedStyle(box).backgroundColor),
+          );
+        expect(colors).toContain("rgb(224, 122, 122)");
+        expect(colors).not.toContain("rgb(111, 191, 138)");
         await expect(note).toHaveCount(0);
       }
     };
@@ -1447,8 +1479,57 @@ for (const outage of ["renewal", "connection"] as const) {
           .inputValue(),
       };
       let typed = "Unsaved private note";
+      if (outage === "connection") {
+        // The held frame is drawn for the window the connection was lost in, so
+        // each size gets its own outage. The last one is the outage under test.
+        await f.page.setViewportSize({ width: 1280, height: 800 });
+        await f.down();
+        await picture(f.page, "strip-1280x800");
+        await f.up();
+        await f.focus();
+        await expect(f.note).toHaveValue(typed);
+        await f.page.setViewportSize({ width: 1024, height: 768 });
+      }
       await f.note.focus();
       await f.down();
+      if (outage === "connection") {
+        await picture(f.page, "strip-1024x768");
+        // Switching tabs keeps the wordless frame, and the strip stays put.
+        const strip = f.page.locator("[data-unavail]");
+        const place = await strip.boundingBox();
+        for (const state of ["hidden", "visible"]) {
+          const read =
+            state === "visible"
+              ? f.page.waitForResponse("**/cloud-api/api/session")
+              : undefined;
+          await f.page.evaluate((value) => {
+            Object.defineProperty(document, "visibilityState", {
+              configurable: true,
+              get: () => value,
+            });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }, state);
+          await read;
+        }
+        await expect(strip).toContainText("Still unavailable");
+        await expect(
+          f.page.locator("[data-unavailable-project-presentation]"),
+        ).toBeVisible();
+        expect((await strip.boundingBox())!.y).toBe(place!.y);
+        const edge = await f.context.newPage();
+        for (const [width, height] of [
+          [1280, 800],
+          [1024, 768],
+        ] as const) {
+          await edge.setViewportSize({ width, height });
+          await edge.setContent(unavailablePage);
+          await expect(
+            edge.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await picture(edge, `page-${width}x${height}`);
+        }
+        await edge.close();
+      }
       if (outage === "renewal") {
         // The page never went away, so the person can carry on typing.
         await expect(f.note).toBeFocused();
@@ -1471,6 +1552,11 @@ for (const outage of ["renewal", "connection"] as const) {
       // it asks again whether this person still belongs to the project.
       await access;
       await expect(f.retry).toHaveCount(0);
+      await expect(
+        f.page.locator(
+          "[data-unavail], [data-unavailable-project-presentation]",
+        ),
+      ).toHaveCount(0);
       await expect(f.note).toHaveValue(typed);
       await expect(f.topics).toHaveValue("kept");
       await expect(tools.getByLabel("Selected text")).toHaveText(range.text!);
@@ -3183,7 +3269,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .getByRole("menuitem", { name: /Remove from project/ })
       .click();
     await expect(carolRow.locator("[data-mem-confirm]")).toContainText(
-      "Members acceptance",
+      "Remove carol from this project? They lose access at once. Their work in the project stays.",
     );
     await carolRow.locator("[data-mem-confirm-ok]").click();
     await expect(carolRow).toHaveCount(0);
@@ -3210,6 +3296,12 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .selectOption("P");
     await bobTransferRow.locator("[data-mem-confirm-ok]").click();
     await expect(bobTransferRow.getByLabel("Role for bob")).toHaveValue("P");
+    // With another Producer, handing ownership on is bright and works.
+    await expect(membersPanel.locator("[data-own-go]")).toBeEnabled();
+    await expect(membersPanel.locator("[data-own-go]")).toHaveCSS(
+      "color",
+      "rgb(231, 228, 221)",
+    );
     await membersPanel.locator("[data-own-go]").click();
     await expect(membersPanel.locator("[data-own-ok]")).toBeVisible();
     await membersPanel.locator("[data-own-ok]").click();
@@ -3783,7 +3875,8 @@ for (const fixture of [
 
       // A failed own-admission refresh must quarantine live transcript work,
       // not clear it. A subsequent verified read of the same epoch releases it.
-      await ownerPage.locator("[data-gear]").click();
+      // The modal panel covers the gear, so its own Close button closes it.
+      await ownerPanel.locator("[data-set-close]").click();
       const { sourceId: reviewSourceId } = await json<{ sourceId: string }>(
         await api(
           owner,
@@ -6798,6 +6891,42 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
   }
 });
 
+// Every r7 Project settings navigation entry, in Tab order.
+const SETTINGS_NAV = [
+  "members",
+  "general",
+  "paid",
+  "svc-asr",
+  "svc-mt",
+  "svc-tts",
+  "limit",
+  "transcripts",
+  "script",
+  "keywords",
+  "presenter",
+  "pace",
+  "cutwarn",
+  "video",
+  "fmt",
+  "voice",
+  "trlist",
+  "trans",
+  "tpl",
+  "wot",
+  "images",
+  "bars",
+  "grade",
+  "color",
+  "delivery",
+  "drive",
+  "presets",
+];
+
+const settingsNav = (panel: Locator) =>
+  SETTINGS_NAV.map((id) =>
+    panel.locator(`[data-set-nav="${id}"], [data-set-sub="${id}"]`),
+  );
+
 // Use real sequential keyboard focus and explicit expected controls at both wrap boundaries.
 async function cycleDialogKeys(page: Page, controls: Locator[]) {
   await expect(controls[0]!).toBeFocused();
@@ -6880,8 +7009,19 @@ for (const { width, height } of [
       await expect(panel.getByLabel("Role for the invitation")).toHaveValue(
         "R",
       );
-      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
-      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      // Nobody can take ownership: both are disabled, and dimmed as r7 draws them.
+      for (const control of ["[data-own-pick]", "[data-own-go]"]) {
+        await expect(panel.locator(control)).toBeDisabled();
+        await expect(panel.locator(control)).toHaveCSS(
+          "color",
+          "rgb(123, 130, 140)",
+        );
+        await expect(panel.locator(control)).toHaveCSS(
+          "background-color",
+          "rgb(23, 26, 32)",
+        );
+        await expect(panel.locator(control)).toHaveCSS("cursor", "not-allowed");
+      }
       await expect(panel.locator("[data-own-pick]")).toContainText(
         "No other Producers",
       );
@@ -6890,9 +7030,7 @@ for (const { width, height } of [
       const close = panel.locator("[data-set-close]");
       await cycleDialogKeys(page, [
         close,
-        ...["members", "pace", "delivery"].map((section) =>
-          panel.locator(`[data-set-nav="${section}"]`),
-        ),
+        ...settingsNav(panel),
         panel.getByLabel("Email address to invite"),
         panel.getByLabel("Role for the invitation"),
         panel.getByRole("button", { name: "Invite", exact: true }),
@@ -7298,7 +7436,7 @@ for (const { width, height } of [
 
   test(`RS-DF-10 dialog Project settings keyboard and delayed members at ${width}x${height}`, async ({
     browser,
-  }) => {
+  }, testInfo) => {
     const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
     const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
@@ -7397,7 +7535,9 @@ for (const { width, height } of [
         await gear.click();
         await requested;
         await expect(gear).toHaveAttribute("aria-expanded", "true");
-        await expect(panel).toHaveCount(0);
+        await expect(panel).toBeVisible();
+        await expect(panel.getByText("Reading project members…")).toBeVisible();
+        await expect(panel.locator("[data-invite-email]")).toHaveCount(0);
         await owner.keyboard.press("Escape");
         await expect(gear).toBeFocused();
         await expect(gear).toHaveAttribute("aria-expanded", "false");
@@ -7416,6 +7556,18 @@ for (const { width, height } of [
         "aria-current",
         "true",
       );
+      // r7 section labels and access descriptions are separate grid rows.
+      // The legacy frame's button reset previously flattened both into one line.
+      for (const nav of await panel.locator("[data-set-nav]").all()) {
+        await expect(nav).toHaveCSS("display", "grid");
+        await expect(nav).toHaveCSS("padding-left", "10px");
+        await expect(nav).toHaveCSS("padding-top", "8px");
+        const label = await nav.locator(".ps-nav-label").boundingBox();
+        const access = await nav.locator(".ps-nav-access").boundingBox();
+        expect(label).not.toBeNull();
+        expect(access).not.toBeNull();
+        expect(access!.y).toBeGreaterThanOrEqual(label!.y + label!.height);
+      }
       await expect(panel.locator("[data-mem-summary]")).toHaveText(
         "2 members · 2 can write the script",
       );
@@ -7429,8 +7581,9 @@ for (const { width, height } of [
       // Opening focused Close, the panel's first control.
       await expect(panel.locator("[data-set-close]")).toBeFocused();
       const close = panel.locator("[data-set-close]");
-      const nav = ["members", "pace", "delivery"].map((section) =>
-        panel.locator(`[data-set-nav="${section}"]`),
+      const nav = settingsNav(panel);
+      await expect(panel.locator("[data-set-nav], [data-set-sub]")).toHaveCount(
+        SETTINGS_NAV.length,
       );
       const inviteEmail = panel.locator("[data-invite-email]");
       const tip = owner.getByRole("tooltip", { name: "Not available yet" });
@@ -7448,19 +7601,191 @@ for (const { width, height } of [
         panel.locator("[data-otj-box]"),
       ];
       await cycleDialogKeys(owner, membersControls);
+      const memberMenuOpener = panel.getByRole("button", {
+        name: "More actions for bob",
+      });
+      await memberMenuOpener.focus();
+      await owner.keyboard.press("Enter");
+      const memberMenu = panel.getByRole("menu", {
+        name: "More actions for bob",
+      });
+      const menuItems = memberMenu.getByRole("menuitem");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("End");
+      await expect(menuItems.last()).toBeFocused();
+      await owner.keyboard.press("Home");
+      await expect(menuItems.first()).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(memberMenu).toHaveCount(0);
+      await expect(memberMenuOpener).toBeFocused();
+      await expect(panel).toBeVisible();
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
-      for (const section of ["delivery", "pace"]) {
+      // Every card's text is for users: no ticket numbers. A card's button
+      // keeps its own width at the card's left edge, never the whole card.
+      let cardButtons = 0;
+      for (const section of [
+        "general",
+        "paid",
+        "script",
+        "video",
+        "delivery",
+      ]) {
         await panel.locator(`[data-set-nav="${section}"]`).click();
-        await expect(panel.getByText("Not part of this shell.")).toBeVisible();
+        const cards = panel.locator("[data-set-body] .ps-card");
+        await expect(cards.first()).toBeVisible();
+        const deferredControls = cards.locator(
+          "button:disabled, input:disabled, textarea:disabled, select:disabled",
+        );
+        for (const control of await deferredControls.all()) {
+          await expect(control).toHaveAttribute("aria-description", /\S/);
+        }
+        expect(await panel.innerText(), section).not.toMatch(
+          /#\d|\bslice\b|tracked by|held by|approved scope/i,
+        );
+        const buttons = await cards.evaluateAll((all) =>
+          all.flatMap((card) =>
+            [...card.querySelectorAll("button")].map((button) => {
+              const outer = card.getBoundingClientRect();
+              const inner = button.getBoundingClientRect();
+              const text = document.createRange();
+              text.selectNodeContents(button);
+              return {
+                name: button.textContent,
+                alone: !button.closest(".ps-row, .ps-actions"),
+                left: inner.left - outer.left,
+                width: inner.width,
+                // The design's plain button has 10px each side, its red one 12px.
+                padding: button.matches(".ps-btn-danger") ? 12 : 10,
+                text: text.getBoundingClientRect().width,
+                card: outer.width,
+              };
+            }),
+          ),
+        );
+        for (const button of buttons) {
+          expect(button.width, button.name!).toBeLessThan(button.card / 2);
+          // The text, its padding and the border.
+          expect(button.width, button.name!).toBeLessThan(
+            button.text + 2 * button.padding + 4,
+          );
+          // The card's own 12px padding and border.
+          if (button.alone)
+            expect(button.left, button.name!).toBeCloseTo(13, 0);
+        }
+        cardButtons += buttons.length;
+        expect(
+          await panel
+            .locator("[data-set-body]")
+            .evaluate((body) => body.scrollWidth - body.clientWidth),
+          section,
+        ).toBeLessThanOrEqual(0);
+        await owner.screenshot({
+          path: testInfo.outputPath(`r735-${section}-${width}x${height}.png`),
+        });
+      }
+      expect(cardButtons).toBeGreaterThan(10);
+      for (const section of ["general", "script", "video", "delivery"]) {
+        await panel.locator(`[data-set-nav="${section}"]`).click();
+        const body = panel.locator("[data-set-body]");
+        await expect(body.locator(".ps-card").first()).toBeVisible();
+        // Only the name, Archive and Delete are connected so far (#286).
+        const connected =
+          section === "general"
+            ? [
+                body.getByLabel("Project name"),
+                ...["archive", "delete"].map((kind) =>
+                  body.locator(`[data-closure-open="${kind}"]`),
+                ),
+              ]
+            : [];
+        for (const control of connected) await expect(control).toBeEnabled();
+        await expect(
+          body.locator(
+            "input:enabled, select:enabled, textarea:enabled, button:enabled",
+          ),
+        ).toHaveCount(connected.length);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav]);
+        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
       await close.focus();
       await cycleDialogKeys(owner, membersControls);
+      await owner.screenshot({
+        path: testInfo.outputPath(`r735-members-${width}x${height}.png`),
+      });
+      await panel.screenshot({
+        path: testInfo.outputPath(`r735-members-panel-${width}x${height}.png`),
+      });
+      const settingPath = `${accessListPath}/${project.id}/settings/source-captions`;
+      const initial = await json<{ preferred: boolean; version: number }>(
+        await api(ownerContext, settingPath),
+      );
+      await panel.locator('[data-set-sub="transcripts"]').click();
+      const captions = panel.getByLabel(
+        "Prefer captions that come with the source",
+      );
+      await expect(captions).toBeEnabled();
+      expect(await captions.isChecked()).toBe(initial.preferred);
+      await captions.click();
+      await expect(
+        panel.getByRole("status").filter({ hasText: "Saved ·" }),
+      ).toBeVisible();
+      const saved = await json<{ preferred: boolean; version: number }>(
+        await api(ownerContext, settingPath),
+      );
+      expect(saved).toMatchObject({
+        preferred: !initial.preferred,
+        version: initial.version + 1,
+      });
+      await owner.screenshot({
+        path: testInfo.outputPath(`r735-captions-${width}x${height}.png`),
+      });
+      await panel.screenshot({
+        path: testInfo.outputPath(`r735-captions-panel-${width}x${height}.png`),
+      });
+      await owner.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await gear.click();
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await panel.locator('[data-set-sub="transcripts"]').click();
+      await expect(captions).toBeEnabled();
+      expect(await captions.isChecked()).toBe(saved.preferred);
+      // Two real concurrent writes move the version while keeping the value.
+      for (const [version, preferred] of [
+        [saved.version, !saved.preferred],
+        [saved.version + 1, saved.preferred],
+      ] as const) {
+        expect(
+          (
+            await api(ownerContext, settingPath, "PATCH", {
+              preferred,
+              expectedVersion: version,
+              idempotencyKey: crypto.randomUUID(),
+            })
+          ).status(),
+        ).toBe(200);
+      }
+      await captions.click();
+      await expect(panel.getByText("Changed by another session")).toBeVisible();
+      await expect(
+        panel.getByRole("status").filter({ hasText: "Saved ·" }),
+      ).toHaveCount(0);
+      expect(await json(await api(ownerContext, settingPath))).toMatchObject({
+        preferred: saved.preferred,
+        version: saved.version + 2,
+      });
+      await panel.getByRole("button", { name: "Apply again" }).click();
+      await expect(
+        panel.getByRole("status").filter({ hasText: "Saved ·" }),
+      ).toBeVisible();
+      expect(await json(await api(ownerContext, settingPath))).toMatchObject({
+        preferred: !saved.preferred,
+        version: saved.version + 3,
+      });
       await owner.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await expect(gear).toBeFocused();
@@ -7487,6 +7812,50 @@ for (const { width, height } of [
       await expect(memberPanel.getByText("You: Editor")).toBeVisible();
       await expect(memberPanel.locator("[data-invite-email]")).toHaveCount(0);
       await expect(memberPanel.getByText("alice@example.test")).toHaveCount(0);
+      await memberPanel.locator('[data-set-sub="transcripts"]').click();
+      const readerCaptions = memberPanel.getByLabel(
+        "Prefer captions that come with the source",
+      );
+      await expect(readerCaptions).toBeDisabled();
+      expect(await readerCaptions.isChecked()).toBe(!saved.preferred);
+      // A different project's actual preference is not the last project's value.
+      const other = await json<{ id: string }>(
+        await api(ownerContext, "/cloud-api/api/projects", "POST", {
+          name: `Settings other ${width}`,
+        }),
+      );
+      const otherPath = `${accessListPath}/${other.id}/settings/source-captions`;
+      const otherInitial = await json<{ preferred: boolean; version: number }>(
+        await api(ownerContext, otherPath),
+      );
+      if (otherInitial.preferred === !saved.preferred) {
+        expect(
+          (
+            await api(ownerContext, otherPath, "PATCH", {
+              preferred: saved.preferred,
+              expectedVersion: otherInitial.version,
+              idempotencyKey: crypto.randomUUID(),
+            })
+          ).status(),
+        ).toBe(200);
+      }
+      await owner.reload();
+      await openProjectInUi(owner, other.id);
+      const otherPanel = await openMembers(owner);
+      await expect(otherPanel.locator("[data-mem-summary]")).toBeVisible();
+      await otherPanel.locator('[data-set-sub="transcripts"]').click();
+      const otherCaptions = otherPanel.getByLabel(
+        "Prefer captions that come with the source",
+      );
+      await expect(otherCaptions).toBeEnabled();
+      expect(await otherCaptions.isChecked()).toBe(saved.preferred);
+      await owner.keyboard.press("Escape");
+      await openProjectInUi(owner, project.id);
+      await gear.click();
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await panel.locator('[data-set-sub="transcripts"]').click();
+      await expect(captions).toBeEnabled();
+      expect(await captions.isChecked()).toBe(!saved.preferred);
     } finally {
       await ownerContext.close();
       await memberContext.close();
@@ -7633,6 +8002,52 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   }
 });
 
+test("286 a Producer renames the project in Research, and the page and list follow", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const before = `Before ${crypto.randomUUID()}`;
+    const after = `After ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name: before }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    const panel = page.locator("#tl-settings");
+    await panel.locator('[data-set-nav="general"]').click();
+    const name = panel.getByLabel("Project name");
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await name.press("Enter");
+    await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${after}”`);
+    // The panel and the page behind it, then the project list after a reload.
+    await expect(panel).toHaveAccessibleName(`Project settings · ${after}`);
+    await panel.locator("[data-set-close]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(after);
+    await page.goto("/");
+    await expect(
+      page.locator(`[data-popen="${project.id}"]`),
+    ).toHaveAccessibleName(new RegExp(after));
+    // Renaming twice needs no reload: the page keeps the newest version.
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    await panel.locator('[data-set-nav="general"]').click();
+    for (const again of [before, after]) {
+      await name.fill(again);
+      await panel.getByRole("button", { name: "Save name" }).click();
+      await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${again}”`);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("810 a different person signing in never gets the last person's project", async ({
   browser,
 }) => {
@@ -7687,6 +8102,56 @@ test("810 a different person signing in never gets the last person's project", a
       .not.toContain("reload-place");
   } finally {
     await context.close();
+  }
+});
+
+test("810 signing in on someone else's ended page opens the new person's own list", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Ended here ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const address = `/p/${project.id}/research`;
+    await expect.poll(() => new URL(page.url()).pathname).toBe(address);
+
+    // Their sign-in ended, and someone else signs in from that page. Sign-in
+    // brings the browser back to the address the page had.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/projects/${project.id}`))
+        asked.push(request.url());
+    });
+    await page.goto(address);
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(asked).toEqual([]);
+
+    // A link someone was sent still says that they have no access.
+    const linked = await signIn(guest, "reload810other");
+    await linked.goto(address);
+    await expect(
+      linked.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(linked.locator("html")).not.toContainText(name);
+  } finally {
+    await context.close();
+    await guest.close();
   }
 });
 
@@ -8646,6 +9111,23 @@ for (const [width, height] of [
       await query.fill(prefix);
       const rows = table.locator("[data-prow]");
       await expect(rows).toHaveCount(25);
+      // #916: the list scrolls inside Home, under a header that stays put.
+      await rows.last().scrollIntoViewIfNeeded();
+      await expect(rows.last()).toBeInViewport();
+      await expect(owner.locator("[data-newp-btn]")).toBeInViewport();
+      expect(await home.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await owner.evaluate(() => window.scrollY)).toBe(0);
+      if (width === 1024) {
+        // The design's 1024 window holds 1022 of content, on one-line rows.
+        await owner.setViewportSize({ width: 1022, height: 736 });
+        const cells = rows.last().locator('[role="cell"]');
+        const tops = await Promise.all(
+          [0, 1, 4].map(async (i) => (await cells.nth(i).boundingBox())!),
+        );
+        for (const box of tops.slice(1))
+          expect(box.x).toBeGreaterThanOrEqual(tops[0]!.x + tops[0]!.width);
+        await owner.setViewportSize({ width, height });
+      }
       await home.locator("[data-home-sort]").selectOption("name");
       await expect(rows.first()).toHaveAttribute("data-prow", projects[24]!.id);
       await expect(rows.last()).toHaveAttribute("data-prow", target.id);
@@ -8701,7 +9183,8 @@ for (const [width, height] of [
       await members.focus();
       const tooltip = viewerRow.getByRole("tooltip");
       await expect(tooltip).toContainText(ownerCode);
-      await expect(tooltip).toContainText(viewerCode);
+      await expect(tooltip).toContainText(viewerCode + " (you)");
+      await expect(tooltip).toContainText("Producers · 1");
       await expect(tooltip).not.toContainText("@example.test");
       await viewer.keyboard.press("Escape");
       await expect(tooltip).toHaveCount(0);

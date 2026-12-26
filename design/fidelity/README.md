@@ -109,11 +109,35 @@ frame above it matches the design. Both are listed for the Producer in #262.
 Library's list scrolls inside itself (#746) and would cut this row, its newest-first
 last, so the app side sorts oldest first to measure the row whole.
 
-The six Add a source regions with an app side (RS-DF-12, #255:
-`research.add.link`, `research.add.typed`, and the whole-overlay
-`research.add.{link,typed}.{1280,1024}`) stay `pending`. In the historical
-2026-12-09 measurement, the dialog matched structurally (0 structure
-differences), and the pixel differences were attributed to:
+All ten Add a source regions now have an app side (#917; RS-DF-12, #255;
+RS-DF-16, #259): `research.add.link`, `research.add.file`,
+`research.add.typed`, `research.add.typed.filled`, and the six whole-overlay
+regions `research.add.{link,file,typed}.{1280,1024}`. All remain `pending`.
+The [#917 image review](https://github.com/mbelinkie/vera-research-video-clips/issues/917#issuecomment-8060163694)
+at `a0f01094` passed the secondary-button repair at both viewports, not exact
+visual equivalence. The corrected difference inventory in PR #922 includes:
+
+- **Link (all three regions):** live Search YouTube and enabled PDF tabs
+  instead of r14's PDF · later, extra Bulk add (431 px dialog vs 387 px),
+  and the gold focused Link field border in the app against the unfocused
+  reference. The focus is intentional; the whole-overlay regions also differ
+  in underlying header, search row and sample data.
+- **File (all three regions):** the same live tab differences, native picker
+  instead of the sample file list (276 px dialog vs 499 px), no unsupported
+  shared Why this source? field, Add by reference rather than Add file, and
+  different sharing note. Whole overlays also differ in backdrop and sample
+  data. The historical #264 inner native-panel geometry is not an approval
+  of these overlays; the current inner panel was not measured.
+- **Typed (all four regions):** the live tab differences, the app's Typed tab
+  focus ring, reference sticky-header occlusion, extra Choose an existing
+  source or another offline type button, and missing Why this source? field
+  (shared Why notes are Link-only). The whole overlays also differ in header,
+  search row and sample data. Filled Typed additionally disables the chooser
+  and displays Clear the typed draft before choosing another source.
+  Neither draft-protection difference appears in r14.
+
+The historical 2026-12-09 comparison reported 0 structure differences; it
+is not a current match claim. At that time, pixel differences were attributed to:
 
 - **The frame behind the modal.** The whole-overlay regions included the r14
   app frame under the 70% backdrop, and the r14 top bar drew over the top
@@ -143,7 +167,7 @@ differences remain pending; the focused-border difference is measured, not
 approved. All three Link regions remain `pending`, with no new exception.
 This measurement does not revise the Typed or File evidence.
 
-**Current Add Link measurement (2026-12-18, #601, main 2f3bc1a4).** Linux CI
+**Historical Add Link measurement (2026-12-18, #601, main 2f3bc1a4).** Linux CI
 `fidelity:verify`, `build:web` and `fidelity:gate` (Design fidelity run
 50224553583, Chromium 151, bundled Inter). The design self-captures are
 identical in all three renders at both sizes, and the focus-Link route's design
@@ -224,23 +248,45 @@ Six header and account regions are `locked`: `research.frame.row1`,
 `research.frame.account-menu`. They retain the five explicit exceptions in
 `exceptions.json` approved in
 [the Producer's #253 comment](https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570).
+Since #848, `tl1104-shell-r2-research-848` owns `research.frame.row1` and
+`.row1.home` (the VERA logo and the two-color mode switch), and the four
+full-page sign-in regions (the logo and full name). It starts from the #802
+file, so it also holds the #631 and #802 words. Those three earlier files stay
+locked. `design/logo/` holds the logo itself.
 The refusal page, Project settings and New project are separate `pending`
 regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632).** `research.account.members-first-invite`, both
+**Members views (#632, #735).** `research.account.members-first-invite`, both
 `members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
-at both sizes against `tl1104-shell-r2-research-632`, the corrected picture the
-Producer signed off on 2026-12-23. The seven `members-632-*` exceptions are the
-app's kept wording; each masks only its own lines of text. These regions set
+at both sizes against `tl1106-settings-r7`, the approved 920-wide Project
+settings window. r7 has one Members state, so its own controls reach each view.
+The app keeps its own words in seven places, each a named exception that masks
+only its lines of text: `members-735-editor-description` and the six
+`members-632-*` ones the Producer signed off on 2026-12-23. These regions set
 `plainBackdrop: true`: before capture, both sides replace the page behind the
-floating panel with one flat colour, because the design draws a hatched
-placeholder there and the app its real Sources page, and 11 to 55 of those
-pixels show past the panel's rounded bottom corners. The panel, its corners,
-border and shadow are still compared exactly. `validateRegionMap` limits the
-setting to these panels. The other Members views stay `pending`.
+floating panel with one flat colour and square off the design's simulated
+window, because both show in the pixels around the panel's rounded corners. The
+panel, its corners, border and shadow are still compared exactly.
+`validateRegionMap` limits the setting to these panels.
+`research.account.members-conflict` is also compared with r7 and stays
+`pending`, as do the other Members views.
+
+All the other Members views are compared with r7 too (#918). Four of them,
+`members-20`, `members-long`, `members-owner-long` and `members-pending`, show
+rosters that the r7 file still draws but its State menu does not list. They
+set `design.membersRosterPreset`, which calls the design's own `apply(name)`
+before the usual setup steps. `validateRegionMap` allows only those four names,
+each for its own region, and the capture fails if the roster does not appear.
+
+**Home and New project (#916).** The app side reaches a focused row, the
+Members popup and the two name errors with the focus ring on. The design's
+State menu draws them without it, so those five regions end their design setup
+with one focus or key step on the same control. `research.frame.not-member`
+signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app has no
+activity, last-used mode or "new" markers to show yet (#306).
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -287,9 +333,13 @@ design and 35 app elements (Producer, 2026-12-10, #413).
 Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
 all `pending`, each reached on both sides with the design's own steps (Add,
 Typed, `A` in the title, `Q` in the quote) and the review frame snapped to
-whole pixels. `research.add.typed.filled` is the filled Typed Add; it
-matches structurally and differs only where `research.add.typed` does: the
-r14 top bar over the dialog's top 65 px and the four corners.
+whole pixels. `research.add.typed.filled` is the filled Typed Add; it does
+not match structurally. Along with the live tabs, Typed tab focus ring,
+reference header occlusion, extra chooser and missing shared Why field
+listed above, the filled app draft disables the chooser and displays
+“Clear the typed draft before choosing another source.” r14 has neither
+of these draft-protection differences. The four rounded corners and the
+historical 65 px header occlusion are not the complete difference list.
 `research.source.offline.status` and `research.source.offline.quotes` are
 the offline source after Save, with the new quote focused. The status
 differs by 15 px on the pill's top corners: inside the snapped frame the r14
@@ -532,9 +582,9 @@ tickets lock regions one by one.
 
 ## Running it
 
-CI runs the **Design fidelity** job in the Test workflow on every pull request
-and push to `main`. It is not a required check. Four **Fidelity** jobs each
-measure half of the regions at one viewport (`fidelity:gate -- --viewport
+CI runs the **Design fidelity** job in the Test workflow on every pull request,
+and on `main` about every three hours (`.github/workflows/main-test.yml`). It is
+not a required check. Four **Fidelity** jobs each measure half of the regions at one viewport (`fidelity:gate -- --viewport
 1280x800 --shard 1/2`), then `scripts/merge-fidelity-shards.mjs` joins them and
 fails unless every region was measured exactly once and every shard passed. Its
 summary is in the run, and the `design-fidelity` artifact holds the contact

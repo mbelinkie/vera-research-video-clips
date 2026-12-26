@@ -79,31 +79,6 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
     ]);
     await db.query("UPDATE language_service_providers SET state='enabled'");
   };
-  const authority = async (actor: AuthenticatedActor) => {
-    const accessRequestId = randomUUID();
-    const grantId = randomUUID();
-    await db.query(
-      `INSERT INTO cloud_provider_access_requests
-         (id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
-       VALUES ($1,$2,'transcription',$3,1,now(),'approved',$3,now())`,
-      [accessRequestId, provider, actor.userId],
-    );
-    await db.query(
-      `INSERT INTO cloud_provider_launch_grants
-         (id,provider_id,service,access_request_id,account_id,grant_reference_sha256,issued_at,expires_at)
-       VALUES ($1,$2,'transcription',$3,$4,$5,$6,$7)`,
-      [
-        grantId,
-        provider,
-        accessRequestId,
-        actor.userId,
-        grantId.replaceAll("-", "").repeat(2),
-        now().toISOString(),
-        new Date(now().getTime() + 15 * 60_000).toISOString(),
-      ],
-    );
-    return { accessRequestId, grantId };
-  };
   const project = async (limitMicros: number | null = 5_000_000) => {
     const mira = await person("Mira");
     const theo = await person("Theo");
@@ -133,7 +108,7 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
         })
       ).id;
     };
-    const grant = await authority(jonah);
+    const jobGrants = new Map<string, string>();
     const ask = async (
       options: { sourceId?: string; by?: AuthenticatedActor } = {},
     ) =>
@@ -170,17 +145,14 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
       using = catalog,
       by = jonah,
     ) =>
-      using.startPaidServiceRequest(
-        by,
-        projectId,
-        {
-          requestId: request.id,
-          expectedVersion: request.version,
-          estimateMicros: 920_000,
-          durationMs,
-        },
-        grant,
-      );
+      using.startPaidServiceRequest(by, projectId, {
+        requestId: request.id,
+        expectedVersion: request.version,
+        estimateMicros: 920_000,
+        disclosureVersion: 1,
+        consentAccepted: true,
+        durationMs,
+      });
     const approved = async (sourceId?: string) =>
       decide(await ask(sourceId ? { sourceId } : {}));
     const held = async () =>
@@ -195,7 +167,7 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
       projectId,
       providerId: provider,
       service: "transcription" as const,
-      grantId: grant.grantId,
+      grantId: jobGrants.get(jobId)!,
       attempt: 1,
       estimatedQuantity: seconds,
       quantityMeasured: measured,
@@ -207,15 +179,22 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
       },
       inputMode: "direct_upload" as const,
     });
-    const jobOf = async (batchId: string) =>
-      String(
-        (
-          await db.query(
-            "SELECT job_id FROM transcription_batch_items WHERE batch_id=$1",
-            [batchId],
-          )
-        ).rows[0]?.job_id,
+    const jobOf = async (batchId: string) => {
+      const { rows } = await db.query<{
+        job_id: string;
+        transcription_grant_id: string;
+      }>(
+        `SELECT item.job_id, batch.transcription_grant_id
+           FROM transcription_batch_items item
+           JOIN transcription_batches batch ON batch.id = item.batch_id
+           WHERE item.batch_id=$1`,
+        [batchId],
       );
+      const row = rows[0]!;
+      expect(row.transcription_grant_id).toEqual(expect.any(String));
+      jobGrants.set(row.job_id, row.transcription_grant_id);
+      return row.job_id;
+    };
     const settleJob = async (
       jobId: string,
       job: string,
@@ -232,7 +211,6 @@ function harness(db: CloudDatabase, second: CloudDatabase = db) {
       mira,
       theo,
       jonah,
-      grant,
       join,
       source,
       ask,
@@ -458,7 +436,11 @@ describe("one-job paid requests", () => {
       [replacement, jobId],
     );
     await expect(
-      h.control.beginProviderOperation(p.operation(replacement)),
+      h.control.beginProviderOperation({
+        ...p.operation(jobId),
+        operationId: replacement,
+        jobId: replacement,
+      }),
     ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
 
     await h.control.finishProviderOperation({
@@ -471,6 +453,61 @@ describe("one-job paid requests", () => {
     expect(
       await readSpending(h.db, p.projectId, new Date("2026-12-10T14:00:00Z")),
     ).toMatchObject({ heldMicros: 0, spentMicros: 900_000 });
+  });
+
+  // #286: paid requests came after the archive was designed, so prove both meet.
+  it("286 asks, decides, starts and pays for nothing while the project is archived", async () => {
+    h.at("2026-12-10T12:00:00.000Z");
+    const p = await h.project();
+    const pending = await p.ask();
+    const waiting = await p.approved();
+    const queued = await p.approved();
+    const { batch } = await p.start(queued);
+    const job = await p.jobOf(batch.id);
+    const move = async (command: "archive" | "restore") =>
+      h.catalog.changeProjectState(p.mira, p.projectId, command, {
+        expectedVersion: (await h.catalog.getProject(p.mira, p.projectId))
+          .version,
+        idempotencyKey: randomUUID(),
+      });
+    const rows = async () =>
+      (
+        await h.db.query(
+          "SELECT to_jsonb(r)::text AS row FROM project_paid_service_requests r WHERE project_id=$1 ORDER BY id",
+          [p.projectId],
+        )
+      ).rows;
+    const sourceId = await p.source();
+    await move("archive");
+    const before = await rows();
+    for (const [name, attempt] of [
+      ["ask", () => p.ask({ sourceId })],
+      ["approve", () => p.decide(pending)],
+      ["decline", () => p.decide(pending, "decline")],
+      ["start", () => p.start(waiting)],
+      [
+        "withdraw",
+        () =>
+          h.catalog.closePaidServiceRequest(
+            p.jonah,
+            p.projectId,
+            pending.id,
+            "withdraw",
+            pending.version,
+          ),
+      ],
+      ["pay", () => h.control.beginProviderOperation(p.operation(job))],
+    ] as const)
+      expect(await refusal(attempt()), name).toSatisfy(
+        (error: { code?: string }) =>
+          error?.code === "project_archived" || error?.code === "VP409",
+      );
+    expect(await rows()).toEqual(before);
+    // Still there to read, and everything goes on after a restore.
+    expect(await p.state(pending.id)).toBe("pending");
+    await move("restore");
+    await h.control.beginProviderOperation(p.operation(job));
+    expect((await p.decide(pending)).state).toBe("approved");
   });
 
   it("needs a new approval when the estimate rises, at Start and when paying", async () => {
@@ -496,17 +533,14 @@ describe("one-job paid requests", () => {
 
     const paying = await p.approved();
     const unknown = await refusal(
-      h.catalog.startPaidServiceRequest(
-        p.jonah,
-        p.projectId,
-        {
-          requestId: paying.id,
-          expectedVersion: paying.version,
-          estimateMicros: 920_000,
-          durationMs: undefined,
-        },
-        p.grant,
-      ),
+      h.catalog.startPaidServiceRequest(p.jonah, p.projectId, {
+        requestId: paying.id,
+        expectedVersion: paying.version,
+        estimateMicros: 920_000,
+        disclosureVersion: 1,
+        consentAccepted: true,
+        durationMs: undefined,
+      }),
     );
     expect(unknown).toMatchObject({ code: "paid_estimate_unavailable" });
     const jobId = await p.jobOf((await p.start(paying)).batch.id);
@@ -778,11 +812,42 @@ describe("one-job paid requests", () => {
     const jobId = await p.jobOf((await p.start(approval)).batch.id);
     await h.db.query(
       "UPDATE cloud_provider_launch_grants SET revoked_at=now() WHERE id=$1",
-      [p.grant.grantId],
+      [p.operation(jobId).grantId],
     );
     await expect(
       h.control.beginProviderOperation(p.operation(jobId)),
     ).rejects.toThrow("no longer active");
+  });
+
+  it("says a new approval is needed once a paid attempt has failed", async () => {
+    h.at("2026-12-10T12:00:00.000Z");
+    const p = await h.project();
+    const attempt = async (state: "failed" | "canceled" | "succeeded") => {
+      const jobId = await p.jobOf((await p.start(await p.approved())).batch.id);
+      await h.control.beginProviderOperation(p.operation(jobId));
+      await h.control.finishProviderOperation({
+        operationId: jobId,
+        attempt: 1,
+        state,
+        cleanup: "completed",
+        ...(state === "succeeded" ? { quantity: 900 } : {}),
+      });
+      const retry = { ...p.operation(jobId), attempt: 2 };
+      return [
+        () => h.control.checkProviderOperation(retry),
+        () => h.control.beginProviderOperation(retry),
+      ];
+    };
+    for (const state of ["failed", "canceled"] as const)
+      for (const again of await attempt(state))
+        await expect(again()).rejects.toMatchObject({
+          code: "paid_approval_used",
+          retryable: false,
+          message: expect.stringContaining("Ask a Producer for a new approval"),
+        });
+    // Work that finished is not a failure to approve again.
+    for (const again of await attempt("succeeded"))
+      await expect(again()).rejects.toThrow("already terminal");
   });
 
   it("counts a paid job stopped mid-run for its month only", async () => {

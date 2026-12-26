@@ -83,6 +83,7 @@ import {
   pendingReasonFor,
   resolvePendingReason,
 } from "./pending-source-reasons.ts";
+import { useHelpScreen } from "./help/help-state.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import {
@@ -104,6 +105,7 @@ import {
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
+import { VeraLoading } from "./vera-logo.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const PdfWorkspace = lazy(() =>
@@ -134,6 +136,7 @@ export function ResearchProject({
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
+  onOpenSources,
   bulkPolicy,
   bulkDraft,
   onBulkDraftChange,
@@ -164,6 +167,8 @@ export function ResearchProject({
   onOpenSource(id: string, target?: SourceOpenTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
+  /** Back to the Sources list, as its tab does. */
+  onOpenSources?(): void;
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
@@ -567,6 +572,16 @@ export function ResearchProject({
     typeQuote,
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
+  useHelpScreen(
+    tab !== "sources" || !source
+      ? undefined
+      : video
+        ? "video"
+        : source.kind === "web_page"
+          ? "page"
+          : "source",
+    1,
+  );
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
   const videoProviderId =
     video?.sourceIdentity?.provider === "youtube"
@@ -711,6 +726,20 @@ export function ResearchProject({
       sourceHeading.current?.focus();
   }, [framedId]);
 
+  // The quote editor closes back to the button that opened it (#914).
+  const manualQuoteOpener = useRef<Element | null>(null);
+  function openManualQuote(value: NonNullable<typeof manualQuote>) {
+    manualQuoteOpener.current = document.activeElement;
+    setManualQuote(value);
+  }
+  function closeManualQuote() {
+    const opener = manualQuoteOpener.current;
+    manualQuoteOpener.current = null;
+    setManualQuote(undefined);
+    queueMicrotask(() => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    });
+  }
   function closeTypedQuotes() {
     setTypedQuotes(false);
     focusAddPending.current = true;
@@ -820,7 +849,7 @@ export function ResearchProject({
               setManualQuote(undefined);
             }
           }}
-          onClose={() => setManualQuote(undefined)}
+          onClose={closeManualQuote}
         />
       )}
     </>
@@ -951,6 +980,7 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            onOpenSources={onOpenSources}
             textSizeControl={textSizeControl}
             webClipExports={browserSession}
             desktopExportAuthorization={
@@ -1179,7 +1209,7 @@ export function ResearchProject({
                       quote.sourceId !== source.id))
                 )
                   return;
-                setManualQuote({
+                openManualQuote({
                   sourceId: source.id,
                   ...(quote ? { quote } : {}),
                 });
@@ -1387,7 +1417,7 @@ export function ResearchProject({
               />
             )}
           {source?.kind === "pdf" && (
-            <Suspense fallback={<p role="status">Loading PDF…</p>}>
+            <Suspense fallback={<VeraLoading>Loading PDF…</VeraLoading>}>
               <PdfWorkspace
                 key={JSON.stringify([projectId, source.id, userId, canWrite])}
                 request={request}
@@ -1402,7 +1432,7 @@ export function ResearchProject({
                 }
                 onLogged={bump}
                 onEdit={(quote) =>
-                  setManualQuote({ sourceId: source.id, quote })
+                  openManualQuote({ sourceId: source.id, quote })
                 }
               />
             </Suspense>
@@ -1439,7 +1469,7 @@ export function ResearchProject({
                 // quote editor.
                 if (quote) {
                   setTypeQuote(undefined);
-                  setManualQuote({ sourceId: source.id, quote });
+                  openManualQuote({ sourceId: source.id, quote });
                 } else {
                   setManualQuote(undefined);
                   setTypeQuote({

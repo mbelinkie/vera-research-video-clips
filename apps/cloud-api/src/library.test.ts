@@ -12,6 +12,7 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
+  ResearchSearchPageSchema,
   UpdateSourceRequestSchema,
 } from "@research-video/contracts";
 import { canonicalWebLink, runCloudMigrations } from "@research-video/db-cloud";
@@ -161,6 +162,11 @@ function clipFixture(idempotencyKey: string, identity = sourceIdentity) {
   };
 }
 
+// Today's API asks for the project's state (#286). Like added_by, these historical
+// fixtures borrow the column and drop it again before migrating.
+const addProjectState =
+  "ALTER TABLE projects ADD COLUMN state text NOT NULL DEFAULT 'active'";
+
 async function migrateBefore(database: PGlite, upperExclusive: string) {
   const migrations = fileURLToPath(
     new URL("../../../packages/db-cloud/migrations/", import.meta.url),
@@ -188,6 +194,118 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
   }
 }
 
+describe("cross-project research search", () => {
+  it("returns card-ready matching items across current memberships, with stable pages", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("search-owner");
+    const reader = await register("search-reader");
+    const projects = [];
+    for (const name of ["Research A", "Research B", "Research C"]) {
+      const project = await owner.read("POST", "/api/projects", { name });
+      const path = `/api/projects/${project.id}`;
+      if (name !== "Research C")
+        await inviteAndAcceptHttpFixtureMember(
+          owner.request,
+          reader.request,
+          path,
+          "viewer",
+        );
+      const source = await owner.read("POST", path + "/sources", {
+        kind: "offline",
+        bibliography: { title: confirmed("Shared archive") },
+        details: { subtype: "book" },
+      });
+      const items = [];
+      for (const [kind, content] of [
+        ["quote", { text: "Research excerpt" }],
+        ["still", { title: "Research photo" }],
+        ["audio", { startMs: 0, endMs: 1000 }],
+        ["clip", { startMs: 0, endMs: 1000 }],
+      ] as const) {
+        items.push(
+          await owner.read("POST", path + "/items", {
+            kind,
+            sourceId: source.id,
+            content,
+            notes: "Research match",
+            topics: ["Archive"],
+          }),
+        );
+      }
+      projects.push({ project, path, name, source, items });
+    }
+    const [a, b, c] = projects;
+    if (!a || !b || !c) throw new Error("Missing search fixtures");
+    const url = "/api/research/search";
+    const search = async (query = "") => {
+      const response = await reader.request("GET", url + query);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      return ResearchSearchPageSchema.parse(response.json());
+    };
+    const all = await search("?q=shared%20ARCHIVE");
+    expect(all.hasMore).toBe(false);
+    expect(all.results.map(({ item }) => item.id).sort()).toEqual(
+      [...a.items, ...b.items].map(({ id }) => id).sort(),
+    );
+    for (const result of all.results) {
+      const fixture = result.project.id === a.project.id ? a : b;
+      expect(result.project).toEqual({
+        id: fixture.project.id,
+        name: fixture.name,
+      });
+      expect(result.item.projectId).toBe(fixture.project.id);
+      expect(result.item.sourceId).toBe(fixture.source.id);
+      expect(result.item.topics).toEqual(["Archive"]);
+      expect(result.source).toMatchObject({
+        id: fixture.source.id,
+        projectId: fixture.project.id,
+        bibliography: { title: confirmed("Shared archive") },
+      });
+    }
+    const first = await search("?limit=3");
+    const second = await search("?limit=3&offset=3");
+    const last = await search("?limit=3&offset=6");
+    expect([first.hasMore, second.hasMore, last.hasMore]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect([...first.results, ...second.results, ...last.results]).toEqual(
+      all.results,
+    );
+    expect(
+      await search("?kind=quote&q=excerpt&projectId=" + b.project.id),
+    ).toMatchObject({
+      results: [{ item: { id: b.items[0]!.id, kind: "quote" } }],
+      hasMore: false,
+    });
+    expect(await search("?q=no-match")).toEqual({
+      results: [],
+      hasMore: false,
+    });
+    expect(await search("?projectId=" + c.project.id)).toEqual({
+      results: [],
+      hasMore: false,
+    });
+    const roster = await owner.read<{ userId: string; version: number }[]>(
+      "GET",
+      a.path + "/members",
+    );
+    expect(
+      (
+        await owner.request("DELETE", a.path + "/members/" + reader.id, {
+          expectedVersion: roster.find(({ userId }) => userId === reader.id)!
+            .version,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await search()).results.map(({ item }) => item.id).sort()).toEqual(
+      b.items.map(({ id }) => id).sort(),
+    );
+  });
+});
+
 describe("project Library API", () => {
   it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
     const { database, register } = createFixture(new PGlite());
@@ -195,6 +313,7 @@ describe("project Library API", () => {
     // The current clip writer needs the transport column. Discard it before
     // migrating so the fixture has exactly the historical schema and evidence.
     await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
+    await database.exec(addProjectState);
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
       name: "Chronology fixture",
@@ -225,6 +344,7 @@ describe("project Library API", () => {
       [project.id, unlinked],
     );
     await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     await migrateBefore(database, "0063_");
     const id = (n: number) =>
       `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -946,6 +1066,113 @@ describe("project Library API", () => {
         addedBy: owner.id,
       }).success,
     ).toBe(false);
+  }, 120_000);
+
+  it("persists typed entry through create, replay, detail, list, changes and versioned details edits", async () => {
+    const { register } = await createMigratedFixture();
+    const actor = await register("Typed creator");
+    const project = await actor.read("POST", "/api/projects", {
+      name: "Typed evidence",
+    });
+    const base = `/api/projects/${project.id}/sources`;
+    const body = {
+      kind: "offline",
+      idempotencyKey: randomUUID(),
+      bibliography: { title: confirmed("Printed article") },
+      details: { subtype: "print_article", entry: "typed" },
+    };
+    const saved = LibrarySourceSchema.parse(
+      await actor.read("POST", base, body),
+    );
+    expect(saved.details).toEqual(body.details);
+    expect(saved.addedBy).toBe(actor.id);
+    const path = `${base}/${saved.id}`;
+    const get = async () =>
+      LibrarySourceSchema.parse(await actor.read("GET", path));
+    const assertReads = async (expected: typeof saved) => {
+      expect(await get()).toMatchObject(expected);
+      expect(await actor.read("GET", base)).toEqual(
+        expect.arrayContaining([expect.objectContaining(expected)]),
+      );
+      expect(await actor.read("GET", base + "?known=")).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: expected.id,
+            row: expect.objectContaining(expected),
+          }),
+        ]),
+      );
+      expect(await actor.read("POST", base, body)).toMatchObject(expected);
+    };
+    await assertReads(saved);
+    const edit = async (version: number, details: Record<string, unknown>) =>
+      LibrarySourceSchema.parse(
+        await actor.read("PATCH", path, {
+          expectedVersion: version,
+          details,
+        }),
+      );
+    const changed = await edit(saved.version, {
+      subtype: "print_article",
+      notes: "Corrected note",
+    });
+    expect(changed.details).toEqual({
+      subtype: "print_article",
+      notes: "Corrected note",
+      entry: "typed",
+    });
+    expect(changed.version).toBe(saved.version + 1);
+    expect(changed.addedBy).toBe(actor.id);
+    await assertReads(changed);
+    const emptied = await edit(changed.version, {});
+    expect(emptied.details).toEqual({ entry: "typed" });
+    const explicit = await edit(emptied.version, body.details);
+    expect(explicit.details).toEqual(body.details);
+    expect(explicit.version).toBe(emptied.version + 1);
+    const stale = await actor.request("PATCH", path, {
+      expectedVersion: saved.version,
+      details: {},
+    });
+    expect(stale.statusCode).toBe(409);
+    await assertReads(explicit);
+  }, 120_000);
+
+  it("keeps unmarked offline sources unmarked and refuses retroactive typed entry", async () => {
+    const { register } = await createMigratedFixture();
+    const actor = await register("Offline creator");
+    const project = await actor.read("POST", "/api/projects", {
+      name: "Offline evidence",
+    });
+    const base = `/api/projects/${project.id}/sources`;
+    const body = {
+      kind: "offline",
+      idempotencyKey: randomUUID(),
+      bibliography: { title: confirmed("Existing article") },
+      details: { subtype: "print_article" },
+    };
+    const saved = LibrarySourceSchema.parse(
+      await actor.read("POST", base, body),
+    );
+    expect(saved.details).toEqual(body.details);
+    expect(saved.addedBy).toBe(actor.id);
+    const path = `${base}/${saved.id}`;
+    const updated = LibrarySourceSchema.parse(
+      await actor.read("PATCH", path, {
+        expectedVersion: saved.version,
+        details: { subtype: "print_article", notes: "Edited" },
+      }),
+    );
+    expect(updated.details).toEqual({
+      subtype: "print_article",
+      notes: "Edited",
+    });
+    const rejected = await actor.request("PATCH", path, {
+      expectedVersion: updated.version,
+      details: { ...updated.details, entry: "typed" },
+    });
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(await actor.read("GET", path)).toMatchObject(updated);
+    expect(await actor.read("POST", base, body)).toMatchObject(updated);
   }, 120_000);
 
   it("dates a video added through project ingest by the catalog clock", async () => {
@@ -2796,6 +3023,7 @@ describe("project Library API", () => {
 
     // Permit current clip creation solely to prepare pre-Library fixtures.
     await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
+    await database.exec(addProjectState);
     const { id: ownerId, read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy Library",
@@ -2919,6 +3147,7 @@ describe("project Library API", () => {
     );
 
     await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(await read("GET", clipUrl)).toEqual(savedClip);
@@ -3062,6 +3291,7 @@ describe("project Library API", () => {
   it("attributes concurrent legacy and Library edits without inventing historical or system writers", async () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0070_");
+    await database.exec(addProjectState);
     const { read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy edit attribution",
@@ -3077,6 +3307,7 @@ describe("project Library API", () => {
     );
     const savedClip = await read("GET", clipUrl);
     expect(savedClip.version).toBeGreaterThan(1);
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     const itemUrl = `${base}/items/${legacy.id}`;
     const item = await read<VersionedRecord & { sourceId: string }>(

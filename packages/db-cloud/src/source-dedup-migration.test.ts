@@ -193,12 +193,18 @@ it("backfills exact canonical keys without changing records and enforces project
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
       "0096_paid_service_requests",
-      "0097_project_rights_basis",
       "0098_current_keyword_scan_projection",
       "0099_kept_original_transcripts",
       "0100_youtube_search_daily_budget",
       "0101_chrome_connection_admission",
       "0102_worker_lease_progress",
+      "0104_library_saved_pages",
+      "0105_library_saved_page_quotes",
+      "0106_pdf_page_representations",
+      "0107_project_rename_event",
+      "0108_project_state",
+      "0109_project_provider_authority",
+      "0110_project_rights_basis",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);

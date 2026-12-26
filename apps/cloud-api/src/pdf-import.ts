@@ -270,9 +270,31 @@ export function registerPdfRoutes(
       sourceId,
       PdfQuoteRequestSchema.parse(request.body),
       (bytes, page) => processor.renderPage(bytes, page),
+      processor.inspectPage
+        ? (bytes, page) => processor.inspectPage!(bytes, page)
+        : undefined,
     );
     return reply.code(201).send(quote);
   });
+
+  // Discover a pin from an explicitly selected native PDF quote. This does
+  // not change the legacy quote payload, nor create a representation on read.
+  app.get(
+    base + "/:sourceId/quotes/:quoteId/pdf-representation",
+    async (request, reply) => {
+      const { projectId, sourceId, quoteId } = SourceParams.extend({
+        quoteId: z.uuid(),
+      }).parse(request.params);
+      const { manifest, manifestDigest } =
+        await catalog.library.getPdfQuoteRepresentation(
+          await authenticate(request),
+          projectId,
+          quoteId,
+          { sourceId },
+        );
+      return reply.send({ manifest, manifestDigest });
+    },
+  );
 
   app.get(base + "/:sourceId/pages/:page/picture", async (request, reply) => {
     const { projectId, sourceId, page } = PageParams.parse(request.params);

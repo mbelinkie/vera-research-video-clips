@@ -56,7 +56,7 @@ describe("migration 0097 project rights basis", () => {
     );
     await database.exec(
       await readFile(
-        new URL("../migrations/0097_project_rights_basis.sql", import.meta.url),
+        new URL("../migrations/0110_project_rights_basis.sql", import.meta.url),
         "utf8",
       ),
     );

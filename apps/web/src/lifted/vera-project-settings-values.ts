@@ -13,7 +13,7 @@ import type {
   AssignableProjectRole,
 } from "@research-video/contracts";
 
-import { invitedName } from "../invitation-names.ts";
+import { invitedByLine, invitedName } from "../invitation-names.ts";
 import type { MemberCommand } from "../project-settings-command.ts";
 import { initials } from "./vera-header-values.ts";
 import type { LiftedVeraProjectSettingsProps } from "./vera-project-settings.generated.tsx";
@@ -48,7 +48,7 @@ const PL: Record<Key, string> = {
 };
 const CAN: Record<Key, string> = {
   P: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
-  E: "Write the script and Research items. Can’t change shared settings or manage members.",
+  E: "Research and write the script. Can’t change shared settings or manage members.",
   R: "Read and write Research items. Can’t change shared settings or manage members.",
   V: "Read both modes. Comment in Authoring.",
 };
@@ -170,7 +170,10 @@ export function projectSettingsValues(
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            `Remove ${n} from “${input.projectName}”? They lose access at once.`,
+            `Remove ${n} from this project? They lose access at once. Their work in the project stays.` +
+              (input.openToJoin
+                ? " Open to join won’t let them back in. They’d need a new invitation."
+                : ""),
             "Remove",
           ),
       });
@@ -251,7 +254,6 @@ export function projectSettingsValues(
   const memGroups = (["P", "E", "R", "V"] as const).flatMap((r) => {
     const pending = pendingInvitations.filter((i) => KEY[i.role] === r);
     let list = [
-      ...by[r].map((x) => mk(x, r)),
       ...pending.map((i) => ({
         ...mk(
           {
@@ -262,7 +264,10 @@ export function projectSettingsValues(
           },
           r,
         ),
-        e: "",
+        ...(i.invitedEmail
+          ? { i: i.invitedEmail.slice(0, 2).toUpperCase() }
+          : {}),
+        e: invitedByLine(i, members),
         pending: true,
         plain: true,
         ctl: false,
@@ -270,10 +275,11 @@ export function projectSettingsValues(
         menuOpen: false,
         confirmOn: false,
         withdrawOn: true,
-        withdrawAria: "Withdraw invitation for " + invitedName(i),
+        withdrawAria: "Withdraw the invitation to " + invitedName(i),
         withdraw: () =>
           action({ kind: "withdraw", id: i.id, version: i.version }),
       })),
+      ...by[r].map((x) => mk(x, r)),
     ];
     if (mq)
       list = list.filter((m) => (m.n + " " + m.e).toLowerCase().includes(mq));
@@ -298,7 +304,7 @@ export function projectSettingsValues(
           PL[r] +
           " · " +
           by[r].length +
-          (pending.length ? " · " + pending.length + " pending" : ""),
+          (pending.length ? " + " + pending.length + " invited" : ""),
         can: CAN[r],
         rows: lim ? list.slice(0, 6) : list,
         hasMore: lim,
@@ -401,7 +407,7 @@ export function projectSettingsValues(
             version: target.version,
             ownerVersion: owner.version,
           },
-          `Hand ownership of “${input.projectName}” to ${nm(target)}? You remain a Producer.`,
+          `Make ${nm(target)} the owner of ${input.projectName}? You stay a Producer. Only the owner can delete the project, hand ownership on, or turn on Open to join.`,
           "Hand ownership on",
         );
     },
@@ -422,7 +428,7 @@ export function projectSettingsValues(
           },
           input.openToJoin
             ? "Close this project to new members?"
-            : "Anyone with a VERA account can join as a Researcher. Open this project?",
+            : `Turn on Open to join? Anyone with a VERA account will be able to join ${input.projectName} as a Researcher. Researchers can read and write Research items.`,
           "Confirm",
         );
     },

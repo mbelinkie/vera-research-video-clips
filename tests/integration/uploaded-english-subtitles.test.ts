@@ -14,6 +14,7 @@ import {
 } from "../../apps/worker/src/pipeline.ts";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import { confirmRightsBasis } from "../fixtures/rights-basis.ts";
+import { allowFixturePaidTranslation } from "../fixtures/paid-translation.ts";
 import { SharedProjectCatalog } from "@research-video/catalog";
 
 const videoId = "M7lc1UVf-VE";
@@ -60,11 +61,14 @@ async function run(options: {
   };
   await catalog.registerUser(worker, "Worker");
   const project = await catalog.createProject(worker, { name: "Foreign" });
-  // Only paid online work needs a confirmed basis; free work must not.
-  if (options.consented) await confirmRightsBasis(catalog, worker, project.id);
+  if (options.consented) {
+    await confirmRightsBasis(catalog, worker, project.id);
+    await allowFixturePaidTranslation(database, catalog, worker, project.id);
+  }
   const { batch } = await catalog.createTranscriptionBatch(worker, {
     projectId: project.id,
     name: "Paste",
+    ...(options.consented ? { acceptedEstimateMicros: 1_000_000 } : {}),
     options: {
       targetLanguage: "en",
       transcriptionProfile: "default",
@@ -82,6 +86,7 @@ async function run(options: {
         youtubeVideoId: videoId,
         canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
         title: "Seoul market",
+        durationMs: 60_000,
       },
     ],
   });

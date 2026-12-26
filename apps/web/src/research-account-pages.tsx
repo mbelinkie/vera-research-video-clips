@@ -10,10 +10,12 @@ import {
   type HomeSort,
   type HomeStatus,
 } from "./lifted/vera-home-values.ts";
+import { VeraLogo } from "./vera-logo.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
+import { ArchivedProjects, useHasArchived } from "./archived-projects.tsx";
 
 export function ProfileSetup({
   name,
@@ -36,6 +38,9 @@ export function ProfileSetup({
   return (
     <div className="research-frame-page">
       <LiftedVeraOnboarding
+        // In place of the design’s old badge (#848). The full name stays on
+        // the login page.
+        onbLogo={<VeraLogo size={26} />}
         onbLead="Your VERA account is ready. Choose the name others will see."
         onbName={name}
         setOnbName={(event) => onName(event.currentTarget.value)}
@@ -74,14 +79,17 @@ export function ProfileSetup({
   );
 }
 
+const noProjects: readonly HomeProject[] = [];
+
 export function FirstProjectPage({
   name,
+  userId,
   busy,
   onSignOut,
   onCreate,
   request,
   onRefresh,
-  projects = [],
+  projects = noProjects,
   status = "ready",
   rosters,
   onOpen = () => {},
@@ -90,6 +98,7 @@ export function FirstProjectPage({
   accountControls,
 }: {
   name: string;
+  userId?: string | undefined;
   busy: boolean;
   onSignOut(): void;
   onCreate(command: { name: string; description: string }): Promise<void>;
@@ -109,20 +118,37 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const hasArchived = useHasArchived(
+    request,
+    status === "ready" && !projects.length,
+    projects,
+  );
+  const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
     if (status === "ready") {
+      // Home has several New project buttons; close() goes back to this one.
+      const active = root.current?.ownerDocument.activeElement;
+      newProjectOpener.current =
+        active?.tagName === "BUTTON" && root.current?.contains(active)
+          ? (active as HTMLElement)
+          : null;
       onBeginCreate?.();
       setOpen(true);
     }
   };
   const close = () => {
     setOpen(false);
-    requestAnimationFrame(() =>
-      root.current?.querySelector<HTMLElement>("[data-newp-btn]")?.focus(),
-    );
+    requestAnimationFrame(() => {
+      const opener = newProjectOpener.current;
+      newProjectOpener.current = null;
+      (opener?.isConnected
+        ? opener
+        : root.current?.querySelector<HTMLElement>("[data-newp-btn]")
+      )?.focus();
+    });
   };
   return (
-    <div ref={root} className="research-frame-page">
+    <div ref={root} className="research-frame-page research-home-page">
       <ResearchFrameHeader
         projectName=""
         role="viewer"
@@ -146,6 +172,7 @@ export function FirstProjectPage({
           query,
           sort,
           ...(rosters ? { rosters } : {}),
+          userId,
           tooltip,
           onOpen,
           onQuery: setQuery,
@@ -154,11 +181,21 @@ export function FirstProjectPage({
           onRetry: () => void onRefresh(),
         })}
         firstProject={
-          <LiftedVeraFirstProject
-            emptyTitle="You haven’t been added to a project yet"
-            emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
-            openNew={openNew}
-          />
+          hasArchived === undefined ? (
+            <div role="status">Loading your projects</div>
+          ) : (
+            // The one exception to the approved title: all of this person's
+            // projects are archived (design rules, "Exceptions"; #286).
+            <LiftedVeraFirstProject
+              emptyTitle={
+                hasArchived
+                  ? "You have no open projects"
+                  : "You haven’t been added to a project yet"
+              }
+              emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
+              openNew={openNew}
+            />
+          )
         }
         seenLegend={
           <span
@@ -171,10 +208,13 @@ export function FirstProjectPage({
         }
         accessPanel={
           status === "ready" ? (
-            <CollaborationAccessPanel
-              request={request}
-              onProjectsChanged={onRefresh}
-            />
+            <>
+              <ArchivedProjects request={request} onRestored={onRefresh} />
+              <CollaborationAccessPanel
+                request={request}
+                onProjectsChanged={onRefresh}
+              />
+            </>
           ) : status === "loading" ? (
             <div role="status">Loading your projects</div>
           ) : null

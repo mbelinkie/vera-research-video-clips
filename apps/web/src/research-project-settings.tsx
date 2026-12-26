@@ -1,8 +1,6 @@
 /**
- * Project settings, open on Members (RS-DF-10, #253): TL1104 VERA shell r2's
- * dark panel (vera-project-settings.generated.tsx), mounted in the header's
- * gear slot. Members are the project's real members, read from the server
- * when the panel opens; see vera-project-settings-values.ts for what is wired.
+ * Real Research membership operations mounted in the approved r7 shell.
+ * The existing Members region and command adapter preserve their role rules.
  */
 import {
   useContext,
@@ -10,8 +8,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
 } from "react";
+import { dialogTabStops } from "./dialog-focus.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 import {
@@ -30,6 +28,7 @@ import {
 } from "./project-settings-command.ts";
 import { INVITATION_NAMES } from "./invitation-names.ts";
 import type { UnavailableReason } from "./browser-api.ts";
+import type { ProjectLeft } from "./project-closure.ts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import {
   projectSettingsValues,
@@ -37,11 +36,9 @@ import {
   type ProjectSettingsUi,
   type SettingsMember,
 } from "./lifted/vera-project-settings-values.ts";
-import { LiftedVeraProjectSettings } from "./lifted/vera-project-settings.generated.tsx";
-
-/** The design's focusable controls (line 330, FOC). */
-const FOC =
-  'button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]';
+import { LiftedVeraProjectMembers } from "./lifted/vera-project-members.generated.tsx";
+import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
@@ -49,8 +46,13 @@ export type ProjectSettingsSource = Readonly<{
   selfUserId: string;
   openToJoin: boolean;
   projectVersion?: number | undefined;
+  /** Nobody changes an archived project, so each person sees a Viewer's panel. */
+  archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
+  /** Leaves for the project list once this person has archived or deleted the
+   * project. Without it neither can be done here yet (#286). */
+  onClosed?: ((left: ProjectLeft) => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
@@ -58,12 +60,9 @@ export type ProjectSettingsSource = Readonly<{
   };
 }>;
 
-export const SETTINGS_DRAFT = "header:settings";
-
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
 ) {
-  const panel = useRef<HTMLDivElement>(null);
   const drafts = useContext(ProjectDraftContext);
   const [ui, setUiState] = useState<ProjectSettingsUi>(() => ({
     ...SETTINGS_UI,
@@ -117,9 +116,13 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
-    const roster = ProjectMemberRosterEntrySchema.array().parse(
-      await request(controller, "/members"),
-    );
+    const roster = ProjectMemberRosterEntrySchema.array()
+      .parse(await request(controller, "/members"))
+      .map((member) =>
+        props.archived && member.userId === props.selfUserId
+          ? { ...member, role: "viewer" as const }
+          : member,
+      );
     const me = roster.find((m) => m.userId === props.selfUserId);
     const pending =
       me?.role === "owner" || me?.role === "administrator"
@@ -241,60 +244,33 @@ export function ResearchProjectSettings(
       }
     }
   }
-  // Opening focuses the panel's first control (the design's toggle), once
-  // the members have loaded and the panel is drawn.
-  const loaded = members !== undefined;
-  useEffect(() => {
-    if (loaded)
-      panel.current
-        ?.querySelector<HTMLElement>('[data-pop="settings"]')
-        ?.querySelector<HTMLElement>(FOC)
-        ?.focus();
-  }, [loaded]);
-
-  if (!members) return null;
-
-  // The design's trap (line 374) for "settings": Escape closes and returns
-  // to the gear; Tab stays in the panel. A person's open ⋯ menu closes first,
-  // back to its button, as the Library's ⋯ menu does (#836).
-  const setKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (ui.menu) {
-        setUiState((current) => ({ ...current, menu: undefined }));
-        panel.current
-          ?.querySelector<HTMLElement>(
-            `[data-mem-menu-btn="${CSS.escape(ui.menu)}"]`,
-          )
-          ?.focus();
-        return;
-      }
-      props.onClose();
-      return;
-    }
-    const root = panel.current?.querySelector('[data-pop="settings"]');
-    if (!root || event.key !== "Tab") return;
-    const els = Array.from(root.querySelectorAll<HTMLElement>(FOC)).filter(
-      (el) => el.offsetParent !== null || el === document.activeElement,
+  useLayoutEffect(() => {
+    if (!ui.menu) return;
+    const menu = document.querySelector<HTMLElement>(
+      "#tl-settings [data-mem-menu]",
     );
-    if (!els.length) return;
-    const first = els[0];
-    const last = els[els.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || !root.contains(active))) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && (active === last || !root.contains(active))) {
-      event.preventDefault();
-      first?.focus();
-    }
+    if (menu) dialogTabStops(menu)[0]?.focus();
+  }, [ui.menu]);
+
+  // Escape closes a person's open ⋯ menu first, back to its button, as the
+  // Library's ⋯ menu does (#836). A menu left open in a hidden section is not
+  // on screen, so Escape then closes the panel.
+  const closeMemberMenu = () => {
+    const button =
+      ui.menu &&
+      document.querySelector<HTMLElement>(
+        `#tl-settings [data-mem-menu-btn="${CSS.escape(ui.menu)}"]`,
+      );
+    if (!button) return false;
+    setUiState((current) => ({ ...current, menu: undefined }));
+    button.focus();
+    return true;
   };
 
   const values = projectSettingsValues({
     projectName: props.projectName,
     selfUserId: props.selfUserId,
-    members,
+    members: members ?? [],
     openToJoin:
       visibility && visibility.version >= (props.projectVersion ?? 0)
         ? visibility.open
@@ -312,11 +288,34 @@ export function ResearchProjectSettings(
     ui,
     onUi: (next) => setUiState((current) => ({ ...current, ...next })),
     onClose: props.onClose,
-    onKeyDown: setKey,
+    onKeyDown: undefined,
   });
   return (
-    <div ref={panel} style={{ display: "contents" }}>
-      <LiftedVeraProjectSettings {...values} />
-    </div>
+    <ResearchSettingsR7
+      source={props}
+      role={members?.find((member) => member.userId === props.selfUserId)?.role}
+      onClose={props.onClose}
+      onEscape={closeMemberMenu}
+      ask={(path, init) => {
+        const controller = lifetime.current;
+        if (!controller) throw new Error("Settings closed.");
+        return request(controller, path, init);
+      }}
+      members={
+        members ? (
+          <LiftedVeraProjectMembers
+            {...values}
+            secMembers={true}
+            secOther={false}
+          />
+        ) : (
+          <div className="ps-body">
+            <p role="status" className="ps-about">
+              Reading project members…
+            </p>
+          </div>
+        )
+      }
+    />
   );
 }

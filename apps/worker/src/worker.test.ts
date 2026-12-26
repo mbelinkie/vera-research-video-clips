@@ -273,6 +273,10 @@ describe("claiming transcription worker", () => {
       "The estimate is now above the approved maximum. Ask a Producer again.",
     ],
     [
+      "paid_approval_used",
+      "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
+    ],
+    [
       "cloud_transcription_failed",
       "The paid transcription service could not transcribe this source. Use the free local route instead.",
     ],

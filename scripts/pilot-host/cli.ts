@@ -7,7 +7,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, rename, rm, writeFile } from "node:fs/promises";
+import { access, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,6 +119,12 @@ import {
   type SharedHostContext,
   type StagedPair,
 } from "./shared-host.ts";
+import {
+  deletedSince,
+  restoreLost,
+  type LostInput,
+  type LostReport,
+} from "./shared-lost.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
@@ -887,7 +893,14 @@ async function stagePair(loaded: SharedLoaded): Promise<StagedPair> {
     node,
     "authoring",
   );
-  const research = await stagePilotRelease(repoRoot, home, node);
+  const research = await stagePilotRelease(
+    repoRoot,
+    home,
+    node,
+    "research",
+    undefined,
+    loaded.env.VITE_RESEARCH_HELP,
+  );
   await assertReleasesLoad({ research, authoring }, node);
   return { research, authoring };
 }
@@ -1306,6 +1319,174 @@ export function parseProjectExportArgs(args: string[]): [string, string] {
 const RESTORE_EFFECTS =
   "Unanswered invitations were cancelled, open joining is off, and everyone signs in again and pairs Chrome and build agents again.";
 
+/** The journal holds an account's id, never its sign-in name. */
+const warnUnknownAccounts = (ids: readonly string[]) => {
+  if (ids.length)
+    process.stderr.write(
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then block the others in Cloudflare Access or Cognito.\n`,
+    );
+};
+
+const LOST_USAGE =
+  "Usage: restore-lost /absolute/backup.verabk (--journal /absolute/old-second-journal-folder | --journal-lost) [--confirm FINGERPRINT --old-host-stopped --owner PROJECT=USER|nobody … --keep USER … --shut-out USER …]";
+
+export function parseLostArgs(
+  args: readonly string[],
+): Omit<LostInput, "releasesFor" | "journalKey"> {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+  const bad = () => new Error(LOST_USAGE);
+  const [file, ...rest] = args;
+  if (!file || !isAbsolute(file)) throw bad();
+  const owners: Record<string, string> = {};
+  const keep: string[] = [];
+  const shutOut: string[] = [];
+  let journal: string | undefined;
+  let confirm: string | undefined;
+  let oldHostStopped = false;
+  for (let at = 0; at < rest.length; at++) {
+    const flag = rest[at];
+    if (flag === "--old-host-stopped") {
+      oldHostStopped = true;
+      continue;
+    }
+    if (flag === "--journal-lost") {
+      if (journal) throw bad();
+      journal = "lost";
+      continue;
+    }
+    const value = rest[++at] ?? "";
+    if (flag === "--journal" && isAbsolute(value) && !journal) journal = value;
+    else if (flag === "--confirm" && /^[0-9a-f]{16}$/u.test(value) && !confirm)
+      confirm = value;
+    else if (flag === "--keep" && uuid.test(value)) keep.push(value);
+    else if (flag === "--shut-out" && uuid.test(value)) shutOut.push(value);
+    else if (flag === "--owner") {
+      const [project = "", user = "", ...more] = value.split("=");
+      if (
+        more.length ||
+        !uuid.test(project) ||
+        !(user === "nobody" || uuid.test(user)) ||
+        owners[project]
+      )
+        throw bad();
+      owners[project] = user;
+    } else throw bad();
+  }
+  if (!journal) throw bad();
+  return {
+    file,
+    journal,
+    oldHostStopped,
+    owners,
+    keep,
+    shutOut,
+    ...(confirm && { confirm }),
+  };
+}
+
+/** Names come from the restored copy, so control characters are not repeated. */
+const plain = (text: string) =>
+  text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
+
+export function formatLostReport(report: LostReport): string {
+  const { projects, accounts, journal } = report;
+  const nameOf = (id: string | null) => {
+    const account = accounts.find((a) => a.id === id);
+    return account ? `${plain(account.name)} (${id})` : (id ?? "nobody");
+  };
+  const changes = journal === "lost" ? [] : journal.later;
+  const later = changes.flatMap(({ actions }) => actions);
+  const deleted = deletedSince(changes);
+  const fate = ({
+    id,
+    state,
+    owner,
+    members,
+  }: LostReport["projects"][number]) => {
+    if (state === "closed")
+      return "DELETED before this backup. It stays closed.";
+    const people = `Owner ${nameOf(owner)}, ${members} member(s)`;
+    const since = deleted.get(id);
+    if (!since) return people;
+    return since.confirmed
+      ? `${people}. DELETED since: it will be closed for good and needs no --owner.`
+      : `${people}. PERHAPS DELETED since: the journal does not say whether it finished. It will be left shut with nobody in it, not closed, and needs no --owner.`;
+  };
+  return [
+    `Backup taken: ${report.takenAt ?? "unknown"}. Everything saved after that is lost.`,
+    `Made by Research ${report.releases.research} and Authoring ${report.releases.authoring}.`,
+    ...(report.newerBackups.length
+      ? [
+          "NEWER backups are in the same folder:",
+          ...report.newerBackups.map((name) => `  ${name}`),
+        ]
+      : journal === "lost"
+        ? []
+        : ["No newer backup was found in the same folder."]),
+    ...(report.otherBackups.length
+      ? [
+          "OTHER backups are in the same folder. Without the journal, only looking at each one tells when it was taken:",
+          ...report.otherBackups.map((name) => `  ${name}`),
+        ]
+      : []),
+    journal === "lost"
+      ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was deleted since. A project deleted after this backup opens again for the Owner you name: answer =nobody for any that was."
+      : `Journal: last changed ${journal.changedAt}, with ${later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
+    ...later.map(
+      ({ action: a }) =>
+        `  ${a.kind}: ${nameOf(a.user)}${"project" in a ? ` in project ${a.project}` : ""}${a.kind === "member-role" ? `, now ${a.nextRole}` : ""}`,
+    ),
+    "Projects, and their Owner when the backup was made:",
+    ...projects.map(
+      (p) =>
+        `  ${p.id}  "${plain(p.name)}"${p.kind === "personal" ? " (private)" : ""}${p.state === "archived" ? " (archived)" : ""}  ${fate(p)}`,
+    ),
+    "Accounts:",
+    ...accounts.map(
+      (a) =>
+        `  ${a.id}  ${plain(a.handle)}  ${plain(a.name)}${a.disabled ? "  (shut out)" : ""}`,
+    ),
+    `Fingerprint: ${report.fingerprint}`,
+    "",
+  ].join("\n");
+}
+
+/** The exact pair that made the backup: already built here, or built again. */
+async function releasesFor(
+  loaded: SharedLoaded,
+  commits: ReleasePair,
+): Promise<StagedPair> {
+  const { home } = loaded.settings;
+  const releases = join(home, "releases");
+  const node = await stablePilotNode(repoRoot);
+  const folders = await readdir(releases).catch(() => [] as string[]);
+  const find = async (product: "research" | "authoring") => {
+    for (const name of folders) {
+      const root = join(releases, name);
+      if (
+        (await readReleaseCommit(root).catch(() => undefined)) ===
+          commits[product] &&
+        (await hostContract(root, product)) !== undefined
+      )
+        return { root, commit: commits[product] };
+    }
+    return stagePilotRelease(
+      product === "research" ? repoRoot : loaded.shared.authoringRepo,
+      home,
+      node,
+      product,
+      commits[product],
+      product === "research" ? loaded.env.VITE_RESEARCH_HELP : undefined,
+    );
+  };
+  const pair = {
+    research: await find("research"),
+    authoring: await find("authoring"),
+  };
+  await assertReleasesLoad(pair, node);
+  return pair;
+}
+
 /** Research is the release that runs today; Authoring is built from its main. */
 async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
   const { home } = loaded.settings;
@@ -1486,6 +1667,27 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         `Restored. ${restored.replayed.length} later membership change(s) were applied again. ${RESTORE_EFFECTS}\n`,
       );
+      warnUnknownAccounts(restored.unknownAccounts);
+      return reportStart(problems);
+    }
+    case "restore-lost": {
+      const loaded = await requireShared();
+      const choices = parseLostArgs(rest);
+      const { report, opened, problems } = await restoreLost(
+        await sharedContext(loaded),
+        {
+          ...choices,
+          releasesFor: (commits) => releasesFor(loaded, commits),
+          journalKey: randomBytes(32),
+        },
+      );
+      process.stdout.write(formatLostReport(report));
+      process.stdout.write(
+        opened
+          ? `Restored as a new installation. Only the Owners you named can get in; invite everyone else again. ${RESTORE_EFFECTS} Take a backup now.\n`
+          : "This backup restores. Nothing is open: the copy was removed again, and both services stay stopped. Repeat with --confirm, --old-host-stopped and an --owner for every project.\n",
+      );
+      warnUnknownAccounts(report.unknownAccounts);
       return reportStart(problems);
     }
     case "shared-recover": {
@@ -1574,7 +1776,14 @@ export async function main(argv: string[]): Promise<number> {
         const launchd = await launchdSettings(context, node);
         await ensurePrivateDir(launchd.logDir);
         await updatePilot(options, launchd, () =>
-          stagePilotRelease(repoRoot, context.settings.home, node),
+          stagePilotRelease(
+            repoRoot,
+            context.settings.home,
+            node,
+            "research",
+            undefined,
+            context.env.VITE_RESEARCH_HELP,
+          ),
         );
       }
       return 0;
@@ -1655,7 +1864,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }

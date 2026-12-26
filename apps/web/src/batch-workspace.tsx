@@ -1,3 +1,5 @@
+import { offReason, waitReason } from "./off-reason.ts";
+import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
@@ -30,6 +32,7 @@ import {
   languagesEquivalent,
   type BatchPreflightResponse,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type CreateTranscriptionBatchResponse,
   type LanguageGate,
   type Project,
@@ -86,6 +89,7 @@ type BatchWorkspaceProps = {
   projects: readonly Project[];
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
 };
 
@@ -126,6 +130,7 @@ export function BatchWorkspace({
   projects,
   batchProviderSelector,
   transcriptionExecutionPolicy,
+  transcriptionConsent,
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
@@ -473,6 +478,7 @@ export function BatchWorkspace({
       : executionLocation,
     priority,
     ...(transcriptionExecutionPolicy ? { transcriptionExecutionPolicy } : {}),
+    ...(transcriptionConsent ? { transcriptionConsent } : {}),
     ...(translationConsent ? { translationConsent } : {}),
   };
 
@@ -499,6 +505,8 @@ export function BatchWorkspace({
     sameBatchSnapshot(preflightResult?.snapshot, snapshot)
       ? preflightResult?.response
       : undefined;
+  const paidStart =
+    preflight && reviewPaidStart(preflight, transcriptionExecutionPolicy);
 
   async function runPreflight() {
     if (
@@ -544,7 +552,8 @@ export function BatchWorkspace({
       if (file.size > MAX_CSV_BYTES) {
         throw new CsvImportError("CSV files must be 2 MB or smaller.");
       }
-      const document = parseCsvImport(await file.text());
+      setMessage("Reading the CSV file…");
+      const document = await parseCsvImport(await file.text());
       setCsvDocument(document);
       setCsvColumnIndex(
         document.suggestedColumnIndex === undefined
@@ -585,6 +594,7 @@ export function BatchWorkspace({
       staleExternal ||
       !projectId ||
       !preflight ||
+      !paidStart?.canStart ||
       !batchName.trim()
     )
       return;
@@ -600,11 +610,7 @@ export function BatchWorkspace({
             inputs,
             ...requestOptions,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
-            ...(preflight.paidEstimate?.estimateMicros == null
-              ? {}
-              : {
-                  acceptedEstimateMicros: preflight.paidEstimate.estimateMicros,
-                }),
+            ...paidStart.start,
           }),
         },
       );
@@ -1016,6 +1022,18 @@ export function BatchWorkspace({
                         staleExternal ||
                         inputs.length === 0
                       }
+                      aria-description={offReason(
+                        [
+                          !canWriteBatch,
+                          "Connect to a project you can edit first.",
+                        ],
+                        [busy, waitReason],
+                        [
+                          pendingExternal || staleExternal,
+                          "Wait for the chosen videos to load for this project.",
+                        ],
+                        [inputs.length === 0, "Enter at least one link first."],
+                      )}
                       onClick={runPreflight}
                     >
                       Preflight {inputs.length || ""}
@@ -1026,14 +1044,30 @@ export function BatchWorkspace({
                       disabled={
                         !canWriteBatch ||
                         busy ||
-                        !preflight ||
+                        !paidStart?.canStart ||
                         !batchName.trim()
                       }
+                      aria-description={offReason(
+                        [
+                          !canWriteBatch,
+                          "Connect to a project you can edit first.",
+                        ],
+                        [busy, waitReason],
+                        [!paidStart, "Run Preflight first."],
+                        [
+                          !paidStart?.canStart,
+                          "The paid estimate is unavailable or over budget.",
+                        ],
+                        [!batchName.trim(), "Name the batch first."],
+                      )}
                       onClick={createBatch}
                     >
                       Create batch
                     </button>
                   </div>
+                  {paidStart?.estimate ? (
+                    <PaidEstimateLine estimate={paidStart.estimate} />
+                  ) : null}
                   {preflight ? <PreflightTable preflight={preflight} /> : null}
                 </article>
 

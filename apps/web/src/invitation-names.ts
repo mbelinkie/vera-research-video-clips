@@ -23,3 +23,23 @@ export function inviterName({ inviter }: ProjectInvitation) {
     (isInternalCode(inviter.handle) ? "a Producer" : `@${inviter.handle}`)
   );
 }
+
+/** "3 Dec", or "Today 10:24" on the day itself, in the reader's own time. */
+function invitedWhen(createdAt: string, now: Date) {
+  const at = new Date(createdAt);
+  return at.toDateString() === now.toDateString()
+    ? "Today " +
+        at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+    : `${at.getDate()} ${at.toLocaleString("en-GB", { month: "short" })}`;
+}
+
+/** The second line of a pending invitation, for the Producers managing it.
+ * The inviter's name comes from the members they can already see. */
+export function invitedByLine(
+  invitation: ProjectInvitation,
+  members: readonly { userId: string; displayName: string }[],
+  now = new Date(),
+) {
+  const inviter = members.find((m) => m.userId === invitation.inviter.id);
+  return `Invited by ${inviter?.displayName ?? inviterName(invitation)} · ${invitedWhen(invitation.createdAt, now)}`;
+}

@@ -1,5 +1,3 @@
-import Papa from "papaparse";
-
 export const MAX_CSV_BYTES = 2 * 1024 * 1024;
 export const MAX_CSV_ROWS = 500;
 const MAX_CSV_COLUMNS = 50;
@@ -21,11 +19,23 @@ export type CsvImportDocument = {
 
 export class CsvImportError extends Error {}
 
-export function parseCsvImport(text: string): CsvImportDocument {
+/** The CSV reader is large and seldom used, so it loads with the first file. */
+const loadReader = () =>
+  import("papaparse").then(
+    (reader) => reader.default,
+    () => {
+      throw new CsvImportError(
+        "The CSV file wasn’t read. Reload the page, then choose it again.",
+      );
+    },
+  );
+
+export async function parseCsvImport(text: string): Promise<CsvImportDocument> {
   const byteSize = new TextEncoder().encode(text).byteLength;
   if (byteSize > MAX_CSV_BYTES) {
     throw new CsvImportError("CSV files must be 2 MB or smaller.");
   }
+  const Papa = await loadReader();
   const parsed = Papa.parse<string[]>(text, {
     skipEmptyLines: "greedy",
   });

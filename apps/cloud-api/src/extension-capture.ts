@@ -18,6 +18,7 @@ import {
 } from "@research-video/media/still-images";
 
 import type { CloudApiDependencies } from "./app.ts";
+import { registerSavedPageRoutes } from "./saved-pages.ts";
 import { mediaSlots } from "./usage-control.ts";
 
 const ProjectCaptureParams = z.object({ projectId: z.uuid() });
@@ -154,6 +155,7 @@ export function registerExtensionCaptureRoutes(
   dependencies: CloudApiDependencies,
 ) {
   const { catalog, authenticate } = dependencies;
+  registerSavedPageRoutes(app, dependencies);
   const enterSlot = mediaSlots();
   app.post(
     "/api/projects/:projectId/extension-captures",

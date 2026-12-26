@@ -69,7 +69,6 @@ export type LiftedVeraHomeProps = {
   homeFailed: unknown;
   retryHome: ComponentProps<"button">["onClick"];
   homeOffline: unknown;
-  homeStyle: string;
   firstProject: ReactNode;
   accessPanel: ReactNode;
   seenLegend: ReactNode;
@@ -95,13 +94,18 @@ export function LiftedVeraHome({
   homeFailed,
   retryHome,
   homeOffline,
-  homeStyle,
   firstProject,
   accessPanel,
   seenLegend,
 }: LiftedVeraHomeProps) {
   return (
-    <main data-scroll="1" aria-label="Your projects" style={css(homeStyle)}>
+    <main
+      data-scroll="1"
+      aria-label="Your projects"
+      style={css(
+        "flex:1 1 auto;min-height:0;overflow:auto;display:grid;align-content:start;gap:14px;padding:22px 28px 28px",
+      )}
+    >
       {addedOn ? (
         <>
           <div

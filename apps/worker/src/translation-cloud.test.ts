@@ -140,6 +140,11 @@ describe("HttpClaimedTranslationClient", () => {
       "This project does not allow this paid service for your role.",
     ],
     [
+      "paid_approval_used",
+      409,
+      "The approval was used by a paid attempt that did not finish.",
+    ],
+    [
       "monthly_limit_reached",
       409,
       "This project's monthly limit for paid services is reached. Use the free local route instead.",

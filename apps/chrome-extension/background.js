@@ -20,6 +20,8 @@ const lastScreenshotAt = new Map();
 const MEDIA_PATH =
   /\.(?:aac|aiff?|flac|m4a|m4v|mp3|mp4|mpeg|oga|ogg|opus|wav|webm)(?:$|[?#])/i;
 const SCREENSHOT_INTERVAL_MS = 550;
+// Off until the Producer approves the new progress words (#905). See README.md.
+const LONG_PAGE_DEFAULT = false;
 const YOUTUBE_SESSION_PREFIX = "veraYoutubeCapture:";
 
 class CaptureSafetyError extends Error {
@@ -624,6 +626,45 @@ async function captureStill(context, sourceUrl) {
   };
 }
 
+/** A whole page still being saved gives the page back before a new save. */
+async function releaseLongPage(tabId) {
+  if (!(await longPageOn())) return;
+  await Promise.race([
+    Promise.resolve(
+      chromeApi().runtime.sendMessage?.({
+        type: "vera.long-page.release",
+        tabId,
+      }),
+    ).catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 1_500)),
+  ]);
+}
+
+async function longPageOn() {
+  try {
+    const stored = await chromeApi().storage?.local?.get?.("longPageCapture");
+    return typeof stored?.longPageCapture === "boolean"
+      ? stored.longPageCapture
+      : LONG_PAGE_DEFAULT;
+  } catch {
+    return false;
+  }
+}
+
+/** Tells the save window to go on and save the whole page. */
+async function longPageTarget(context, kind) {
+  return (await longPageOn())
+    ? {
+        longPage: {
+          tabId: context.tabId,
+          windowId: context.windowId,
+          navigationKey: context.navigationKey,
+          quote: kind === "quote",
+        },
+      }
+    : {};
+}
+
 function captureAudio(context, sourceUrl, title) {
   const url = isHttpUrl(sourceUrl);
   if (!url || !MEDIA_PATH.test(url))
@@ -673,12 +714,15 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   );
   context.requestId = requestId();
   let payload;
+  if (kind === "quote" || kind === "page") await releaseLongPage(context.tabId);
   if (kind === "quote") payload = await captureQuote(context);
   else if (kind === "page") payload = await capturePage(context);
   else if (kind === "still") payload = await captureStill(context, sourceUrl);
   else if (kind === "audio") payload = captureAudio(context, sourceUrl, title);
   else if (kind === "youtube") payload = await captureYouTube(context);
   else throw new Error("Unknown capture action");
+  if (kind === "quote" || kind === "page")
+    payload = { ...payload, ...(await longPageTarget(context, kind)) };
   await openConfirmation(
     payload,
     kind === "youtube" && context.youtubeIdentity ? context : undefined,

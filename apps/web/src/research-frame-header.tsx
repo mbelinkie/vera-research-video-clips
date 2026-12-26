@@ -1,3 +1,4 @@
+import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
  * Research | Authoring switch, role, sync, presence, gear, View settings,
@@ -25,11 +26,8 @@ import {
   type ResearchTabKey,
   type VeraHeaderUi,
 } from "./lifted/vera-header-values.ts";
-import {
-  ResearchProjectSettings,
-  SETTINGS_DRAFT,
-  type ProjectSettingsSource,
-} from "./research-project-settings.tsx";
+import { ProjectSettings, SETTINGS_DRAFT } from "./project-settings-entry.tsx";
+import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import {
   HeaderProjectAction,
   NEW_PROJECT_DRAFT,
@@ -38,8 +36,10 @@ import {
   REFRESH_PROJECTS_OPTION,
   type ProjectActions,
 } from "./research-project-actions.tsx";
+import { HelpButton } from "./help/help-button.tsx";
+import { useHelpScreen } from "./help/help-state.ts";
+import { useMedia } from "./help/work-width.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
-import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
 const HEADER_CONTROLS =
@@ -56,25 +56,7 @@ const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
 /** The account menu's keys: arrows wrap; Home and End go to the ends. */
 function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
-  const items = [
-    ...event.currentTarget.querySelectorAll<HTMLElement>(
-      '[role="menuitem"]:not(:disabled)',
-    ),
-  ];
-  const at = items.indexOf(event.target as HTMLElement);
-  const to =
-    event.key === "ArrowDown"
-      ? (at + 1) % items.length
-      : event.key === "ArrowUp"
-        ? (at - 1 + items.length) % items.length
-        : event.key === "Home"
-          ? 0
-          : event.key === "End"
-            ? items.length - 1
-            : undefined;
-  if (at < 0 || to === undefined) return;
-  event.preventDefault();
-  items[to]?.focus();
+  moveMenuFocus(event.currentTarget, event);
 }
 
 export type ResearchFrameHeaderProps = Readonly<{
@@ -110,7 +92,8 @@ export type ResearchFrameHeaderProps = Readonly<{
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
-  const compact = useCompact();
+  // The header keeps the whole window while Help is open beside the work.
+  const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
   const projectControl = useRef<HTMLDivElement>(null);
@@ -182,6 +165,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     reason: string;
     authoring: boolean;
   }>();
+  useHelpScreen(
+    props.home
+      ? "projects"
+      : props.tab === "library"
+        ? "library"
+        : props.tab && "sources",
+    0,
+  );
+  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
@@ -192,11 +184,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open === null) return;
     const outside = (event: PointerEvent) => {
       const wrap = root.current?.querySelector(`[data-popwrap="${open}"]`);
+      // Help is read beside an open Project settings, so using it is not a
+      // press outside.
+      if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
+        return;
       if (wrap && !wrap.contains(event.target as Node))
         setUiState((current) => ({ ...current, open: null }));
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       setUiState((current) => ({ ...current, open: null }));
       root.current?.querySelector<HTMLElement>(POPOVER_BUTTON[open])?.focus();
     };
@@ -355,7 +351,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         gearTip={props.settings ? values.gearTip : false}
         settingsPanel={
           props.settings && ui.open === "settings" ? (
-            <ResearchProjectSettings
+            <ProjectSettings
               key={JSON.stringify([
                 props.settings.projectId,
                 props.settings.selfUserId,
@@ -423,6 +419,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
+      <HelpButton header={root} />
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}

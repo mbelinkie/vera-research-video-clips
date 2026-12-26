@@ -711,19 +711,6 @@ h1 {
   gap: 10px;
 }
 
-.transcript-view-picker {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #aeb4bf;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.transcript-view-picker select {
-  min-width: 112px;
-}
-
 .precision {
   padding: 4px 8px;
   border-color: #4b4330;
@@ -972,98 +959,6 @@ h1 {
   background: #15140f;
 }
 
-.player-range-panel {
-  margin: 0 32px 18px;
-  padding: 16px;
-  border: 1px solid #303640;
-  border-radius: 10px;
-  background: #101217;
-}
-
-.bookmarks-panel {
-  display: grid;
-  gap: 0.55rem;
-  min-height: 0;
-  max-height: 22rem;
-  overflow: auto;
-  padding: 0.75rem;
-  border-top: 1px solid var(--border);
-}
-
-.bookmark-list {
-  display: grid;
-  gap: 0.45rem;
-  min-height: 0;
-}
-
-.bookmark-outbox {
-  display: grid;
-  gap: 0.45rem;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid var(--border);
-}
-
-.player-range-actions,
-.speech-status-picker,
-.player-attachment-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.player-range-actions {
-  margin: 12px 0;
-}
-
-.player-range-actions kbd {
-  margin-left: 5px;
-  padding: 1px 5px;
-  border: 1px solid #75633f;
-  border-radius: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.speech-status-picker {
-  margin: 14px 0 0;
-  padding: 12px;
-  border: 1px solid #3a404a;
-  border-radius: 8px;
-}
-
-.speech-status-picker legend {
-  padding: 0 6px;
-  color: #b9bec7;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.speech-status-picker label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: #d9d5cc;
-  font-size: 13px;
-}
-
-.selection-evidence-empty {
-  margin: 18px 0;
-  padding: 12px;
-  border-left: 3px solid #777e8b;
-  color: #b9bec7;
-  background: #101217;
-}
-
-.player-attachment-control {
-  margin: 14px 0;
-}
-
-.player-attachment-control span {
-  flex: 1 1 240px;
-  color: #9ca2ad;
-  font-size: 12px;
-}
-
 .selection-heading {
   display: flex;
   align-items: flex-start;
@@ -1233,44 +1128,6 @@ h1 {
 
 .selection-actions .primary-action {
   flex: 0 0 auto;
-}
-
-.split-action-menu {
-  position: relative;
-}
-
-.split-action-menu > summary {
-  padding: 9px 12px;
-  border: 1px solid #4b5360;
-  border-radius: 7px;
-  color: #d9d5cc;
-  background: #20242b;
-  cursor: pointer;
-  list-style: none;
-}
-
-.split-action-menu > summary::-webkit-details-marker {
-  display: none;
-}
-
-.split-action-menu-items {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 5;
-  display: grid;
-  min-width: 220px;
-  gap: 5px;
-  padding: 7px;
-  border: 1px solid #4b5360;
-  border-radius: 8px;
-  background: #171a20;
-  box-shadow: 0 8px 24px #0009;
-}
-
-.split-action-menu-items button {
-  width: 100%;
-  text-align: left;
 }
 
 .export-settings-panel {
@@ -2589,7 +2446,7 @@ h1 {
 
 .vera-brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 5px;
 }
@@ -2599,7 +2456,6 @@ h1 {
   letter-spacing: 0.12em;
 }
 
-.vera-brand span,
 .vera-project-control label > span,
 .vera-product-heading > span {
   overflow: hidden;
@@ -2712,12 +2568,6 @@ h1 {
   font-weight: 700;
 }
 
-.language-preview {
-  margin: 8px 0 0;
-  color: #d8bd86;
-  font-size: 12px;
-}
-
 .local-setup-menu {
   margin: 12px 0;
 }
@@ -2789,154 +2639,10 @@ h1 {
   margin: 0 auto;
 }
 
-.compact-ingest {
-  display: grid;
-  grid-template-columns: minmax(160px, 0.3fr) minmax(0, 1.7fr) minmax(
-      180px,
-      0.5fr
-    );
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  padding: 7px 10px;
-  border-radius: 10px;
-}
-
-.compact-ingest > label,
-.compact-ingest .form-message {
-  margin: 0;
-}
-
-.compact-ingest .loader-row input {
-  padding: 7px 10px;
-}
-
-.compact-ingest .loader-row button {
-  padding: 0 12px;
-}
-
-.source-ingest-panel,
-.source-search-form {
-  display: grid;
-  gap: 8px;
-}
-
-.ingest-mode-tabs,
-.source-provider-options,
-.source-search-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .source-project-session .batch-workspace {
   max-width: 1600px;
   margin: 0 auto;
   padding: 0;
-}
-
-.ingest-mode-tabs {
-  align-items: flex-end;
-  gap: 2px;
-  padding: 0 8px;
-  border-bottom: 1px solid #40536d;
-}
-
-.ingest-mode-tabs button[role="tab"] {
-  position: relative;
-  bottom: -1px;
-  min-width: 108px;
-  padding: 8px 16px 9px;
-  border: 1px solid transparent;
-  border-bottom-color: #40536d;
-  border-radius: 9px 9px 0 0;
-  background: transparent;
-  color: #aebccc;
-  font-weight: 650;
-}
-
-.ingest-mode-tabs button[aria-selected="true"] {
-  z-index: 1;
-  border-color: #526d91;
-  border-bottom-color: #172131;
-  background: #172131;
-  color: #f4f7fb;
-}
-
-.ingest-mode-tabs button[role="tab"]:focus-visible {
-  z-index: 2;
-  outline: 2px solid #7ca7ff;
-  outline-offset: 2px;
-}
-
-.ingest-tab-panel {
-  padding-top: 2px;
-}
-
-.source-search-form fieldset {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.source-provider-options label:has(input:disabled) {
-  opacity: 0.58;
-}
-
-.source-provider-options label {
-  display: grid;
-  max-width: 300px;
-  gap: 2px;
-}
-
-.source-provider-options label > span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.source-provider-options small {
-  color: #a9b0ba;
-  line-height: 1.25;
-}
-
-.source-search-results {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 10px;
-  max-height: 36rem;
-  overflow: auto;
-  padding: 4px;
-}
-
-.source-result-card {
-  display: grid;
-  align-content: start;
-  gap: 7px;
-  padding: 10px;
-  border: 1px solid #343a44;
-  border-radius: 10px;
-  background: #171b20;
-}
-
-.source-result-card > img {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-  border-radius: 6px;
-}
-
-.source-result-card .player-frame {
-  min-height: 0;
-  aspect-ratio: 16 / 9;
-}
-
-.source-search-actions {
-  grid-column: 1 / -1;
-  position: sticky;
-  bottom: 0;
-  padding: 8px;
-  background: #15181d;
 }
 
 .project-destination-content {
@@ -2981,10 +2687,6 @@ h1 {
   .vera-product-heading > span {
     white-space: normal;
   }
-
-  .compact-ingest {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 620px) {
@@ -3009,10 +2711,6 @@ h1 {
     max-width: min(320px, 55vw);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .vera-brand span {
-    display: none;
   }
 
   .vera-brand {
@@ -3134,6 +2832,17 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+.research-add-dialog .research-add-actions button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
 }
 /* r14 runs Research content edge to edge: the page keeps the design's 8px
    margin and drops the old card at the sides (Producer, 2026-12-07, RS-DF-03
@@ -3480,7 +3189,6 @@ h1 {
 
 .research-quote-form,
 .research-citation,
-.research-intake,
 .research-discussion form {
   display: grid;
   gap: 10px;
@@ -4016,9 +3724,7 @@ h1 {
   pointer-events: none;
 }
 
-.visually-hidden,
-.research-source-workspace:has(.research-web-page-document)
-  .research-web-page-heading {
+.visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4129,11 +3835,35 @@ h1 {
 .research-library-detail :has(> [data-f="pv-play"]) {
   isolation: isolate;
 }
-/* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
-   r14 design leaves font-synthesis at its initial value, so Chromium
-   synthesizes their bold; :root's "none" would draw them lighter. */
+/* Inter has no ⋯ or ✕, so they fall back to a system font. The r14
+   design leaves font-synthesis at its initial value, so Chromium
+   synthesizes their bold in every Library detail (RS-DF-17, #915). */
+.research-library-detail > section,
 .research-still-detail > section {
   font-synthesis: weight style small-caps;
+}
+/* Library detail's real audio controls and metadata editor use the r14
+   secondary action style; keep the shared source workspace styles intact. */
+.research-library-detail .audio-time-labels,
+.research-library-detail .audio-player > p.muted {
+  font:
+    400 12px/1.45 Inter,
+    sans-serif;
+  color: #9aa1ab;
+}
+.research-library-detail .audio-player > button,
+.research-library-detail .clip-edit-form > button {
+  justify-self: start;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
+  white-space: nowrap;
 }
 /* The YouTube embed covers the design's player box while the range plays. */
 .library-detail-embed {
@@ -4680,10 +4410,24 @@ h1 {
   flex: 1 1 auto;
 }
 
+/* Home fills the window and its list scrolls under the header, as in r2 (#916). */
+.research-home-page {
+  height: 100vh;
+}
+
+.research-home-page > :not(main) {
+  flex-shrink: 0;
+}
+
+.research-home-page [data-popen] {
+  color: #c49b50;
+}
+
 /* Home below the design's 1024 (#801): the project takes the first line of
    its row, and role, updates and members share the second. The columns come
-   from vera-home-values.ts as inline styles. */
-@media (max-width: 1023px) {
+   from vera-home-values.ts as inline styles. r2's 1024 window has a 1 px
+   border on each side, so its one-line rows still fit 1022 (#916). */
+@media (max-width: 1021px) {
   .research-frame-page
     [role="table"][aria-label="Your projects"]
     > [role="row"] {
@@ -4905,6 +4649,26 @@ h1 {
   background: rgb(251 191 36 / 45%);
   mix-blend-mode: multiply;
   pointer-events: none;
+}
+
+/* A saved web page (#865). Its words use the PDF page's text layer. */
+.saved-page-workspace:not([hidden]) {
+  /* Full height from the start, so opening it doesn't move what is in view. */
+  min-block-size: calc(75vh + 4rem);
+}
+.saved-page {
+  overflow: clip;
+  outline: none;
+}
+.pdf-page-scroll:has(> .saved-page:focus-visible) {
+  outline: 2px solid #c49b50;
+}
+.saved-page-text ::selection {
+  background: transparent;
+}
+/* Selected words on a white page are light blue (design rule 14). */
+.saved-page-selection .pdf-highlight {
+  background: #b9d3f5;
 }
 
 .pdf-quote-form blockquote {

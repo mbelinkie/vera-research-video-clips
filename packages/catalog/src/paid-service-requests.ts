@@ -53,6 +53,7 @@ export class PaidServiceRequestError extends Error {
     readonly code:
       | "paid_estimate_changed"
       | "paid_estimate_rose"
+      | "paid_approval_used"
       | "paid_request_not_open"
       | "paid_request_duplicate"
       | "paid_request_source_unavailable",
@@ -94,6 +95,14 @@ export function estimateRose(estimate: number, maximum: number) {
     "paid_estimate_rose",
     "The estimate is now above the approved maximum. Ask a Producer again.",
     { estimateMicros: estimate, maximumMicros: maximum },
+  );
+}
+
+/** One approval covers one paid attempt, even when the provider then fails. */
+export function approvalUsed() {
+  return new PaidServiceRequestError(
+    "paid_approval_used",
+    "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
   );
 }
 
@@ -201,6 +210,8 @@ export type PaidStartClaim = {
   requestId: string;
   expectedVersion: number;
   estimateMicros: number;
+  disclosureVersion?: number;
+  consentAccepted?: true;
   /** Looked up now, never taken from the person starting. */
   durationMs: number | undefined;
 };
@@ -545,6 +556,14 @@ export class PaidServiceRequestStore {
     if (row.state === "started" && row.batch_id)
       return { batchId: String(row.batch_id) };
     this.requireOpen(row, "approved", claim.expectedVersion, now);
+    if (
+      claim.consentAccepted !== true ||
+      claim.disclosureVersion !== Number(row.disclosure_version)
+    )
+      throw new PaidServiceRequestError(
+        "paid_estimate_changed",
+        "Review and accept the provider disclosure before starting.",
+      );
     const role = await this.requireRequester(row);
     await this.requireAskable(projectId, role, row.service as RequestService);
     await this.requireSource(projectId, String(row.source_id));
@@ -622,6 +641,17 @@ export class PaidServiceRequestStore {
                 providerId: String(row.provider_id),
                 fallback: row.fallback as "local" | "none",
               },
+              ...(claim.consentAccepted === true &&
+              claim.disclosureVersion !== undefined
+                ? {
+                    transcriptionConsent: {
+                      providerId: String(row.provider_id),
+                      service: "transcription" as const,
+                      disclosureVersion: claim.disclosureVersion,
+                      consentAccepted: true as const,
+                    },
+                  }
+                : {}),
             }
           : {
               translationConsent: {

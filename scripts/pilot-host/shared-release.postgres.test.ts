@@ -159,6 +159,54 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     expect(await r.member(second.id, two.userId)).toBeUndefined();
   });
 
+  it("gives one project one name in both services, whoever renames it", async () => {
+    const { catalog } = r.running();
+    const { version } = await catalog.getProject(owner, project);
+    // Two Producers rename from the same screen at the same moment.
+    const attempts = await Promise.allSettled(
+      [owner, producer].map((who, i) =>
+        catalog.renameProject(who, project, {
+          name: `Renamed ${i}`,
+          expectedVersion: version,
+          idempotencyKey: randomUUID(),
+        }),
+      ),
+    );
+    const won = attempts.findIndex((a) => a.status === "fulfilled");
+    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+    expect(attempts[1 - won]).toMatchObject({ reason: { statusCode: 409 } });
+    const now = { name: `Renamed ${won}`, version: version + 1 };
+    expect(await catalog.getProject(owner, project)).toMatchObject(now);
+    expect(
+      (await catalog.listProjects(owner)).find((p) => p.id === project),
+    ).toMatchObject(now);
+    for (const who of [owner, editor])
+      expect(await authoring().projectName(project, who.userId)).toEqual(now);
+    await expect(
+      authoring().projectName(project, waiting.userId),
+    ).rejects.toThrow();
+  });
+
+  // The stand-in cannot make a script: set VERA_AUTHORING_CHECKOUT.
+  it.runIf(process.env.VERA_AUTHORING_CHECKOUT)(
+    "opens a brand-new project in both modes with one script",
+    async () => {
+      const { catalog } = r.running();
+      const fresh = await catalog.createProject(owner, { name: "Brand new" });
+      const scripts = await Promise.all(
+        [1, 2, 3].map(() => authoring().firstOpen!(fresh.id, owner.userId)),
+      );
+      expect(new Set(scripts.map((s) => s.documentId)).size).toBe(1);
+      expect(await authoring().projectName(fresh.id, owner.userId)).toEqual({
+        name: "Brand new",
+        version: 1,
+      });
+      await expect(
+        authoring().firstOpen!(fresh.id, editor.userId),
+      ).rejects.toThrow();
+    },
+  );
+
   it("undoes a failed update without losing an accepted save", async () => {
     const before = await titles();
     const update = runSharedUpdate(r.host(), {
@@ -199,6 +247,7 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     expect(await authoring().agentWorks(agent)).toBe(true);
   });
   it("restores a script with its history and original picture, without the people removed since", async () => {
+    const late = await r.person("late");
     const host = r.host();
     const source = host.maintenance.operation;
     await r.invite(owner, project, waiting, "viewer", false);
@@ -229,6 +278,9 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     await r.running().catalog.disconnectChrome(waiting, lostChrome);
     expect(await chromeWorks(lostChrome)).toBe(false);
     expect(await chromeWorks(keptChrome)).toBe(true);
+    // Someone joins and leaves again. The backup knows the account, not the member.
+    await r.invite(owner, project, late, "viewer");
+    await remove(late);
     // Two people leave and Research replaces the picture.
     await remove(editor);
     await remove(producer);
@@ -253,7 +305,7 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
       candidateName: "vera_shared_restored",
       approved: r.approved,
     });
-    expect(restored.replayed).toHaveLength(2);
+    expect(restored.replayed).toHaveLength(3);
     expect(await titles()).toEqual(saved);
     expect(await r.readPicture(picture)).toEqual(original);
     // The backup had both as members, with a live session and a paired agent.
@@ -279,6 +331,35 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
         "SELECT 1 FROM project_invitations WHERE state='pending'",
       );
     expect(rows).toEqual([]);
+
+    // Opening the project to everyone again is not an invitation to someone who
+    // was removed, whether or not the backup already knew them as a member.
+    const { catalog } = r.running();
+    const governance = async (visibility: "open_to_join" | "invitation_only") =>
+      catalog.updateProjectGovernance(owner, project, {
+        idempotencyKey: randomUUID(),
+        expectedVersion: (
+          await r
+            .running()
+            .database.query<{ version: number }>(
+              "SELECT version FROM projects WHERE id=$1",
+              [project],
+            )
+        ).rows[0]!.version,
+        action:
+          visibility === "open_to_join"
+            ? { type: "set_visibility", visibility, confirmOpenToJoin: true }
+            : { type: "set_visibility", visibility },
+      });
+    await governance("open_to_join");
+    for (const removed of [editor, producer, late])
+      await expect(
+        catalog.joinOpenProject(removed, project, {
+          idempotencyKey: randomUUID(),
+        }),
+        removed.externalSubject,
+      ).rejects.toThrow();
+    await governance("invitation_only");
 
     // Invited again, they start afresh; the old session and agent stay dead.
     await r.invite(owner, project, editor, "editor");
@@ -392,11 +473,56 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
       action: "remove",
       role: "viewer",
     });
-    await runSharedRestore(r.host(), {
+    // Someone new joins and is shut out as well. The backup has never met them.
+    const newcomer = await r.person("newcomer");
+    await r.invite(producer, project, newcomer, "viewer");
+    const later = await r
+      .running()
+      .catalog.pilotPeopleState(
+        producer.externalSubject,
+        project,
+        newcomer.externalSubject,
+      );
+    await r.running().catalog.changePilotPerson({
+      producerSubject: producer.externalSubject,
+      projectId: project,
+      subject: newcomer.externalSubject,
+      expectedRevision: later.revision,
+      action: "remove",
+      role: "viewer",
+    });
+    // Another newcomer is only removed from the project, not shut out.
+    const passing = await r.person("passing");
+    await r.invite(producer, project, passing, "viewer");
+    await r
+      .running()
+      .catalog.removeMember(
+        producer,
+        project,
+        passing.userId,
+        (await r.member(project, passing.userId))!.version,
+      );
+    // A third newcomer is only promoted. Nobody may be told to block them.
+    const promoted = await r.person("promoted");
+    await r.invite(producer, project, promoted, "viewer");
+    await r
+      .running()
+      .catalog.changeMemberRole(
+        producer,
+        project,
+        promoted.userId,
+        "editor",
+        (await r.member(project, promoted.userId))!.version,
+      );
+    const { restored } = await runSharedRestore(r.host(), {
       sourceOperation: host.maintenance.operation,
       candidateName: "vera_shared_disabled",
       approved: r.approved,
     });
+    // This copy cannot refuse accounts it does not hold, so it says so.
+    expect(restored.unknownAccounts.sort()).toEqual(
+      [newcomer.userId, passing.userId].sort(),
+    );
     const { rows } = await r
       .running()
       .database.query<{ admission_disabled: boolean }>(

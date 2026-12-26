@@ -92,6 +92,13 @@ export interface AuthoringSide {
   ): Promise<void>;
   /** Every saved title, oldest first. */
   history(project: string, user: string): Promise<string[]>;
+  /** The name Authoring shows, read through its own restricted login (#286). */
+  projectName(
+    project: string,
+    user: string,
+  ): Promise<{ name: string; version: number }>;
+  /** Only the real services have a first open; the stand-in has no scripts to make. */
+  firstOpen?(project: string, user: string): Promise<{ documentId: string }>;
   pairAgent(project: string, producer: string): Promise<unknown>;
   agentWorks(credential: unknown): Promise<boolean>;
   close(): Promise<void>;
@@ -140,6 +147,13 @@ function syntheticAuthoring(
         [project, user],
       );
       if (!rows[0] || !roles.includes(rows[0].role)) throw new Error("denied");
+      // Everyone may look at an archived project and nobody may change it (#286).
+      const { rows: state } = await client.query<{ state: string }>(
+        "SELECT state FROM public.projects WHERE id=$1",
+        [project],
+      );
+      if (state[0]?.state !== "active" && !roles.includes("viewer"))
+        throw new Error("archived");
       const result = await work(client.query.bind(client), rows[0]);
       await client.query("COMMIT");
       return result;
@@ -243,6 +257,19 @@ function syntheticAuthoring(
             )
           ).rows.map((r) => r.title),
       ),
+    projectName: (project, user) =>
+      guarded(
+        project,
+        user,
+        [...editors, "researcher", "viewer"],
+        async (query) =>
+          (
+            await query<{ name: string; version: number }>(
+              "SELECT name,version FROM public.projects WHERE id=$1",
+              [project],
+            )
+          ).rows[0]!,
+      ),
     pairAgent: (project, producer) => issue(project, producer, producers),
     agentWorks: (credential) =>
       use(credential as string, producers, () => true).then(
@@ -254,9 +281,9 @@ function syntheticAuthoring(
 }
 
 /** The real Script to Timeline services and migrations from a checkout. */
-async function realAuthoring(
+export async function realAuthoring(
   checkout: string,
-  postgres: DisposablePostgres,
+  postgres: Pick<DisposablePostgres, "url">,
   database: SharedDatabaseIdentity,
   started: boolean,
 ): Promise<AuthoringSide> {
@@ -388,6 +415,15 @@ async function realAuthoring(
         );
       return titles;
     },
+    async projectName(project, user) {
+      const { title, projectVersion } = await documents.getProject(
+        project,
+        await person(user),
+      );
+      return { name: title, version: projectVersion };
+    },
+    firstOpen: async (project, user) =>
+      documents.openCatalogProject(project, await person(user)),
     async pairAgent(project, producer) {
       const offer = await pairing.createOffer(project, await person(producer), {
         agentLabel: "Synthetic Mac",
@@ -458,6 +494,9 @@ export async function startRehearsal() {
         max: 4,
       });
       pool.on("error", () => undefined);
+      // A drill drops its own copy by force, which may still cut a connection
+      // that is between two owners and so has nobody else listening.
+      pool.on("connect", (client) => client.on("error", () => undefined));
       pools.set(name, pool);
     }
     return pool;

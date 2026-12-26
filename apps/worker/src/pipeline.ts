@@ -283,6 +283,15 @@ export class PaidEstimateRoseError extends Error {
   }
 }
 
+/** The approved paid attempt failed, so Retry failed cannot help. */
+export class PaidApprovalUsedError extends Error {
+  readonly code = "paid_approval_used";
+  readonly retryable = false;
+  constructor() {
+    super("The approval was used by a paid attempt that did not finish.");
+  }
+}
+
 export class LocalRecognizerUnavailableError extends Error {
   readonly code = "recognizer_not_configured";
   readonly retryable = false;
