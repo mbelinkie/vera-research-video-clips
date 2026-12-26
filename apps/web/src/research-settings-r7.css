@@ -520,6 +520,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.ps-kw-row-description {
+  color: #c3c8d0;
+}
 .ps-kw-label {
   display: flex;
   gap: 6px;
@@ -586,6 +589,9 @@
 }
 .ps-kw-disable {
   margin-left: auto;
+}
+.ps-kw-count-plain {
+  padding: 0 8px;
 }
 .ps-kw-count {
   border: 0;

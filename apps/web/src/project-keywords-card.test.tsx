@@ -86,7 +86,9 @@ describe("mounted project keywords", () => {
           new window.Event("submit", { bubbles: true, cancelable: true }),
         );
     });
-    expect(panel.host.textContent).toContain("Added Ocean.");
+    expect(panel.host.textContent).toContain(
+      "Added “Ocean”. Match counts are updating.",
+    );
     expect(changed).toHaveBeenCalledTimes(1);
     expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
       label: "Ocean",
@@ -95,8 +97,14 @@ describe("mounted project keywords", () => {
     await act(async () => panel!.click(panel!.button("Edit")));
     await act(async () => panel!.click(panel!.button("Disable keyword")));
     expect(panel.host.textContent).toContain("Not marked while disabled");
+    expect(panel.host.textContent).toContain(
+      "Disabled “Ocean”. It stays in the list, and Research stops marking it.",
+    );
     await act(async () => panel!.click(panel!.button("Restore")));
     expect(panel.host.textContent).toContain("No matches");
+    expect(panel.host.textContent).toContain(
+      "Restored “Ocean”. Research marks it again once counts update.",
+    );
     expect(changed).toHaveBeenCalledTimes(3);
     expect(fetch.mock.calls.map((c) => [c[0], c[1].method ?? "GET"])).toEqual([
       [`/cloud-api/api/projects/${keywordProject}/keywords`, "GET"],
@@ -340,11 +348,13 @@ describe("keyword details and filtering", () => {
       ],
     });
     expect(changed).toHaveBeenCalledOnce();
-    expect(panel.host.textContent).toContain("Saved Sea.");
+    expect(panel.host.textContent).toContain(
+      "Saved “Sea” with 2 phrases. Match counts are updating.",
+    );
     await act(async () =>
       panel!.type(panel!.find('[aria-label="Find keywords"]'), "mar"),
     );
-    expect(panel.host.textContent).toContain("Showing 1 of 1 keywords");
+    expect(panel.host.textContent).toContain("Showing 1 of 1 · matching “mar”");
     await act(async () => panel!.click(panel!.find("[data-kw-count]")));
     expect(navigate).toHaveBeenCalledWith(saved);
     await act(async () =>

@@ -158,7 +158,7 @@ export function detailsKeyword(
     const owner = otherPhraseOwner(catalog, phrase, draft.original?.id);
     if (owner)
       throw new Error(
-        `“${phrase}” is already used by “${owner.label}”${owner.enabled ? "." : ", which is disabled."}`,
+        `“${phrase}” already matches under the keyword “${owner.label}”${owner.enabled ? ". A phrase can belong to only one keyword." : ", which is disabled. Restore that keyword or choose another phrase."}`,
       );
   };
   // Existing legacy collisions remain reserved but do not prevent unrelated edits.
@@ -430,6 +430,28 @@ export async function writeKeyword(
   )
     throw new Error("Could not verify the saved keyword.");
   return result;
+}
+
+export function keywordSaveNotice(
+  command: KeywordCommand,
+  keyword: ProjectKeyword,
+) {
+  if (command.method === "PATCH" && !("label" in command.body)) {
+    return keyword.enabled
+      ? `Restored “${keyword.label}”. Research marks it again once counts update.`
+      : `Disabled “${keyword.label}”. It stays in the list, and Research stops marking it.`;
+  }
+  const phraseCount =
+    1 +
+    keyword.aliases.filter(
+      (a) =>
+        a.enabled &&
+        !(
+          a.language === "mul" &&
+          a.normalizedPhrase === normalizeProjectKeywordPhrase(keyword.label)
+        ),
+    ).length;
+  return `${command.method === "POST" ? "Added" : "Saved"} “${keyword.label}”${phraseCount > 1 ? ` with ${phraseCount} phrases` : ""}. Match counts are updating.`;
 }
 
 export function keywordCount(

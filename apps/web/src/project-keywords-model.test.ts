@@ -5,6 +5,7 @@ import {
   keywordDraft,
   hasKeywordCountLink,
   keywordCount,
+  keywordSaveNotice,
   otherPhraseOwner,
   quickKeyword,
   readKeywords,
@@ -251,8 +252,43 @@ it("preserves the complete saved alias snapshot and refuses ownership by disable
     ],
   });
   draft.aliases[1]!.phrase = "SAND";
-  expect(() => detailsKeyword(catalog, draft, "key")).toThrow("disabled");
+  expect(() => detailsKeyword(catalog, draft, "key")).toThrow(
+    "“SAND” already matches under the keyword “Sand”, which is disabled. Restore that keyword or choose another phrase.",
+  );
+  expect(() =>
+    detailsKeyword(
+      keywordCatalogFixture([k, { ...other, enabled: true }]),
+      draft,
+      "key",
+    ),
+  ).toThrow(
+    "“SAND” already matches under the keyword “Sand”. A phrase can belong to only one keyword.",
+  );
   expect(hasKeywordCountLink(k, catalog)).toBe(true);
   expect(hasKeywordCountLink(k, keywordCatalogFixture([k], true))).toBe(false);
   expect(hasKeywordCountLink(other, catalog)).toBe(false);
+});
+
+it("counts the keyword itself and only enabled nonimplicit phrases in r7 save notices", () => {
+  const k = keywordFixture(10, "Ocean");
+  const command = quickKeyword(keywordProject, "Ocean", "key");
+  expect(keywordSaveNotice(command, k)).toBe(
+    "Added “Ocean”. Match counts are updating.",
+  );
+  const alias = {
+    ...k.aliases[0]!,
+    id: keywordId(999),
+    language: "en",
+    phrase: "Sea",
+    normalizedPhrase: "sea",
+  };
+  expect(
+    keywordSaveNotice(command, { ...k, aliases: [...k.aliases, alias] }),
+  ).toBe("Added “Ocean” with 2 phrases. Match counts are updating.");
+  expect(
+    keywordSaveNotice(command, {
+      ...k,
+      aliases: [...k.aliases, { ...alias, enabled: false }],
+    }),
+  ).toBe("Added “Ocean”. Match counts are updating.");
 });

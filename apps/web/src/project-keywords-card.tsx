@@ -19,6 +19,7 @@ import {
   type KeywordShow,
   type KeywordSort,
   keywordCount,
+  keywordSaveNotice,
   KeywordRequestError,
   quickKeyword,
   readKeywords,
@@ -181,13 +182,7 @@ export function ProjectKeywordsCard({
       setPending(undefined);
       if (command.method === "POST") setLabel("");
       if (draft) closeDraft();
-      setNotice(
-        command.method === "POST"
-          ? `Added ${result.keyword.label}.`
-          : "label" in command.body
-            ? `Saved ${result.keyword.label}.`
-            : `${result.keyword.label} ${result.keyword.enabled ? "enabled" : "disabled"}.`,
-      );
+      setNotice(keywordSaveNotice(command, result.keyword));
       latest.current.source.onKeywordsChanged?.();
       const refreshed = await readKeywords(scope);
       if (valid(scope)) {
@@ -731,7 +726,8 @@ export function ProjectKeywordsCard({
       )}
       {current && (find.trim() || show !== "all") && (
         <span className="ps-note" role="status">
-          Showing {rows.length} of {current.keywords.length} keywords
+          Showing {rows.length} of {current.keywords.length}
+          {find.trim() ? ` · matching “${find.trim()}”` : ""}
         </span>
       )}
       {current &&
@@ -777,7 +773,9 @@ export function ProjectKeywordsCard({
                     </span>
                   )}
                   {k.description && (
-                    <span className="ps-note">{k.description}</span>
+                    <span className="ps-note ps-kw-row-description">
+                      {k.description}
+                    </span>
                   )}
                 </div>
                 <div className="ps-row ps-kw-actions">
@@ -797,7 +795,7 @@ export function ProjectKeywordsCard({
                       {keywordCount(k, false)}
                     </button>
                   ) : (
-                    <span className="ps-kw-mono">
+                    <span className="ps-kw-mono ps-kw-count-plain">
                       {keywordCount(
                         k,
                         current.counts.updating,

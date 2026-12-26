@@ -9812,7 +9812,11 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await form
       .getByRole("button", { name: "Add keyword", exact: true })
       .click();
-    await expect(card.getByText("Added Ocean.")).toBeVisible();
+    await expect(
+      card.getByText(
+        "Added “Ocean” with 2 phrases. Match counts are updating.",
+      ),
+    ).toBeVisible();
     await card.getByRole("searchbox", { name: "Find keywords" }).fill("Mar");
     await expect(card.getByRole("listitem")).toHaveCount(1);
     await card.getByRole("button", { name: "Edit Ocean" }).click();
@@ -9823,7 +9827,9 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await form
       .getByRole("button", { name: "Save keyword", exact: true })
       .click();
-    await expect(card.getByText("Saved Sea.")).toBeVisible();
+    await expect(
+      card.getByText("Saved “Sea”. Match counts are updating."),
+    ).toBeVisible();
     await page.reload();
     await openProjectInUi(page, project.id);
     card = await openKeywords();
@@ -10151,7 +10157,9 @@ test("RS-1008 signed-in Producers reject stale edits and replay lost response", 
     await ownerForm
       .getByRole("button", { name: "Save keyword", exact: true })
       .click();
-    await expect(ownerCard.getByText("Saved Tidal.")).toBeVisible();
+    await expect(
+      ownerCard.getByText("Saved “Tidal”. Match counts are updating."),
+    ).toBeVisible();
     await adminForm
       .getByRole("button", { name: "Save keyword", exact: true })
       .click();
@@ -10199,7 +10207,9 @@ test("RS-1008 signed-in Producers reject stale edits and replay lost response", 
     await expect(retry).toBeVisible();
     await retry.click();
     await expect(
-      ownerCard.getByText("Added Lost reply witness."),
+      ownerCard.getByText(
+        "Added “Lost reply witness”. Match counts are updating.",
+      ),
     ).toBeVisible();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
@@ -10332,7 +10342,9 @@ test("RS-1008 pending keyword reads and writes cannot leak into a different proj
       card(current).getByText("Committed but late", { exact: true }),
     ).toHaveCount(0);
     await expect(
-      card(current).getByText("Added Committed but late."),
+      card(current).getByText(
+        "Added “Committed but late”. Match counts are updating.",
+      ),
     ).toHaveCount(0);
     await expect(card(current).locator("[data-kw-summary]")).toHaveText(
       "1 keyword",
