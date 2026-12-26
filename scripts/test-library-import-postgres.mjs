@@ -71,6 +71,10 @@ try {
         title:
           "retains imported exact versions after origin deletion and native backup restore",
       },
+      {
+        file: "packages/catalog/src/library-import.postgres.integration.test.ts",
+        title: "imports a clip while someone else attaches the same video",
+      },
     ],
   );
 } finally {

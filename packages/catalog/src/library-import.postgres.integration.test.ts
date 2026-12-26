@@ -9,6 +9,10 @@ import {
   runCloudMigrations,
 } from "@research-video/db-cloud";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
+import {
+  CreateClipCandidateRequestSchema,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
 import { SharedProjectCatalog } from "./index.ts";
 import { verifyLibraryImportEvidence } from "../../../tests/fixtures/library-import-evidence.ts";
 import { backupPilot, restorePilot } from "../../../scripts/pilot-data.ts";
@@ -104,4 +108,118 @@ it.skipIf(!adminUrl || !pgBin)(
     }
   },
   180_000,
+);
+
+it.skipIf(!adminUrl || !pgBin)(
+  "imports a clip while someone else attaches the same video",
+  async () => {
+    const url = new URL(adminUrl!);
+    if (
+      !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+      url.pathname !== "/postgres" ||
+      url.username !== "vera_import_test"
+    )
+      throw new Error("Disposable loopback import fixture cluster required");
+    const admin = new Pool({ connectionString: url.toString() });
+    const name = "vera50_test_291_" + randomUUID().replaceAll("-", "");
+    const root = await mkdtemp(join(tmpdir(), "vera291-race-"));
+    let db: ReturnType<typeof createPostgresDatabase> | undefined;
+    let other: Pool | undefined;
+    try {
+      await admin.query('CREATE DATABASE "' + name + '"');
+      url.pathname = "/" + name;
+      db = createPostgresDatabase(url.toString());
+      other = new Pool({ connectionString: url.toString(), max: 1 });
+      await runCloudMigrations(db);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new LocalTranscriptObjectStore(root),
+      );
+      const actor: AuthenticatedActor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:291-race",
+      };
+      await catalog.registerUser(actor, "Importer");
+      const origin = (await catalog.createProject(actor, { name: "Origin" }))
+        .id;
+      const target = (await catalog.createProject(actor, { name: "Target" }))
+        .id;
+      const clip = await catalog.createClipCandidate(
+        actor,
+        origin,
+        CreateClipCandidateRequestSchema.parse({
+          idempotencyKey: "race",
+          notes: "Clip",
+          video: {
+            youtubeVideoId: "M7lc1UVf-VE",
+            canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            title: "Fixture video",
+          },
+          selection: {
+            selectionType: "player_time_range",
+            sourceStartMs: 1000,
+            sourceEndMs: 2000,
+            exportStartMs: 1000,
+            exportEndMs: 2000,
+            origin: "manual_player",
+            speechStatus: "transcript_unavailable",
+          },
+        }),
+      );
+      // Hold the attachment open, so the import looks before it is visible and
+      // then has to wait for it.
+      const attaching = await other.connect();
+      let importing: ReturnType<typeof catalog.importLibrary>;
+      try {
+        await attaching.query("BEGIN");
+        await attaching.query(
+          "INSERT INTO project_videos(project_id,video_id,version,added_by) VALUES($1,$2,1,$3)",
+          [target, clip.catalogVideoId, actor.userId],
+        );
+        importing = catalog.importLibrary(actor, target, {
+          originProjectId: origin,
+          operationId: randomUUID(),
+          items: [{ itemId: clip.id, version: clip.version }],
+        });
+        importing.catch(() => undefined);
+        await expect
+          .poll(
+            async () =>
+              (
+                await admin.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE 'INSERT INTO library_sources%'",
+                  [name],
+                )
+              ).rows.length,
+            { timeout: 10_000 },
+          )
+          .toBe(1);
+        await attaching.query("COMMIT");
+      } finally {
+        attaching.release();
+      }
+      const receipt = await importing;
+      expect(receipt).toMatchObject({ imported: 1, skipped: 0 });
+      const copy = await catalog.library.getItem(
+        actor,
+        target,
+        receipt.items[0]!.targetItemId,
+      );
+      expect(copy.sourceId).toBe(clip.catalogVideoId);
+      expect(
+        (
+          await db.query("SELECT id FROM library_sources WHERE project_id=$1", [
+            target,
+          ])
+        ).rows,
+      ).toEqual([{ id: clip.catalogVideoId }]);
+    } finally {
+      await other?.end();
+      await db?.close();
+      await admin.query('DROP DATABASE IF EXISTS "' + name + '" WITH (FORCE)');
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
 );

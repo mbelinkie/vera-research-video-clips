@@ -177,24 +177,29 @@ async function attachSource(
 
   if (!targetId) {
     targetId = video || source.kind === "youtube" ? sourceId : randomUUID();
-    await tx.query(
+    // Adding a video by link does not take the source identity lock, so the
+    // same video can be attached between the lookup above and this insert. Its
+    // source is then reused; it has the video's own ID.
+    const inserted = await tx.query(
       `INSERT INTO library_sources
       (project_id,id,kind,legacy_video_id,source_identity,bibliography,details,
        created_at,recent_sort_at,added_by,web_url_raw,web_url_canonical,web_url_sha256)
       SELECT $1,$2,kind,$3,source_identity,bibliography,details,$4,$4,$5,
              web_url_raw,web_url_canonical,web_url_sha256
-      FROM library_sources WHERE project_id=$6 AND id=$7`,
+      FROM library_sources WHERE project_id=$6 AND id=$7
+      ON CONFLICT(project_id,id) DO NOTHING RETURNING id`,
       [target, targetId, video ?? null, now, actorId, origin, sourceId],
     );
-    await copySourceEvidence(
-      tx,
-      origin,
-      sourceId,
-      target,
-      targetId,
-      actorId,
-      now,
-    );
+    if (inserted.rows.length)
+      await copySourceEvidence(
+        tx,
+        origin,
+        sourceId,
+        target,
+        targetId,
+        actorId,
+        now,
+      );
   }
   if (video) {
     if (targetId !== video)

@@ -310,19 +310,20 @@ async function copySavedPageQuote(
   );
   const page = rows[0];
   if (!page) return;
-  const existing = await tx.query<{ saved_page_id: string; source_id: string }>(
-    `SELECT saved_page_id,source_id FROM library_saved_pages WHERE project_id=$1 AND coalesce(published_project_id,project_id)=$2 AND coalesce(published_owner_id,saved_page_id)=$3`,
+  // One copy per target source. The target may since have given an earlier
+  // copy's article another address, so this quote's article is a different one;
+  // that must not refuse the whole request.
+  const existing = await tx.query<{ saved_page_id: string }>(
+    `SELECT saved_page_id FROM library_saved_pages WHERE project_id=$1 AND source_id=$2 AND coalesce(published_project_id,project_id)=$3 AND coalesce(published_owner_id,saved_page_id)=$4
+     ORDER BY saved_page_id LIMIT 1`,
     [
       target,
+      targetSource,
       page.published_project_id ?? origin,
       page.published_owner_id ?? page.saved_page_id,
     ],
   );
   let id = existing.rows[0]?.saved_page_id;
-  if (id && existing.rows[0]?.source_id !== targetSource)
-    throw new CatalogConflictError(
-      "The retained page belongs to a different target source.",
-    );
   if (!id) {
     id = randomUUID();
     await tx.query(
