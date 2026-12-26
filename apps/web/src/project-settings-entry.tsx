@@ -8,6 +8,7 @@ import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import "./lifted/vera-project-members.generated.css";
 import "./research-settings-r7.css";
 import "./archived-projects.css";
+import "./project-release.css";
 
 export const SETTINGS_DRAFT = "header:settings";
 

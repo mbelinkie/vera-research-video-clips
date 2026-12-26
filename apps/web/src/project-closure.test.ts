@@ -67,6 +67,17 @@ it("286 says a change worked only when the project now shows it", async () => {
     // The server repeats its first answer; the project has moved on.
     ["archive", [summary("archived"), access("active")], "changed"],
     ["restore", [summary(), access("archived")], "changed"],
+    [
+      "archive",
+      [
+        summary("archived"),
+        {
+          ...access("archived"),
+          project: { ...access("archived").project, version: 6 },
+        },
+      ],
+      "changed",
+    ],
     ["archive", [summary("archived"), refusal(500)], "unknown"],
     ["delete", [summary("closed")], "done"],
     ["delete", [summary()], "unknown"],
@@ -93,6 +104,7 @@ it("286 says a change worked only when the project now shows it", async () => {
   for (const [command, answers, status] of cases)
     expect(await run(command, ...answers), command + status).toEqual({
       status,
+      ...(status === "done" && command !== "delete" ? { version: 4 } : {}),
     });
 });
 

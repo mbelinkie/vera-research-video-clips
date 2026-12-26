@@ -90,6 +90,14 @@ const forbidden = () =>
     statusCode: 403,
     code: "forbidden",
   });
+const revocationUnavailable = () =>
+  Object.assign(
+    new Error("VERA could not check your sign-in. Try again in a moment."),
+    {
+      statusCode: 503,
+      code: "signin_unavailable",
+    },
+  );
 const invalidCallback = () =>
   Object.assign(
     new Error("Sign-in could not be completed. Please try again."),
@@ -162,8 +170,18 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
     admittedId(cookieId(request), touch);
-  const admittedId = (id: string | undefined, touch: boolean) =>
-    sessions.get(id, touch, async (session) => {
+  const admittedId = (id: string | undefined, touch: boolean) => {
+    if (!id) return Promise.resolve(undefined);
+    const keyDigest = digestSecret(id);
+    return sessions.get(id, touch, async (session) => {
+      // A loaded vault entry is only a candidate for admission. Even a fresh
+      // cached access token cannot override an explicit durable logout.
+      try {
+        if (await options.catalog.isBrowserSessionRevoked(keyDigest))
+          return false;
+      } catch {
+        throw revocationUnavailable();
+      }
       const admission = await options.catalog.subjectAdmission(session.subject);
       if (
         session.revoked ||
@@ -178,6 +196,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       }
       return true;
     });
+  };
   const resolveSession = async (request: FastifyRequest) => {
     const session = await admittedSession(request);
     if (!session) throw AuthRejected();
@@ -194,7 +213,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     return { userId: user.id, externalSubject: session.subject };
   };
   const signOut = async (request: FastifyRequest, reply: FastifyReply) => {
-    await sessions.invalidate(cookieId(request));
+    const id = cookieId(request);
+    // Record the fence before invalidating memory or clearing the cookie.
+    // If the catalog fails, retain the session and CSRF for a safe retry.
+    if (id) {
+      try {
+        await options.catalog.revokeBrowserSession(digestSecret(id));
+      } catch {
+        throw revocationUnavailable();
+      }
+    }
+    await sessions.invalidate(id);
     reply.header("set-cookie", [
       clearCookie(SESSION_COOKIE),
       ...loginCookieNames(request.headers.cookie).map(clearCookie),

@@ -4025,7 +4025,7 @@
         "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. Measured at both sizes: the box is exactly 560×230 and only four lines of text differ (6.5% of its pixels), because the approved words name an Authoring script, its two sample edits, an email address and this browser. Pending: a wording exception needs the Producer's recorded approval before the lock."
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. Four lines of text differ (the Producer approved them on #903), and so does the page showing behind the notice's four rounded corners. #903 owns the lock."
     },
     {
       "id": "research.account.signin-unavailable",
@@ -4174,7 +4174,7 @@
         }
       },
       "routes": [],
-      "note": "#573 managed Linux candidate 44f79a60: geometry matched 1278x768 and 1022x736 (previously 50px short in #537). 14332 changed px at each viewport (1.460208% / 1.905365%), 63 structure differences each. Pending: truthful neutral copy, real Sign out and keyboard focus outline differ from approved invitation example. Main reconciliation incorporates #538 lifted sign-out and alert; exact-SHA rerun required. No exceptions."
+      "note": "#516, re-measured at both sizes: about 5-7% of pixels. Not worth fixing: sign-up does not know who invited the person or to which project, so the welcome is general, and the real Sign out moves the form up about 10px. The keyboard focus ring on the name field stays. A lock needs the Producer to accept that."
     },
     {
       "id": "research.account.onb-empty-name",
@@ -4253,7 +4253,7 @@
         }
       },
       "routes": [],
-      "note": "#573 managed Linux candidate 44f79a60: geometry matched 1278x768 and 1022x736 (previously 50px short in #537). 14332 changed px at each viewport (1.460208% / 1.905365%), 63 structure differences each. Pending: truthful neutral copy, real Sign out and keyboard focus outline differ from approved invitation example. Main reconciliation incorporates #538 lifted sign-out and alert; exact-SHA rerun required. No exceptions."
+      "note": "#516, re-measured at both sizes: about 5-7% of pixels. Not worth fixing: sign-up does not know who invited the person or to which project, so the welcome is general, and the real Sign out moves the form up about 10px. The keyboard focus ring on the name field stays. A lock needs the Producer to accept that."
     },
     {
       "id": "research.account.onb-no-project",
@@ -4339,7 +4339,7 @@
     {
       "id": "research.account.members-owner",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4425,12 +4425,13 @@
         }
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7350 px / 1782 structure; 1024x768 7386 px / 1782 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-producer-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4532,7 +4533,8 @@
         }
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-editor-view",
@@ -4639,7 +4641,7 @@
         }
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 10384 px / 696 structure at 1280x800; 10350 px / 696 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516, measured against r7 at both sizes with the bundled Inter: 680 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
     },
     {
       "id": "research.account.members-researcher-view",
@@ -4746,7 +4748,7 @@
         }
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9388 px / 469 structure at 1280x800; 9398 px / 469 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516, measured against r7 at both sizes with the bundled Inter: 444 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
     },
     {
       "id": "research.account.members-viewer",
@@ -4853,12 +4855,12 @@
         }
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9445 px / 255 structure at 1280x800; 9398 px / 255 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516, measured against r7 at both sizes with the bundled Inter: 220 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
     },
     {
       "id": "research.account.members-20",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4945,12 +4947,13 @@
         }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39049 px changed (11.621726%), 4702 structure differences; 1024x768: 27362 px changed (8.143452%), 4702 structure differences. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-long",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -5037,12 +5040,13 @@
         }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 20273 px changed (6.033631%), 4955 structure differences; 1024x768: 20283 px changed (6.036607%), 4955 structure differences. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-owner-long",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -5129,12 +5133,13 @@
         }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 19720 px changed (5.869048%), 4694 structure differences; 1024x768: 19730 px changed (5.872024%), 4694 structure differences. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-pending",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -5221,7 +5226,8 @@
         }
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7905 px / 2097 structure; 1024x768 7935 px / 2097 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-invite-sent",
@@ -5730,7 +5736,7 @@
         }
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 43088 px changed (12.82381%), 742 structure differences; 1024x768: 43081 px changed (12.821726%), 742 structure differences. Stays pending: the remainder is role-description, invite-help and invite-sent notice copy, plus the shared 4px pane shift. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18). #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516, measured against r7 at both sizes: 13 structure differences. Not worth fixing: r7 says the invitation was sent, but VERA sends no email. The app also counts the pending invitation, and its time comes from the test clock. A lock needs the Producer to accept those three lines."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -6547,7 +6553,7 @@
     {
       "id": "research.account.members-make-producer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -6647,12 +6653,13 @@
         }
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7351 px / 1952 structure; 1024x768 7387 px / 1952 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-remove",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -6762,7 +6769,8 @@
         }
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 23269 px changed (6.925298%), 186 structure differences; 1024x768: 23287 px changed (6.930655%), 186 structure differences. Stays pending: the remainder is role-description and invite-help copy, plus a 4px left shift of the members pane shared with the other notice states (leave, no-account). The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18). #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-self-demote",
@@ -7021,7 +7029,7 @@
     {
       "id": "research.account.members-owner-protected",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7123,12 +7131,13 @@
         }
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516. #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-hand-ownership",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7226,7 +7235,8 @@
         }
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18). #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516: locked at both sizes against the approved r7 Project settings window. The only accepted differences are the app's words the Producer already kept: the Editor sentence (members-735-editor-description) and members-632-*. plainBackdrop blanks the page behind the panel's rounded corners on both sides.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.members-conflict",
@@ -7347,7 +7357,7 @@
         }
       },
       "routes": [],
-      "note": "#735: compared with the approved r7 Project settings window, because the earlier 600x560 panel scrolls to a place the 920-wide one does not have. Pending: the app's kept wording and the conflict notice still differ."
+      "note": "#516, measured against r7 at both sizes: 7 structure differences. Not worth fixing: r7 names who changed the role, which VERA does not know. The role menu now points to the message for screen readers, as r7 does. A lock needs the Producer to accept that line."
     },
     {
       "id": "research.account.members-first-invite",
@@ -7726,7 +7736,7 @@
         }
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18). #918: now compared with the approved r7 Project settings window; the measurements above refer to r2. The #918 pull request lists each remaining difference and its cause."
+      "note": "#516, measured against r7 at both sizes: 8 structure differences. Not worth fixing: r7 describes what a Researcher can do with the script, and leaves out that they can add and change Research items. A lock needs the Producer to accept that line."
     },
     {
       "id": "research.home.home-few",

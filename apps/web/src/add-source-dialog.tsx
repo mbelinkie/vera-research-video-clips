@@ -17,7 +17,7 @@ import {
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
-import { normalizeYouTubeUrl } from "@research-video/providers";
+import { isTypedWord, normalizeYouTubeUrl } from "@research-video/providers";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -121,10 +121,6 @@ const CLEAR_WHY_FIRST =
 export type LinkAction = Exclude<AddAction, "file" | "quote"> | "search";
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const AUDIO = /\.(?:mp3|m4a|wav|aac|ogg|oga|flac|opus)$/i;
-/** A typed word, not a random video ID: "immigration", "real-estate",
- * "10-year-old", "McCarthyism". IDs mix capitals mid-word or mix in digits. */
-const TYPED_WORD =
-  /^(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+)(?:-(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+))*$/;
 const LINK_SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 
 function linkCandidate(value: string): string {
@@ -134,7 +130,7 @@ function linkCandidate(value: string): string {
 /** r14's Link field takes any link: route it to the add for its kind. Plain words are not a link; they search YouTube instead. */
 export function linkAction(text: string): LinkAction {
   const value = text.trim();
-  if (!value || /\s/.test(value) || TYPED_WORD.test(value)) return "search";
+  if (!value || /\s/.test(value) || isTypedWord(value)) return "search";
   try {
     normalizeYouTubeUrl(value);
     return "youtube";

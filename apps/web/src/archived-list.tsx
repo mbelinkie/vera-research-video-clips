@@ -1,19 +1,22 @@
 /**
- * The archived projects under the project list (#286), with their Open and
- * Restore buttons. Rows and buttons are the project list's own. Its code loads
+ * The archived projects under the project list (#286), as approved in r7 (#980):
+ * the row opens the project, then Bring back and its ⋯ menu. Its code loads
  * when the Archived link is first pressed (archived-projects.tsx).
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ProjectRole, ProjectSummary } from "@research-video/contracts";
+import type { ProjectSummary } from "@research-video/contracts";
+import { ProjectReleaseMenu } from "./project-release-menu.tsx";
+import {
+  dayMarked,
+  releaseDate,
+  type ReleaseMenuAction,
+} from "./project-release.ts";
+import { css } from "./lifted/lift-runtime.generated.tsx";
 import { changeProjectState, readArchived } from "./project-closure.ts";
 
-const ROLE: Record<ProjectRole, string> = {
-  owner: "Producer",
-  administrator: "Producer",
-  editor: "Editor",
-  researcher: "Researcher",
-  viewer: "Viewer",
-};
+/** One line, cut short rather than wrapped. */
+const LINE =
+  "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 
 export function ArchivedList({
   id,
@@ -21,6 +24,11 @@ export function ArchivedList({
   address,
   request,
   onRestored,
+  onCount,
+  revision = 0,
+  menuId,
+  onMenuToggle,
+  onMenuAction,
 }: {
   id: string;
   open: boolean;
@@ -29,6 +37,16 @@ export function ArchivedList({
   request(path: string, init?: RequestInit): Promise<unknown>;
   /** Reads the project list again. */
   onRestored(): Promise<void>;
+  /** How many there are, or undefined when that is not known. */
+  onCount?(count: number | undefined): void;
+  revision?: number;
+  menuId?: string | null;
+  onMenuToggle?(id: string, open: boolean): void;
+  onMenuAction?(
+    project: ProjectSummary,
+    action: ReleaseMenuAction,
+    trigger: HTMLButtonElement,
+  ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>();
@@ -56,10 +74,12 @@ export function ArchivedList({
       if (reading.current !== own) return;
       setFailed(false);
       setProjects(listed);
+      onCount?.(listed.length);
     } catch {
       if (reading.current !== own) return;
       setFailed(true);
       setProjects(undefined);
+      onCount?.(undefined);
     }
   }
   // Each opening starts afresh, before anything old is shown.
@@ -74,7 +94,7 @@ export function ArchivedList({
     void read();
     // Only opening and closing count, not a new request function.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, revision]);
   async function restore(project: ProjectSummary) {
     if (working.current) return;
     working.current = true;
@@ -101,7 +121,7 @@ export function ArchivedList({
     if (unknown) own.unclear = true;
     if (!unknown && !again) {
       requests.current.delete(project.id);
-      await Promise.all([read(), onRestored()]);
+      await Promise.allSettled([read(), onRestored()]);
     }
     working.current = false;
     if (reading.current < 0) return;
@@ -113,18 +133,18 @@ export function ArchivedList({
         : {
             failed: true,
             text: unknown
-              ? `VERA didn’t confirm this. “${project.name}” may or may not be restored. Try again to find out.`
+              ? `VERA didn’t confirm this. “${project.name}” may or may not be back. Try again to find out.`
               : again
-                ? `“${project.name}” wasn’t restored. ${
+                ? `“${project.name}” wasn’t brought back. ${
                     status === "busy"
                       ? "The project is in use. Try again."
                       : "You made many changes in a short time. Try again in a few minutes."
                   }`
                 : status === "gone"
-                  ? `“${project.name}” can’t be restored. It was deleted, or you were removed from it.`
+                  ? `“${project.name}” can’t be brought back. It was deleted, or you were removed from it.`
                   : status === "refused"
-                    ? `“${project.name}” wasn’t restored. Only Producers can restore a project.`
-                    : `“${project.name}” had just changed, so nothing was restored here. Both lists are up to date now.`,
+                    ? `“${project.name}” wasn’t brought back. Only Producers can bring a project back.`
+                    : `“${project.name}” had just changed, so nothing was brought back here. Both lists are up to date now.`,
           },
     );
   }
@@ -178,72 +198,87 @@ export function ArchivedList({
         </p>
       ) : (
         <div
-          role="table"
+          role="list"
           aria-label="Archived projects"
-          className="archived-table"
+          style={css(
+            "display:grid;width:100%;border:1px solid #262b33;border-radius:8px",
+          )}
         >
-          <div role="row" className="archived-row archived-head">
-            <span role="columnheader">Project</span>
-            <span role="columnheader">Your role</span>
-            <span role="columnheader">Members</span>
-            <span role="columnheader">Actions</span>
-          </div>
-          {projects.map((project) => {
-            const producer = ROLE[project.currentUserRole] === "Producer";
-            return (
-              <div
-                key={project.id}
-                role="row"
-                className="archived-row"
-                data-archived={project.id}
-              >
-                <div role="cell" className="archived-project">
-                  <span className="archived-name" title={project.name}>
-                    {project.name}
-                  </span>
-                  <span className="archived-about">
-                    {project.description || "No description"}
-                  </span>
-                </div>
-                <div role="cell" className="archived-role">
-                  <span>{ROLE[project.currentUserRole]}</span>
-                  {project.currentUserRole === "owner" && (
-                    <span className="archived-owner">Owner</span>
+          {projects.map((project, index) => (
+            <div
+              key={project.id}
+              role="listitem"
+              className="archived-row"
+              data-archived={project.id}
+              style={css(
+                "position:relative;display:flex;align-items:center;gap:14px;padding:11px 14px" +
+                  (index ? ";border-top:1px solid #262b33" : ""),
+              )}
+            >
+              <a
+                data-archived-open={project.id}
+                aria-label={`Open ${project.name}, read only`}
+                href={address(project.id)}
+                style={css(
+                  "position:absolute;inset:0;z-index:1;outline-offset:-2px",
+                )}
+              />
+              <div style={css("flex:1;min-width:0;display:grid;gap:3px")}>
+                <span
+                  title={project.name}
+                  style={css(
+                    LINE + "font:600 13.5px/1.3 Inter,sans-serif;color:#f2efe8",
                   )}
-                </div>
-                <span role="cell" className="archived-count">
-                  {project.memberCount}{" "}
-                  {project.memberCount === 1 ? "member" : "members"}
+                >
+                  {project.name}
                 </span>
-                <div role="cell">
-                  <a
-                    className="archived-link"
-                    data-archived-open={project.id}
-                    aria-label={`Open ${project.name}`}
-                    href={address(project.id)}
+                {project.release && (
+                  <span
+                    data-release-label="1"
+                    style={css(
+                      "display:inline-flex;align-items:center;gap:6px;font:600 12px/1.35 Inter,sans-serif;color:#9ed6b4;white-space:nowrap",
+                    )}
                   >
-                    Open
-                  </a>{" "}
-                  {producer ? (
-                    <button
-                      type="button"
-                      className="archived-button"
-                      data-restore={project.id}
-                      aria-label={`Restore ${project.name}`}
-                      aria-disabled={busy !== undefined || undefined}
-                      onClick={() => void restore(project)}
-                    >
-                      {busy === project.id ? "Restoring…" : "Restore"}
-                    </button>
-                  ) : (
-                    <span className="archived-count">
-                      A Producer can restore it
-                    </span>
+                    <span aria-hidden="true">✓</span>Released{" "}
+                    {releaseDate(project.release)}
+                  </span>
+                )}
+                <span
+                  style={css(
+                    LINE + "font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e",
                   )}
-                </div>
+                >
+                  {project.archivedByDisplayName && project.archivedAt
+                    ? `Archived by ${project.archivedByDisplayName} on ${dayMarked(project.archivedAt)}`
+                    : "Archived"}
+                  {" · Read only"}
+                </span>
               </div>
-            );
-          })}
+              {(project.currentUserRole === "owner" ||
+                project.currentUserRole === "administrator") && (
+                <button
+                  type="button"
+                  className="archived-button"
+                  data-restore={project.id}
+                  aria-label={`Bring back ${project.name}`}
+                  aria-disabled={busy !== undefined || undefined}
+                  style={css("position:relative;z-index:2;flex:0 0 auto")}
+                  onClick={() => void restore(project)}
+                >
+                  {busy === project.id ? "Bringing back…" : "Bring back"}
+                </button>
+              )}
+              <ProjectReleaseMenu
+                project={project}
+                open={menuId === project.id}
+                onToggle={(next) => onMenuToggle?.(project.id, next)}
+                onAction={(action, trigger) => {
+                  if (!working.current)
+                    onMenuAction?.(project, action, trigger);
+                }}
+              />
+            </div>
+          ))}
         </div>
       )}
     </div>
