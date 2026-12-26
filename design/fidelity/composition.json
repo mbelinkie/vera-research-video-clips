@@ -535,10 +535,6 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"authoring\""
-        },
-        {
-          "file": "research-frame-header.tsx",
-          "text": "Coming later"
         }
       ]
     },
