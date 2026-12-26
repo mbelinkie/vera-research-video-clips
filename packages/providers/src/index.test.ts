@@ -11,6 +11,9 @@ import {
   TranscriptSourceResolver,
   YouTubeDataApiDurationMetadataProvider,
   YouTubeDataApiSearchProvider,
+  YouTubeReleaseVideoProvider,
+  looksLikeReleaseLink,
+  normalizeReleaseYouTubeLink,
   YouTubeOEmbedMetadataProvider,
   normalizeYouTubeUrl,
   captionSettlesSpokenLanguage,
@@ -1207,5 +1210,121 @@ describe("selectTranscriptSource", () => {
       plan: { strategy: "speech-to-text", reason: "forced-generation" },
     });
     expect(acquire).not.toHaveBeenCalled();
+  });
+});
+
+describe("release video details", () => {
+  const id = "M7lc1UVf-VE";
+  const other = "abcdefghijk";
+  const now = new Date("2026-12-26T00:00:00Z");
+  const item = {
+    id,
+    snippet: { title: "A &amp; B <text>", publishedAt: "2026-11-01T00:00:00Z" },
+    status: { privacyStatus: "public", uploadStatus: "processed" },
+  };
+
+  it("uses a fixed HTTPS details endpoint, key header, exact IDs and authoritative dates", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({ items: [item] }),
+    );
+    const provider = new YouTubeReleaseVideoProvider(
+      "fake-key",
+      fetcher,
+      () => now,
+    );
+    const found = await provider.resolveMany([id, other, id]);
+    expect(found.get(id)).toEqual({
+      videoId: id,
+      title: "A & B <text>",
+      publishedAt: "2026-11-01T00:00:00.000Z",
+      metadataFetchedAt: now.toISOString(),
+    });
+    expect(found.has(other)).toBe(false);
+    const [url, options] = fetcher.mock.calls[0]!;
+    expect(String(url)).toBe(
+      "https://www.googleapis.com/youtube/v3/videos?part=snippet%2Cstatus&id=M7lc1UVf-VE%2Cabcdefghijk",
+    );
+    expect(options).toMatchObject({
+      redirect: "error",
+      headers: { "x-goog-api-key": "fake-key" },
+    });
+    await expect(
+      provider.resolveMany(["https://example.com"]),
+    ).rejects.toBeInstanceOf(InvalidYouTubeUrlError);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes missing/private from outage, mismatched and malformed responses", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const provider = new YouTubeReleaseVideoProvider("fake-key", fetcher);
+    fetcher.mockResolvedValueOnce(Response.json({ items: [] }));
+    expect((await provider.resolveMany([id])).size).toBe(0);
+    fetcher.mockResolvedValueOnce(
+      Response.json({ items: [{ id, status: { privacyStatus: "private" } }] }),
+    );
+    expect((await provider.resolveMany([id])).size).toBe(0);
+    for (const payload of [
+      { items: [{ ...item, id: other }] },
+      { items: [{ ...item, snippet: { title: "A", publishedAt: "bad" } }] },
+      { items: [null] },
+      { items: [item, item] },
+      {},
+    ]) {
+      fetcher.mockResolvedValueOnce(Response.json(payload));
+      await expect(provider.resolveMany([id])).rejects.toThrow(
+        "temporarily unavailable",
+      );
+    }
+    fetcher.mockResolvedValueOnce(new Response("fake-key", { status: 503 }));
+    await expect(provider.resolveMany([id])).rejects.toThrow(
+      "temporarily unavailable",
+    );
+    const abort = new AbortController();
+    abort.abort();
+    await expect(
+      provider.resolveMany([id], abort.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("rejects malformed pasted URLs without treating them as keywords", () => {
+    for (const value of [
+      "https://example.com/watch?v=M7lc1UVf-VE",
+      "https://user:pass@youtu.be/M7lc1UVf-VE",
+      "ftp://youtu.be/M7lc1UVf-VE",
+      "https://youtu.be:444/M7lc1UVf-VE",
+    ]) {
+      expect(looksLikeReleaseLink(value)).toBe(true);
+      expect(() => normalizeReleaseYouTubeLink(value)).toThrow(
+        InvalidYouTubeUrlError,
+      );
+    }
+    expect(normalizeReleaseYouTubeLink("youtu.be/M7lc1UVf-VE").videoId).toBe(
+      id,
+    );
+    expect(
+      normalizeReleaseYouTubeLink("youtube.com/shorts/M7lc1UVf-VE").videoId,
+    ).toBe(id);
+    expect(looksLikeReleaseLink("a documentary film")).toBe(false);
+  });
+
+  it("release search does not impose Research embedding filters or request extra statistics", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        items: [{ id: { videoId: id }, snippet: item.snippet }],
+      }),
+    );
+    const provider = new YouTubeDataApiSearchProvider("fake-key", fetcher);
+    const page = await provider.search({
+      query: "fixture title",
+      pageSize: 12,
+      releaseSearch: true,
+    });
+    expect(page.candidates).toMatchObject([
+      { title: "A & B <text>", publishedAt: "2026-11-01T00:00:00.000Z" },
+    ]);
+    const url = new URL(String(fetcher.mock.calls[0]![0]));
+    expect(url.searchParams.has("videoEmbeddable")).toBe(false);
+    expect(url.searchParams.has("videoSyndicated")).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
