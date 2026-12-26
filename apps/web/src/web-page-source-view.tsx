@@ -1,0 +1,138 @@
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+
+import type { ResearchRequest } from "./research-library-data.ts";
+
+export type ReaderScope = {
+  request: ResearchRequest;
+  projectId: string;
+  sourceId: string;
+  userId: string | undefined;
+};
+
+/** Retain a hidden reader only within the same authorized source/session. */
+export function sameReaderScope(
+  previous: ReaderScope | undefined,
+  next: ReaderScope,
+): boolean {
+  return (
+    !!previous &&
+    previous.request === next.request &&
+    previous.projectId === next.projectId &&
+    previous.sourceId === next.sourceId &&
+    previous.userId === next.userId
+  );
+}
+
+export type SourceReadingView = "text" | "picture";
+
+export function readingViewOf(
+  view: SourceReadingView | "details",
+): SourceReadingView {
+  return view === "picture" ? "picture" : "text";
+}
+
+export function sourceViewNote(
+  view: SourceReadingView,
+  picture: "words" | "picture" | "unconfirmed",
+): string {
+  if (view === "text")
+    return "Clean article text. Quotes are logged here. Highlights are drawn on the page picture.";
+  if (picture === "words")
+    return "The page as captured. Select words to log quotes, or use Text to read the clean article.";
+  if (picture === "picture")
+    return "The page as captured. Highlights are drawn here; quotes can be logged in Text.";
+  return "View the saved page as captured when a picture is available. Quotes can be logged in Text.";
+}
+
+/** The shared r5 strip is outside both reading panes. Keep the details form
+ * mounted after opening so closing it does not discard an unsaved citation. */
+export function WebPageSourceView({
+  view,
+  picture,
+  onView,
+  detailsOpen,
+  onDetails,
+  details,
+  comments,
+}: {
+  view: SourceReadingView;
+  picture: "words" | "picture" | "unconfirmed";
+  onView(view: SourceReadingView): void;
+  detailsOpen: boolean;
+  onDetails(open: boolean): void;
+  details: ReactNode;
+  comments?: ReactNode;
+}) {
+  const panelId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (detailsOpen) closeButton.current?.focus({ preventScroll: true });
+  }, [detailsOpen]);
+
+  function close() {
+    onDetails(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  return (
+    <div className="web-page-source-view">
+      <div className="web-page-source-strip">
+        <span className="web-page-source-label">Source view</span>
+        <div role="group" aria-label="Source view">
+          <button
+            type="button"
+            aria-pressed={view === "text"}
+            onClick={() => onView("text")}
+          >
+            Text
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === "picture"}
+            onClick={() => onView("picture")}
+          >
+            Page picture
+          </button>
+        </div>
+        <span className="web-page-source-note">
+          {sourceViewNote(view, picture)}
+        </span>
+        <div className="web-page-source-actions">
+          <button
+            type="button"
+            ref={trigger}
+            aria-expanded={detailsOpen}
+            aria-controls={panelId}
+            onClick={() => (detailsOpen ? close() : onDetails(true))}
+          >
+            Source details
+          </button>
+          {comments}
+        </div>
+      </div>
+      <section
+        id={panelId}
+        hidden={!detailsOpen}
+        className="web-page-source-details"
+        role="dialog"
+        aria-label="Source details"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }
+        }}
+      >
+        <div className="section-heading">
+          <strong>Source details · same in Text and Page picture</strong>
+          <button type="button" ref={closeButton} onClick={close}>
+            Close source details
+          </button>
+        </div>
+        {details}
+      </section>
+    </div>
+  );
+}

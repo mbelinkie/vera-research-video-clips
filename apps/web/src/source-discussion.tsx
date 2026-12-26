@@ -52,6 +52,7 @@ export function SourceDiscussion({
   refresh,
   canWrite,
   onChanged,
+  onOpen,
 }: {
   request: ResearchRequest;
   projectId: string;
@@ -59,6 +60,7 @@ export function SourceDiscussion({
   refresh: number;
   canWrite: boolean;
   onChanged(): void;
+  onOpen?(): void;
 }) {
   const [open, setOpen] = useExpiryField(
     `discussion:${sourceId}:open`,
@@ -142,6 +144,7 @@ export function SourceDiscussion({
   }, [open]);
 
   function start() {
+    onOpen?.();
     setOffset(0);
     setError(undefined);
     setOpen(true);
@@ -234,6 +237,7 @@ export function SourceDiscussion({
         type="button"
         ref={trigger}
         aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={start}
       >
         {savedCount?.total ? commentLabel(savedCount) : "Comments"}
