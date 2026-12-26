@@ -219,7 +219,12 @@ function fakeCatalog() {
     disabled: false,
     members: new Set<string>([project]),
   };
+  const revoked = new Set<string>();
   const catalog = {
+    revokeBrowserSession: async (key: string) => {
+      revoked.add(key);
+    },
+    isBrowserSessionRevoked: async (key: string) => revoked.has(key),
     subjectAdmission: async () => ({
       disabled: state.disabled,
       generation: state.generation,
