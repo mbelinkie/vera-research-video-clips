@@ -1330,7 +1330,7 @@ export class SharedProjectCatalog {
     return mapUser(result.rows[0]);
   }
 
-  /** Only call from a server-verified Cognito session, never with HTTP-supplied identity. */
+  /** Only call from a server-verified canonical session, never with HTTP-supplied identity. */
   async findUserByVerifiedSubject(
     subject: string,
     options: { includePendingProfile?: boolean } = {},
@@ -1526,6 +1526,7 @@ export class SharedProjectCatalog {
     generation: number,
     sessionKeyDigest: string,
     observation: DiscordIdentityObservation,
+    stillHeld: () => boolean = () => true,
   ): Promise<void> {
     const verified = DiscordIdentityObservationSchema.parse(observation);
     const discordId = verified.subject.slice("discord:".length);
@@ -1547,7 +1548,7 @@ export class SharedProjectCatalog {
          AND admission_generation = $3 AND NOT admission_disabled AND NOT profile_pending FOR UPDATE`,
         [actor.userId, actor.externalSubject, generation],
       );
-      if (!locked.rows[0])
+      if (!locked.rows[0] || !stillHeld())
         throw new AuthenticationError("Sign in to continue.");
       if (
         await this.hasConflictingDiscordCanonical(
@@ -1574,6 +1575,9 @@ export class SharedProjectCatalog {
           "That Discord account is already connected.",
         );
       await this.observeDiscordUsername(discordId, actor.userId, verified);
+      // The route's browser lease can expire while waiting for a row lock.
+      // Refuse inside this transaction, so even a new mapping rolls back.
+      if (!stillHeld()) throw new AuthenticationError("Sign in to continue.");
     });
   }
 

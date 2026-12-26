@@ -199,7 +199,11 @@ describe("canonical Discord identity", () => {
         expect.objectContaining({
           userId: first.userId,
           displayName: "new.name",
-          handle: "jordan.okafor",
+          user: {
+            id: first.userId,
+            displayName: "new.name",
+            handle: "jordan.okafor",
+          },
           verifiedEmail: null,
         }),
       ]),
@@ -262,6 +266,22 @@ describe("canonical Discord identity", () => {
     await expect(
       catalog.linkDiscordIdentity(owner, 1, digest, proof),
     ).rejects.toMatchObject({ statusCode: 401 });
+    // The browser expires after the transaction has obtained its row locks,
+    // before commit. The just-inserted mapping must roll back.
+    let checks = 0;
+    await expect(
+      catalog.linkDiscordIdentity(
+        owner,
+        0,
+        digest,
+        proof,
+        () => ++checks === 1,
+      ),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(
+      (await db.query("SELECT discord_id FROM discord_account_identities"))
+        .rows,
+    ).toEqual([]);
     await catalog.linkDiscordIdentity(owner, 0, digest, proof);
     await catalog.linkDiscordIdentity(owner, 0, digest, proof);
     await expect(
