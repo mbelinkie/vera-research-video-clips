@@ -20753,7 +20753,7 @@ describe("#980 project release", () => {
     const video = {
       videoId: "M7lc1UVf-VE",
       title: "Synthetic release title",
-      publishedAt: "2026-11-01T00:00:00Z",
+      publishedAt: "2026-11-01T00:00:00.000Z",
       metadataFetchedAt: now.toISOString(),
     };
     const mark = {

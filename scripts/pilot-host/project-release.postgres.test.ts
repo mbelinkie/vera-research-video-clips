@@ -26,7 +26,7 @@ describe("project release on disposable PostgreSQL", () => {
   const video = {
     videoId: "M7lc1UVf-VE",
     title: "Synthetic title",
-    publishedAt: "2026-11-01T12:00:00Z",
+    publishedAt: "2026-11-01T12:00:00.000Z",
     metadataFetchedAt: fixtureTime.toISOString(),
   };
   const request = (
@@ -151,6 +151,29 @@ describe("project release on disposable PostgreSQL", () => {
         videoId: null,
       } as ProjectReleaseCommand),
     ).rejects.toMatchObject({ statusCode: 409 });
+    // A replay or a preflight is not authority after a role change.
+    const producerMembership = await catalog.getOwnMembership(producer, id);
+    await catalog.changeMemberRole(
+      owner,
+      id,
+      producer.userId,
+      "viewer",
+      producerMembership.version,
+    );
+    await expect(
+      other.changeProjectRelease(producer, id, change),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      other.prepareProjectRelease(producer, id, undo),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const demoted = await catalog.getOwnMembership(producer, id);
+    await catalog.changeMemberRole(
+      owner,
+      id,
+      producer.userId,
+      "administrator",
+      demoted.version,
+    );
     await catalog.changeProjectRelease(producer, id, undo);
     const undoRow = (
       await db.query("SELECT * FROM project_releases WHERE project_id=$1", [id])
