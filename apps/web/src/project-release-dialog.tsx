@@ -189,6 +189,23 @@ export function ProjectReleaseDialog({
             </button>
           </div>
         </form>
+        <p className="release-provider-terms">
+          <a
+            href="https://www.youtube.com/t/terms"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            YouTube Terms of Service
+          </a>
+          {" · "}
+          <a
+            href="https://policies.google.com/privacy"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Google Privacy Policy
+          </a>
+        </p>
         {budget !== undefined && (
           <small>{budget} searches left today for all of VERA</small>
         )}

@@ -170,6 +170,14 @@
   height: 20px;
   width: auto;
 }
+.release-provider-terms {
+  font-size: 11.5px;
+  color: #9aa1ab;
+}
+.release-provider-terms a {
+  color: inherit;
+  text-decoration: underline;
+}
 .release-dialog .release-theater {
   position: relative;
   width: 270px;

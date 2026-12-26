@@ -1089,8 +1089,43 @@ for (const size of sizes) {
       await expect(modal.getByRole("status")).toHaveText(message);
       await expect(theater).toBeEnabled();
     }
-    await query.fill("https://youtu.be/VERA980fake");
+    const searchRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/release/search"))
+        searchRequests.push(request.url());
+    });
+    await query.fill("no matching release");
+    expect(searchRequests).toHaveLength(0);
     await query.press("Enter");
+    await expect(modal.getByRole("status")).toHaveText("No videos found.");
+    expect(searchRequests).toHaveLength(1);
+    const count = modal.getByText(/searches left today for all of VERA/);
+    const remaining = Number((await count.innerText()).split(" ")[0]);
+    expect(remaining).toBeGreaterThan(0);
+    await query.fill("synthetic release video");
+    await expect(count).toHaveText(
+      `${remaining} searches left today for all of VERA`,
+    );
+    expect(searchRequests).toHaveLength(1);
+    await modal.getByRole("button", { name: "Search", exact: true }).click();
+    await modal
+      .getByRole("button", { name: /Synthetic release video/ })
+      .click();
+    await expect(count).toHaveText(
+      `${remaining - 1} searches left today for all of VERA`,
+    );
+    expect(searchRequests).toHaveLength(2);
+    await expect(modal.locator(".release-selected")).toContainText(
+      "Synthetic release video",
+    );
+    await query.fill("https://youtu.be/VERA980fake");
+    const lookupResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/release/lookup") &&
+        response.request().method() === "POST",
+    );
+    await query.press("Enter");
+    expect((await lookupResponse).status()).toBe(200);
     await expect(modal.locator(".release-selected")).toContainText(
       "Synthetic release video",
     );

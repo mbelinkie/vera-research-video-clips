@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type { TranscriptManifest } from "@research-video/contracts";
 import {
+  asCloudDatabase,
   createPostgresDatabase,
   runCloudMigrations,
 } from "@research-video/db-cloud";
@@ -25,6 +26,7 @@ import {
 } from "@research-video/storage";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import { SqlYouTubeSearchBudget } from "../../apps/cloud-api/src/youtube-search-budget.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import {
@@ -252,6 +254,36 @@ const app = createCloudApi({
             },
           ]),
       );
+    },
+  },
+  youtubeSearchBudget: new SqlYouTubeSearchBudget(
+    asCloudDatabase(database),
+    "synthetic-browser-release-search",
+    100,
+  ),
+  sourceSearchProviders: {
+    youtube: {
+      provider: "youtube",
+      async search({ query, releaseSearch }) {
+        if (!releaseSearch || query !== "synthetic release video")
+          return { candidates: [] };
+        return {
+          candidates: [
+            {
+              sourceIdentity: {
+                schemaVersion: 1,
+                provider: "youtube",
+                providerMediaId: "VERA980fake",
+                canonicalUrl: "https://www.youtube.com/watch?v=VERA980fake",
+              },
+              title: "Synthetic release video",
+              publishedAt: "2020-06-15T00:00:00.000Z",
+              availability: "available",
+              provenance: { provider: "youtube", resultPosition: 0 },
+            },
+          ],
+        };
+      },
     },
   },
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
