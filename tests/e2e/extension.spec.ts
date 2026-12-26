@@ -643,6 +643,33 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         .fill("Synthetic research");
       await confirmation.locator("#notes").fill("Disposable fixture quote");
 
+      // Reload the same actual extension document before submitting (#970).
+      const selectedProject = await confirmation
+        .locator("#project")
+        .inputValue();
+      expect(selectedProject).not.toBe("");
+      await confirmation.reload();
+      await expect(confirmation.locator("#fields")).toBeEnabled();
+      await expect(
+        confirmation.getByText(FIXTURE_QUOTE, { exact: true }),
+      ).toBeVisible();
+      await expect(confirmation.locator("#project")).toHaveValue(
+        selectedProject,
+      );
+      await expect(confirmation.locator("#speaker")).toHaveValue(
+        "Avery Example",
+      );
+      await expect(confirmation.locator("#speaker-title")).toHaveValue(
+        "Field editor",
+      );
+      await expect(confirmation.locator("#topics")).toHaveValue(
+        "Synthetic research",
+      );
+      await expect(confirmation.locator("#notes")).toHaveValue(
+        "Disposable fixture quote",
+      );
+      expect(capturePosts).toBe(0);
+
       const requestPromise = confirmation.waitForRequest(
         (request) =>
           request.method() === "POST" &&
