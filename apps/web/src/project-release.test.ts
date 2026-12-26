@@ -9,7 +9,7 @@ import {
 } from "./project-release.ts";
 import type { ProjectRelease } from "@research-video/contracts";
 const release: ProjectRelease = {
-  markId: "mark",
+  markId: "00000000-0000-4000-8000-000000000003",
   markedBy: "producer",
   revision: 2,
   markedAt: "2026-12-25T23:59:00Z",
@@ -68,17 +68,17 @@ test("explicit link uses lookup and never search budget, including refused domai
 });
 test("mismatched receipt cannot confirm a release", async () => {
   const request = vi.fn(async () => ({
-    projectId: "other",
+    projectId: "00000000-0000-4000-8000-000000000002",
     revision: 2,
-    markId: "mark",
+    markId: "00000000-0000-4000-8000-000000000003",
   }));
   await expect(
-    sendRelease(request, "p", {
+    sendRelease(request, "00000000-0000-4000-8000-000000000001", {
       command: "mark",
       expectedRevision: 0,
       idempotencyKey: "k",
       videoId: null,
     }),
-  ).rejects.toThrow();
+  ).rejects.toThrow("The answer was about another project.");
   expect(request).toHaveBeenCalledTimes(1);
 });

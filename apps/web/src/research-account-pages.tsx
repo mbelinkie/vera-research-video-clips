@@ -141,7 +141,9 @@ export function FirstProjectPage({
       command: ProjectReleaseCommand;
     };
   } | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const releaseOpener = useRef<HTMLButtonElement | null>(null);
   const releaseAlive = useRef(true);
   const releaseBusy = useRef(false);
@@ -413,8 +415,21 @@ export function FirstProjectPage({
               videoId,
             };
             pendingCommand.current = next;
-            await perform(releaseDialog.id, next);
-            pendingCommand.current = null;
+            try {
+              await perform(releaseDialog.id, next);
+              pendingCommand.current = null;
+            } catch (error) {
+              // A definitive refusal permits correcting the selection; unknown
+              // delivery must reuse the original key and body.
+              if (
+                error instanceof Error &&
+                "status" in error &&
+                typeof error.status === "number" &&
+                [400, 403, 404, 409, 503].includes(error.status)
+              )
+                pendingCommand.current = null;
+              throw error;
+            }
           }}
         />
       )}
