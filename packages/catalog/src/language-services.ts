@@ -12,6 +12,8 @@ import {
   LocalModelOperationSchema,
   LocalModelSourceSchema,
   LocalModelVersionSchema,
+  NormalizedTranscriptSchema,
+  languagesEquivalent,
   ProviderPricingScheduleSchema,
   ProjectProviderConsentSchema,
   ProjectProviderConsentEvidenceSchema,
@@ -31,6 +33,7 @@ import {
   type LocalModelOperation,
   type LocalModelSource,
   type LocalModelVersion,
+  type NormalizedTranscript,
   type ProjectRole,
   type ProjectProviderConsent,
   type ProjectProviderConsentEvidence,
@@ -298,6 +301,45 @@ export async function insertBatchProviderAuthority(
  * Durable, provider-neutral control plane. Project grants never expose a secret;
  * historical account grants retain their original read/receipt behavior.
  */
+export type ProviderOperationTurn = "started" | "in_progress";
+
+type ProviderOperationOutcome = {
+  operationId: string;
+  /** Absent when nobody saw how the work ended. */
+  attempt?: number;
+  state: "succeeded" | "failed" | "canceled";
+  cleanup: "completed" | "failed";
+  sanitizedFailureCode?: string;
+  quantity?: number;
+  /** Charged, even if the quantity is unknown: then the held estimate counts
+   * as spent, so spending is never understated. */
+  billed?: boolean;
+  /** What a paid translation returned, kept so that no attempt buys it again. */
+  result?: PaidTranslationResult;
+};
+
+type PaidTranslationResult = {
+  sourceSha256: string;
+  targetLanguage: string;
+  transcript: NormalizedTranscript;
+};
+
+/** How long a translation call counts as running after its server last said
+ * so. Much longer than a slow database, much shorter than a person's wait. */
+const providerCallLeaseMs = 5 * 60_000;
+/** Calls begun before this was recorded had no sign of life to read. */
+const callEndsAt = `COALESCE(o.call_expires_at, o.created_at + interval '10 minutes')`;
+/** Open paid work, aliased `o`, that nobody will come back to. */
+const abandoned = (now: string) =>
+  `(o.service = 'translation' AND ${callEndsAt} <= ${now})`;
+const unknownOutcome = (service: string) =>
+  ({
+    state: service === "translation" ? "failed" : "canceled",
+    cleanup: service === "translation" ? "completed" : "failed",
+    billed: true,
+    sanitizedFailureCode: "outcome_unknown",
+  }) as const;
+
 export class LanguageServiceControlPlane {
   readonly #database: CloudDatabase;
 
@@ -1031,8 +1073,110 @@ export class LanguageServiceControlPlane {
     );
   }
 
-  async beginProviderOperation(input: ProviderOperationStart): Promise<void> {
-    await this.authorizeProviderOperation(input, true);
+  /** Transcription resumes its one provider job by name, so an attempt may
+   * always go on with it. A translation is one call that nothing can resume:
+   * only the caller told "started" may make it. "in_progress" means another
+   * attempt's call may still be running, so wait for that one (#1021). */
+  async beginProviderOperation(
+    input: ProviderOperationStart,
+  ): Promise<ProviderOperationTurn> {
+    return this.authorizeProviderOperation(input, true);
+  }
+
+  /** What this job's translation already paid for. Only the worker holding the
+   * job, while still a member of its project, can read it. */
+  async readPaidTranslation(input: {
+    operationId: string;
+    grantId: string;
+    jobId: string;
+    attempt: number;
+    workerId: string;
+    sourceSha256: string;
+    targetLanguage: string;
+  }): Promise<NormalizedTranscript | undefined> {
+    const { rows } = await this.#database.query<Row>(
+      `SELECT o.result FROM cloud_provider_operations o
+       JOIN worker_leases lease ON lease.job_id = $3 AND lease.attempt = $4
+        AND lease.worker_id = $5 AND lease.expires_at > $6
+       JOIN project_members member ON member.project_id = o.project_id
+        AND member.user_id = lease.worker_id AND member.role <> 'viewer'
+       WHERE o.id = $1 AND o.grant_id = $2 AND o.service = 'translation'
+         AND o.state = 'succeeded' AND o.result IS NOT NULL`,
+      [
+        input.operationId,
+        input.grantId,
+        input.jobId,
+        input.attempt,
+        input.workerId,
+        this.now().toISOString(),
+      ],
+    );
+    if (!rows[0]) return undefined;
+    const result = json(rows[0].result) as PaidTranslationResult;
+    if (
+      result.sourceSha256 !== input.sourceSha256 ||
+      !languagesEquivalent(result.targetLanguage, input.targetLanguage)
+    )
+      throw new LanguageServiceConflictError(
+        "The claimed job already paid to translate a different source.",
+      );
+    return NormalizedTranscriptSchema.parse(result.transcript);
+  }
+
+  /** Whether a translation call is running, in this server or another one. */
+  async isProviderCallRunning(operationId: string): Promise<boolean> {
+    const { rows } = await this.#database.query<Row>(
+      `SELECT 1 FROM cloud_provider_operations o
+       WHERE o.id = $1 AND o.state IN ('staging', 'submitted', 'running')
+         AND ${callEndsAt} > $2::timestamptz`,
+      [operationId, this.now().toISOString()],
+    );
+    return Boolean(rows[0]);
+  }
+
+  /** Makes the call, telling other attempts that it is alive. If this server
+   * stops, the promise ends with it and the call is settled as spent. */
+  async whileProviderCallRuns<Result>(
+    operationId: string,
+    call: () => Promise<Result>,
+  ): Promise<Result> {
+    const timer = setInterval(() => {
+      void this.#database
+        .query(
+          `UPDATE cloud_provider_operations SET call_expires_at = $2
+           WHERE id = $1 AND state IN ('staging', 'submitted', 'running')`,
+          [operationId, this.#callExpiry()],
+        )
+        .catch(() => undefined);
+    }, providerCallLeaseMs / 5);
+    timer.unref?.();
+    try {
+      return await call();
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  #callExpiry(): string {
+    return new Date(this.now().getTime() + providerCallLeaseMs).toISOString();
+  }
+
+  /** Settles paid work that nobody will come back to, as spent: what a
+   * provider did is unknown, and unknown is never recorded as free. */
+  async settleAbandonedOperations(): Promise<void> {
+    const { rows } = await this.#database.query<Row>(
+      `SELECT o.id, o.service FROM cloud_provider_operations o
+       WHERE o.state IN ('staging', 'submitted', 'running')
+         AND o.hold_micros IS NOT NULL AND ${abandoned("$1::timestamptz")}
+       ORDER BY o.created_at LIMIT 50`,
+      [this.now().toISOString()],
+    );
+    for (const { id, service } of rows)
+      await this.#settle({
+        operationId: String(id),
+        ...unknownOutcome(String(service)),
+        abandonedOnly: true,
+      });
   }
 
   /** Capability lookup must not create a durable operation or attempt. */
@@ -1043,7 +1187,8 @@ export class LanguageServiceControlPlane {
   private async authorizeProviderOperation(
     input: ProviderOperationStart,
     start: boolean,
-  ): Promise<void> {
+  ): Promise<ProviderOperationTurn> {
+    let turn: ProviderOperationTurn = "started";
     const refusal = await this.#database.transaction(async () => {
       // Lock project before authority rows to serialize policy changes and new starts.
       await this.#database.query(
@@ -1119,9 +1264,10 @@ export class LanguageServiceControlPlane {
       const readOperation = async () =>
         (
           await this.#database.query<Row>(
-            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state
-         FROM cloud_provider_operations WHERE id = $1 FOR UPDATE`,
-            [input.operationId],
+            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state,
+                ${callEndsAt} > $2::timestamptz AS call_running
+         FROM cloud_provider_operations o WHERE id = $1 FOR UPDATE`,
+            [input.operationId, this.now().toISOString()],
           )
         ).rows[0];
       const existing = await readOperation();
@@ -1246,13 +1392,30 @@ export class LanguageServiceControlPlane {
         }
       }
       if (!start) return undefined;
+      if (activeRetry && input.service === "translation") {
+        if (existing.call_running) {
+          turn = "in_progress";
+          return undefined;
+        }
+        // The server making the call stopped. It may have been billed, so it
+        // counts as spent, and only a person's new Start buys it again.
+        await this.#settleLocked({
+          operationId: input.operationId,
+          ...unknownOutcome(input.service),
+          quantity: input.estimatedQuantity,
+        });
+        return new LanguageServiceConflictError(
+          "The paid translation was cut off, so its result is unknown.",
+        );
+      }
       const now = this.now().toISOString();
       await this.#database.query(
         `INSERT INTO cloud_provider_operations
            (id, provider_id, service, account_id, grant_id, policy_snapshot,
             configuration_revision, capability_revision, input_mode, state,
-            cleanup_state, created_at, updated_at, project_id, hold_micros)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12)
+            cleanup_state, created_at, updated_at, project_id, hold_micros,
+            call_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12, $13)
          ON CONFLICT (id) DO NOTHING`,
         [
           input.operationId,
@@ -1267,6 +1430,7 @@ export class LanguageServiceControlPlane {
           now,
           input.projectId,
           holdMicros,
+          input.service === "translation" ? this.#callExpiry() : null,
         ],
       );
       const operation = await readOperation();
@@ -1289,6 +1453,7 @@ export class LanguageServiceControlPlane {
     });
     // Thrown after the commit, so the ended approval stays ended.
     if (refusal) throw refusal;
+    return turn;
   }
 
   /** An approved job is bound to its approval even if the policy later allows
@@ -1324,17 +1489,15 @@ export class LanguageServiceControlPlane {
     return Boolean(member.rows[0] && isProducer(member.rows[0].role));
   }
 
-  async finishProviderOperation(input: {
-    operationId: string;
-    attempt: number;
-    state: "succeeded" | "failed" | "canceled";
-    cleanup: "completed" | "failed";
-    sanitizedFailureCode?: string;
-    quantity?: number;
-    /** Charged, even if the quantity is unknown: then the held estimate counts
-     * as spent, so spending is never understated. */
-    billed?: boolean;
-  }): Promise<void> {
+  async finishProviderOperation(
+    input: ProviderOperationOutcome & { attempt: number },
+  ): Promise<void> {
+    await this.#settle(input);
+  }
+
+  async #settle(
+    input: ProviderOperationOutcome & { abandonedOnly?: true },
+  ): Promise<void> {
     await this.#database.transaction(async () => {
       // Serialize settlement with admission and limit saves. Read attribution
       // without locking the operation first to preserve project-first order.
@@ -1349,27 +1512,47 @@ export class LanguageServiceControlPlane {
           [projectId],
         );
       }
-      const now = this.now().toISOString();
-      const operation = await this.#database.query<Row>(
-        `SELECT operation.*, provider.pricing
-         FROM cloud_provider_operations operation
-         JOIN language_service_providers provider
-           ON provider.id = operation.provider_id
-          AND provider.service = operation.service
-         WHERE operation.id = $1 FOR UPDATE`,
-        [input.operationId],
-      );
-      const row = operation.rows[0];
-      if (!row)
-        throw new LanguageServiceNotFoundError("Provider operation not found.");
-      if (["succeeded", "failed", "canceled"].includes(String(row.state)))
+      await this.#settleLocked(input);
+    });
+  }
+
+  /** The caller holds the project's lock inside a transaction. */
+  async #settleLocked(
+    input: ProviderOperationOutcome & { abandonedOnly?: true },
+  ): Promise<void> {
+    const now = this.now().toISOString();
+    const operation = await this.#database.query<Row>(
+      `SELECT o.*, provider.pricing,
+              ${abandoned("$2::timestamptz")} AS abandoned
+       FROM cloud_provider_operations o
+       JOIN language_service_providers provider
+         ON provider.id = o.provider_id AND provider.service = o.service
+       WHERE o.id = $1 FOR UPDATE`,
+      [input.operationId, now],
+    );
+    const row = operation.rows[0];
+    if (!row)
+      throw new LanguageServiceNotFoundError("Provider operation not found.");
+    const chargeHold = input.billed === true && input.quantity === undefined;
+    const charged = input.quantity !== undefined || chargeHold;
+    const settled = ["succeeded", "failed", "canceled"].includes(
+      String(row.state),
+    );
+    if (settled) {
+      // A charge that its settlement did not know about is still spending.
+      if (
+        input.abandonedOnly ||
+        !charged ||
+        !(await this.#isUnrecordedCharge(row, input.attempt))
+      )
         return;
-      const chargeHold = input.billed === true && input.quantity === undefined;
-      // Neither a quantity nor an estimate: stay open as an uncertain cost.
-      if (chargeHold && row.hold_micros == null) return;
-      const failureCode = input.sanitizedFailureCode
-        ?.replace(/[^a-z0-9_.-]/giu, "_")
-        .slice(0, 160);
+    } else if (input.abandonedOnly && !row.abandoned) return;
+    // Neither a quantity nor an estimate: stay open as an uncertain cost.
+    if (chargeHold && row.hold_micros == null) return;
+    const failureCode = input.sanitizedFailureCode
+      ?.replace(/[^a-z0-9_.-]/giu, "_")
+      .slice(0, 160);
+    if (!settled)
       await this.#database.query(
         `UPDATE cloud_provider_operations
          SET state = $2, cleanup_state = $3,
@@ -1378,7 +1561,8 @@ export class LanguageServiceControlPlane {
                ELSE NULL::timestamptz
              END,
              cleanup_failure_code = CASE WHEN $3 = 'failed' THEN $5 ELSE NULL END,
-             terminal_at = $4::timestamptz, updated_at = $4::timestamptz
+             terminal_at = $4::timestamptz, updated_at = $4::timestamptz,
+             result = $6
          WHERE id = $1`,
         [
           input.operationId,
@@ -1386,51 +1570,70 @@ export class LanguageServiceControlPlane {
           input.cleanup,
           now,
           failureCode ?? "cleanup_failed",
+          input.result ? JSON.stringify(input.result) : null,
         ],
       );
-      await this.#database.query(
-        `UPDATE cloud_provider_operation_attempts
-         SET state = $3,
-             progress_percent = CASE WHEN $3 = 'succeeded' THEN 100 ELSE progress_percent END,
-             sanitized_failure_code = $4, finished_at = $5
-         WHERE operation_id = $1 AND attempt = $2`,
-        [
-          input.operationId,
-          input.attempt,
-          input.state,
-          failureCode ?? null,
-          now,
-        ],
-      );
-      if (input.quantity !== undefined || chargeHold) {
-        const pricing = ProviderPricingScheduleSchema.parse(json(row.pricing));
-        const estimatedCostMicros = chargeHold
-          ? Number(row.hold_micros)
-          : pricedQuantityMicros(pricing, input.quantity!);
-        const quantity =
-          input.quantity ??
-          (pricing.amountMicros > 0
-            ? (estimatedCostMicros / pricing.amountMicros) * pricing.quantity
-            : 0);
-        await this.#database.query(
-          `INSERT INTO cloud_provider_usage
-             (id, provider_id, service, account_id, operation_id,
-              pricing_snapshot, quantity, estimated_cost_micros, recorded_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [
-            randomUUID(),
-            row.provider_id,
-            row.service,
-            row.account_id,
-            input.operationId,
-            JSON.stringify(pricing),
-            quantity,
-            estimatedCostMicros,
-            now,
-          ],
-        );
-      }
-    });
+    // An outcome nobody saw settles every attempt that was still open.
+    await this.#database.query(
+      `UPDATE cloud_provider_operation_attempts
+       SET state = $3,
+           progress_percent = CASE WHEN $3 = 'succeeded' THEN 100 ELSE progress_percent END,
+           sanitized_failure_code = $4, finished_at = $5
+       WHERE operation_id = $1
+         AND (attempt = $2 OR ($2::integer IS NULL AND finished_at IS NULL))`,
+      [
+        input.operationId,
+        input.attempt ?? null,
+        input.state,
+        failureCode ?? null,
+        now,
+      ],
+    );
+    if (!charged) return;
+    const pricing = ProviderPricingScheduleSchema.parse(json(row.pricing));
+    const estimatedCostMicros = chargeHold
+      ? Number(row.hold_micros)
+      : pricedQuantityMicros(pricing, input.quantity!);
+    const quantity =
+      input.quantity ??
+      (pricing.amountMicros > 0
+        ? (estimatedCostMicros / pricing.amountMicros) * pricing.quantity
+        : 0);
+    await this.#database.query(
+      `INSERT INTO cloud_provider_usage
+         (id, provider_id, service, account_id, operation_id,
+          pricing_snapshot, quantity, estimated_cost_micros, recorded_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        randomUUID(),
+        row.provider_id,
+        row.service,
+        row.account_id,
+        input.operationId,
+        JSON.stringify(pricing),
+        quantity,
+        estimatedCostMicros,
+        // Work nobody finished belongs to the month that held its money.
+        input.attempt === undefined ? row.created_at : now,
+      ],
+    );
+  }
+
+  /** Each translation attempt that started is its own provider call. Attempts
+   * at a transcription share one provider job, which is charged once. */
+  async #isUnrecordedCharge(
+    operation: Row,
+    attempt: number | undefined,
+  ): Promise<boolean> {
+    const { rows } = await this.#database.query<Row>(
+      operation.service === "translation"
+        ? `SELECT 1 FROM cloud_provider_operation_attempts
+           WHERE operation_id = $1 AND attempt = $2 AND finished_at IS NULL`
+        : `SELECT 1 WHERE $2::integer IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM cloud_provider_usage WHERE operation_id = $1)`,
+      [operation.id, attempt ?? null],
+    );
+    return Boolean(rows[0]);
   }
 
   async synchronizeLocalModelSources(
