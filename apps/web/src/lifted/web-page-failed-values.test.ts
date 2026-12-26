@@ -11,6 +11,7 @@ import {
   webPageFailedHeadValues,
   webPageFailedValues,
   failedArticleControlReason,
+  safeFailedArticleUrl,
 } from "./web-page-failed-values.ts";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 
@@ -208,12 +209,12 @@ it("shows the same confirmed shared note and invokes the supplied popover toggle
   expect(toggle).toHaveBeenCalledOnce();
 });
 
-it("explains the unmounted extraction and original actions but permits exact Library navigation", () => {
+it("explains unavailable actions but permits exact Library navigation", () => {
   expect(failedArticleControlReason("retry", true, true)).toContain(
     "same-source",
   );
   expect(failedArticleControlReason("original", true, true)).toContain(
-    "original",
+    "web address",
   );
   expect(failedArticleControlReason("library", false, true)).toBeUndefined();
   expect(failedArticleControlReason("edit", false, true)).toContain(
@@ -222,4 +223,82 @@ it("explains the unmounted extraction and original actions but permits exact Lib
   expect(failedArticleControlReason("library", true, false)).toContain(
     "unavailable",
   );
+});
+
+it.each([true, false])(
+  "shows original on failed pages without exposing Viewer writes (%s)",
+  (canWrite) => {
+    const render = (failed: boolean) =>
+      renderToStaticMarkup(
+        createElement(
+          LiftedWebPageFailed,
+          webPageFailedValues({
+            source: failed ? source : { ...source, details: {} },
+            quotes: [],
+            canWrite,
+            onTypeQuote: vi.fn(),
+            onEditQuote: vi.fn(),
+          }),
+        ),
+      );
+    const failed = render(true);
+    expect(failed).toContain("Open original");
+    expect(failed.includes("Try reading it again")).toBe(canWrite);
+    expect(failed.includes("Type a quote instead")).toBe(canWrite);
+    const unavailable = render(false);
+    expect(unavailable).not.toContain("Open original");
+    expect(unavailable).not.toContain("Try reading it again");
+    expect(unavailable.includes("Type a quote instead")).toBe(canWrite);
+  },
+);
+
+it.each([true, false])(
+  "permits a saved original regardless of write permission (%s)",
+  (canWrite) => {
+    expect(
+      failedArticleControlReason(
+        "original",
+        canWrite,
+        true,
+        "https://example.org/article?q=1#section",
+      ),
+    ).toBeUndefined();
+    expect(failedArticleControlReason("original", canWrite, true)).toContain(
+      "web address",
+    );
+    expect(
+      failedArticleControlReason(
+        "original",
+        canWrite,
+        true,
+        "https://example.org/article",
+        true,
+      ),
+    ).toContain("web app");
+    expect(failedArticleControlReason("retry", canWrite, true)).toContain(
+      "same-source",
+    );
+  },
+);
+
+it("accepts only absolute saved HTTP(S) addresses", () => {
+  expect(safeFailedArticleUrl("https://example.org/article?q=1#section")).toBe(
+    "https://example.org/article?q=1#section",
+  );
+  expect(safeFailedArticleUrl("http://example.org/article")).toBe(
+    "http://example.org/article",
+  );
+  for (const value of [
+    undefined,
+    "",
+    "  ",
+    "not an address",
+    "/relative",
+    "mailto:reader@example.org",
+    "ftp://example.org/article",
+    "file:///tmp/article",
+    "data:text/plain,article",
+  ]) {
+    expect(safeFailedArticleUrl(value)).toBeUndefined();
+  }
 });
