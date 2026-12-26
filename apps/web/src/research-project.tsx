@@ -1162,8 +1162,8 @@ export function ResearchProject({
                   />
                 </label>
                 <p>
-                  Copy your address or apply it in Details after reviewing the
-                  saved citation.
+                  Copy your address or apply it in Source details after
+                  reviewing the saved citation.
                 </p>
                 <button
                   type="button"

@@ -192,7 +192,9 @@ export function PagePictureWorkspace({
   headReadFailed,
   onSelectWords,
   wordsOff,
+  hidden = false,
 }: {
+  hidden?: boolean;
   page: DisplayPage | null;
   title: string;
   request: ResearchRequest;
@@ -255,7 +257,7 @@ export function PagePictureWorkspace({
 
   useEffect(() => {
     const workspace = root.current;
-    if (!spot || !workspace) return;
+    if (hidden || !spot || !workspace) return;
     const ownerDocument = workspace.ownerDocument;
 
     const onClick = (event: MouseEvent) => {
@@ -279,7 +281,7 @@ export function PagePictureWorkspace({
       ownerDocument.removeEventListener("click", onClick, true);
       ownerDocument.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [spot]);
+  }, [spot, hidden]);
 
   useEffect(() => {
     if (!pinned && page && !refused) {
@@ -424,7 +426,9 @@ export function PagePictureWorkspace({
     },
     onRefresh,
     onNext: (id) => {
+      if (hidden) return;
       requestAnimationFrame(() => {
+        if (root.current?.closest("[hidden]")) return;
         const row = Array.from(
           root.current?.querySelectorAll<HTMLElement>("[data-rv]") ?? [],
         ).find((element) => element.dataset.rv === id);
@@ -628,7 +632,7 @@ export function PagePictureWorkspace({
   function revealRegion(rect: { x: number; y: number } | undefined) {
     const viewport = pane.current;
     const surface = sizer.current;
-    if (!rect || !active || !url || !viewport || !surface) return;
+    if (hidden || !rect || !active || !url || !viewport || !surface) return;
     const bounds = surface.getBoundingClientRect();
     const paneBounds = viewport.getBoundingClientRect();
     viewport.scrollTop +=
@@ -648,7 +652,9 @@ export function PagePictureWorkspace({
   useLayoutEffect(() => {
     const element = pane.current;
     if (!element) return;
-    const resize = () => setAvailable(element.clientWidth);
+    const resize = () => {
+      if (element.clientWidth) setAvailable(element.clientWidth);
+    };
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
@@ -660,7 +666,7 @@ export function PagePictureWorkspace({
       : noWords && control.matches(wordsControl)
         ? noWords
         : control.matches("[data-edit]") && canEditGroups
-          ? "Editing text regions is not available yet."
+          ? "Text regions cannot be edited with Draw box."
           : control.matches(groupControls + ', [data-edit], [data-f="m-box"]')
             ? "Wait for the current saved Page revision before editing"
             : !canWrite
@@ -866,6 +872,7 @@ export function PagePictureWorkspace({
     <div
       ref={root}
       className="research-page-workspace"
+      hidden={hidden}
       onPointerDownCapture={(event) => {
         const control = (event.target as Element).closest<HTMLSelectElement>(
           "select[data-move]",

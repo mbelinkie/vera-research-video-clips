@@ -348,61 +348,64 @@ export function SavedPageWorkspace({
           mark={pending ?? open?.words}
           locked={!!pending || busy}
           focusTurn={focusTurn}
+          hidden={hidden}
           onSelect={select}
         />
       )}
-      {pending && canWrite && index && (
-        <SelectedQuoteForm
-          name="page quote"
-          request={request}
-          path={`${base}/saved-pages/${pageId}/quotes`}
-          source={source}
-          fieldKey={`saved-page-quote:${pageId}:${pending.start}:${pending.end}`}
-          text={selectedText(index, pending)}
-          read={({ speaker, speakerTitle, ...rest }) =>
-            SavedPageQuoteRequestSchema.safeParse({
-              ...rest,
-              words: pending,
-              ...(speaker ? { speaker } : {}),
-              ...(speakerTitle ? { speakerTitle } : {}),
-            })
-          }
-          onClose={() => {
-            setPending(undefined);
-            focusPage();
-          }}
-          onSaved={(saved) => {
-            shown.current = {
-              itemId: saved.id,
-              savedPageId: pageId,
-              words: pending,
-            };
-            setOpen(shown.current);
-            setPending(undefined);
-            focusPage();
-            onSaved(saved);
-          }}
-        />
-      )}
-      {quotes.length > 0 && (
-        <section className="research-quotes" aria-label="Saved quotes">
-          <h3>Saved quotes</h3>
-          <ul>
-            {quotes.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  disabled={!!pending || busy}
-                  aria-pressed={quote?.id === item.id}
-                  onClick={() => onOpenQuote(item)}
-                >
-                  {item.content.text}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <div className="saved-page-records">
+        {pending && canWrite && index && (
+          <SelectedQuoteForm
+            name="page quote"
+            request={request}
+            path={`${base}/saved-pages/${pageId}/quotes`}
+            source={source}
+            fieldKey={`saved-page-quote:${pageId}:${pending.start}:${pending.end}`}
+            text={selectedText(index, pending)}
+            read={({ speaker, speakerTitle, ...rest }) =>
+              SavedPageQuoteRequestSchema.safeParse({
+                ...rest,
+                words: pending,
+                ...(speaker ? { speaker } : {}),
+                ...(speakerTitle ? { speakerTitle } : {}),
+              })
+            }
+            onClose={() => {
+              setPending(undefined);
+              focusPage();
+            }}
+            onSaved={(saved) => {
+              shown.current = {
+                itemId: saved.id,
+                savedPageId: pageId,
+                words: pending,
+              };
+              setOpen(shown.current);
+              setPending(undefined);
+              focusPage();
+              onSaved(saved);
+            }}
+          />
+        )}
+        {quotes.length > 0 && (
+          <section className="research-quotes" aria-label="Saved quotes">
+            <h3>Saved quotes</h3>
+            <ul>
+              {quotes.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    disabled={!!pending || busy}
+                    aria-pressed={quote?.id === item.id}
+                    onClick={() => onOpenQuote(item)}
+                  >
+                    {item.content.text}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
     </section>
   );
 }

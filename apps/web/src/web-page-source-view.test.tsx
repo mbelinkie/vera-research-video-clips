@@ -3,11 +3,32 @@ import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
 import {
   readingViewOf,
+  sameReaderScope,
   sourceViewNote,
   WebPageSourceView,
 } from "./web-page-source-view.tsx";
 
 describe("saved web page Source view", () => {
+  it("retains a reader only for the exact request, project, source and actor", () => {
+    const request = async () => new Response();
+    const scope = {
+      request,
+      projectId: "project",
+      sourceId: "source",
+      userId: "member",
+    };
+    expect(sameReaderScope(scope, { ...scope })).toBe(true);
+    expect(sameReaderScope(undefined, scope)).toBe(false);
+    expect(
+      sameReaderScope(scope, { ...scope, request: async () => new Response() }),
+    ).toBe(false);
+    expect(sameReaderScope(scope, { ...scope, projectId: "other" })).toBe(
+      false,
+    );
+    expect(sameReaderScope(scope, { ...scope, sourceId: "other" })).toBe(false);
+    expect(sameReaderScope(scope, { ...scope, userId: "other" })).toBe(false);
+  });
+
   it("maps the legacy details reader to Text", () => {
     expect(readingViewOf("details")).toBe("text");
     expect(readingViewOf("picture")).toBe("picture");

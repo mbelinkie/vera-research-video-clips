@@ -1,5 +1,28 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 
+import type { ResearchRequest } from "./research-library-data.ts";
+
+export type ReaderScope = {
+  request: ResearchRequest;
+  projectId: string;
+  sourceId: string;
+  userId: string | undefined;
+};
+
+/** Retain a hidden reader only within the same authorized source/session. */
+export function sameReaderScope(
+  previous: ReaderScope | undefined,
+  next: ReaderScope,
+): boolean {
+  return (
+    !!previous &&
+    previous.request === next.request &&
+    previous.projectId === next.projectId &&
+    previous.sourceId === next.sourceId &&
+    previous.userId === next.userId
+  );
+}
+
 export type SourceReadingView = "text" | "picture";
 
 export function readingViewOf(
