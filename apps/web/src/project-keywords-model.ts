@@ -13,6 +13,7 @@ import {
 } from "@research-video/contracts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import type { ResearchAuth } from "./research-library-data.ts";
+import type { UnavailableReason } from "./browser-api.ts";
 
 export type KeywordShow = "all" | "on" | "off";
 export type KeywordSort = "name" | "most" | "fewest";
@@ -331,11 +332,23 @@ function scopedKeyword(k: ProjectKeyword, projectId: string) {
 }
 
 function ask(scope: KeywordScope, path: string, init: RequestInit) {
+  // A lost reply to a write is ambiguous, not evidence of an expired
+  // sign-in. Keep this panel's exact pending command for explicit retry.
+  // Reads and actual session expiry retain the existing account flow.
+  const auth =
+    init.method === "POST" || init.method === "PATCH"
+      ? {
+          ...scope.auth,
+          onUnavailable: (reason?: UnavailableReason) => {
+            if (reason !== "unavailable") scope.auth.onUnavailable?.(reason);
+          },
+        }
+      : scope.auth;
   return requestProjectSettings(
     scope.projectId,
     path,
     init,
-    scope.auth,
+    auth,
     scope.signal,
     scope.isCurrent,
     keywordRequestError,

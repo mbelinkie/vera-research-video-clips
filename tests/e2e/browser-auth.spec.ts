@@ -10195,7 +10195,9 @@ test("RS-1008 signed-in Producers reject stale edits and replay lost response", 
     });
     await quick.fill("Lost reply witness");
     await quick.press("Enter");
-    await ownerCard.getByRole("button", { name: "Retry save" }).click();
+    const retry = ownerCard.getByRole("button", { name: "Retry save" });
+    await expect(retry).toBeVisible();
+    await retry.click();
     await expect(
       ownerCard.getByText("Added Lost reply witness."),
     ).toBeVisible();
@@ -10425,6 +10427,12 @@ test("RS-1008 revoked Producer write refreshes membership before retry", async (
     );
     await quick.press("Enter");
     expect((await refusal).status()).toBe(403);
+    // The account refresh remounts settings with the verified new role.
+    await expect(
+      page.getByRole("status", { name: "Your role: Researcher" }),
+    ).toBeVisible();
+    await expect(dialog).toContainText("You: Researcher");
+    await dialog.locator('[data-set-sub="keywords"]').click();
     await expect(card.getByText("Role witness", { exact: true })).toBeVisible();
     await expect(quick).toHaveCount(0);
     await expect(

@@ -133,6 +133,60 @@ describe("project keyword model and transport", () => {
     await expect(readKeywords(scope())).rejects.toThrow("verify");
   });
 
+  it("keeps an ambiguous browser write retryable but forwards actual session expiry and read outages", async () => {
+    vi.stubEnv("VITE_BROWSER_AUTH", "true");
+    vi.resetModules();
+    try {
+      const browser = await import("./project-keywords-model.ts");
+      expect((await import("./browser-api.ts")).browserMode).toBe(true);
+      const unavailable = vi.fn();
+      const current = {
+        ...scope(),
+        auth: {
+          authorization: "",
+          csrfToken: "synthetic",
+          onUnavailable: unavailable,
+        },
+      };
+      vi.stubGlobal("window", {});
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockRejectedValueOnce(new TypeError("Lost reply"))
+          .mockResolvedValueOnce(
+            Response.json(
+              {
+                error: {
+                  code: "unauthenticated",
+                  message: "Sign in again",
+                  retryable: false,
+                },
+              },
+              { status: 401 },
+            ),
+          )
+          .mockRejectedValueOnce(new TypeError("Read outage")),
+      );
+      const command = browser.quickKeyword(keywordProject, "Ocean", "same-key");
+      await expect(browser.writeKeyword(current, command)).rejects.toThrow(
+        "Lost reply",
+      );
+      expect(unavailable).not.toHaveBeenCalled();
+      await expect(
+        browser.writeKeyword(current, command),
+      ).rejects.toMatchObject({ status: 401 });
+      expect(unavailable).toHaveBeenCalledExactlyOnceWith("expired");
+      await expect(browser.readKeywords(current)).rejects.toThrow(
+        "Read outage",
+      );
+      expect(unavailable.mock.calls).toEqual([["expired"], ["unavailable"]]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("preserves typed refusal through native transport and checks mutation receipt identity", async () => {
     const k = keywordFixture(10, "Ocean");
     const bridge = vi
