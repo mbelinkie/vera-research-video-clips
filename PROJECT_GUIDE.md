@@ -1030,6 +1030,13 @@ authority.
   is no stored total to repair. A failure releases an operation's hold only when
   the provider reports it, or nothing is left running there; other failures stay
   open for Retry failed. Only Producers receive spent, held or remaining.
+- The authority to run paid work lasts as long as its batch, however long the
+  job waits. The project setting, provider disclosure and monthly limit are
+  checked again right before the paid step. A new Start after an unpaid end gets
+  its own job and takes Retry away from the old one; it joins the old job
+  instead while that one may still be charged. A saved transcript that an
+  unfinished job paid for is reused, never bought again. When the free
+  translator replaces a paid one, the item says so (#963).
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.

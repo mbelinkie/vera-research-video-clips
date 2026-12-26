@@ -88,8 +88,8 @@ const cases = [
   ],
   [
     languageServices,
-    "launch_grant.service = $3 AND launch_grant.project_id = $5",
-    "launch_grant.service = $3 AND $5::uuid IS NOT NULL",
+    "launch_grant.service = $3 AND launch_grant.project_id = $4",
+    "launch_grant.service = $3 AND $4::uuid IS NOT NULL",
     authorityTests,
     jobAuthorityTest,
   ],
