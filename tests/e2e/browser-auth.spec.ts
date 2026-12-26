@@ -9482,6 +9482,33 @@ test("611 Home loading, definite list failure, real retry and offline session pr
   }
 });
 
+test("797 New project pressed while Home is loading opens once the list is there", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.continue();
+    });
+    await page.reload();
+    await requested.promise;
+    await page.locator("[data-newp-btn]").focus();
+    await page.keyboard.press("Enter");
+    hold.release();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-newp-btn]")).toBeFocused();
+  } finally {
+    hold.release();
+  }
+});
+
 test("611 Home dialog validates, retains a failed draft and reconciles uncertain create without duplicate POST", async ({
   context,
 }) => {

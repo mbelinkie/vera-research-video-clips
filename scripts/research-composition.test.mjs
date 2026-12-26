@@ -656,7 +656,14 @@ test("receipt rejects missing role, invalid image digest and omitted geometry", 
 
 test("a receipt must name each known defect and accepts nothing beyond them", () => {
   const sha = "a".repeat(40);
-  const settings = area("settings");
+  // No area has a known defect today, so one is enrolled here.
+  const enrolled = structuredClone(manifest);
+  const settings = enrolled.areas.find(({ id }) => id === "settings");
+  settings.knownFindings = settings.profiles.map((profile) => ({
+    profile,
+    finding: "control cut off at the side: Invite",
+    issue: "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+  }));
   const known = (profile) =>
     settings.knownFindings
       .filter((item) => item.profile === profile)
@@ -708,7 +715,7 @@ test("a receipt must name each known defect and accepts nothing beyond them", ()
     const next = structuredClone({ report, receipt });
     change(next.report.records[0], next.receipt.cases[0]);
     return reviewFailures(
-      manifest,
+      enrolled,
       next.report,
       [settings.id],
       next.receipt,

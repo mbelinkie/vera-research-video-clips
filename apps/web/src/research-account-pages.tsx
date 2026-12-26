@@ -448,7 +448,8 @@ export function FirstProjectPage({
   );
   const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
-    if (status === "ready") {
+    // Pressed while the list is loading, it opens once the names are there.
+    if (status !== "failed") {
       // Home has several New project buttons; close() goes back to this one.
       const active = root.current?.ownerDocument.activeElement;
       newProjectOpener.current =

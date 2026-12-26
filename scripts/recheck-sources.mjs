@@ -100,7 +100,8 @@ const mainRows = {
     must((await focused(page)) === "skind", "Kind lost focus after a choice");
     return { observed: seen.join(", ") };
   },
-  "Search and Topic": async ({ view, page, shot }) => {
+  "Search and Topic": async (ctx) => {
+    const { view, page, shot, owner, project } = ctx;
     const search = view.getByRole("searchbox", { name: "Search sources" });
     await search.focus();
     await page.keyboard.type("shade");
@@ -119,7 +120,20 @@ const mainRows = {
       async () => (await rows(view)) === 10 || "few",
       "Clearing Search",
     );
+    // The sample items have no Topics, so one quote gets one here.
+    const items = await owner("GET", `${project}/items?limit=100`);
+    const tree = items.find((item) =>
+      item.content.text?.includes("cheapest air conditioner"),
+    );
+    if (!tree.topics.length) {
+      await owner("PATCH", `${project}/items/${tree.id}`, {
+        expectedVersion: tree.version,
+        topics: ["Canopy"],
+      });
+      await open(ctx);
+    }
     const topic = view.getByRole("combobox", { name: "Topic", exact: true });
+    await topic.locator("option").nth(1).waitFor({ state: "attached" });
     const topics = await topic.locator("option").allTextContents();
     must(topics.length > 1, "no Topics to choose");
     await topic.selectOption({ label: topics[1] });
@@ -273,6 +287,24 @@ const mainRows = {
     await add.focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Add a source" });
+    if (!ctx.canWrite) {
+      // Off for a Viewer, with the reason in view (#816).
+      const reason =
+        "Adding a source needs a Researcher, Editor or Producer role.";
+      const tip = page.getByRole("tooltip");
+      await tip.waitFor(wait);
+      must((await tip.innerText()) === reason, "wrong reason");
+      const image = await ctx.shot("add-off");
+      await page.keyboard.press("Space");
+      await add.click({ force: true });
+      await page.waitForTimeout(300);
+      must((await dialog.count()) === 0, "a Viewer can open Add a source");
+      must(
+        (await add.getAttribute("aria-disabled")) === "true",
+        "the button is not marked off",
+      );
+      return { observed: `off for a Viewer: "${reason}"`, image };
+    }
     await dialog.waitFor(wait);
     must(
       await dialog.evaluate((d) => d.contains(document.activeElement)),
@@ -292,21 +324,8 @@ const mainRows = {
       async () => same(await focused(page), "addsrc"),
       "focus after Escape",
     );
-    if (!ctx.canWrite) {
-      await add.click();
-      await dialog
-        .getByLabel("Link", { exact: true })
-        .fill("https://example.org/source");
-      must(
-        await dialog
-          .getByRole("button", { name: "Add source", exact: true })
-          .isDisabled(),
-        "a Viewer can add",
-      );
-      await page.keyboard.press("Escape");
-    }
     return {
-      observed: `opens with Enter, holds Tab, closes with Escape and returns focus${ctx.canWrite ? "" : "; Add source inside is off for a Viewer"}`,
+      observed: `opens with Enter, holds Tab, closes with Escape and returns focus`,
       image,
     };
   },

@@ -378,6 +378,72 @@
       "entries": {
         "default": "TL1106 Project settings r7 - Research 980 nav.dc.html"
       }
+    },
+    {
+      "id": "rs248-pdf-sources-r3",
+      "title": "RS248 PDF sources r3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/248#issuecomment-7540496413"
+      },
+      "authority": [
+        "PDF screens in Research: adding, preparing and reading a PDF, logging a quote or a still from it, and its rows in Sources and Library"
+      ],
+      "background": [
+        "Everything around these screens: Research r14, Capture Frame r13, Pages r5 and the TL1104 header",
+        "No region is compared with it yet. #1004 and #1005 build it, and add its regions."
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/rs248-r3",
+        "files": {
+          "RS248 PDF sources r3.dc.html": {
+            "size": 225680,
+            "sha256": "2c1f221df5ac9403d0634806155c43ff1a8f0ce02d049023be71868bbf8e2367"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "RS248 PDF sources r3.dc.html"
+      }
+    },
+    {
+      "id": "tl1258-import-r3",
+      "title": "TL1258 Import from other projects r3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1258#issuecomment-7540729384"
+      },
+      "authority": [
+        "Search other projects and import, the arrivals strip, and the \"from <project>\" mark, in Research and Authoring"
+      ],
+      "background": [
+        "Only the HTML is stored here. Its runtime and assets stay in Timeline, so a region needs them first.",
+        "No region is compared with it yet. #292 and #293 build it. design/arrivals-lift-reference.json locks the same file for the arrivals strip."
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1258-r3-lift",
+        "files": {
+          "TL1258 Import from other projects r3.dc.html": {
+            "size": 202671,
+            "sha256": "9826d4587bbfe3b75a57da6f7e2c0dbfe45e5925452a8f4413c4c837fc0220b6"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1258 Import from other projects r3.dc.html"
+      }
     }
   ]
 }
