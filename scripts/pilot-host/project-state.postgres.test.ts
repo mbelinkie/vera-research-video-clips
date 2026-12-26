@@ -22,6 +22,7 @@ import {
 } from "@research-video/storage";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { inviteAndAcceptFixtureMember } from "../../tests/fixtures/project-membership.ts";
+import { confirmRightsBasis } from "../../tests/fixtures/rights-basis.ts";
 import {
   hasPostgres,
   startDisposablePostgres,
@@ -128,6 +129,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
     });
   };
   const exportBatch = async (project: string) => {
+    await confirmRightsBasis(catalog, owner, project);
     const clips = [await clip(project), await clip(project)];
     const selection = { base: "application_default" as const, overrides: {} };
     const preview = await catalog.previewProjectExportSettings(owner, project, {
@@ -556,6 +558,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       "DELETE FROM clip_candidates WHERE project_id=$1",
       "UPDATE clip_language_evidence SET clip_id=clip_id WHERE clip_id IN (SELECT id FROM clip_candidates WHERE project_id=$1)",
       "UPDATE projects SET local_processing_state='paused' WHERE id=$1",
+      "INSERT INTO project_rights_bases (project_id, version, basis, confirmed_by, confirmed_at) SELECT id, 1, 'fair_use', created_by, now() FROM projects WHERE id=$1",
     ])
       await expect(admin.query(sql, [id]), sql).rejects.toMatchObject(guarded);
     // What a person has seen is theirs, not a change to the project.

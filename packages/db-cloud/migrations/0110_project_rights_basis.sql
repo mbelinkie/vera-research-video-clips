@@ -12,6 +12,9 @@ CREATE TABLE project_rights_bases (
   PRIMARY KEY (project_id, version)
 );
 
+CREATE TRIGGER a05_project_active BEFORE INSERT ON project_rights_bases
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
+
 -- History is append-only. Deleting the project still removes its history: the
 -- project row is already gone when that cascade reaches this table.
 CREATE FUNCTION reject_project_rights_basis_change()

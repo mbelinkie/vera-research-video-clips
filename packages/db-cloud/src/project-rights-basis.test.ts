@@ -42,6 +42,8 @@ describe("migration 0110 project rights basis", () => {
       CREATE FUNCTION reject_logged_export_request_identity_update()
         RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'immutable'; END; $$;
+      CREATE FUNCTION guard_project_content()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
       CREATE TRIGGER export_requests_identity_snapshots_immutable
         BEFORE UPDATE OF job_id ON export_requests FOR EACH ROW
         EXECUTE FUNCTION reject_logged_export_request_identity_update();`);
