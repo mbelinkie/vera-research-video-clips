@@ -24210,19 +24210,19 @@ function mapProjectSummary(row: DbRow, includeRelease = true): ProjectSummary {
     ...(includeRelease &&
       row.release_revision != null && {
         releaseRevision: Number(row.release_revision),
-        ...(row.owner_display_name && {
+        ...(typeof row.owner_display_name === "string" && {
           ownerDisplayName: row.owner_display_name,
         }),
-        ...(row.archived_by_display_name && {
+        ...(typeof row.archived_by_display_name === "string" && {
           archivedByDisplayName: row.archived_by_display_name,
         }),
-        ...(row.release_released && {
+        ...(row.release_released === true && {
           release: {
             markId: row.release_mark_id,
             revision: Number(row.release_revision),
             markedBy: row.release_marked_by,
             markedAt: iso(row.release_marked_at),
-            ...(row.release_video_id && {
+            ...(typeof row.release_video_id === "string" && {
               video: {
                 videoId: row.release_video_id,
                 title: row.release_video_title,
