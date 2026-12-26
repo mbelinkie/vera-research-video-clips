@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import type { z } from "zod";
 import {
   LibraryItemSchema,
@@ -28,6 +34,7 @@ export function SelectedQuoteForm<Body>({
   read,
   onClose,
   onSaved,
+  pdfRail,
 }: {
   /** What it logs, such as "PDF quote". */
   name: string;
@@ -48,6 +55,7 @@ export function SelectedQuoteForm<Body>({
   }): z.ZodSafeParseResult<Body>;
   onClose(): void;
   onSaved(quote: Quote): void;
+  pdfRail?: { onStage(): void; copyAction: ReactNode };
 }) {
   const title = name[0]!.toUpperCase() + name.slice(1);
   const [key, setKey] = useExpiryField(
@@ -85,12 +93,15 @@ export function SelectedQuoteForm<Body>({
   const [error, setError] = useState<string>();
   const write = useResearchMutation();
   const speakerInput = useRef<HTMLInputElement>(null);
+  const isPdfRail = Boolean(pdfRail);
   useEffect(() => {
-    speakerInput.current?.focus();
-  }, []);
+    if (!isPdfRail) speakerInput.current?.focus();
+  }, [isPdfRail]);
+  const [more, setMore] = useState(false);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (write.current) return;
+    pdfRail?.onStage();
     const fields = new FormData(event.currentTarget);
     const body = read({
       idempotencyKey: key,
@@ -132,7 +143,23 @@ export function SelectedQuoteForm<Body>({
   }
   return (
     <form
-      className="research-quote-form pdf-quote-form"
+      className={`research-quote-form pdf-quote-form${pdfRail ? " pdf-rail-form" : ""}`}
+      onFocusCapture={(event) => {
+        if (
+          pdfRail &&
+          event.target instanceof HTMLElement &&
+          event.target.matches("input, textarea")
+        )
+          pdfRail.onStage();
+      }}
+      onPointerDownCapture={(event) => {
+        if (
+          pdfRail &&
+          event.target instanceof HTMLElement &&
+          event.target.matches("input, textarea")
+        )
+          pdfRail.onStage();
+      }}
       aria-label={`Log ${name}`}
       onChange={() => setKey(crypto.randomUUID())}
       onSubmit={(event) => void save(event)}
@@ -140,46 +167,97 @@ export function SelectedQuoteForm<Body>({
       <blockquote>{text}</blockquote>
       {place && <p>{place}</p>}
       <fieldset disabled={busy}>
-        <label>
-          Speaker name{" "}
-          <input
-            ref={speakerInput}
-            name="speaker"
-            maxLength={300}
-            value={speaker}
-            onChange={(event) => setSpeaker(event.target.value)}
-          />
-        </label>
-        <label>
-          Speaker title{" "}
-          <input
-            name="speakerTitle"
-            maxLength={300}
-            value={speakerTitle}
-            onChange={(event) => setSpeakerTitle(event.target.value)}
-          />
-        </label>
-        <label>
-          Topics{" "}
-          <input
-            name="topics"
-            placeholder="Comma-separated Topics"
-            value={topics}
-            onChange={(event) => setTopics(event.target.value)}
-          />
-        </label>
-        <label>
-          Note{" "}
-          <textarea
-            name="notes"
-            maxLength={20_000}
-            value={notes}
-            onChange={(event) => setNotes(event.target.value)}
-          />
-        </label>
+        {pdfRail && (
+          <span className="pdf-rail-field-heading">
+            Who is quoted <small>· optional</small>
+          </span>
+        )}
+        <div className={pdfRail ? "pdf-rail-speaker" : "selected-quote-fields"}>
+          <label>
+            {pdfRail ? (
+              <span className="pdf-rail-sr-only">Quoted person</span>
+            ) : (
+              "Speaker name "
+            )}
+            <input
+              ref={speakerInput}
+              name="speaker"
+              placeholder={pdfRail ? "Name" : undefined}
+              maxLength={300}
+              value={speaker}
+              onChange={(event) => setSpeaker(event.target.value)}
+            />
+          </label>
+          <label>
+            {pdfRail ? (
+              <span className="pdf-rail-sr-only">Role or title</span>
+            ) : (
+              "Speaker title "
+            )}
+            <input
+              name="speakerTitle"
+              placeholder={pdfRail ? "Role or title" : undefined}
+              maxLength={300}
+              value={speakerTitle}
+              onChange={(event) => setSpeakerTitle(event.target.value)}
+            />
+          </label>
+        </div>
+        {pdfRail && !(more || topics || notes) && (
+          <button
+            type="button"
+            className="pdf-rail-more"
+            aria-expanded={false}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => {
+              pdfRail.onStage();
+              setMore(true);
+            }}
+          >
+            Add topics or note
+          </button>
+        )}
+        <div
+          className={pdfRail ? "pdf-rail-extra" : "selected-quote-fields"}
+          hidden={Boolean(pdfRail && !(more || topics || notes))}
+        >
+          <label>
+            Topics{" "}
+            <input
+              name="topics"
+              placeholder="Comma-separated Topics"
+              value={topics}
+              onChange={(event) => setTopics(event.target.value)}
+            />
+          </label>
+          <label>
+            Note{" "}
+            <textarea
+              name="notes"
+              maxLength={20_000}
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+            />
+          </label>
+        </div>
         <div className="research-toolbar">
-          <button type="submit">{busy ? "Saving…" : "Save quote"}</button>
-          <button type="button" onClick={onClose}>
+          <button
+            type="submit"
+            aria-keyshortcuts={pdfRail ? "Q" : undefined}
+            onPointerDown={
+              pdfRail ? (event) => event.preventDefault() : undefined
+            }
+          >
+            {busy ? "Saving…" : pdfRail ? "Log quote · Q" : "Save quote"}
+          </button>
+          {pdfRail?.copyAction}
+          <button
+            type="button"
+            onPointerDown={
+              pdfRail ? (event) => event.preventDefault() : undefined
+            }
+            onClick={onClose}
+          >
             Cancel
           </button>
         </div>

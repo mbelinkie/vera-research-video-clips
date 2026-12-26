@@ -11,7 +11,6 @@ import {
   useRef,
   useReducer,
   useState,
-  type FormEvent,
 } from "react";
 import {
   getDocument,
@@ -43,8 +42,17 @@ import { useProjectKeywordRead } from "./video-transcript-records.ts";
 import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
 import type { PdfMatch } from "./pdf-search-index.ts";
 import { PdfPage } from "./pdf-page.tsx";
+import { copyPdfCitation, pdfCitationText } from "./pdf-clipboard.ts";
 import { SelectedQuoteForm } from "./selected-quote-form.tsx";
-import { initialPdfSelection, updatePdfSelection } from "./pdf-selection.ts";
+import {
+  initialPdfSelection,
+  updatePdfSelection,
+  type PdfSelectionOutcome,
+} from "./pdf-selection.ts";
+import {
+  restorePdfQuoteDraft,
+  pdfQuoteRailSelection,
+} from "./pdf-quote-rail-model.ts";
 import {
   researchError,
   useResearchMutation,
@@ -132,6 +140,7 @@ export function PdfWorkspace({
   canWrite,
   onLogged,
   onEdit,
+  onLibrary,
   refresh,
   recentQuote,
 }: {
@@ -142,6 +151,7 @@ export function PdfWorkspace({
   recentQuote: Quote | undefined;
   onLogged(): void;
   onEdit(quote: Quote): void;
+  onLibrary(quote: Quote): void;
 }) {
   const { projectId, id: sourceId } = source;
   const base = `${projectPath(projectId)}/pdfs/${sourceId}`;
@@ -159,7 +169,11 @@ export function PdfWorkspace({
   const [zoom, setZoom] = useExpiryField<PdfZoom>(pdfKey + ":zoom", "fit");
   const [{ content: selected, outside, problem }, dispatchSelection] =
     useReducer(updatePdfSelection, initialPdfSelection);
-  const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
+  const [draft, setDraft] = useState<{
+    digest: string;
+    scope: string;
+    selection: PdfQuoteRequest["content"];
+  }>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
 
@@ -170,6 +184,10 @@ export function PdfWorkspace({
   const token = useRef(0);
   const initialFind = useRef<PdfMatch[] | undefined>(undefined);
   const workspace = useRef<HTMLDivElement>(null);
+  const copyToken = useRef(0);
+  const [copyResult, setCopyResult] = useState<
+    { copied: true } | { copied: false; text: string }
+  >();
   const clearTransientSelection = useCallback(() => {
     const element = workspace.current;
     const layer = element?.querySelector(
@@ -183,6 +201,8 @@ export function PdfWorkspace({
     )
       selection.removeAllRanges();
     dispatchSelection({ kind: "reset" });
+    copyToken.current++;
+    setCopyResult(undefined);
   }, []);
   const [fit, setFit] = useState<{
     page: number;
@@ -224,6 +244,7 @@ export function PdfWorkspace({
       worker?.destroy();
       port?.terminate();
     }
+    clearTransientSelection();
     setView(undefined);
     async function load() {
       const response = await readAsset(
@@ -307,7 +328,7 @@ export function PdfWorkspace({
           .finally(releaseWorker);
       else releaseWorker();
     };
-  }, [base, request, retry]);
+  }, [base, request, retry, clearTransientSelection]);
 
   const loadQuotes = useCallback(
     (signal: AbortSignal) =>
@@ -328,6 +349,25 @@ export function PdfWorkspace({
   const previewPage = saved?.content.highlight?.page;
   const pdf = view?.pdf;
   const sha256 = view?.sha256;
+  const pending =
+    canWrite && draft?.digest === sha256 && draft?.scope === pdfKey
+      ? draft.selection
+      : undefined;
+  const setPending = useCallback(
+    (selection: PdfQuoteRequest["content"] | undefined) => {
+      if (!selection) setDraft(undefined);
+      else if (canWrite && sha256)
+        setDraft({ digest: sha256, scope: pdfKey, selection });
+    },
+    [canWrite, sha256, pdfKey],
+  );
+  const reportSelection = useCallback((outcome: PdfSelectionOutcome) => {
+    if (outcome.kind !== "empty") {
+      copyToken.current++;
+      setCopyResult(undefined);
+    }
+    dispatchSelection(outcome);
+  }, []);
   const [labels, setLabels] = useState<{
     pdf: PDFDocumentProxy;
     values: string[] | null;
@@ -486,8 +526,13 @@ export function PdfWorkspace({
       selection: PdfQuoteRequest["content"];
     }>(anchorKey)?.value;
     registry.consume(anchorKey);
-    if (saved?.digest === sha256) setPending(saved.selection);
-  }, [registry, canWrite, pdfKey, sha256]);
+    const restored = restorePdfQuoteDraft(canWrite, sha256, saved);
+    if (restored) {
+      setSaved(undefined);
+      setPage(restored.highlight.page);
+      setPending(restored);
+    }
+  }, [registry, canWrite, pdfKey, sha256, setPage, setPending]);
   useLayoutEffect(() => {
     if (!registry || !canWrite || !sha256 || !pending) return;
     return registry.bind(pdfKey + ":anchor", {
@@ -506,11 +551,69 @@ export function PdfWorkspace({
     setSaved(undefined);
   }
 
+  const selection = pdfQuoteRailSelection({
+    readable: Boolean(pdf && !view?.error && (!saved || pending)),
+    canWrite,
+    pending,
+    selected,
+  });
+  const selectedLabel =
+    selection && labels?.pdf === pdf
+      ? labels?.values?.[selection.highlight.page - 1]
+      : undefined;
+  const copyAction = (
+    <button
+      type="button"
+      disabled={!selection}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => {
+        if (!selection) return;
+        const id = ++copyToken.current;
+        const citation = pdfCitationText(source, selection, selectedLabel);
+        const clipboard = navigator.clipboard;
+        void copyPdfCitation(
+          citation,
+          clipboard?.writeText?.bind(clipboard),
+        ).then((result) => {
+          if (copyToken.current === id) setCopyResult(result);
+        });
+      }}
+    >
+      Copy with citation
+    </button>
+  );
+  function clearQuote() {
+    setPending(undefined);
+    clearTransientSelection();
+  }
   return (
     <div
       className="research-detail pdf-workspace"
       aria-label="PDF workspace"
       ref={workspace}
+      onKeyDown={(event) => {
+        if (
+          !(event.target instanceof HTMLElement) ||
+          !event.target.closest(".pdf-reader-scroll") ||
+          event.nativeEvent.isComposing ||
+          event.repeat ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          event.target.matches("input, textarea, [contenteditable=true]")
+        )
+          return;
+        if (event.key.toLowerCase() === "q" && canWrite && selection) {
+          const form =
+            workspace.current?.querySelector<HTMLFormElement>(".pdf-rail-form");
+          if (form) {
+            event.preventDefault();
+            form.requestSubmit();
+          }
+        } else if (event.key === "Escape" && !pending) {
+          clearTransientSelection();
+        }
+      }}
     >
       {view?.error && (
         <p role="alert">
@@ -519,7 +622,7 @@ export function PdfWorkspace({
             <button
               type="button"
               onClick={() => {
-                dispatchSelection({ kind: "reset" });
+                clearTransientSelection();
                 setPending(undefined);
                 setSaved(undefined);
                 setRetry((value) => value + 1);
@@ -531,259 +634,299 @@ export function PdfWorkspace({
         </p>
       )}
       {!view && <p role="status">Opening PDF…</p>}
-      {pdf && !view?.error && (
-        <>
-          <PdfReaderControls
-            page={controlPage}
-            total={pdf.numPages}
-            printed={printed}
-            zoom={zoom}
-            fitZoom={
-              fit?.pdf === pdf && fit.page === controlPage
-                ? fit.zoom
-                : undefined
-            }
-            blocked={Boolean(pending)}
-            query={query}
-            findCount={findMatches?.length}
-            findPosition={currentFind ? currentFind.position + 1 : 0}
-            findStatus={
-              moving && currentJump?.mode === "find"
-                ? "Moving…"
-                : query.trim() && !findMatches
-                  ? search.find?.state === "error" ||
-                    search.state?.state === "error"
-                    ? "Unavailable"
-                    : "Searching…"
-                  : ""
-            }
-            onPage={openPage}
-            onZoom={(next) => {
-              if (pending) return;
-              setJump(undefined);
-              setSaved(undefined);
-              clearTransientSelection();
-              setZoom(next);
-            }}
-            onQuery={(next) => {
-              setJump(undefined);
-              setFindCursor(undefined);
-              initialFind.current = undefined;
-              setQuery(next);
-            }}
-            onFind={(step) => {
-              if (pending || !findMatches?.length) return;
-              const previous =
-                currentJump?.mode === "find"
-                  ? currentJump.position
-                  : (currentFind?.position ?? (step > 0 ? -1 : 0));
-              requestJump(
-                "find",
-                query,
-                findMatches,
-                wrapPdfMatch(previous, step, findMatches.length),
-              );
-            }}
-          />
-          <PdfKeywordRow
-            matches={keywords}
-            index={index}
-            status={keywordStatus}
-            active={
-              currentJump?.mode === "keyword" && currentJump.state === "moving"
-                ? currentJump.label
-                : currentKeyword?.label
-            }
-            position={
-              currentJump?.mode === "keyword" &&
-              currentJump.state === "moving" &&
-              currentJump.label !== currentKeyword?.label
-                ? 0
-                : currentKeyword
-                  ? currentKeyword.position + 1
-                  : 0
-            }
-            blocked={Boolean(pending)}
-            onKeyword={(label) => {
-              const list = keywords?.get(label);
-              if (pending || !list?.length) return;
-              const previous =
-                currentJump?.mode === "keyword" && currentJump.label === label
-                  ? currentJump.position
-                  : currentKeyword?.label === label
-                    ? currentKeyword.position
-                    : -1;
-              requestJump(
-                "keyword",
-                label,
-                list,
-                wrapPdfMatch(previous, 1, list.length),
-              );
-            }}
-          />
-          {currentJump?.state === "failed" && (
-            <p role="status">
-              The match could not be located on the rendered page.
-            </p>
-          )}
-        </>
-      )}
-      {!view?.error && saved && previewPage ? (
-        <SavedPdfPage
-          key={saved.id}
-          request={request}
-          path={`${base}/pages/${previewPage}/picture`}
-          quote={saved}
-        />
-      ) : (
-        pdf && (
+      <div className="pdf-reader-pane">
+        {pdf && !view?.error && (
           <>
-            {canWrite && (
-              <button
-                type="button"
-                disabled={!selected || Boolean(pending)}
-                aria-description={
-                  pending
-                    ? "Finish logging the current quote first."
-                    : !selected
-                      ? "Select text within a PDF page first."
-                      : undefined
-                }
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => setPending(selected)}
-              >
-                Log selected text
-              </button>
+            <PdfReaderControls
+              page={controlPage}
+              total={pdf.numPages}
+              printed={printed}
+              zoom={zoom}
+              fitZoom={
+                fit?.pdf === pdf && fit.page === controlPage
+                  ? fit.zoom
+                  : undefined
+              }
+              blocked={Boolean(pending)}
+              query={query}
+              findCount={findMatches?.length}
+              findPosition={currentFind ? currentFind.position + 1 : 0}
+              findStatus={
+                moving && currentJump?.mode === "find"
+                  ? "Moving…"
+                  : query.trim() && !findMatches
+                    ? search.find?.state === "error" ||
+                      search.state?.state === "error"
+                      ? "Unavailable"
+                      : "Searching…"
+                    : ""
+              }
+              onPage={openPage}
+              onZoom={(next) => {
+                if (pending) return;
+                setJump(undefined);
+                setSaved(undefined);
+                clearTransientSelection();
+                setZoom(next);
+              }}
+              onQuery={(next) => {
+                setJump(undefined);
+                setFindCursor(undefined);
+                initialFind.current = undefined;
+                setQuery(next);
+              }}
+              onFind={(step) => {
+                if (pending || !findMatches?.length) return;
+                const previous =
+                  currentJump?.mode === "find"
+                    ? currentJump.position
+                    : (currentFind?.position ?? (step > 0 ? -1 : 0));
+                requestJump(
+                  "find",
+                  query,
+                  findMatches,
+                  wrapPdfMatch(previous, step, findMatches.length),
+                );
+              }}
+            />
+            <PdfKeywordRow
+              matches={keywords}
+              index={index}
+              status={keywordStatus}
+              active={
+                currentJump?.mode === "keyword" &&
+                currentJump.state === "moving"
+                  ? currentJump.label
+                  : currentKeyword?.label
+              }
+              position={
+                currentJump?.mode === "keyword" &&
+                currentJump.state === "moving" &&
+                currentJump.label !== currentKeyword?.label
+                  ? 0
+                  : currentKeyword
+                    ? currentKeyword.position + 1
+                    : 0
+              }
+              blocked={Boolean(pending)}
+              onKeyword={(label) => {
+                const list = keywords?.get(label);
+                if (pending || !list?.length) return;
+                const previous =
+                  currentJump?.mode === "keyword" && currentJump.label === label
+                    ? currentJump.position
+                    : currentKeyword?.label === label
+                      ? currentKeyword.position
+                      : -1;
+                requestJump(
+                  "keyword",
+                  label,
+                  list,
+                  wrapPdfMatch(previous, 1, list.length),
+                );
+              }}
+            />
+            {currentJump?.state === "failed" && (
+              <p role="status">
+                The match could not be located on the rendered page.
+              </p>
             )}
-            {canWrite && !pending && (
-              <div role="status">
-                {outside &&
-                  "Select text within a single PDF page to log a quote."}
-                {problem === "too-long" &&
-                  "This selection is too long (maximum 100,000 characters). Select a shorter passage to log a quote."}
-                {problem === "too-many-rectangles" &&
-                  "This selection has too many text fragments (maximum 200). Select a smaller passage to log a quote."}
+          </>
+        )}
+        {!view?.error && saved && previewPage && !pending ? (
+          <SavedPdfPage
+            key={saved.id}
+            request={request}
+            path={`${base}/pages/${previewPage}/picture`}
+            quote={saved}
+          />
+        ) : (
+          pdf && (
+            <>
+              <PdfPage
+                pdf={pdf}
+                page={page}
+                zoom={zoom}
+                indexedPage={index?.pages[page - 1]}
+                keywordMatches={pageKeywords}
+                jump={currentJump?.state !== "failed" ? currentJump : undefined}
+                onLocated={locateJump}
+                onNavigate={(step) => openPage(page + step)}
+                onFitZoom={reportFit}
+                navigationBlocked={Boolean(pending)}
+                highlight={(pending ?? selected)?.highlight}
+                {...(!pending ? { onSelection: reportSelection } : {})}
+              />
+            </>
+          )
+        )}
+      </div>
+      {!view?.refused && (
+        <aside className="pdf-quote-rail" aria-label="PDF quote rail">
+          {pdf && !view?.error && (
+            <section className="pdf-rail-quote" aria-label="Quote">
+              <h3>Quote</h3>
+              {!selection && <p>Select text on a page to quote it.</p>}
+              {!pending && (outside || problem) && (
+                <div role="status">
+                  {outside &&
+                    "Select text within a single PDF page to log a quote."}
+                  {problem === "too-long" &&
+                    "This selection is too long (maximum 100,000 characters). Select a shorter passage to log a quote."}
+                  {problem === "too-many-rectangles" &&
+                    "This selection has too many text fragments (maximum 200). Select a smaller passage to log a quote."}
+                </div>
+              )}
+              {selection && canWrite && sha256 ? (
+                <SelectedQuoteForm
+                  key={JSON.stringify([
+                    sha256,
+                    selection.highlight,
+                    selection.text,
+                  ])}
+                  pdfRail={{ onStage: () => setPending(selection), copyAction }}
+                  name="PDF quote"
+                  request={request}
+                  path={`${base}/quotes`}
+                  source={source}
+                  fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}:${JSON.stringify(selection.highlight)}`}
+                  text={selection.text}
+                  place={`Page ${selectedLabel && selectedLabel !== String(selection.highlight.page) ? `${selectedLabel} (PDF page ${selection.highlight.page})` : selection.highlight.page}`}
+                  read={({ speaker, speakerTitle, ...rest }) =>
+                    PdfQuoteRequestSchema.safeParse({
+                      ...rest,
+                      documentSha256: sha256,
+                      content: {
+                        ...selection,
+                        ...(speaker ? { speaker } : {}),
+                        ...(speakerTitle ? { speakerTitle } : {}),
+                      },
+                    })
+                  }
+                  onClose={clearQuote}
+                  onSaved={(quote) => {
+                    clearQuote();
+                    setSaved(quote);
+                    setQuotePage(0);
+                    onLogged();
+                  }}
+                />
+              ) : (
+                <>
+                  {selection && (
+                    <>
+                      <blockquote>{selection.text}</blockquote>
+                      <p>Page {selection.highlight.page}</p>
+                    </>
+                  )}
+                  {canWrite && (
+                    <button type="button" disabled>
+                      Log quote · Q
+                    </button>
+                  )}
+                  {copyAction}
+                  {!canWrite && (
+                    <p>
+                      You’re a Viewer, so you can read and copy with citation.
+                    </p>
+                  )}
+                </>
+              )}
+              {copyResult &&
+                (copyResult.copied ? (
+                  <p role="status">Copied with citation.</p>
+                ) : (
+                  <div>
+                    <p role="status">
+                      Could not copy automatically. Select and copy the citation
+                      below.
+                    </p>
+                    <textarea
+                      aria-label="Citation to copy"
+                      readOnly
+                      value={copyResult.text}
+                    />
+                  </div>
+                ))}
+            </section>
+          )}
+          <section className="research-quotes" aria-label="Saved PDF quotes">
+            <div className="research-toolbar">
+              <h3>Logged from this PDF</h3>
+              {saved && (
+                <button
+                  type="button"
+                  disabled={Boolean(pending)}
+                  onClick={() => onLibrary(saved)}
+                >
+                  View in Library
+                </button>
+              )}
+              {saved && !pending && !view?.notRetained && (
+                <button
+                  type="button"
+                  onClick={() => openPage(previewPage ?? page)}
+                >
+                  Back to PDF
+                </button>
+              )}
+              {canWrite && saved && !pending && (
+                <button type="button" onClick={() => onEdit(saved)}>
+                  Edit selected quote
+                </button>
+              )}
+            </div>
+            {quotes.error && <p role="alert">{quotes.error}</p>}
+            {quotes.data?.length === 0 && (
+              <p>Nothing logged from this PDF yet.</p>
+            )}
+            <ul>
+              {quotes.data?.map(
+                (item) =>
+                  item.kind === "quote" && (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        disabled={Boolean(pending)}
+                        aria-pressed={saved?.id === item.id}
+                        onClick={() => {
+                          setJump(undefined);
+                          setSaved(item);
+                          clearTransientSelection();
+                        }}
+                      >
+                        {item.content.text}
+                        {item.content.location && (
+                          <small>{item.content.location}</small>
+                        )}
+                      </button>
+                    </li>
+                  ),
+              )}
+            </ul>
+            {(quotePage > 0 || quotes.data?.length === researchPageSize) && (
+              <div className="research-toolbar">
+                <button
+                  type="button"
+                  disabled={!quotePage}
+                  onClick={() => setQuotePage(quotePage - 1)}
+                >
+                  Previous quotes
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    quotes.data?.length !== researchPageSize ||
+                    quotePage >= 3333
+                  }
+                  onClick={() => setQuotePage(quotePage + 1)}
+                >
+                  More quotes
+                </button>
               </div>
             )}
-            <PdfPage
-              pdf={pdf}
-              page={page}
-              zoom={zoom}
-              indexedPage={index?.pages[page - 1]}
-              keywordMatches={pageKeywords}
-              jump={currentJump?.state !== "failed" ? currentJump : undefined}
-              onLocated={locateJump}
-              onNavigate={(step) => openPage(page + step)}
-              onFitZoom={reportFit}
-              navigationBlocked={Boolean(pending)}
-              highlight={(pending ?? selected)?.highlight}
-              {...(canWrite && !pending
-                ? { onSelection: dispatchSelection }
-                : {})}
-            />
-          </>
-        )
-      )}
-      {pending && canWrite && sha256 && !view?.error && (
-        <SelectedQuoteForm
-          name="PDF quote"
-          request={request}
-          path={`${base}/quotes`}
-          source={source}
-          fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}:${JSON.stringify(pending.highlight)}`}
-          text={pending.text}
-          place={`Page ${pending.highlight.page}`}
-          read={({ speaker, speakerTitle, ...rest }) =>
-            PdfQuoteRequestSchema.safeParse({
-              ...rest,
-              documentSha256: sha256,
-              content: {
-                ...pending,
-                ...(speaker ? { speaker } : {}),
-                ...(speakerTitle ? { speakerTitle } : {}),
-              },
-            })
-          }
-          onClose={() => {
-            document.getSelection()?.removeAllRanges();
-            setPending(undefined);
-            dispatchSelection({ kind: "reset" });
-          }}
-          onSaved={(quote) => {
-            document.getSelection()?.removeAllRanges();
-            setPending(undefined);
-            dispatchSelection({ kind: "reset" });
-            setSaved(quote);
-            setQuotePage(0);
-            onLogged();
-          }}
-        />
-      )}
-      {!view?.refused && (
-        <section className="research-quotes" aria-label="Saved PDF quotes">
-          <div className="research-toolbar">
-            <h3>Saved quotes</h3>
-            {saved && !view?.notRetained && (
-              <button
-                type="button"
-                onClick={() => openPage(previewPage ?? page)}
-              >
-                Back to PDF
-              </button>
-            )}
-            {canWrite && saved && (
-              <button type="button" onClick={() => onEdit(saved)}>
-                Edit selected quote
-              </button>
-            )}
-          </div>
-          {quotes.error && <p role="alert">{quotes.error}</p>}
-          {quotes.data?.length === 0 && <p>No saved quotes.</p>}
-          <ul>
-            {quotes.data?.map(
-              (item) =>
-                item.kind === "quote" && (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      disabled={Boolean(pending)}
-                      aria-pressed={saved?.id === item.id}
-                      onClick={() => {
-                        setJump(undefined);
-                        setSaved(item);
-                        clearTransientSelection();
-                      }}
-                    >
-                      {item.content.text}
-                      {item.content.location && (
-                        <small>{item.content.location}</small>
-                      )}
-                    </button>
-                  </li>
-                ),
-            )}
-          </ul>
-          {(quotePage > 0 || quotes.data?.length === researchPageSize) && (
-            <div className="research-toolbar">
-              <button
-                type="button"
-                disabled={!quotePage}
-                onClick={() => setQuotePage(quotePage - 1)}
-              >
-                Previous quotes
-              </button>
-              <button
-                type="button"
-                disabled={
-                  quotes.data?.length !== researchPageSize || quotePage >= 3333
-                }
-                onClick={() => setQuotePage(quotePage + 1)}
-              >
-                More quotes
-              </button>
-            </div>
-          )}
-        </section>
+          </section>
+        </aside>
       )}
     </div>
   );

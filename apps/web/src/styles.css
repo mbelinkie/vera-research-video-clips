@@ -5568,3 +5568,147 @@ h1 {
 .pdf-keyword-menu .pdf-keyword-text {
   white-space: normal;
 }
+
+/* RS248: a bounded reading pane and independent quote rail. */
+.pdf-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 0;
+  padding: 0;
+  background: #0f1116;
+  border-radius: 0;
+  min-width: 0;
+}
+.pdf-workspace > :is([role="alert"], [role="status"]) {
+  grid-column: 1 / -1;
+  padding-inline: 12px;
+}
+.pdf-reader-pane {
+  min-width: 0;
+  padding: 8px;
+}
+.pdf-reader-pane .pdf-reader-scroll {
+  max-block-size: calc(100vh - 210px);
+  min-block-size: 160px;
+}
+.pdf-reader-pane .pdf-saved-page {
+  margin: 8px auto;
+}
+.pdf-quote-rail {
+  min-width: 0;
+  border-inline-start: 1px solid #262b33;
+  background: #131519;
+  max-block-size: calc(100vh - 140px);
+  overflow: auto;
+}
+.pdf-rail-quote,
+.pdf-quote-rail .research-quotes {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #262b33;
+  font-size: 12.5px;
+}
+.pdf-quote-rail h3 {
+  margin: 0;
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #c3c8d0;
+}
+.pdf-quote-rail blockquote {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 150px;
+  overflow: auto;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #0c0e12;
+  font:
+    14px/1.55 Georgia,
+    serif;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.pdf-rail-form {
+  margin: 0;
+}
+.pdf-rail-form fieldset {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.selected-quote-fields {
+  display: contents;
+}
+.pdf-rail-speaker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pdf-rail-form :is(input, textarea),
+.pdf-rail-quote > div > textarea {
+  width: 100%;
+  min-width: 0;
+}
+.pdf-rail-extra:not([hidden]) {
+  display: grid;
+  gap: 8px;
+}
+.pdf-rail-form .pdf-rail-more {
+  justify-self: start;
+}
+.pdf-rail-field-heading {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.pdf-rail-field-heading small {
+  font-weight: 400;
+  color: #9aa1ab;
+}
+.pdf-rail-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.pdf-rail-form button[type="submit"]:not(:disabled) {
+  background: #c49b50;
+  color: #17120a;
+  border-color: #d1ad67;
+}
+.pdf-quote-rail .research-quotes ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.pdf-quote-rail .research-quotes li button {
+  font-size: 13px;
+}
+.pdf-quote-rail :focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+.pdf-reader-pane .pdf-text-layer ::selection {
+  background: #b9d3f5;
+  color: transparent;
+}
+@media (max-width: 1100px) {
+  .pdf-workspace {
+    grid-template-columns: minmax(0, 1fr) 316px;
+  }
+}
+@media (max-width: 720px) {
+  .pdf-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pdf-quote-rail {
+    border-inline-start: 0;
+    max-block-size: none;
+  }
+}

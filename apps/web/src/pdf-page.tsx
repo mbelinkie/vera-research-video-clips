@@ -340,6 +340,56 @@ export function PdfPage({
           if (event.key === "PageUp" || event.key === "PageDown") {
             event.preventDefault();
             if (!navigationBlocked) onNavigate(event.key === "PageUp" ? -1 : 1);
+          } else if (
+            event.key.startsWith("Arrow") &&
+            !navigationBlocked &&
+            current &&
+            status === "ready" &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.nativeEvent.isComposing
+          ) {
+            const layer = text.current;
+            const selection = layer?.ownerDocument.getSelection();
+            if (!layer || !selection || typeof selection.modify !== "function")
+              return;
+            event.preventDefault();
+            const walker = layer.ownerDocument.createTreeWalker(layer, 4);
+            const first = walker.nextNode();
+            if (!first) return;
+            if (
+              !layer.contains(selection.anchorNode) ||
+              !layer.contains(selection.focusNode)
+            )
+              selection.collapse(first, 0);
+            const anchor = selection.anchorNode!;
+            const focus = selection.focusNode!;
+            const anchorOffset = selection.anchorOffset;
+            const focusOffset = selection.focusOffset;
+            const horizontal =
+              event.key === "ArrowLeft" || event.key === "ArrowRight";
+            selection.modify(
+              event.shiftKey ? "extend" : "move",
+              event.key === "ArrowLeft" || event.key === "ArrowUp"
+                ? "backward"
+                : "forward",
+              horizontal ? "word" : "line",
+            );
+            // The current page is the capture boundary; a native movement may
+            // not silently extend into toolbar or rail text.
+            if (
+              !layer.contains(selection.anchorNode) ||
+              !layer.contains(selection.focusNode)
+            )
+              selection.setBaseAndExtent(
+                anchor,
+                anchorOffset,
+                focus,
+                focusOffset,
+              );
+            if (wrapper.current)
+              onSelection?.(readPdfSelection(page, wrapper.current, layer));
           }
         }}
       >
