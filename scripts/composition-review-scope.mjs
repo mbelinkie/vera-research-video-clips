@@ -18,13 +18,19 @@ const screenRules = [
   ],
   [
     ["add-source"],
-    /^apps\/web\/src\/(?:add-source-short-window\.css|lifted\/add-source-(?:link|web-file)\.generated\.(?:tsx|css))$/,
+    /^apps\/web\/src\/(?:add-source-short-window\.css|lifted\/add-source-link\.generated\.(?:tsx|css))$/,
+  ],
+  [
+    ["add-source", "add-source-states"],
+    /^apps\/web\/src\/lifted\/add-source-web-file\.generated\.(?:tsx|css)$/,
   ],
 ];
 
 const nonvisualRules = [
-  /^(?:README|AGENTS|CLAUDE|DECISIONS|CONTEXT|PROJECT_GUIDE)\.md$/,
-  /^docs\/(?!design\/).+\.md$/,
+  /^\.github\/workflows\//,
+  /^infra\//,
+  // These help files are loaded by the app and can change visible text.
+  /^(?!help\/(?:pages|empty-screens)\/).+\.md$/,
   /^(?:apps|packages)\/[^/]+\/src\/.+\.test\.tsx?$/,
   /^scripts\/[^/]+\.test\.mjs$/,
   /^tests\/.+\.test\.(?:mjs|tsx?)$/,
@@ -46,8 +52,9 @@ function isRepoPath(path) {
  * Each record has a status and explicit oldPath and newPath fields. Use null
  * for the missing side of an addition or deletion, the same path for an
  * in-place modification, and both names for a rename or copy.
- * An empty result means no composition receipt is required. The manifest's
- * separateAreas use their own captures and are outside this receipt format.
+ * An empty result means no visual review is required. Pass IDs from `areas`
+ * to the receipt verifier and use the capture listed in `separateAreas` for
+ * each affected area in that group.
  */
 export function requiredCompositionReviewAreas(input) {
   const { changedFileCount, files } = input ?? {};
@@ -85,7 +92,8 @@ export function requiredCompositionReviewAreas(input) {
     if (hasNew) paths.add(newPath);
   }
 
-  const allAreas = loadCoverage().areas.map(({ id }) => id);
+  const { areas, separateAreas } = loadCoverage();
+  const allAreas = [...areas, ...separateAreas].map(({ id }) => id);
   const required = new Set();
   for (const path of paths) {
     if (nonvisualRules.some((pattern) => pattern.test(path))) continue;

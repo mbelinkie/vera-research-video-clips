@@ -255,8 +255,23 @@ test("screen-local paths select the union of their receipt areas in manifest ord
   );
 });
 
-test("shared or ambiguous paths require all composition receipt areas", () => {
-  const allAreas = manifest.areas.map(({ id }) => id);
+test("the hosted File tab requires both Add a source captures", () => {
+  for (const extension of ["tsx", "css"]) {
+    assert.deepEqual(
+      areasFor(
+        modified(
+          `apps/web/src/lifted/add-source-web-file.generated.${extension}`,
+        ),
+      ),
+      ["add-source", "add-source-states"],
+    );
+  }
+});
+
+test("shared or ambiguous paths require all composition review areas", () => {
+  const allAreas = [...manifest.areas, ...manifest.separateAreas].map(
+    ({ id }) => id,
+  );
   for (const path of [
     "apps/web/src/styles.css",
     "apps/web/src/research-frame-header.tsx",
@@ -266,7 +281,8 @@ test("shared or ambiguous paths require all composition receipt areas", () => {
     "apps/web/public/player.test.js",
     "apps/cloud-api/src/research-catalog.ts",
     "help/pages/add-source.md",
-    "docs/design/proposed-changes.md",
+    "help/empty-screens/sources.md",
+    ".github/actions/setup/action.yml",
     "design/fidelity/composition.json",
     "tests/fixtures/pdf-document.ts",
   ]) {
@@ -283,15 +299,19 @@ test("shared or ambiguous paths require all composition receipt areas", () => {
 
 test("known nonvisual changes need no composition receipt", () => {
   assert.deepEqual(areasFor(), []);
-  assert.deepEqual(
-    areasFor(
-      modified("README.md"),
-      modified("docs/evidence/recheck-791.md"),
-      modified("apps/web/src/library-detail-export.test.ts"),
-      modified("tests/e2e/research-catalog.spec.ts"),
-    ),
-    [],
-  );
+  for (const path of [
+    "README.md",
+    "docs/evidence/recheck-791.md",
+    "docs/design/proposed-changes.md",
+    "specs/active/example.md",
+    "design/fidelity/composition-review.md",
+    ".github/workflows/test.yml",
+    "infra/aws/template.yaml",
+    "apps/web/src/library-detail-export.test.ts",
+    "tests/e2e/research-catalog.spec.ts",
+  ]) {
+    assert.deepEqual(areasFor(modified(path)), [], path);
+  }
 });
 
 test("additions, deletions, moves and copies classify every applicable path", () => {
