@@ -151,6 +151,8 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  // A press remembered from while the list loaded ends if the list fails.
+  if (open && status === "failed") setOpen(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
     null,

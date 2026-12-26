@@ -45,12 +45,12 @@ others: #804, #805.
 
 ## Found this time
 
-| Fault                                                                               | Result                                                         |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Home: New project did nothing if pressed while the list was loading                 | Fixed here; BA "797 New project pressed while Home is loading" |
-| Home: New project does nothing, and says nothing, when the list failed              | #1061                                                          |
-| Projects list at 900px and narrower: ⋯ drops to its own line                        | #1060 ([picture](r-734c-home-menu-760-large.png))              |
-| Drawn but switched off with no ticket: Open in Desktop; Delete…; export destination | #1057, #1058, #1059, now in `unavailableControls`              |
+| Fault                                                                                                           | Result                                                         |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Home: New project did nothing if pressed while the list was loading                                             | Fixed here; BA "797 New project pressed while Home is loading" |
+| Home: New project does nothing, and says nothing, when the list failed                                          | #1061                                                          |
+| Projects list at 900px and narrower: ⋯ drops to its own line                                                    | #1060 ([picture](r-734c-home-menu-760-large.png))              |
+| Drawn but switched off with no ticket: Open in Desktop; Delete…; export destination; two "Later" settings cards | #1057, #1058, #1059, #1065, now in `unavailableControls`       |
 
 ## Looked at
 

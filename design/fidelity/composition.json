@@ -627,6 +627,10 @@
         {
           "file": "library-web-export-panel.tsx",
           "text": "direct handoff is not available yet."
+        },
+        {
+          "file": "library-web-export-panel.tsx",
+          "text": "desktopUnavailable: true"
         }
       ]
     },
@@ -655,6 +659,310 @@
         {
           "file": "library-detail-export.tsx",
           "text": "Destination is configured outside this sheet."
+        },
+        {
+          "file": "lifted/library-detail-values.ts",
+          "text": "exDestDisabled: true"
+        }
+      ]
+    },
+    {
+      "id": "settings.desc",
+      "area": "settings",
+      "control": "Project settings: Description",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"desc\", \"Description\""
+        }
+      ]
+    },
+    {
+      "id": "settings.rights",
+      "area": "settings",
+      "control": "Project settings: Rights basis",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/335",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"rights\", \"Rights basis\""
+        }
+      ]
+    },
+    {
+      "id": "settings.svc-asr",
+      "area": "settings",
+      "control": "Project settings: Online transcription",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"svc-asr\", \"Online transcription\""
+        }
+      ]
+    },
+    {
+      "id": "settings.svc-mt",
+      "area": "settings",
+      "control": "Project settings: Online translation",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"svc-mt\", \"Online translation\""
+        }
+      ]
+    },
+    {
+      "id": "settings.svc-tts",
+      "area": "settings",
+      "control": "Project settings: Narration voices",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"svc-tts\", \"Narration voices\""
+        }
+      ]
+    },
+    {
+      "id": "settings.limit",
+      "area": "settings",
+      "control": "Project settings: Monthly limit",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"limit\", \"Monthly limit\""
+        }
+      ]
+    },
+    {
+      "id": "settings.keywords",
+      "area": "settings",
+      "control": "Project settings: Keywords",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1008",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"keywords\", \"Keywords\""
+        }
+      ]
+    },
+    {
+      "id": "settings.presenter",
+      "area": "settings",
+      "control": "Project settings: Presenter image",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"presenter\", \"Presenter image\""
+        }
+      ]
+    },
+    {
+      "id": "settings.pace",
+      "area": "settings",
+      "control": "Project settings: Narration pace",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"pace\", \"Narration pace\""
+        }
+      ]
+    },
+    {
+      "id": "settings.cutwarn",
+      "area": "settings",
+      "control": "Project settings: B-roll cut warnings",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/331",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"cutwarn\", \"B-roll cut warnings\""
+        }
+      ]
+    },
+    {
+      "id": "settings.fmt",
+      "area": "settings",
+      "control": "Project settings: Video format",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"fmt\", \"Video format\""
+        }
+      ]
+    },
+    {
+      "id": "settings.voice",
+      "area": "settings",
+      "control": "Project settings: Narrator voice",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"voice\", \"Narrator voice\""
+        }
+      ]
+    },
+    {
+      "id": "settings.trlist",
+      "area": "settings",
+      "control": "Project settings: Transitions",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"trlist\", \"Transitions\""
+        }
+      ]
+    },
+    {
+      "id": "settings.trans",
+      "area": "settings",
+      "control": "Project settings: Default transitions",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"trans\", \"Default transitions\""
+        }
+      ]
+    },
+    {
+      "id": "settings.tpl",
+      "area": "settings",
+      "control": "Project settings: Graphics templates",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"tpl\", \"Graphics templates\""
+        }
+      ]
+    },
+    {
+      "id": "settings.tplfile",
+      "area": "settings",
+      "control": "Project settings: Add a template from a file",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1065",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"tplfile\", \"Add a template from a file\""
+        }
+      ]
+    },
+    {
+      "id": "settings.wot",
+      "area": "settings",
+      "control": "Project settings: Wall of Text countdown",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"wot\", \"Wall of Text countdown\""
+        }
+      ]
+    },
+    {
+      "id": "settings.still",
+      "area": "settings",
+      "control": "Project settings: Still length",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"still\", \"Still length\""
+        }
+      ]
+    },
+    {
+      "id": "settings.motion",
+      "area": "settings",
+      "control": "Project settings: Image motion",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"motion\", \"Image motion\""
+        }
+      ]
+    },
+    {
+      "id": "settings.bg",
+      "area": "settings",
+      "control": "Project settings: Background behind images",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"bg\", \"Background behind images\""
+        }
+      ]
+    },
+    {
+      "id": "settings.bars",
+      "area": "settings",
+      "control": "Project settings: Hide black bars in footage",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"bars\", \"Hide black bars in footage\""
+        }
+      ]
+    },
+    {
+      "id": "settings.grade",
+      "area": "settings",
+      "control": "Project settings: Grade and framing per recording",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/558",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"grade\", \"Grade and framing per recording\""
+        }
+      ]
+    },
+    {
+      "id": "settings.color",
+      "area": "settings",
+      "control": "Project settings: Color conversion",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1065",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"color\", \"Color conversion\""
+        }
+      ]
+    },
+    {
+      "id": "settings.drive",
+      "area": "settings",
+      "control": "Project settings: Drive uploads",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"drive\", \"Drive uploads\""
+        }
+      ]
+    },
+    {
+      "id": "settings.presets",
+      "area": "settings",
+      "control": "Project settings: Render presets",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"presets\", \"Render presets\""
         }
       ]
     }

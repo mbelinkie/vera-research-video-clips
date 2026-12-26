@@ -35,6 +35,59 @@ test("a new switched-off control fails until it is listed", () => {
   assert.deepEqual(unavailableProblems(listed, added), []);
 });
 
+test("every known wording, and a button that is always off, is caught", () => {
+  for (const line of [
+    'title="Coming later"',
+    'reason = "Editing is not available yet."',
+    '"You can’t add keywords here yet."',
+    '"You can\'t change this here yet."',
+    '"Deleting this item type is not supported."',
+    '"The folder is configured outside this sheet."',
+    '"No same-source extraction retry is available."',
+    '"Open VERA Desktop directly to add local files."',
+    "<button disabled>Go</button>",
+    '<input type="radio" disabled aria-label="Go" />',
+    "disabled",
+    "disabled={true}",
+    'aria-disabled="true"',
+    "goDisabled: true,",
+  ])
+    assert.equal(
+      findUnfinished([{ file: "a.tsx", text: line }]).length,
+      1,
+      line,
+    );
+  for (const line of [
+    "disabled={busy}",
+    "disabled?: boolean;",
+    "'[aria-disabled=\"true\"]'",
+    '"The administrator disabled this model."',
+    '"Your sources are not saved yet."',
+  ])
+    assert.equal(
+      findUnfinished([{ file: "a.tsx", text: line }]).length,
+      0,
+      line,
+    );
+});
+
+test("each switched-off settings card needs its own entry", () => {
+  const added = files.map(({ file, text }) => ({
+    file,
+    text:
+      file === "research-settings-r7.tsx"
+        ? text.replace(
+            '["desc", "Description"',
+            '["music", "Music", notYet],\n      ["desc", "Description"',
+          )
+        : text,
+  }));
+  assert.match(
+    unavailableProblems(manifest, added).join("\n"),
+    /research-settings-r7\.tsx:\d+ says .*"music", "Music", notYet/u,
+  );
+});
+
 test("no entry can be dropped while its control is still off", () => {
   for (const { id } of manifest.unavailableControls) {
     // One line of code covers both this and header.authoring.

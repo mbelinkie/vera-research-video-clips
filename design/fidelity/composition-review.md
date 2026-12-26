@@ -59,10 +59,12 @@ does an entry whose control now works. The nightly verifiers fail if a ticket is
 closed. A control that is off for a role, a missing file or a running save is
 not one of these.
 
-The check knows these controls by the words they show, such as "Coming later".
-A new wording has to be added to `UNFINISHED` in
-`scripts/unavailable-controls.mjs`. A dead control that says nothing is not
-caught by it.
+The check finds these controls in three ways: the words they show, such as
+"Coming later"; a control that is always off, whatever it says; and each Project
+settings card that gives a reason. A new wording has to be added to `WORDINGS`
+in `scripts/unavailable-controls.mjs`. Not caught: a control that looks on but
+does nothing, and one switched off by a condition that is always true, unless
+its words are known.
 
 A ticket for a screen closes only when each control on it works, or has its own
 open ticket here.

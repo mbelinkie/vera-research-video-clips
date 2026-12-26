@@ -15,30 +15,74 @@ const SOURCE = "apps/web/src";
 const ISSUE =
   /^https:\/\/github\.com\/(mbelinkie\/(?:vera-research-video-clips|vera-script-to-timeline))\/issues\/([1-9]\d*)$/;
 /** How the app says that something is not built. Add a new wording here. */
-export const UNFINISHED =
-  /coming later|not available yet|item type is not supported|configured outside this sheet|extraction retry is available|directly to add local files/iu;
-/** The same words, but about something that is still loading. */
+export const WORDINGS = [
+  /coming later/iu,
+  /not available yet/iu,
+  /(?:can|could)(?:not|[’']t) [^"]*\bhere yet\b/iu,
+  /item type is not supported/iu,
+  /configured outside this sheet/iu,
+  /extraction retry is available/iu,
+  /directly to add local files/iu,
+];
+/** A control with no condition for being on, whatever it says. */
+const ALWAYS_OFF =
+  /(?:^|\s)disabled(?=$|\s*\/?>|\s+[a-z-]+=)|(?<![[-])\b(?:aria-)?disabled=(?:\{true\}|"true")|(?:Disabled|Unavailable): true\b/u;
+/** A Project settings card that gives a reason why it cannot be used. */
+const SETTINGS = "research-settings-r7.tsx";
+const CARD = /\[\s*"[\w-]+",\s*"[A-Z][^"]+",\s*(?:notYet|"[^"]+")/gu;
+/** Matches that are not an unfinished control, how often each occurs, and why. */
 const NOT_A_CONTROL = [
+  // Still loading, not unbuilt.
   {
     file: "research-catalog.tsx",
     text: "The clip source is not available yet.",
+    times: 1,
   },
+  // This page was saved without words to select. Draw box works.
+  { file: "web-page-workspace.tsx", text: 'aria-disabled="true"', times: 1 },
+  // A saved translation provider that is no longer offered.
+  {
+    file: "language-service-panels.tsx",
+    text: "<option value={translationPreference.providerId} disabled>",
+    times: 1,
+  },
+  // The parts every settings card is drawn from. Each card is found by itself.
+  { file: SETTINGS, text: "const notYet =", times: 1 },
+  { file: SETTINGS, text: '["images", "Images"', times: 1 }, // only a heading
+  { file: SETTINGS, text: "disabled", times: 7 },
 ];
 
-/** Lines the app shows to people that say something is not built. */
+/** Places in the app where a control is off because it is not built. */
 export function findUnfinished(files) {
-  return files.flatMap(({ file, text }) =>
-    text
-      // Comments keep their line breaks, so line numbers stay right.
-      .replace(/\/\*[\s\S]*?\*\//gu, (comment) => comment.replace(/.+/gu, ""))
+  return files.flatMap(({ file, text }) => {
+    // Comments keep their line breaks, so line numbers stay right.
+    let code = text.replace(/\/\*[\s\S]*?\*\//gu, (comment) =>
+      comment.replace(/.+/gu, ""),
+    );
+    const cards = [];
+    if (file === SETTINGS)
+      code = code.replace(CARD, (card, start) => {
+        cards.push({
+          file,
+          line: code.slice(0, start).split("\n").length,
+          text: card.replace(/\s+/gu, " ").replace("[ ", "["),
+        });
+        return card.replace(/.+/gu, "");
+      });
+    return code
       .split("\n")
       .map((line, index) => ({
         file,
         line: index + 1,
         text: line.replace(/^\s*\/\/.*|\s\/\/ .*$/u, "").trim(),
       }))
-      .filter((found) => UNFINISHED.test(found.text)),
-  );
+      .filter(
+        (found) =>
+          ALWAYS_OFF.test(found.text) ||
+          WORDINGS.some((wording) => wording.test(found.text)),
+      )
+      .concat(cards);
+  });
 }
 
 export function readAppSource() {
@@ -81,6 +125,13 @@ export function unavailableProblems(manifest, files) {
       problems.push(
         `${line.file}:${line.line} says a control is not built, but it is not in unavailableControls: ${line.text}`,
       );
+  for (const place of NOT_A_CONTROL) {
+    const times = found.filter((line) => at(place, line)).length;
+    if (files.some(({ file }) => file === place.file) && times !== place.times)
+      problems.push(
+        `${place.file}: "${place.text}" is excused ${place.times} times but found ${times} times`,
+      );
+  }
   for (const site of sites)
     if (!found.some((line) => at(site, line)))
       problems.push(
