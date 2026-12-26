@@ -85,6 +85,22 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
   { kind: "data", methods: ["POST"], path: /^\/api\/problem-reports$/u },
 ];
 
+/** POSTs that only look something up. They use a running place like every other
+ * read, but no change allowance: a page sends one for each footage picture. */
+const lookups = new RegExp(
+  "^/authoring/(?:research-(?:media|library-media|clip-prior-use|footage-overlap|trim-timing)" +
+    "|visual-preview|projection|script-preview-media" +
+    `|projects/${uuid}/(?:document/page-authoring/(?:compare|job|preview|current|saved-page)` +
+    `|research-choices/${uuid}/preview))$`,
+  "u",
+);
+
+/** Does this Authoring request leave the project as it was? */
+export const isLookup = (method: string, { kind, path }: MatchedAddress) =>
+  method === "GET" ||
+  kind === "ticket" ||
+  (method === "POST" && lookups.test(path));
+
 export type MatchedAddress = {
   kind: AuthoringAddressKind;
   project?: string;

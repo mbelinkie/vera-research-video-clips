@@ -9,6 +9,7 @@ import {
   ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
+  OwnHomeStateSchema,
   OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
@@ -166,8 +167,11 @@ export function createRouteModel(
     }
     if (url.origin !== origin || url.username || url.password)
       return blocked("External request");
-    if (request.method !== "GET") return blocked("Read-only fixture");
     const path = url.pathname;
+    // Opening a project only remembers where this person was (#306).
+    if (request.method === "POST" && path === scope + "/opened" && !url.search)
+      return reply(null);
+    if (request.method !== "GET") return blocked("Read-only fixture");
     if (
       path === "/" ||
       path === "/index.html" ||
@@ -178,6 +182,22 @@ export function createRouteModel(
     if (path === "/cloud-api/api/session" && !url.search) return reply(session);
     if (path === "/cloud-api/api/projects" && !url.search)
       return reply(projects);
+    if (path === "/cloud-api/api/home" && !url.search)
+      return reply(
+        OwnHomeStateSchema.parse({
+          authoringGated: true,
+          ownProjectNames: role === "owner" ? [name] : [],
+          projects: [
+            {
+              projectId,
+              lastMode: "research",
+              opensIn: "research",
+              researchUpdated: false,
+              authoringUpdated: null,
+            },
+          ],
+        }),
+      );
     // The shared access panel lists pending invitations and open projects;
     // this synthetic owner has neither.
     if (
