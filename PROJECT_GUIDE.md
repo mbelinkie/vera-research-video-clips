@@ -1828,6 +1828,12 @@ start/lease/heartbeat state, cancel intent, cooperative local abort and child
 process termination, verified scratch cleanup, and immutable canceled-result
 reconciliation mutually exclusive with success and failure.
 
+A computer sets an accepted export aside only when the server answers
+`logged_export_access_ended`: its project was deleted or the person left it. The
+finished files stay and the reason is recorded apart from the terminal outcome.
+Every other failure is retried on that export's own schedule while others run
+(#1020).
+
 M5-21 completed 2026-08-21. Accepted logged work now starts only after the
 cloud creates or exactly replays one durable execution identity bound to its
 accepted delivery generation, pinned worker epoch, positive attempt, opaque

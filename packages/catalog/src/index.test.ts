@@ -27,6 +27,7 @@ import {
   type NormalizedTranscript,
   type ReviseClipRangeRequest,
   type TranscriptManifest,
+  LoggedExportAccessEndedCode,
 } from "@research-video/contracts";
 import {
   canonicalJson,
@@ -15161,6 +15162,105 @@ describe("logged export delivery", () => {
       ).result.requestId,
     ).toBe(fixture.accepted.request.id);
   });
+
+  it.each(["the project is deleted", "the person is removed"] as const)(
+    "tells only the worker holding an accepted export that its access ended when %s (#1020)",
+    async (how) => {
+      const fixture = await createAcceptedLoggedExportResultFixture();
+      const { catalog, owner, accepted } = fixture;
+      const { projectId } = accepted.request;
+      const held = {
+        workerId: accepted.workerId,
+        workerEpoch: accepted.workerEpoch,
+        deliveryId: accepted.deliveryId,
+        generation: accepted.generation,
+        reservationToken: accepted.reservationToken,
+      };
+      const started = await catalog.startLoggedExportExecution(owner, held);
+      if (started.status !== "started") throw new Error("Expected a start.");
+      const { executionId, attempt, leaseToken } = started.execution;
+
+      if (how === "the project is deleted")
+        await catalog.changeProjectState(owner, projectId!, "delete", {
+          expectedVersion: (await catalog.getProject(owner, projectId!))
+            .version,
+          idempotencyKey: randomUUID(),
+        });
+      else
+        await fixture.database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [projectId, owner.userId],
+        );
+
+      const identity = {
+        schemaVersion: 1 as const,
+        requestId: accepted.request.id,
+        jobId: accepted.request.jobId,
+        projectId: projectId!,
+        clipId: accepted.request.clipId!,
+      };
+      const cleanup = {
+        lifecycle: "deleted" as const,
+        deletedAt: "2026-08-20T12:00:00.000Z",
+      };
+      const calls = (as: typeof owner, token = held.reservationToken) => {
+        const command = { ...held, reservationToken: token };
+        return [
+          catalog.startLoggedExportExecution(as, command),
+          catalog.heartbeatLoggedExportExecution(as, {
+            ...command,
+            executionId,
+            attempt,
+            leaseToken,
+          }),
+          catalog.reconcileLoggedExportSuccess(as, {
+            ...command,
+            result: fixture.result,
+          }),
+          catalog.reconcileLoggedExportFailure(as, {
+            ...command,
+            result: {
+              ...identity,
+              attempt: 1,
+              error: { code: "renderer_failed", message: "Renderer failed." },
+              sourceCleanup: cleanup,
+            },
+          }),
+          catalog.reconcileLoggedExportCanceled(as, {
+            ...command,
+            executionId,
+            leaseToken,
+            result: {
+              ...identity,
+              reason: "execution_lease_lost",
+              attempt: 1,
+              executionId,
+              executionAttempt: 1,
+              sourceCleanup: cleanup,
+            },
+          }),
+        ];
+      };
+      const codes = async (attempts: Array<Promise<unknown>>) =>
+        (await Promise.allSettled(attempts)).map((outcome) =>
+          outcome.status === "rejected"
+            ? (outcome.reason as { code?: string }).code
+            : "accepted",
+        );
+      const stranger = fixtureActor("export-access-stranger");
+      await catalog.registerUser(stranger, "Stranger");
+
+      expect(await codes(calls(owner))).toEqual(
+        Array(5).fill(LoggedExportAccessEndedCode),
+      );
+      // A wrong token or another person learns nothing about the project.
+      for (const other of [
+        await codes(calls(owner, randomUUID())),
+        await codes(calls(stranger)),
+      ])
+        expect(other).not.toContain(LoggedExportAccessEndedCode);
+    },
+  );
 
   it("rejects a revoked pinned worker without changing the accepted export", async () => {
     const fixture = await createAcceptedLoggedExportResultFixture();

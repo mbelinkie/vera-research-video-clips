@@ -12,7 +12,6 @@ import {
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
   ClaimLoggedExportDeliveryResponseSchema,
-  ProcessAcceptedLoggedExportResponseSchema,
   LoggedExportDeliverySchema,
   LoggedExportFailureSchema,
   LoggedExportCanceledSchema,
@@ -103,7 +102,10 @@ import {
 } from "./working-files.ts";
 import { CloudDerivedTranslationClient } from "./derived-translation-client.ts";
 import { createPreferredLocalTranslationResolver } from "./preferred-local-translation.ts";
-import { LocalExportSupervisor } from "./export-supervisor.ts";
+import {
+  LocalExportSupervisor,
+  processAndSettleLoggedExport,
+} from "./export-supervisor.ts";
 import {
   ClipCommentOutboxService,
   type ClipCommentCloudCommand,
@@ -451,31 +453,24 @@ if (desktopSessionSecret) {
     heartbeat: async () => {
       await injectAutomaticExportRoute("/api/export-workers/heartbeat");
     },
-    nextAcceptedLoggedRequestId: () =>
-      exportQueue.getNextRunnableAcceptedLoggedDelivery()?.request.id,
+    nextAcceptedLoggedRequestId: (skipped) =>
+      exportQueue.getNextRunnableAcceptedLoggedDelivery(skipped)?.request.id,
     claimLoggedRequestId: async () => {
       const response = ClaimLoggedExportDeliveryResponseSchema.parse(
         await injectAutomaticExportRoute("/api/export-deliveries/claim"),
       );
       return response.delivery?.request.id;
     },
-    processLogged: async (requestId) => {
-      const response = ProcessAcceptedLoggedExportResponseSchema.parse(
-        await injectAutomaticExportRoute("/api/export-deliveries/process", {
-          requestId,
-          authorizationConfirmed: true,
-        }),
-      );
-      exportQueue.markLoggedExportReconciled(
+    processLogged: (requestId) =>
+      processAndSettleLoggedExport(
         requestId,
-        response.execution === "complete" ||
-          response.execution === "already_complete"
-          ? "success"
-          : response.execution === "failed"
-            ? "failure"
-            : "canceled",
-      );
-    },
+        () =>
+          injectAutomaticExportRoute("/api/export-deliveries/process", {
+            requestId,
+            authorizationConfirmed: true,
+          }),
+        exportQueue,
+      ),
     nextExportOnlyRequestId: () => exportQueue.getNextRunnableExportOnly()?.id,
     processExportOnly: async (requestId) => {
       await executeLocalExport({
