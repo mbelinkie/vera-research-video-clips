@@ -16652,19 +16652,22 @@ export class SharedProjectCatalog {
         return this.loadManualTimedTranscriptImportStatus(importId);
       }
       const takeoverToken = randomUUID();
-      const resumed = await this.database.query<DbRow>(
-        `UPDATE manual_timed_transcript_imports
+      const resumed = await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
+        return this.database.query<DbRow>(
+          `UPDATE manual_timed_transcript_imports
          SET finalization_token = $1, finalization_started_at = $2,
              version = version + 1
          WHERE id = $3 AND state = 'finalizing' AND finalization_token = $4
          RETURNING *`,
-        [
-          takeoverToken,
-          this.now().toISOString(),
-          importId,
-          importRow.finalization_token,
-        ],
-      );
+          [
+            takeoverToken,
+            this.now().toISOString(),
+            importId,
+            importRow.finalization_token,
+          ],
+        );
+      });
       if (!resumed.rows[0]) {
         return this.loadManualTimedTranscriptImportStatus(importId);
       }
@@ -16736,6 +16739,7 @@ export class SharedProjectCatalog {
     let reserved = resuming;
     if (!resuming)
       await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
         const locked = await this.database.query<DbRow>(
           `SELECT state, expires_at, finalize_idempotency_key,
                   finalize_request_sha256
@@ -16851,6 +16855,7 @@ export class SharedProjectCatalog {
       });
 
       await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
         const locked = await this.database.query<DbRow>(
           `SELECT mi.*, pv.version AS current_project_video_version,
                 v.duration_ms AS current_duration_ms,
@@ -17163,6 +17168,7 @@ export class SharedProjectCatalog {
     const activatedAt = this.now().toISOString();
     let status: ManualTimedTranscriptActivationStatus | undefined;
     await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const projectVideo = await this.database.query<DbRow>(
         `SELECT pv.version, pv.active_transcript_version_id,
                 pv.current_language_decision_id,
@@ -18878,39 +18884,50 @@ export class SharedProjectCatalog {
       JSON.stringify(manifest),
       json,
     );
-    await this.transaction(async () => {
-      const current = this.translationStatus(
-        await this.lockKeptOriginal(projectId, youtubeVideoId, at),
-      );
-      if (current.state === "canceling")
-        throw new CatalogConflictError(
-          "The translation is still being canceled. Try again in a moment.",
+    let publicationPrepared = false;
+    try {
+      await this.transaction(async () => {
+        await this.authorizeLocked(actor, projectId, "write");
+        const current = this.translationStatus(
+          await this.lockKeptOriginal(projectId, youtubeVideoId, at),
         );
-      if (["waiting", "translating", "ready"].includes(current.state))
-        throw new CatalogConflictError(
-          current.state === "ready"
-            ? "This video already has an English transcript."
-            : "Cancel the translation before adding subtitles.",
+        if (current.state === "canceling")
+          throw new CatalogConflictError(
+            "The translation is still being canceled. Try again in a moment.",
+          );
+        if (["waiting", "translating", "ready"].includes(current.state))
+          throw new CatalogConflictError(
+            current.state === "ready"
+              ? "This video already has an English transcript."
+              : "Cancel the translation before adding subtitles.",
+          );
+        await this.activateTranscriptVersion(
+          manifest,
+          manifestObject,
+          `english-subtitles:${id}`,
+          at,
         );
-      await this.activateTranscriptVersion(
-        manifest,
-        manifestObject,
-        `english-subtitles:${id}`,
-        at,
-      );
-      await this.database.query(
-        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
-        [at, kept.job_id],
-      );
-      await this.database.query(
-        `UPDATE transcription_batch_items
+        await this.database.query(
+          "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+          [at, kept.job_id],
+        );
+        await this.database.query(
+          `UPDATE transcription_batch_items
          SET state = 'ready_for_review', active_transcript_version_id = $1,
              error_code = NULL, error_message = NULL, error_retryable = NULL,
              version = version + 1, updated_at = $2
          WHERE job_id = $3 AND state IN ('blocked', 'failed')`,
-        [id, at, kept.job_id],
-      );
-    });
+          [id, at, kept.job_id],
+        );
+        publicationPrepared = true;
+      });
+    } catch (error) {
+      // A lost COMMIT response can leave a published manifest. Only remove
+      // objects when the transaction callback itself did not finish.
+      if (!publicationPrepared)
+        await deleteUnpublishedVersions(this.store, unpublished);
+      throw error;
+    }
     return this.getActiveTranscript(actor, projectId, catalogVideoId);
   }
 
