@@ -648,11 +648,20 @@ export function normalizeReleaseYouTubeLink(
   return normalizeYouTubeUrl(url.href);
 }
 
+/** A typed word, not a random video ID: "immigration", "real-estate",
+ * "10-year-old", "McCarthyism". IDs mix capitals mid-word or mix in digits. */
+const TYPED_WORD =
+  /^(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+)(?:-(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+))*$/;
+export const isTypedWord = (value: string) => TYPED_WORD.test(value);
+
+/** Whether a release search was given a link or a bare video ID, not words.
+ * The page and the server both ask this, so they can't disagree. A title such
+ * as "Dr.No" or "Re:Zero" is words. */
 export function looksLikeReleaseLink(input: string): boolean {
   const value = input.trim();
   return (
-    youtubeIdPattern.test(value) ||
-    /^[a-z][a-z0-9+.-]*:|^\/\/|^www\.|^[^\s/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(
+    (youtubeIdPattern.test(value) && !isTypedWord(value)) ||
+    /^[a-z][a-z0-9+.-]*:\/\/|^\/\/|^www\.|^[^\s/]+\.[a-z]{2,}(?:[/?#]|:\d)/i.test(
       value,
     )
   );

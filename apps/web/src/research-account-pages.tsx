@@ -23,6 +23,7 @@ import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   readRelease,
   releaseProblem,
+  releaseRetryable,
   RowProblem,
   sendRelease,
   type ReleaseMenuAction,
@@ -666,7 +667,13 @@ export function FirstProjectPage({
                   return;
                 }
                 void perform(action.project, action.command, true).catch((e) =>
-                  warn(releaseProblem(e)),
+                  // The same command again: it can never happen twice.
+                  warn(
+                    releaseProblem(e),
+                    releaseRetryable(e)
+                      ? { ...action, label: "Try again" }
+                      : undefined,
+                  ),
                 );
               }}
             >

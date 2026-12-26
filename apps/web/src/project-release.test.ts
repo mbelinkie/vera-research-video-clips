@@ -3,7 +3,6 @@ import {
   releaseMenuActions,
   releaseDate,
   dayMarked,
-  releaseLinkLike,
   findReleaseVideo,
   sendRelease,
 } from "./project-release.ts";
@@ -75,8 +74,6 @@ test("a used-up daily allowance is not reported as YouTube being down", async ()
 });
 test("explicit link uses lookup and never search budget, including refused domains", async () => {
   const request = vi.fn(async () => ({ video: release.video }));
-  expect(releaseLinkLike("https://not-youtube.test/a")).toBe(true);
-  expect(releaseLinkLike("documentary film")).toBe(false);
   expect(
     (await findReleaseVideo(request, "p", "https://youtu.be/abcdefghijk"))
       .videos,
@@ -106,4 +103,14 @@ test("mismatched receipt cannot confirm a release", async () => {
     }),
   ).rejects.toThrow("The answer was about another project.");
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+test("an eleven-letter word or a dotted title is searched, not looked up as a video", async () => {
+  const request = vi.fn(async (_path: string) => ({
+    outcomes: [{ provider: "youtube", state: "success", candidates: [] }],
+  }));
+  for (const words of ["immigration", "Oppenheimer", "Dr.No", "Re:Zero"]) {
+    await findReleaseVideo(request, "p", words);
+    expect(request.mock.lastCall![0], words).toMatch(/\/release\/search$/);
+  }
 });

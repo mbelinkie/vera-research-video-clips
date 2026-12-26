@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProjectSummary } from "@research-video/contracts";
+import { looksLikeReleaseLink } from "@research-video/providers";
 import { wrapDialogTab } from "./dialog-focus.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectAsk } from "./project-closure.ts";
@@ -10,7 +11,6 @@ import {
   dayMarked,
   dayPublished,
   findReleaseVideo,
-  releaseLinkLike,
   releaseProblem,
   type ReleaseSelection,
 } from "./project-release.ts";
@@ -246,7 +246,7 @@ export function ProjectReleaseDialog({
       const refused =
         error instanceof Error && "status" in error && error.status === 400;
       setSearch({
-        state: refused && releaseLinkLike(wanted) ? "link" : "down",
+        state: refused && looksLikeReleaseLink(wanted) ? "link" : "down",
       });
     }
   }

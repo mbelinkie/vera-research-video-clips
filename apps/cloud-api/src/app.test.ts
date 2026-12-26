@@ -9776,10 +9776,11 @@ describe("project release API", () => {
     ).toEqual({ video });
     expect(await budget.read()).toMatchObject({ remaining: 2 });
     expect(
-      (await post("release/search", { query: "fixture video" })).json(),
+      (await post("release/search", { query: "immigration" })).json(),
     ).toMatchObject({ youtubeSearchBudget: { remaining: 1 } });
+    // An ordinary eleven-letter word is a search, not a video ID (#980).
     expect(search).toHaveBeenLastCalledWith({
-      query: "fixture video",
+      query: "immigration",
       pageSize: 12,
       releaseSearch: true,
     });

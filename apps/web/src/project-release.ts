@@ -7,6 +7,7 @@ import {
   type ProjectReleaseCommand,
   type ProjectRole,
 } from "@research-video/contracts";
+import { looksLikeReleaseLink } from "@research-video/providers";
 import type { ProjectAsk } from "./project-closure.ts";
 
 export type ReleaseMenuAction =
@@ -47,14 +48,6 @@ export const releaseDate = (release: ProjectRelease) =>
   release.video
     ? dayPublished(release.video.publishedAt)
     : dayMarked(release.markedAt);
-export function releaseLinkLike(value: string) {
-  return (
-    /^[A-Za-z0-9_-]{11}$/.test(value.trim()) ||
-    /^[a-z][a-z0-9+.-]*:|^\/\/|^www\.|^[^\s/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(
-      value.trim(),
-    )
-  );
-}
 export const releasePath = (id: string) =>
   `/api/projects/${encodeURIComponent(id)}/release`;
 /** The page's request sends the content type; naming it twice, in another case,
@@ -79,7 +72,7 @@ export async function findReleaseVideo(
   failed?: "down" | "limit" | undefined;
   budget?: { remaining: number } | undefined;
 }> {
-  if (releaseLinkLike(query)) {
+  if (looksLikeReleaseLink(query)) {
     const payload = await request(
       releasePath(id) + "/lookup",
       post({ link: query }),
@@ -166,4 +159,11 @@ export function releaseProblem(error: unknown): string {
   if (status === 429)
     return "You made many changes in a short time. Try again in a few minutes.";
   return "VERA didn’t confirm this. Try again to find out.";
+}
+
+/** Whether the same request may still work: nothing said no for good. */
+export function releaseRetryable(error: unknown): boolean {
+  if (error instanceof RowProblem) return false;
+  const { status } = (error ?? {}) as { status?: number };
+  return status === undefined || status === 429 || status >= 500;
 }

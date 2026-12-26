@@ -1304,7 +1304,18 @@ describe("release video details", () => {
     expect(
       normalizeReleaseYouTubeLink("youtube.com/shorts/M7lc1UVf-VE").videoId,
     ).toBe(id);
-    expect(looksLikeReleaseLink("a documentary film")).toBe(false);
+    for (const words of [
+      "a documentary film",
+      "immigration",
+      "Oppenheimer",
+      "real-estate",
+      "McCarthyism",
+      "Dr.No",
+      "Re:Zero",
+    ])
+      expect(looksLikeReleaseLink(words), words).toBe(false);
+    for (const link of [id, "youtu.be/immigration", "www.youtube.com"])
+      expect(looksLikeReleaseLink(link), link).toBe(true);
   });
 
   it("release search does not impose Research embedding filters", async () => {

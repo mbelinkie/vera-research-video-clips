@@ -1205,7 +1205,14 @@ for (const size of sizes) {
     await open("Undo release");
     await expect(row.locator("[data-release-label]")).toHaveCount(0);
     await keep(page, "release-undone");
+    // YouTube or the server may be away: the button comes back as Try again.
+    await page.route("**/release/put-back", (route) =>
+      route.fulfill({ status: 503, json: {} }),
+    );
     await toast(page).getByRole("button", { name: "Put it back" }).click();
+    await expect(toast(page)).toContainText("Nothing has changed.");
+    await page.unroute("**/release/put-back");
+    await toast(page).getByRole("button", { name: "Try again" }).click();
     await expect(row).toContainText(fallback);
     expect(await access("owner", id)).toEqual(before);
     await page.reload();
