@@ -3399,6 +3399,24 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
+        // Review IDs are short-lived hints, not part of the submitted intent.
+        const { submissionId, reviewId: _reviewId, ...intent } = body;
+        const submission = submissionId
+          ? {
+              id: submissionId,
+              fingerprint: createHash("sha256")
+                .update(JSON.stringify(intent))
+                .digest("hex"),
+            }
+          : undefined;
+        if (submission) {
+          const replay = await catalog.replayTranscriptionBatch(
+            actor,
+            projectId,
+            submission,
+          );
+          if (replay) return reply.status(201).send(replay);
+        }
         const options = await resolveBatchOptions(actor, projectId, body);
         await requireBatchProviderConsent(actor, projectId, options);
         const preflight = await preflightTranscriptionBatch(
@@ -3427,6 +3445,7 @@ export function createCloudApi(
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,
+          ...(submission ? { submission } : {}),
           options: preflight.options,
           items: preflight.items,
           ...(body.acceptedEstimateMicros !== undefined
@@ -3436,8 +3455,8 @@ export function createCloudApi(
             dependencies.verifyActiveTranscriptArtifacts,
           ),
         });
-        // A named batch is newly created even when its individual sources or jobs
-        // were reused. The catalog records each source disposition transactionally.
+        // New submissions create a named batch even when sources or jobs are
+        // reused. The catalog records the submission and dispositions atomically.
         return reply.status(201).send(created);
       },
     );
