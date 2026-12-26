@@ -120,7 +120,7 @@ const now = "2026-11-25T12:00:00.000Z";
 const itemHideId = id(600);
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
-// App-only evidence: r14 has a static review card, not these live states.
+// Whole app-window evidence; independent comparison to the private approved board is separate.
 async function attachAudioEvidence(page: Page, state: string) {
   const viewport = page.viewportSize();
   const name = `audio-${state}-${viewport?.width}x${viewport?.height}`;
@@ -128,13 +128,7 @@ async function attachAudioEvidence(page: Page, state: string) {
     body: await page.screenshot(),
     contentType: "image/png",
   });
-  const card = page.locator("#card-audio");
-  if (await card.count()) {
-    await test.info().attach(`${name}-card`, {
-      body: await card.screenshot(),
-      contentType: "image/png",
-    });
-  }
+
 }
 
 async function research(
@@ -5498,10 +5492,10 @@ for (const fixture of [
       );
       await choose.setInputFiles(file!);
       await expect(dialog.getByRole("alert")).toHaveCount(0);
-      if (fixture.endpoint.startsWith("/audio"))
-        await expect(dialog.getByLabel(fixture.name!)).toHaveValue(
-          "Street sound",
-        );
+      if (fixture.endpoint.startsWith("/audio")) {
+        await expect(dialog.getByLabel(fixture.name!)).toHaveValue("Street sound");
+        await expect(dialog.getByLabel(/(?:source|audio) role/i)).toHaveCount(0);
+      }
     }
     if ("name" in fixture)
       await dialog.getByLabel(fixture.name).fill("Fixture name");
@@ -9702,8 +9696,6 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(workspace.getByLabel("In (seconds)")).toHaveValue("0.01");
-    await expect(workspace.getByLabel("Out (seconds)")).toHaveValue("1");
     await expect(form.getByLabel("In (seconds)")).toHaveValue("0.01");
     await expect(form.getByLabel("Out (seconds)")).toHaveValue("1");
     expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
@@ -9748,7 +9740,7 @@ test("audio reader retains playback and saved selections without draft writes", 
   await expect(
     workspace.getByRole("button", { name: /Transcribe speech/ }),
   ).toHaveCount(0);
-  await expect(workspace.locator("#card-audio")).toHaveCount(0);
+  await expect(workspace.locator("form.audio-form")).toHaveCount(0);
   expect(sent).toHaveLength(0);
   expect(
     writes.filter(
