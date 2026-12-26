@@ -174,7 +174,7 @@ export function PdfReaderControls({
           aria-description={reason}
           onClick={() => onFind(-1)}
         >
-          ↑
+          ‹
         </button>
         <button
           type="button"
@@ -183,7 +183,7 @@ export function PdfReaderControls({
           aria-description={reason}
           onClick={() => onFind(1)}
         >
-          ↓
+          ›
         </button>
       </div>
       <div className="pdf-reader-control-group">
@@ -285,10 +285,22 @@ export function PdfReaderControls({
   );
 }
 
-function KeywordNote({ label, detail }: { label: string; detail: string }) {
+function KeywordNote({
+  label,
+  detail,
+  warning = false,
+}: {
+  label: string;
+  detail: string;
+  warning?: boolean;
+}) {
   const id = useId();
   return (
-    <span className="pdf-keyword-note" tabIndex={0} aria-describedby={id}>
+    <span
+      className={`pdf-keyword-note${warning ? " pdf-keyword-warning" : ""}`}
+      tabIndex={0}
+      aria-describedby={id}
+    >
       {label}
       <span id={id} role="tooltip" className="pdf-keyword-tip">
         {detail}
@@ -512,7 +524,7 @@ export function PdfKeywordRow({
           detail={`No hits here: ${none.join(", ")}`}
         />
       )}
-      {skip && <KeywordNote {...skip} />}
+      {skip && <KeywordNote {...skip} warning />}
       {status && (
         <span className="pdf-keyword-status" role="status">
           {status}

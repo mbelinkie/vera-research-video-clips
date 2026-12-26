@@ -372,6 +372,17 @@ async function pdfWorkspaceScenario(
       { timeout: 30_000 },
     );
     if (viewerCopy) {
+      await expect(
+        workspace.getByText("Page —", { exact: true }),
+      ).toBeVisible();
+      await expect(workspace.getByLabel("Quoted person")).toBeDisabled();
+      await expect(workspace.getByLabel("Role or title")).toBeDisabled();
+      await expect(
+        workspace.getByRole("button", { name: "Add topics or note" }),
+      ).toBeDisabled();
+      await expect(
+        workspace.getByRole("button", { name: "Clear", exact: true }),
+      ).toBeDisabled();
       for (const label of ["finding", "absent"]) {
         const keyword = await cloud.inject({
           method: "POST",
@@ -459,6 +470,18 @@ async function pdfWorkspaceScenario(
         await expect(reader.getByText("1 of 3", { exact: true })).toBeVisible({
           timeout: 30_000,
         });
+        await expect(reader.locator(".pdf-find-active")).toHaveCount(1);
+        await expect(reader.locator(".pdf-find-match")).toHaveCount(1);
+        await expect(
+          reader.getByText("Not searched: 1 image-only page"),
+        ).toBeVisible();
+        // Find must remain visible beyond the keyword flash duration.
+        await viewer.waitForTimeout(1600);
+        await expect(reader.locator(".pdf-find-active")).toBeVisible();
+        await expect(reader.locator(".pdf-find-active")).toHaveCSS(
+          "opacity",
+          "1",
+        );
         await reader.getByRole("button", { name: "Previous match" }).click();
         await expect(reader.getByText("3 of 3", { exact: true })).toBeVisible();
         const rotated = reader.getByRole("group", { name: "PDF page 2" });
@@ -866,9 +889,7 @@ async function pdfWorkspaceScenario(
     await expect(
       workspace.getByRole("button", { name: "Next page" }),
     ).toBeDisabled();
-    await workspace
-      .getByRole("button", { name: "Cancel", exact: true })
-      .click();
+    await workspace.getByRole("button", { name: "Clear", exact: true }).click();
     expect(savedQuotes).toHaveLength(0);
 
     await workspace

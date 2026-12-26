@@ -430,6 +430,14 @@ export function PdfWorkspace({
       ? jump
       : undefined;
   const currentFind = findCursor?.list === findMatches ? findCursor : undefined;
+  const pageFindMatches = useMemo(
+    () => matchesForPdfPage(findMatches ?? [], page),
+    [findMatches, page],
+  );
+  const activeFind =
+    currentJump?.mode === "find" && currentJump.state !== "failed"
+      ? currentJump.match
+      : currentFind?.list[currentFind.position];
   const currentKeyword =
     keywordCursor && keywords?.get(keywordCursor.label) === keywordCursor.list
       ? keywordCursor
@@ -727,6 +735,24 @@ export function PdfWorkspace({
                 );
               }}
             />
+            {query.trim() &&
+              index &&
+              (index.noTextPages.length > 0 ||
+                index.unavailablePages.length > 0) && (
+                <p className="pdf-find-skipped" role="status">
+                  Not searched:{" "}
+                  {[
+                    index.noTextPages.length
+                      ? `${index.noTextPages.length} image-only ${index.noTextPages.length === 1 ? "page" : "pages"}`
+                      : "",
+                    index.unavailablePages.length
+                      ? `${index.unavailablePages.length} unavailable ${index.unavailablePages.length === 1 ? "page" : "pages"}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </p>
+              )}
             {currentJump?.state === "failed" && (
               <p role="status">
                 The match could not be located on the rendered page.
@@ -750,6 +776,8 @@ export function PdfWorkspace({
                 zoom={zoom}
                 indexedPage={index?.pages[page - 1]}
                 keywordMatches={pageKeywords}
+                findMatches={pageFindMatches}
+                activeFind={activeFind}
                 jump={currentJump?.state !== "failed" ? currentJump : undefined}
                 onLocated={locateJump}
                 onNavigate={(step) => openPage(page + step)}
@@ -766,8 +794,25 @@ export function PdfWorkspace({
         <aside className="pdf-quote-rail" aria-label="PDF quote rail">
           {pdf && !view?.error && (
             <section className="pdf-rail-quote" aria-label="Quote">
-              <h3>Quote</h3>
-              {!selection && <p>Select text on a page to quote it.</p>}
+              {!(selection && canWrite && sha256) && (
+                <div className="pdf-rail-heading">
+                  <h3>Quote</h3>
+                  <button
+                    type="button"
+                    disabled={!selection}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={clearQuote}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+              {!selection && (
+                <p className="pdf-rail-hint">
+                  Select text on a page to quote it. With the pages focused,
+                  Shift and the arrow keys select by word.
+                </p>
+              )}
               {!pending && (outside || problem) && (
                 <div role="status">
                   {outside &&
@@ -820,12 +865,37 @@ export function PdfWorkspace({
                       <p>Page {selection.highlight.page}</p>
                     </>
                   )}
+                  {!selection && <p>Page —</p>}
                   {canWrite && (
-                    <button type="button" disabled>
-                      Log quote · Q
-                    </button>
+                    <>
+                      <span className="pdf-rail-field-heading">
+                        Who is quoted <small>· optional</small>
+                      </span>
+                      <div className="pdf-rail-speaker">
+                        <input
+                          aria-label="Quoted person"
+                          placeholder="Name"
+                          disabled
+                        />
+                        <input
+                          aria-label="Role or title"
+                          placeholder="Role or title"
+                          disabled
+                        />
+                      </div>
+                      <button type="button" className="pdf-rail-more" disabled>
+                        Add topics or note
+                      </button>
+                    </>
                   )}
-                  {copyAction}
+                  <div className="pdf-rail-actions research-toolbar">
+                    {canWrite && (
+                      <button type="button" disabled>
+                        Log quote · Q
+                      </button>
+                    )}
+                    {copyAction}
+                  </div>
                   {!canWrite && (
                     <p>
                       You’re a Viewer, so you can read and copy with citation.
@@ -853,7 +923,11 @@ export function PdfWorkspace({
           )}
           <section className="research-quotes" aria-label="Saved PDF quotes">
             <div className="research-toolbar">
-              <h3>Logged from this PDF</h3>
+              <h3>
+                Logged from this PDF
+                {quotes.data &&
+                  ` (${quotePage * researchPageSize + quotes.data.length}${quotes.data.length === researchPageSize ? "+" : ""})`}
+              </h3>
               {saved && (
                 <button
                   type="button"

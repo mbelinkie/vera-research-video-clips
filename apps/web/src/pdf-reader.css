@@ -39,7 +39,7 @@
   white-space: nowrap;
   font-size: 11px;
 }
-.pdf-page-box {
+.research-project .pdf-page-box {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -185,7 +185,7 @@
   pointer-events: none;
 }
 .pdf-keyword-ink span:not(.markedContent) {
-  -webkit-text-stroke: 0.45px #181818;
+  -webkit-text-stroke: calc(0.85px * var(--min-font-size, 1)) #181818;
 }
 .pdf-search-flash {
   position: absolute;
@@ -293,7 +293,7 @@
   white-space: pre-wrap;
   user-select: text;
 }
-.pdf-rail-form {
+.pdf-rail-quote .pdf-rail-form {
   margin: 0;
 }
 .pdf-rail-form fieldset {
@@ -308,6 +308,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+.pdf-rail-quote .pdf-rail-speaker input,
 .pdf-rail-form :is(input, textarea),
 .pdf-rail-quote > div > textarea {
   width: 100%;
@@ -355,7 +356,7 @@
   outline-offset: 2px;
 }
 .pdf-reader-pane .pdf-text-layer ::selection {
-  background: #b9d3f5;
+  background: rgb(111 172 245 / 32%);
   color: transparent;
 }
 @media (max-width: 1100px) {
@@ -371,4 +372,64 @@
     border-inline-start: 0;
     max-block-size: none;
   }
+}
+
+/* RS248 r3: keep Find ink persistent, and reserve the transient flash for keywords. */
+.pdf-find-match,
+.pdf-find-active {
+  position: absolute;
+  mix-blend-mode: multiply;
+  background: rgb(255 184 102 / 45%);
+}
+.pdf-find-active {
+  background: #ffa64d;
+}
+.pdf-reader-pane .pdf-page-selection .pdf-text-layer ::selection {
+  background: transparent;
+}
+.pdf-reader-pane .pdf-page-selection > .pdf-highlight {
+  background: rgb(111 172 245 / 35%);
+}
+.pdf-keyword-row .pdf-keyword-chip {
+  gap: 5px;
+}
+.pdf-keyword-count {
+  color: #d1ad67;
+}
+.pdf-keyword-warning,
+.pdf-find-skipped {
+  color: #e8bc70;
+}
+.pdf-find-skipped {
+  font-size: 11.5px;
+  margin: 0 0 6px;
+}
+.pdf-rail-hint {
+  margin: 0;
+  color: #c3c8d0;
+  line-height: 1.5;
+}
+.pdf-rail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pdf-rail-heading button,
+.pdf-rail-quote .pdf-rail-more {
+  justify-self: start;
+  font-size: 12px;
+  min-height: 24px;
+  padding: 2px 7px;
+}
+.pdf-rail-quote .research-toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.pdf-rail-quote .research-toolbar button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 7px;
+  font-size: 12px;
 }

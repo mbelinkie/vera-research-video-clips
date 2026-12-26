@@ -28,6 +28,8 @@ export function PdfPage({
   highlight,
   indexedPage,
   keywordMatches,
+  findMatches,
+  activeFind,
   jump,
   onLocated,
   onNavigate,
@@ -39,7 +41,10 @@ export function PdfPage({
   zoom: PdfZoom;
   indexedPage: IndexedPdfPage | undefined;
   keywordMatches: readonly PdfMatch[];
-  jump: { token: number; match: PdfMatch } | undefined;
+  findMatches: readonly PdfMatch[];
+  activeFind: PdfMatch | undefined;
+  jump:
+    { token: number; match: PdfMatch; mode: "find" | "keyword" } | undefined;
   onLocated(token: number, located: boolean): void;
   onNavigate(step: number): void;
   onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
@@ -54,6 +59,7 @@ export function PdfPage({
   const text = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const flash = useRef<HTMLDivElement>(null);
+  const findMarks = useRef<HTMLDivElement>(null);
   const lastJump = useRef<number | undefined>(undefined);
   const [rendered, setRendered] = useState<{
     pdf: PDFDocumentProxy;
@@ -231,6 +237,38 @@ export function PdfPage({
   }, [current, indexedPage, keywordMatches]);
 
   useLayoutEffect(() => {
+    const marks = findMarks.current;
+    const original = text.current;
+    const pageElement = wrapper.current;
+    if (!marks || !original || !pageElement) return;
+    marks.replaceChildren();
+    if (!current || !indexedPage || !findMatches.length) return;
+    const geometry = pdfMatchGeometry(
+      indexedPage,
+      current.layer.textContentItemsStr,
+      current.layer.textDivs,
+      original,
+      pageElement,
+    );
+    if (!geometry) return;
+    for (const match of findMatches) {
+      for (const rect of geometry(match) ?? []) {
+        const mark = original.ownerDocument.createElement("div");
+        mark.className =
+          match === activeFind ? "pdf-find-active" : "pdf-find-match";
+        Object.assign(mark.style, {
+          left: `${rect.left}px`,
+          top: `${rect.top}px`,
+          width: `${rect.width}px`,
+          height: `${rect.height}px`,
+        });
+        marks.append(mark);
+      }
+    }
+    return () => marks.replaceChildren();
+  }, [current, indexedPage, findMatches, activeFind]);
+
+  useLayoutEffect(() => {
     const marks = flash.current;
     const pane = scroll.current;
     const original = text.current;
@@ -263,7 +301,7 @@ export function PdfPage({
       onLocated(jump.token, false);
       return;
     }
-    for (const rect of rects) {
+    for (const rect of jump.mode === "keyword" ? rects : []) {
       const mark = original.ownerDocument.createElement("div");
       mark.className = "pdf-search-flash";
       Object.assign(mark.style, {
@@ -403,7 +441,7 @@ export function PdfPage({
         }}
       >
         <div
-          className="pdf-page"
+          className={`pdf-page${highlight ? " pdf-page-selection" : ""}`}
           ref={wrapper}
           style={{ visibility: !current ? "hidden" : undefined }}
           role="group"
@@ -413,6 +451,11 @@ export function PdfPage({
           <canvas ref={canvas} aria-hidden="true" />
           <div className="pdf-text-layer" ref={text} />
           <div className="pdf-search-ink" ref={overlay} aria-hidden="true" />
+          <div
+            className="pdf-search-marks"
+            ref={findMarks}
+            aria-hidden="true"
+          />
           <div className="pdf-search-marks" ref={flash} aria-hidden="true" />
           <PdfHighlights highlight={highlight} />
         </div>

@@ -164,6 +164,19 @@ export function SelectedQuoteForm<Body>({
       onChange={() => setKey(crypto.randomUUID())}
       onSubmit={(event) => void save(event)}
     >
+      {pdfRail && (
+        <div className="pdf-rail-heading">
+          <h3>Quote</h3>
+          <button
+            type="button"
+            disabled={busy}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={onClose}
+          >
+            Clear
+          </button>
+        </div>
+      )}
       <blockquote>{text}</blockquote>
       {place && <p>{place}</p>}
       <fieldset disabled={busy}>
@@ -251,15 +264,11 @@ export function SelectedQuoteForm<Body>({
             {busy ? "Saving…" : pdfRail ? "Log quote · Q" : "Save quote"}
           </button>
           {pdfRail?.copyAction}
-          <button
-            type="button"
-            onPointerDown={
-              pdfRail ? (event) => event.preventDefault() : undefined
-            }
-            onClick={onClose}
-          >
-            Cancel
-          </button>
+          {!pdfRail && (
+            <button type="button" onClick={onClose}>
+              Cancel
+            </button>
+          )}
         </div>
       </fieldset>
       {error && <p role="alert">{error}</p>}
