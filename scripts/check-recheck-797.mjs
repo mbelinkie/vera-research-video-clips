@@ -30,7 +30,7 @@ const checks = [
     },
   },
   {
-    name: "No project: closing New project returns focus to the header button (r2 design)",
+    name: "No project: closing New project returns focus to the button that opened it (#914)",
     code: "shell-no-project",
     async run({ page, app, equal }) {
       await page.goto(app.origin);
@@ -46,10 +46,9 @@ const checks = [
             await newProject(page).getByRole("button", { name: leave }).click();
           await newProject(page).waitFor({ state: "detached" });
           await page.waitForTimeout(50);
-          // The design always returns here, whichever button opened it.
           equal(
-            await page
-              .locator("[data-newp-btn]")
+            await buttons
+              .nth(index)
               .evaluate((el) => el === document.activeElement),
             true,
             `button ${index + 1}, ${leave}`,
@@ -71,9 +70,9 @@ const checks = [
       await newProject(page).getByRole("button", { name: "Create" }).click();
       await page.getByLabel("Target project").waitFor(WAIT);
       await page.reload();
-      await page.locator("[data-vera-home], main").first().waitFor(WAIT);
-      if (await page.getByLabel("Target project").count())
-        await page.locator("[data-vera-home]").click();
+      // The address names the open project, so a reload stays in it (#810).
+      await page.getByLabel("Target project").waitFor(WAIT);
+      await page.locator("[data-vera-home]").click();
       const row = home(page).getByRole("row", { name: /Recheck project/ });
       await row.getByText("Synthetic description").waitFor(WAIT);
       await row.getByText("Owner").waitFor(WAIT);
@@ -190,7 +189,8 @@ const checks = [
       await go.focus();
       await page.keyboard.press("Enter");
       await home(page).waitFor(WAIT);
-      equal(new URL(page.url()).search, "", "link left behind");
+      const { pathname, search } = new URL(page.url());
+      equal(pathname + search, "/", "link left behind");
       await page.reload();
       await home(page).waitFor(WAIT);
     },

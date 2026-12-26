@@ -1093,6 +1093,54 @@ export const ProjectSummarySchema = z
   })
   .superRefine(validateProjectKindVisibility);
 
+/** A decimal string preserves ordered PostgreSQL bigint watermarks exactly. */
+export const ShellActivityRevisionSchema = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,18})$/)
+  .refine(
+    (value) =>
+      value.length < 19 ||
+      (value.length === 19 && value <= "9223372036854775807"),
+  );
+export const ShellModeSchema = z.enum(["research", "authoring"]);
+export const OwnProjectShellStateSchema = z.strictObject({
+  lastMode: ShellModeSchema.nullable(),
+  researchSeenRevision: ShellActivityRevisionSchema.nullable(),
+  authoringSeenRevision: ShellActivityRevisionSchema.nullable(),
+});
+/** Internal verified mode-load receipt; HTTP must establish that the
+ * watermark came from the actually observed, committed content. */
+export const ObservedShellModeSchema = z.strictObject({
+  mode: ShellModeSchema,
+  admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  revision: ShellActivityRevisionSchema.nullable(),
+});
+/** The person's own home (#306). Null means the mode reports nothing yet. */
+export const OwnHomeStateSchema = z.strictObject({
+  authoringGated: z.boolean(),
+  /** What the creator's next project can't be called. Advisory: the server decides. */
+  ownProjectNames: z.array(z.string()),
+  projects: z.array(
+    z.strictObject({
+      projectId: IdSchema,
+      lastMode: ShellModeSchema.nullable(),
+      opensIn: ShellModeSchema,
+      researchUpdated: z.boolean(),
+      authoringUpdated: z.boolean().nullable(),
+    }),
+  ),
+});
+/** Research says it was opened; the front door says so for Authoring. */
+export const ProjectOpenedRequestSchema = z.strictObject({
+  mode: z.literal("research"),
+  admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
+});
+export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
+export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
+export type ShellMode = z.infer<typeof ShellModeSchema>;
+export type OwnProjectShellState = z.infer<typeof OwnProjectShellStateSchema>;
+export type ObservedShellMode = z.infer<typeof ObservedShellModeSchema>;
+
 export const ProjectMemberSchema = z.object({
   projectId: IdSchema,
   userId: IdSchema,
