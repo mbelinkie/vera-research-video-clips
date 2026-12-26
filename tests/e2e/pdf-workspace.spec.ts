@@ -347,6 +347,7 @@ async function pdfWorkspaceScenario(
       ] as const) {
         await zoomControl.focus();
         await zoomControl.press(key);
+        if (zoom === 0.75) await zoomControl.press("ArrowDown");
         await expect(zoomControl).toHaveValue(String(zoom));
         await expect(page1).toBeVisible();
         await expect(word).toHaveText(secondPdfLine);
@@ -551,13 +552,23 @@ async function pdfWorkspaceScenario(
       );
       await expect(status).toHaveCount(0);
       await expect(log).toBeDisabled();
-      await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .fill("3");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .press("Enter");
       await expect(
         workspace.getByText("This page has no selectable text."),
       ).toBeVisible();
       await expect(status).toHaveCount(0);
       await expect(log).toBeDisabled();
-      await workspace.getByLabel("PDF page", { exact: true }).selectOption("1");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .fill("1");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .press("Enter");
       await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
         firstPdfLine,
       );
@@ -704,7 +715,10 @@ async function pdfWorkspaceScenario(
     expect(geometry.top).toBeCloseTo((100 * 20) / 240, 0);
     expect(geometry.height).toBeGreaterThan(geometry.width);
     expect(await highlightsCoverText(rotated)).toBe(true);
-    await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+    await workspace.getByRole("textbox", { name: /PDF page number/ }).fill("3");
+    await workspace
+      .getByRole("textbox", { name: /PDF page number/ })
+      .press("Enter");
     await expect(
       workspace.getByText("This page has no selectable text."),
     ).toBeVisible();

@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useReducer,
   useState,
@@ -31,6 +32,16 @@ import {
 import { maxPdfImagePixels } from "@research-video/contracts/pdf-picture-sizing";
 import { isDesktopRuntime } from "./api-client.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
+import {
+  PdfReaderControls,
+  PdfKeywordRow,
+  wrapPdfMatch,
+  type PdfZoom,
+} from "./pdf-reader-controls.tsx";
+import { usePdfSearch } from "./use-pdf-search.ts";
+import { useProjectKeywordRead } from "./video-transcript-records.ts";
+import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
+import type { PdfMatch } from "./pdf-search-index.ts";
 import { PdfPage } from "./pdf-page.tsx";
 import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 import { initialPdfSelection, updatePdfSelection } from "./pdf-selection.ts";
@@ -80,6 +91,13 @@ class BundledPdfData {
 }
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
+type SearchCursor = { label: string; list: PdfMatch[]; position: number };
+type SearchJump = SearchCursor & {
+  mode: "find" | "keyword";
+  token: number;
+  match: PdfMatch;
+  state: "moving" | "located" | "failed";
+};
 
 async function readAsset(
   request: ResearchRequest,
@@ -138,22 +156,63 @@ export function PdfWorkspace({
   const registry = useContext(ProjectDraftContext);
   const pdfKey = `pdf:${sourceId}:${source.version}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
-  const [zoom, setZoom] = useExpiryField(pdfKey + ":zoom", 1);
+  const [zoom, setZoom] = useExpiryField<PdfZoom>(pdfKey + ":zoom", "fit");
   const [{ content: selected, outside, problem }, dispatchSelection] =
     useReducer(updatePdfSelection, initialPdfSelection);
   const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
 
+  const [query, setQuery] = useState("");
+  const [findCursor, setFindCursor] = useState<SearchCursor>();
+  const [keywordCursor, setKeywordCursor] = useState<SearchCursor>();
+  const [jump, setJump] = useState<SearchJump>();
+  const token = useRef(0);
+  const initialFind = useRef<PdfMatch[] | undefined>(undefined);
+  const workspace = useRef<HTMLDivElement>(null);
+  const clearTransientSelection = useCallback(() => {
+    const element = workspace.current;
+    const layer = element?.querySelector(
+      ".pdf-reader-scroll > .pdf-page > .pdf-text-layer",
+    );
+    const selection = element?.ownerDocument.getSelection();
+    if (
+      selection &&
+      ((selection.anchorNode && layer?.contains(selection.anchorNode)) ||
+        (selection.focusNode && layer?.contains(selection.focusNode)))
+    )
+      selection.removeAllRanges();
+    dispatchSelection({ kind: "reset" });
+  }, []);
+  const [fit, setFit] = useState<{
+    page: number;
+    pdf: PDFDocumentProxy;
+    zoom: number;
+  }>();
+  const reportFit = useCallback(
+    (page: number, pdf: PDFDocumentProxy, zoom: number) => {
+      if (Number.isFinite(zoom) && zoom > 0)
+        setFit((previous) =>
+          previous?.page === page &&
+          previous.pdf === pdf &&
+          previous.zoom === zoom
+            ? previous
+            : { page, pdf, zoom },
+        );
+    },
+    [],
+  );
+
   useEffect(() => {
     if (
       recentQuote?.sourceId === sourceId &&
       recentQuote.projectId === projectId
     ) {
-      dispatchSelection({ kind: "reset" });
+      clearTransientSelection();
+      setJump(undefined);
       setSaved(recentQuote);
     }
-  }, [recentQuote, projectId, sourceId]);
+  }, [recentQuote, projectId, sourceId, clearTransientSelection]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -269,6 +328,156 @@ export function PdfWorkspace({
   const previewPage = saved?.content.highlight?.page;
   const pdf = view?.pdf;
   const sha256 = view?.sha256;
+  const [labels, setLabels] = useState<{
+    pdf: PDFDocumentProxy;
+    values: string[] | null;
+  }>();
+  useEffect(() => {
+    setLabels(undefined);
+    setFit(undefined);
+    if (!pdf) return;
+    let disposed = false;
+    void pdf.getPageLabels().then(
+      (values) => {
+        if (!disposed) setLabels({ pdf, values });
+      },
+      () => {},
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [pdf]);
+  useEffect(() => {
+    if (pdf && (page < 1 || page > pdf.numPages) && !pending)
+      setPage(Math.max(1, Math.min(page, pdf.numPages)));
+  }, [pdf, page, pending, setPage]);
+  const controlPage =
+    pdf && previewPage && previewPage <= pdf.numPages ? previewPage : page;
+  const printed =
+    labels?.pdf === pdf ? labels?.values?.[controlPage - 1] : undefined;
+  const keywordRead = useProjectKeywordRead(request, projectId, !!pdf, refresh);
+  const search = usePdfSearch(
+    pdf,
+    JSON.stringify([projectId, sourceId, source.version, sha256, canWrite]),
+    query,
+    keywordRead.error || keywordRead.refused
+      ? { state: "error" }
+      : keywordRead.data
+        ? { state: "ready", labels: keywordRead.data }
+        : { state: "loading" },
+  );
+  const index =
+    search.state?.state === "ready" ? search.state.index : undefined;
+  const findMatches =
+    search.find?.state === "ready" ? search.find.matches.get(query) : undefined;
+  const keywords =
+    search.keywords?.state === "ready" ? search.keywords.matches : undefined;
+  const pageKeywords = useMemo(
+    () =>
+      mergePdfMatches(
+        Array.from(keywords?.values() ?? []).flatMap((list) =>
+          matchesForPdfPage(list, page),
+        ),
+      ),
+    [keywords, page],
+  );
+  const currentJump =
+    jump &&
+    (jump.mode === "find"
+      ? findMatches === jump.list
+      : keywords?.get(jump.label) === jump.list)
+      ? jump
+      : undefined;
+  const currentFind = findCursor?.list === findMatches ? findCursor : undefined;
+  const currentKeyword =
+    keywordCursor && keywords?.get(keywordCursor.label) === keywordCursor.list
+      ? keywordCursor
+      : undefined;
+  const moving = currentJump?.state === "moving";
+  useEffect(() => {
+    if (findCursor && !currentFind) setFindCursor(undefined);
+    if (keywordCursor && !currentKeyword) setKeywordCursor(undefined);
+    if (jump && !currentJump) setJump(undefined);
+    if (!findMatches) initialFind.current = undefined;
+  }, [
+    findCursor,
+    currentFind,
+    keywordCursor,
+    currentKeyword,
+    jump,
+    currentJump,
+    findMatches,
+  ]);
+
+  const requestJump = useCallback(
+    (
+      mode: SearchJump["mode"],
+      label: string,
+      list: PdfMatch[],
+      position: number,
+    ) => {
+      const match = list[position];
+      if (!match || pending) return;
+      clearTransientSelection();
+      setSaved(undefined);
+      setPage(match.page);
+      setJump({
+        mode,
+        label,
+        list,
+        position,
+        match,
+        token: ++token.current,
+        state: "moving",
+      });
+    },
+    [pending, setPage, clearTransientSelection],
+  );
+  useEffect(() => {
+    if (!findMatches?.length || pending) return;
+    if (initialFind.current === findMatches) return;
+    initialFind.current = findMatches;
+    requestJump("find", query, findMatches, 0);
+  }, [findMatches, pending, query, requestJump]);
+  const locateJump = useCallback(
+    (id: number, located: boolean) => {
+      if (
+        !currentJump ||
+        currentJump.token !== id ||
+        currentJump.state !== "moving"
+      )
+        return;
+      setJump({ ...currentJump, state: located ? "located" : "failed" });
+      if (located) {
+        const cursor = {
+          label: currentJump.label,
+          list: currentJump.list,
+          position: currentJump.position,
+        };
+        if (currentJump.mode === "find") setFindCursor(cursor);
+        else setKeywordCursor(cursor);
+      }
+    },
+    [currentJump],
+  );
+  const indexStatus =
+    search.state?.state === "indexing"
+      ? `Searching PDF… ${search.state.progress.completed} of ${search.state.progress.total} pages`
+      : search.state?.state === "error"
+        ? "PDF search unavailable."
+        : "";
+  const keywordStatus =
+    indexStatus ||
+    (search.catalogState === "error"
+      ? "Keywords unavailable."
+      : search.catalogState === "loading"
+        ? "Loading keywords…"
+        : search.keywords?.state === "searching"
+          ? "Searching keywords…"
+          : search.keywords?.state === "error"
+            ? "Keyword search unavailable."
+            : "");
+
   useLayoutEffect(() => {
     if (!registry || !canWrite || !sha256) return;
     const anchorKey = pdfKey + ":anchor";
@@ -290,13 +499,19 @@ export function PdfWorkspace({
   if (quotes.refused) return <p role="alert">{quotes.error}</p>;
 
   function openPage(next: number) {
-    setPage(next);
-    dispatchSelection({ kind: "reset" });
+    if (pending || !pdf) return;
+    setJump(undefined);
+    setPage(Math.max(1, Math.min(pdf.numPages, next)));
+    clearTransientSelection();
     setSaved(undefined);
   }
 
   return (
-    <div className="research-detail pdf-workspace" aria-label="PDF workspace">
+    <div
+      className="research-detail pdf-workspace"
+      aria-label="PDF workspace"
+      ref={workspace}
+    >
       {view?.error && (
         <p role="alert">
           {view.error}{" "}
@@ -316,6 +531,103 @@ export function PdfWorkspace({
         </p>
       )}
       {!view && <p role="status">Opening PDF…</p>}
+      {pdf && !view?.error && (
+        <>
+          <PdfReaderControls
+            page={controlPage}
+            total={pdf.numPages}
+            printed={printed}
+            zoom={zoom}
+            fitZoom={
+              fit?.pdf === pdf && fit.page === controlPage
+                ? fit.zoom
+                : undefined
+            }
+            blocked={Boolean(pending)}
+            query={query}
+            findCount={findMatches?.length}
+            findPosition={currentFind ? currentFind.position + 1 : 0}
+            findStatus={
+              moving && currentJump?.mode === "find"
+                ? "Moving…"
+                : query.trim() && !findMatches
+                  ? search.find?.state === "error" ||
+                    search.state?.state === "error"
+                    ? "Unavailable"
+                    : "Searching…"
+                  : ""
+            }
+            onPage={openPage}
+            onZoom={(next) => {
+              if (pending) return;
+              setJump(undefined);
+              setSaved(undefined);
+              clearTransientSelection();
+              setZoom(next);
+            }}
+            onQuery={(next) => {
+              setJump(undefined);
+              setFindCursor(undefined);
+              initialFind.current = undefined;
+              setQuery(next);
+            }}
+            onFind={(step) => {
+              if (pending || !findMatches?.length) return;
+              const previous =
+                currentJump?.mode === "find"
+                  ? currentJump.position
+                  : (currentFind?.position ?? (step > 0 ? -1 : 0));
+              requestJump(
+                "find",
+                query,
+                findMatches,
+                wrapPdfMatch(previous, step, findMatches.length),
+              );
+            }}
+          />
+          <PdfKeywordRow
+            matches={keywords}
+            index={index}
+            status={keywordStatus}
+            active={
+              currentJump?.mode === "keyword" && currentJump.state === "moving"
+                ? currentJump.label
+                : currentKeyword?.label
+            }
+            position={
+              currentJump?.mode === "keyword" &&
+              currentJump.state === "moving" &&
+              currentJump.label !== currentKeyword?.label
+                ? 0
+                : currentKeyword
+                  ? currentKeyword.position + 1
+                  : 0
+            }
+            blocked={Boolean(pending)}
+            onKeyword={(label) => {
+              const list = keywords?.get(label);
+              if (pending || !list?.length) return;
+              const previous =
+                currentJump?.mode === "keyword" && currentJump.label === label
+                  ? currentJump.position
+                  : currentKeyword?.label === label
+                    ? currentKeyword.position
+                    : -1;
+              requestJump(
+                "keyword",
+                label,
+                list,
+                wrapPdfMatch(previous, 1, list.length),
+              );
+            }}
+          />
+          {currentJump?.state === "failed" && (
+            <p role="status">
+              The match could not be located on the rendered page.
+            </p>
+          )}
+        </>
+      )}
       {!view?.error && saved && previewPage ? (
         <SavedPdfPage
           key={saved.id}
@@ -326,86 +638,23 @@ export function PdfWorkspace({
       ) : (
         pdf && (
           <>
-            <div className="research-toolbar" aria-label="PDF page controls">
+            {canWrite && (
               <button
                 type="button"
-                disabled={page <= 1 || Boolean(pending)}
+                disabled={!selected || Boolean(pending)}
                 aria-description={
                   pending
                     ? "Finish logging the current quote first."
-                    : page <= 1
-                      ? "Already on the first page."
+                    : !selected
+                      ? "Select text within a PDF page first."
                       : undefined
                 }
-                onClick={() => openPage(page - 1)}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => setPending(selected)}
               >
-                Previous page
+                Log selected text
               </button>
-              <label>
-                Page{" "}
-                <select
-                  aria-label="PDF page"
-                  value={page}
-                  disabled={Boolean(pending)}
-                  onChange={(event) => openPage(Number(event.target.value))}
-                >
-                  {Array.from({ length: pdf.numPages }, (_, index) => (
-                    <option key={index + 1} value={index + 1}>
-                      {index + 1}
-                    </option>
-                  ))}
-                </select>{" "}
-                of {pdf.numPages}
-              </label>
-              <button
-                type="button"
-                disabled={page >= pdf.numPages || Boolean(pending)}
-                aria-description={
-                  pending
-                    ? "Finish logging the current quote first."
-                    : page >= pdf.numPages
-                      ? "Already on the last page."
-                      : undefined
-                }
-                onClick={() => openPage(page + 1)}
-              >
-                Next page
-              </button>
-              <label>
-                Zoom{" "}
-                <select
-                  value={zoom}
-                  disabled={Boolean(pending)}
-                  onChange={(event) => {
-                    dispatchSelection({ kind: "reset" });
-                    setZoom(Number(event.target.value));
-                  }}
-                >
-                  <option value={0.75}>75%</option>
-                  <option value={1}>100%</option>
-                  <option value={1.25}>125%</option>
-                  <option value={1.5}>150%</option>
-                  <option value={2}>200%</option>
-                </select>
-              </label>
-              {canWrite && (
-                <button
-                  type="button"
-                  disabled={!selected || Boolean(pending)}
-                  aria-description={
-                    pending
-                      ? "Finish logging the current quote first."
-                      : !selected
-                        ? "Select text within a PDF page first."
-                        : undefined
-                  }
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={() => setPending(selected)}
-                >
-                  Log selected text
-                </button>
-              )}
-            </div>
+            )}
             {canWrite && !pending && (
               <div role="status">
                 {outside &&
@@ -417,10 +666,16 @@ export function PdfWorkspace({
               </div>
             )}
             <PdfPage
-              key={`${page}:${zoom}`}
               pdf={pdf}
               page={page}
               zoom={zoom}
+              indexedPage={index?.pages[page - 1]}
+              keywordMatches={pageKeywords}
+              jump={currentJump?.state !== "failed" ? currentJump : undefined}
+              onLocated={locateJump}
+              onNavigate={(step) => openPage(page + step)}
+              onFitZoom={reportFit}
+              navigationBlocked={Boolean(pending)}
               highlight={(pending ?? selected)?.highlight}
               {...(canWrite && !pending
                 ? { onSelection: dispatchSelection }
@@ -494,8 +749,9 @@ export function PdfWorkspace({
                       disabled={Boolean(pending)}
                       aria-pressed={saved?.id === item.id}
                       onClick={() => {
+                        setJump(undefined);
                         setSaved(item);
-                        dispatchSelection({ kind: "reset" });
+                        clearTransientSelection();
                       }}
                     >
                       {item.content.text}

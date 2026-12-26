@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AnnotationMode,
   TextLayer,
   type PDFDocumentProxy,
   type RenderTask,
 } from "pdfjs-dist";
+import { pdfViewerRasterSize } from "@research-video/contracts/pdf-picture-sizing";
 import {
-  pdfViewerScale,
-  pdfViewerRasterSize,
-} from "@research-video/contracts/pdf-picture-sizing";
+  pdfFitZoom,
+  pdfReaderScale,
+  type PdfZoom,
+} from "./pdf-reader-controls.tsx";
+import {
+  pdfInkClip,
+  pdfMatchGeometry,
+  pdfMatchScroll,
+} from "./pdf-reader-geometry.ts";
+import type { IndexedPdfPage, PdfMatch } from "./pdf-search-index.ts";
 import { PdfHighlights, type Highlight } from "./pdf-highlights.tsx";
 import { readPdfSelection, type PdfSelectionOutcome } from "./pdf-selection.ts";
 
@@ -18,10 +26,24 @@ export function PdfPage({
   zoom,
   onSelection,
   highlight,
+  indexedPage,
+  keywordMatches,
+  jump,
+  onLocated,
+  onNavigate,
+  onFitZoom,
+  navigationBlocked,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
-  zoom: number;
+  zoom: PdfZoom;
+  indexedPage: IndexedPdfPage | undefined;
+  keywordMatches: readonly PdfMatch[];
+  jump: { token: number; match: PdfMatch } | undefined;
+  onLocated(token: number, located: boolean): void;
+  onNavigate(step: number): void;
+  onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
+  navigationBlocked: boolean;
   highlight: Highlight | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
@@ -30,6 +52,22 @@ export function PdfPage({
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLDivElement>(null);
+  const flash = useRef<HTMLDivElement>(null);
+  const lastJump = useRef<number | undefined>(undefined);
+  const [rendered, setRendered] = useState<{
+    pdf: PDFDocumentProxy;
+    page: number;
+    zoom: PdfZoom;
+    width: number;
+    layer: TextLayer;
+  }>();
+  const [failed, setFailed] = useState<{
+    pdf: PDFDocumentProxy;
+    page: number;
+    zoom: PdfZoom;
+    width: number;
+  }>();
   const [status, setStatus] = useState<"loading" | "ready" | "image" | "error">(
     "loading",
   );
@@ -45,9 +83,15 @@ export function PdfPage({
     return () => observer.disconnect();
   }, []);
 
+  useLayoutEffect(() => {
+    scroll.current?.scrollTo({ top: 0, left: 0 });
+  }, [pdf, page]);
+
   useEffect(() => {
     if (!availableWidth) return;
     setStatus("loading");
+    setRendered(undefined);
+    setFailed(undefined);
     const pageElement = wrapper.current!;
     const canvasElement = canvas.current!;
     const layer = text.current!;
@@ -58,8 +102,13 @@ export function PdfPage({
       const selected = await pdf.getPage(page);
       if (cancelled) return;
       const natural = selected.getViewport({ scale: 1 });
+      onFitZoom(
+        page,
+        pdf,
+        pdfFitZoom(natural.width, natural.height, availableWidth),
+      );
       const viewport = selected.getViewport({
-        scale: pdfViewerScale(
+        scale: pdfReaderScale(
           natural.width,
           natural.height,
           zoom,
@@ -103,10 +152,22 @@ export function PdfPage({
         viewport,
       });
       await Promise.all([render.promise, textLayer.render()]);
-      if (!cancelled) setStatus(layer.textContent?.trim() ? "ready" : "image");
+      if (!cancelled) {
+        setRendered({
+          pdf,
+          page,
+          zoom,
+          width: availableWidth,
+          layer: textLayer,
+        });
+        setStatus(layer.textContent?.trim() ? "ready" : "image");
+      }
     }
     void draw().catch(() => {
-      if (!cancelled) setStatus("error");
+      if (!cancelled) {
+        setFailed({ pdf, page, zoom, width: availableWidth });
+        setStatus("error");
+      }
     });
     return () => {
       cancelled = true;
@@ -114,12 +175,138 @@ export function PdfPage({
       textLayer?.cancel();
       layer.replaceChildren();
     };
-  }, [page, pdf, zoom, availableWidth]);
+  }, [page, pdf, zoom, availableWidth, onFitZoom]);
+
+  const current =
+    rendered?.pdf === pdf &&
+    rendered.page === page &&
+    rendered.zoom === zoom &&
+    rendered.width === availableWidth
+      ? rendered
+      : undefined;
+
+  const currentError =
+    failed?.pdf === pdf &&
+    failed.page === page &&
+    failed.zoom === zoom &&
+    failed.width === availableWidth;
+  useLayoutEffect(() => {
+    const ink = overlay.current;
+    const original = text.current;
+    const pageElement = wrapper.current;
+    if (!ink || !original || !pageElement) return;
+    ink.replaceChildren();
+    ink.style.clipPath = "";
+    if (!current || !indexedPage || !keywordMatches.length) return;
+    const geometry = pdfMatchGeometry(
+      indexedPage,
+      current.layer.textContentItemsStr,
+      current.layer.textDivs,
+      original,
+      pageElement,
+    );
+    if (!geometry) return;
+    const rects = keywordMatches.flatMap((match) => geometry(match) ?? []);
+    if (!rects.length) return;
+    // The canvas remains the visible original. A separate clipped stroke
+    // layer uses the identical PDF.js transforms without changing any
+    // text metrics or the original selectable layer.
+    const copy = original.cloneNode(true) as HTMLElement;
+    copy.classList.replace("pdf-text-layer", "pdf-keyword-ink");
+    ink.style.clipPath = `path("${pdfInkClip(rects)}")`;
+    ink.append(copy);
+    return () => {
+      ink.replaceChildren();
+      ink.style.clipPath = "";
+    };
+  }, [current, indexedPage, keywordMatches]);
+
+  useLayoutEffect(() => {
+    const marks = flash.current;
+    const pane = scroll.current;
+    const original = text.current;
+    const pageElement = wrapper.current;
+    if (!marks || !pane || !original || !pageElement) return;
+    if (jump && lastJump.current === jump.token) {
+      if (!current) marks.replaceChildren();
+      return;
+    }
+    marks.replaceChildren();
+    if (!jump || jump.match.page !== page) return;
+    if (!current) {
+      if (currentError) {
+        lastJump.current = jump.token;
+        onLocated(jump.token, false);
+      }
+      return;
+    }
+    if (!indexedPage) return;
+    const geometry = pdfMatchGeometry(
+      indexedPage,
+      current.layer.textContentItemsStr,
+      current.layer.textDivs,
+      original,
+      pageElement,
+    );
+    const rects = geometry?.(jump.match);
+    lastJump.current = jump.token;
+    if (!rects?.length) {
+      onLocated(jump.token, false);
+      return;
+    }
+    for (const rect of rects) {
+      const mark = original.ownerDocument.createElement("div");
+      mark.className = "pdf-search-flash";
+      Object.assign(mark.style, {
+        left: `${rect.left}px`,
+        top: `${rect.top}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+      });
+      marks.append(mark);
+    }
+    const bounds = pageElement.getBoundingClientRect();
+    const viewport = pane.getBoundingClientRect();
+    pane.scrollTo({
+      ...pdfMatchScroll(
+        rects[0]!,
+        {
+          left: bounds.left - viewport.left - pane.clientLeft,
+          top: bounds.top - viewport.top - pane.clientTop,
+        },
+        {
+          left: pane.scrollLeft,
+          top: pane.scrollTop,
+          width: pane.clientWidth,
+          height: pane.clientHeight,
+        },
+      ),
+      behavior: "instant",
+    });
+    const actual = pageElement.getBoundingClientRect();
+    const target = rects[0]!;
+    const left = actual.left + target.left - viewport.left - pane.clientLeft;
+    const top = actual.top + target.top - viewport.top - pane.clientTop;
+    onLocated(
+      jump.token,
+      left < pane.clientWidth &&
+        left + target.width > 0 &&
+        top < pane.clientHeight &&
+        top + target.height > 0,
+    );
+  }, [current, currentError, indexedPage, jump, onLocated, page]);
 
   useEffect(() => {
     const pageElement = wrapper.current;
     const layer = text.current;
-    if (!onSelection || status !== "ready" || !pageElement || !layer) return;
+    if (
+      !onSelection ||
+      status !== "ready" ||
+      !current ||
+      !pageElement ||
+      !layer
+    )
+      return;
     const ownerDocument = layer.ownerDocument;
     const selected = () => {
       if (wrapper.current !== pageElement || text.current !== layer) return;
@@ -127,26 +314,47 @@ export function PdfPage({
     };
     ownerDocument.addEventListener("selectionchange", selected);
     return () => ownerDocument.removeEventListener("selectionchange", selected);
-  }, [status, onSelection, page]);
+  }, [status, current, onSelection, page]);
 
   return (
     <>
-      {status === "loading" && <p role="status">Rendering page…</p>}
-      {status === "image" && <p>This page has no selectable text.</p>}
-      {status === "error" && (
+      {!current && !currentError && <p role="status">Rendering page…</p>}
+      {current && status === "image" && (
+        <p>This page has no selectable text.</p>
+      )}
+      {currentError && (
         <p role="alert">This PDF page could not be displayed.</p>
       )}
-      <div className="pdf-page-scroll" ref={scroll} hidden={status === "error"}>
+      <div
+        className="pdf-page-scroll pdf-reader-scroll"
+        ref={scroll}
+        hidden={currentError}
+        tabIndex={0}
+        aria-label="PDF page reader"
+        aria-description={
+          navigationBlocked
+            ? "Finish logging the current quote first."
+            : undefined
+        }
+        onKeyDown={(event) => {
+          if (event.key === "PageUp" || event.key === "PageDown") {
+            event.preventDefault();
+            if (!navigationBlocked) onNavigate(event.key === "PageUp" ? -1 : 1);
+          }
+        }}
+      >
         <div
           className="pdf-page"
           ref={wrapper}
-          style={{ visibility: status === "loading" ? "hidden" : undefined }}
+          style={{ visibility: !current ? "hidden" : undefined }}
           role="group"
           aria-label={`PDF page ${page}`}
           onPointerDown={() => onSelection?.({ kind: "empty" })}
         >
           <canvas ref={canvas} aria-hidden="true" />
           <div className="pdf-text-layer" ref={text} />
+          <div className="pdf-search-ink" ref={overlay} aria-hidden="true" />
+          <div className="pdf-search-marks" ref={flash} aria-hidden="true" />
           <PdfHighlights highlight={highlight} />
         </div>
       </div>
