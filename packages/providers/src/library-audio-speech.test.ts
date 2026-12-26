@@ -11,7 +11,11 @@ import {
   monoPcmWave,
   type WithVerifiedAudioFile,
 } from "./library-audio-media.ts";
-import { createLibraryAudioTranscriber } from "./library-audio-speech.ts";
+import {
+  createLibraryAudioTranscriber,
+  LibraryAudioNoSpeech,
+  LibraryAudioSpeechError,
+} from "./library-audio-speech.ts";
 
 const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
 const exec = promisify(execFile);
@@ -123,3 +127,79 @@ process.stdin.on("end", () => {
     await rm(dir, { recursive: true, force: true });
   }
 }, 90_000);
+
+it("only treats successful valid empty recognition as no speech, binding it to the complete bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "no-speech-test-"));
+  try {
+    const fake = join(dir, "whisper");
+    const result = join(dir, "output.json");
+    await writeFile(
+      fake,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+process.stdin.resume();
+process.stdin.on("end", () => {
+  fs.copyFileSync(${JSON.stringify(result)}, process.argv[process.argv.indexOf("-of") + 1] + ".json");
+});
+`,
+      { mode: 0o700 },
+    );
+    const transcribe = createLibraryAudioTranscriber({
+      executable: fake,
+      modelPath: join(dir, "unused.bin"),
+      modelName: "fixture",
+      ffmpeg,
+    });
+    const bytes = monoPcmWave(Buffer.alloc(32_000), 16_000);
+    const sourceId = randomUUID();
+    await writeFile(
+      result,
+      JSON.stringify({ result: { language: "en" }, transcription: [] }),
+    );
+    const silence = await transcribe(sourceId, bytes, 1000).catch(
+      (error: unknown) => error,
+    );
+    expect(silence).toBeInstanceOf(LibraryAudioNoSpeech);
+    expect(silence).toMatchObject({
+      audioSha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    for (const invalid of [
+      { result: {}, transcription: [] },
+      { result: { language: "invalid language" }, transcription: [] },
+      { result: { language: "en" } },
+      {
+        result: { language: "en" },
+        transcription: [{ offsets: { from: 0, to: 500 }, text: "" }],
+      },
+      {
+        result: { language: "en" },
+        transcription: [
+          {
+            offsets: { from: 2000, to: 2500 },
+            text: "Outside verified duration",
+          },
+        ],
+      },
+    ]) {
+      await writeFile(result, JSON.stringify(invalid));
+      const error = await transcribe(sourceId, bytes, 1000).catch(
+        (error: unknown) => error,
+      );
+      expect(error).toBeInstanceOf(LibraryAudioSpeechError);
+      expect(error).not.toBeInstanceOf(LibraryAudioNoSpeech);
+    }
+    await writeFile(
+      result,
+      JSON.stringify({ result: { language: "en" }, transcription: [] }),
+    );
+    const corrupt = await transcribe(
+      sourceId,
+      Buffer.from("not audio"),
+      1000,
+    ).catch((error: unknown) => error);
+    expect(corrupt).toBeInstanceOf(LibraryAudioSpeechError);
+    expect(corrupt).not.toBeInstanceOf(LibraryAudioNoSpeech);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -24,7 +24,7 @@ export async function sourceEvidenceMatches(
     const { rows } = await tx.query<{ evidence: unknown }>(
       `SELECT jsonb_build_object(
         'localOriginal', (SELECT details->'localFile' FROM library_sources WHERE project_id=$1 AND id=$2),
-        'audio', (SELECT jsonb_build_array(playback_sha256,byte_size,mime_type,speech_transcript) FROM library_audio_assets WHERE project_id=$1 AND source_id=$2),
+        'audio', (SELECT jsonb_build_array(playback_sha256,byte_size,mime_type,speech_transcript,CASE WHEN speech_state='no_speech' THEN speech_identity END) FROM library_audio_assets WHERE project_id=$1 AND source_id=$2),
         'localDerivatives', (SELECT jsonb_agg(jsonb_build_array(role,sha256,byte_size) ORDER BY role) FROM library_local_file_assets WHERE project_id=$1 AND source_id=$2),
         'localTranscript', (SELECT transcript FROM library_local_video_transcripts WHERE project_id=$1 AND source_id=$2),
         'pdf', (SELECT jsonb_build_array(sha256,page_count,byte_size) FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2),
@@ -61,9 +61,14 @@ export async function copySourceEvidence(
   actorId: string,
 ) {
   const args = [target, targetId, origin, originId];
+  // Copy completed evidence, not another project's transient recognition lease
+  // or failure. Empty verified recognition is a result just like words.
   await tx.query(
-    `INSERT INTO library_audio_assets(project_id,source_id,object_version_id,playback_sha256,byte_size,mime_type,manifest,speech_transcript,published_project_id,published_owner_id)
-    SELECT $1,$2,object_version_id,playback_sha256,byte_size,mime_type,manifest,speech_transcript,coalesce(published_project_id,project_id),coalesce(published_owner_id,source_id)
+    `INSERT INTO library_audio_assets(project_id,source_id,object_version_id,playback_sha256,byte_size,mime_type,manifest,speech_transcript,speech_state,speech_identity,published_project_id,published_owner_id)
+    SELECT $1,$2,object_version_id,playback_sha256,byte_size,mime_type,manifest,speech_transcript,
+      CASE WHEN speech_state='no_speech' THEN 'no_speech' ELSE 'pending' END,
+      CASE WHEN speech_state='no_speech' THEN speech_identity END,
+      coalesce(published_project_id,project_id),coalesce(published_owner_id,source_id)
     FROM library_audio_assets WHERE project_id=$3 AND source_id=$4`,
     args,
   );

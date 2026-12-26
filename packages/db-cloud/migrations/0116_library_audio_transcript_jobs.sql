@@ -1,0 +1,18 @@
+-- Old verified speech_transcript values are authoritative; other old assets
+-- begin pending. Never regenerate an already completed transcript.
+ALTER TABLE library_audio_assets
+  ADD COLUMN speech_state text NOT NULL DEFAULT 'pending'
+    CHECK (speech_state IN ('pending', 'no_speech', 'unavailable')),
+  ADD COLUMN speech_attempt integer NOT NULL DEFAULT 0 CHECK (speech_attempt >= 0),
+  ADD COLUMN speech_token uuid,
+  ADD COLUMN speech_owner uuid,
+  ADD COLUMN speech_lease_until timestamptz,
+  ADD COLUMN speech_identity jsonb,
+  ADD CONSTRAINT library_audio_speech_lease CHECK (
+    (speech_token IS NULL AND speech_owner IS NULL AND speech_lease_until IS NULL)
+    OR (speech_token IS NOT NULL AND speech_owner IS NOT NULL AND speech_lease_until IS NOT NULL
+        AND speech_identity IS NOT NULL AND speech_state = 'pending' AND speech_transcript IS NULL)
+  ),
+  ADD CONSTRAINT library_audio_speech_terminal CHECK (
+    speech_state <> 'no_speech' OR (speech_transcript IS NULL AND speech_identity IS NOT NULL)
+  );
