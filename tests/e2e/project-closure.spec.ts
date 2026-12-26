@@ -390,6 +390,8 @@ for (const size of sizes) {
       },
     );
     await page.keyboard.type(name);
+    // The title shows the name at once; the button also waits for the project.
+    await expect(confirm(page)).toBeEnabled();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await expect(confirm(page)).toBeFocused();
