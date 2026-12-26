@@ -3586,15 +3586,18 @@ export class SharedProjectCatalog {
     targetProjectId: string,
     input: LibraryImportRequest,
   ) {
+    const now = this.now().toISOString();
     return this.transaction(() =>
       importLibraryRecords(
         this.sql,
         actor,
         targetProjectId,
         input,
-        this.now().toISOString(),
+        now,
         (id) => this.authorizeLocked(actor, id, "write"),
         (id, clipId) => this.readClipCandidate(id, clipId),
+        (id, videoId, versionId) =>
+          this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
       ),
     );
   }

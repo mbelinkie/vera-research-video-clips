@@ -13,6 +13,11 @@ import { registeredPdfPictureSize } from "@research-video/contracts/pdf-picture-
 import { pdfProcessor } from "@research-video/media/pdf-documents";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
+import {
+  copyProjectPictures,
+  copySavedPages,
+  readProjectLibrary,
+} from "../../scripts/pilot-host/project-export.ts";
 import { pdfFixture } from "../fixtures/pdf-document.ts";
 import { savedPageRequest } from "../fixtures/saved-page.ts";
 
@@ -41,13 +46,15 @@ const verified = (body: SavedPageRequest): VerifiedSavedPage => ({
 const actor = { userId: randomUUID(), externalSubject: "fixture:291-quotes" };
 
 let db: Awaited<ReturnType<typeof createMigratedCloudTestDatabase>>;
+let store: MemoryTranscriptObjectStore;
 let catalog: SharedProjectCatalog;
 let origin: string;
 let target: string;
 
 beforeEach(async () => {
   db = await createMigratedCloudTestDatabase();
-  catalog = new SharedProjectCatalog(db, new MemoryTranscriptObjectStore());
+  store = new MemoryTranscriptObjectStore();
+  catalog = new SharedProjectCatalog(db, store);
   await catalog.registerUser(actor, "Importer");
   origin = (await catalog.createProject(actor, { name: "Origin" })).id;
   target = (await catalog.createProject(actor, { name: "Target" })).id;
@@ -263,3 +270,62 @@ it("keeps a PDF quote's exact page and file after the origin is deleted", async 
   }
   expect(imported.content).toEqual(quote.content);
 }, 60_000);
+
+it("exports a project holding imported browser pictures and saved pages", async () => {
+  const saved = await savePage(10, { start: 0, end: 1 });
+  await savePage(60, { start: 0, end: 1 });
+  const captured = await catalog.library.createExtensionCapture(
+    actor,
+    origin,
+    ExtensionCaptureRequestSchema.parse({
+      kind: "quote",
+      requestId: randomUUID(),
+      url,
+      metadata: { title: "Article" },
+      quote: { text: "Selected passage" },
+    }),
+    { passage: raster(3) },
+  );
+  const quote = await catalog.library.getItem(actor, origin, captured.itemId!);
+  await importItems([quote, saved.quote]);
+  // The article still shows its newest page picture, not the first one copied.
+  const copy = (
+    await db.query<{ id: string }>(
+      "SELECT id FROM library_sources WHERE project_id=$1",
+      [target],
+    )
+  ).rows[0]!.id;
+  const top = await catalog.library.getTopExtensionCaptureForSource(
+    actor,
+    target,
+    copy,
+  );
+  expect(top!.assets[0]!.sha256).toBe(sha(raster(60).bytes));
+
+  await deleteOrigin();
+  const snapshot = await readProjectLibrary(db, target);
+  const files = new Map<string, string | Uint8Array>();
+  const write = async (path: string, bytes: string | Uint8Array) => {
+    files.set(path, bytes);
+  };
+  const { pictures } = await copyProjectPictures(db, store, snapshot, write);
+  expect(
+    pictures.map(({ role, sha256 }) => `${role} ${sha256}`).sort(),
+  ).toEqual(
+    [
+      `passage ${sha(raster(3).bytes)}`,
+      `top ${sha(raster(10).bytes)}`,
+      `top ${sha(raster(60).bytes)}`,
+    ].sort(),
+  );
+  const pages = await copySavedPages(
+    db,
+    store,
+    snapshot,
+    write,
+    async () => undefined,
+  );
+  expect(pages).toMatchObject({ count: 1 });
+  expect(pages.pictures).toHaveLength(saved.body.strips.length);
+  expect(files.size).toBeGreaterThan(pictures.length + pages.pictures.length);
+}, 30_000);

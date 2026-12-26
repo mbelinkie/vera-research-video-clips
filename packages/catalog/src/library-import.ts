@@ -29,6 +29,12 @@ import {
 
 type Session = Pick<SqlDatabase, "query">;
 type Row = Record<string, unknown>;
+/** Queues the keyword scan every newly active transcript gets. */
+type KeywordScan = (
+  projectId: string,
+  videoId: string,
+  transcriptVersionId: string,
+) => Promise<void>;
 type ItemRow = {
   id: string;
   version: number;
@@ -79,6 +85,7 @@ async function attachSource(
   actorId: string,
   now: string,
   legacy: boolean,
+  scanKeywords: KeywordScan,
 ): Promise<string> {
   const source = (
     await tx.query<Row>(
@@ -191,15 +198,7 @@ async function attachSource(
       [target, targetId, video ?? null, now, actorId, origin, sourceId],
     );
     if (inserted.rows.length)
-      await copySourceEvidence(
-        tx,
-        origin,
-        sourceId,
-        target,
-        targetId,
-        actorId,
-        now,
-      );
+      await copySourceEvidence(tx, origin, sourceId, target, targetId, actorId);
   }
   if (video) {
     if (targetId !== video)
@@ -216,7 +215,7 @@ async function attachSource(
       VALUES($1,$2,$3,1,'open',1,$4,$5,$5) ON CONFLICT(project_id,video_id,cycle_number) DO NOTHING`,
       [randomUUID(), target, video, actorId, now],
     );
-    await copyActiveTranscript(tx, origin, target, video, now);
+    await copyActiveTranscript(tx, origin, target, video, now, scanKeywords);
   }
   return targetId;
 }
@@ -229,6 +228,7 @@ async function copyActiveTranscript(
   target: string,
   video: string,
   now: string,
+  scanKeywords: KeywordScan,
 ) {
   const heads = await tx.query<{
     project_id: string;
@@ -300,6 +300,7 @@ async function copyActiveTranscript(
      WHERE project_id=$3 AND video_id=$4 AND active_transcript_version_id IS NULL`,
     [id, now, target, video],
   );
+  await scanKeywords(target, video, id);
   await tx.query(
     `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
      VALUES($1,'transcript.activated',$2,1,$3,$4)`,
@@ -411,6 +412,7 @@ export async function importLibraryRecords(
   now: string,
   authorizeLocked: (projectId: string) => Promise<void>,
   readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
+  scanKeywords: KeywordScan,
 ): Promise<LibraryImportReceipt> {
   const request = LibraryImportRequestSchema.parse(input);
   const target = targetProjectId.toLowerCase();
@@ -496,6 +498,7 @@ export async function importLibraryRecords(
         actor.userId,
         now,
         item.legacy,
+        scanKeywords,
       );
       attached.set(item.sourceId, sourceId);
     }

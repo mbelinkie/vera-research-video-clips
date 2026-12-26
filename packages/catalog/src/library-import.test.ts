@@ -303,3 +303,91 @@ it("copies ordinary records and legacy clips with durable receipts, version sele
     await db.close();
   }
 });
+
+it("copies a clip made from transcript text with its evidence in both languages, and places it in Authoring", async () => {
+  const db = await createMigratedCloudTestDatabase();
+  try {
+    const catalog = new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:import-transcript",
+    };
+    await catalog.registerUser(actor, "Importer");
+    const origin = (await catalog.createProject(actor, { name: "Origin" })).id;
+    const target = (await catalog.createProject(actor, { name: "Target" })).id;
+    const native = {
+      role: "native" as const,
+      language: "es",
+      text: "Texto seleccionado",
+      trackId: randomUUID(),
+      trackVersion: 1,
+      timingPrecision: "word" as const,
+    };
+    const english = {
+      ...native,
+      role: "english" as const,
+      language: "en",
+      text: "Selected text",
+      trackId: randomUUID(),
+      sourceTrackId: native.trackId,
+      timingPrecision: "cue" as const,
+    };
+    const clip = await catalog.createClipCandidate(
+      actor,
+      origin,
+      CreateClipCandidateRequestSchema.parse({
+        idempotencyKey: "transcript-clip",
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Spanish video",
+          sourceLanguage: "es",
+        },
+        selection: {
+          selectionType: "transcript_range",
+          trackId: english.trackId,
+          transcriptVersion: 1,
+          firstSegmentId: randomUUID(),
+          lastSegmentId: randomUUID(),
+          transcriptStartMs: 1000,
+          transcriptEndMs: 2000,
+          exportStartMs: 500,
+          exportEndMs: 2500,
+          text: english.text,
+          timingPrecision: "cue",
+        },
+        languageEvidence: { schemaVersion: 2, native, english },
+        notes: "From the transcript",
+        tags: [],
+      }),
+    );
+    expect(clip.languageEvidence).toBeDefined();
+    const receipt = await catalog.importLibrary(actor, target, {
+      originProjectId: origin,
+      operationId: randomUUID(),
+      items: [{ itemId: clip.id, version: clip.version }],
+    });
+    await db.query("DELETE FROM projects WHERE id=$1", [origin]);
+    const id = receipt.items[0]!.targetItemId;
+    expect(await catalog.getClipCandidate(actor, target, id)).toMatchObject({
+      projectId: target,
+      selection: clip.selection,
+      languageEvidence: clip.languageEvidence,
+      notes: "From the transcript",
+    });
+    expect(
+      await catalog.createAuthoringBuildSnapshot(actor, target, {
+        idempotencyKey: "transcript-authoring",
+        clips: [{ clipId: id, expectedClipVersion: 1, promotedComments: [] }],
+      }),
+    ).toMatchObject({
+      projectId: target,
+      clips: [{ clipId: id, clipVersion: 1 }],
+    });
+  } finally {
+    await db.close();
+  }
+});

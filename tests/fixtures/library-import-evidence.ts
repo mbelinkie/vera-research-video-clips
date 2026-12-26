@@ -26,6 +26,10 @@ import {
   insertAudioReference,
 } from "../../packages/catalog/src/library-audio-assets.ts";
 
+import {
+  copyProjectPictures,
+  readProjectLibrary,
+} from "../../scripts/pilot-host/project-export.ts";
 import { readPilotObjectReferences } from "../../scripts/pilot-object-references.ts";
 
 const digest = (bytes: Uint8Array) =>
@@ -464,6 +468,32 @@ export async function verifyLibraryImportEvidence(
       }),
     ]),
   );
+  // Export project reads the same copies, without the origin.
+  for (const [project, map] of [
+    [target, mapping],
+    [third, chainedMapping],
+  ] as const) {
+    const exported = await copyProjectPictures(
+      db,
+      store,
+      await readProjectLibrary(db, project),
+      async (_path, bytes) => expect(bytes).toEqual(picture.bytes),
+    );
+    expect(exported.stillStatus.get(map(still.id))).toBe("kept");
+    expect(exported.pictures.map(({ ownerKind }) => ownerKind).sort()).toEqual([
+      "quote",
+      "source",
+      "still",
+    ]);
+    const { rows } = await db.query<{ active: string; scanned: string }>(
+      `SELECT v.active_transcript_version_id AS active,s.transcript_version_id AS scanned
+       FROM project_videos v JOIN project_keyword_scans s ON s.project_id=v.project_id AND s.video_id=v.video_id
+       WHERE v.project_id=$1 AND s.state='queued'`,
+      [project],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.scanned).toBe(rows[0]!.active);
+  }
   const reader = reopen ? await reopen(after) : catalog;
   for (const [project, map] of [
     [target, mapping],

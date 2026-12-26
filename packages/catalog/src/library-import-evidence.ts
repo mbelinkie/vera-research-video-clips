@@ -59,7 +59,6 @@ export async function copySourceEvidence(
   target: string,
   targetId: string,
   actorId: string,
-  now: string,
 ) {
   const args = [target, targetId, origin, originId];
   await tx.query(
@@ -95,7 +94,6 @@ export async function copySourceEvidence(
     null,
     null,
     actorId,
-    now,
   );
 }
 
@@ -124,7 +122,6 @@ async function copyExtensionCaptures(
   originItem: string | null,
   targetItem: string | null,
   actorId: string,
-  now: string,
 ) {
   const { rows } = await tx.query<{ capture_id: string }>(
     `SELECT c.capture_id FROM extension_captures c
@@ -133,21 +130,14 @@ async function copyExtensionCaptures(
       ORDER BY c.created_at,c.capture_id FOR SHARE`,
     [origin, originSource, originItem],
   );
+  // Copies keep the time they were captured, because the newest page picture is
+  // the one shown for an article.
   for (const { capture_id } of rows) {
     const capture = randomUUID();
     await tx.query(
       `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id,page_url,created_at)
-      SELECT $1,$2,$3,kind,request_fingerprint,$4,$5,page_url,$6 FROM extension_captures WHERE project_id=$7 AND capture_id=$8`,
-      [
-        target,
-        capture,
-        actorId,
-        targetSource,
-        targetItem,
-        now,
-        origin,
-        capture_id,
-      ],
+      SELECT $1,$2,$3,kind,request_fingerprint,$4,$5,page_url,created_at FROM extension_captures WHERE project_id=$6 AND capture_id=$7`,
+      [target, capture, actorId, targetSource, targetItem, origin, capture_id],
     );
     await tx.query(
       `INSERT INTO extension_capture_assets(project_id,capture_id,role,source_id,item_id,revision_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height,normalized_rectangles,pixel_rectangles,provenance,published_project_id,published_owner_id)
@@ -240,7 +230,6 @@ export async function copyItemEvidence(
     originItem,
     targetItem,
     actorId,
-    now,
   );
   const { rows } = await tx.query<{ content: unknown; notes: string }>(
     `SELECT i.content,i.notes FROM library_pdf_quote_revisions r
@@ -282,7 +271,6 @@ export async function copyItemEvidence(
     targetSource,
     targetItem,
     actorId,
-    now,
   );
 }
 
@@ -294,7 +282,6 @@ async function copySavedPageQuote(
   targetSource: string,
   targetItem: string,
   actorId: string,
-  now: string,
 ) {
   const { rows } = await tx.query<{
     saved_page_id: string;
@@ -328,15 +315,14 @@ async function copySavedPageQuote(
     id = randomUUID();
     await tx.query(
       `INSERT INTO library_saved_pages(project_id,saved_page_id,source_id,capture_id,contract_version,content_sha256,viewport_width,document_height,scale,raster_width,raster_height,strip_count,word_count,warnings,object_key,object_version_id,sha256,byte_size,saved_by,saved_at,published_project_id,published_owner_id)
-      SELECT $1,$2,$3,$4,contract_version,content_sha256,viewport_width,document_height,scale,raster_width,raster_height,strip_count,word_count,warnings,object_key,object_version_id,sha256,byte_size,$5,$6,coalesce(published_project_id,project_id),coalesce(published_owner_id,saved_page_id)
-      FROM library_saved_pages WHERE project_id=$7 AND saved_page_id=$8`,
+      SELECT $1,$2,$3,$4,contract_version,content_sha256,viewport_width,document_height,scale,raster_width,raster_height,strip_count,word_count,warnings,object_key,object_version_id,sha256,byte_size,$5,saved_at,coalesce(published_project_id,project_id),coalesce(published_owner_id,saved_page_id)
+      FROM library_saved_pages WHERE project_id=$6 AND saved_page_id=$7`,
       [
         target,
         id,
         targetSource,
         randomUUID(),
         actorId,
-        now,
         origin,
         page.saved_page_id,
       ],
