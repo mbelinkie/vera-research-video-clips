@@ -2056,6 +2056,68 @@ export const UpdateProjectKeywordRequestSchema = z
     { message: "A keyword update must change at least one editable field." },
   );
 
+// Complete versioned alias snapshot; existing aliases are never removed by Save.
+const keywordDetailsAliasFields = {
+  language: LanguageTagSchema,
+  phrase: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .refine(
+      (value) => validKeywordPhrase(value, 160),
+      "Keyword phrase must contain 1–160 normalized characters.",
+    ),
+  enabled: z.boolean(),
+};
+
+export const UpdateProjectKeywordDetailsRequestSchema = z
+  .strictObject({
+    label: CreateProjectKeywordRequestSchema.shape.label,
+    description: z.string().trim().max(1_000).nullable(),
+    expectedKeywordVersion: z.number().int().positive(),
+    aliases: z
+      .array(
+        z.union([
+          z.strictObject({
+            ...keywordDetailsAliasFields,
+            id: IdSchema,
+            expectedAliasVersion: z.number().int().positive(),
+          }),
+          z.strictObject(keywordDetailsAliasFields),
+        ]),
+      )
+      .min(1)
+      .max(100),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .superRefine((command, context) => {
+    const ids = new Set<string>();
+    let additions = 0;
+    for (const alias of command.aliases) {
+      if ("id" in alias) {
+        if (ids.has(alias.id))
+          context.addIssue({
+            code: "custom",
+            message: "Duplicate saved alias ID.",
+          });
+        ids.add(alias.id);
+      } else {
+        additions++;
+        if (!alias.enabled)
+          context.addIssue({
+            code: "custom",
+            message: "New aliases must be enabled.",
+          });
+      }
+    }
+    if (additions > 20)
+      context.addIssue({
+        code: "custom",
+        message: "Add at most 20 phrases per save.",
+      });
+  });
+
 export const UpdateProjectKeywordResponseSchema = z
   .object({
     projectId: IdSchema,
@@ -10963,6 +11025,9 @@ export type WithdrawProjectKeywordSuggestionRequest = z.infer<
 >;
 export type WithdrawProjectKeywordSuggestionResponse = z.infer<
   typeof WithdrawProjectKeywordSuggestionResponseSchema
+>;
+export type UpdateProjectKeywordDetailsRequest = z.infer<
+  typeof UpdateProjectKeywordDetailsRequestSchema
 >;
 export type UpdateProjectKeywordRequest = z.infer<
   typeof UpdateProjectKeywordRequestSchema

@@ -44,7 +44,68 @@ const rescan =
 const upgrade =
   "adds latest scan projection and preserves legacy phrase owners on upgrade";
 
+const details =
+  "saves keyword details atomically with scoped snapshots and replay";
+const detailsScope = [
+  "async updateProjectKeywordDetails(",
+  "async updateProjectKeywordAlias(",
+];
 const cases = [
+  [
+    "details permission",
+    catalog,
+    ...detailsScope,
+    'requirePermission(membership.rows[0]?.role, "manage_project");',
+    'requirePermission(membership.rows[0]?.role, "read");',
+    catalogTests,
+    details,
+  ],
+  [
+    "details keyword version",
+    catalog,
+    ...detailsScope,
+    "Number(keyword.version) !== command.expectedKeywordVersion",
+    "false",
+    catalogTests,
+    details,
+  ],
+  [
+    "details alias membership",
+    catalog,
+    ...detailsScope,
+    "existing.length !== byId.size",
+    "false",
+    catalogTests,
+    details,
+  ],
+  [
+    "details alias version and scope",
+    catalog,
+    ...detailsScope,
+    "Number(byId.get(alias.id)?.version) !==",
+    "Number(alias.expectedAliasVersion) !==",
+    catalogTests,
+    details,
+  ],
+  [
+    "details owner before writes",
+    catalog,
+    ...detailsScope,
+    "if (owner) throw new CatalogPhraseOwnedError(owner);\n          }",
+    "if (owner && false) throw new CatalogPhraseOwnedError(owner);\n          }",
+    catalogTests,
+    details,
+  ],
+  [
+    "details replay",
+    catalog,
+    ...detailsScope,
+    "if (replay) return UpdateProjectKeywordResponseSchema.parse(replay);",
+    "if (false && replay) return UpdateProjectKeywordResponseSchema.parse(replay);",
+    catalogTests,
+    details,
+  ],
+
   [
     "create permission",
     catalog,
@@ -119,7 +180,7 @@ const cases = [
     "keyword version",
     catalog,
     "async updateProjectKeyword(",
-    "async updateProjectKeywordAlias(",
+    "async updateProjectKeywordDetails(",
     "Number(keyword.version) !== command.expectedKeywordVersion",
     "false",
     catalogTests,
@@ -139,7 +200,7 @@ const cases = [
     "locked keyword set version",
     catalog,
     "async updateProjectKeyword(",
-    "async updateProjectKeywordAlias(",
+    "async updateProjectKeywordDetails(",
     "Number(project.rows[0].keyword_set_version) + 1",
     "command.expectedKeywordSetVersion + 1",
     catalogTests,

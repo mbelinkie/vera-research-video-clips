@@ -4271,6 +4271,257 @@ describe("project local processing policy", () => {
     );
   });
 
+  it("saves keyword details atomically with scoped snapshots and replay", async () => {
+    const { database, catalog, store } = await authorityCatalog();
+    const owner = authorityActor("details-owner");
+    const admin = authorityActor("details-admin");
+    const researcher = authorityActor("details-researcher");
+    await catalog.registerUser(owner, "Details Owner", "details_owner");
+    await catalog.registerUser(admin, "Details Admin", "details_admin");
+    await catalog.registerUser(
+      researcher,
+      "Details Researcher",
+      "details_researcher",
+    );
+    const project = await catalog.createProject(owner, { name: "Details" });
+    const other = await catalog.createProject(owner, { name: "Other details" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      admin.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    const created = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Climate",
+      description: "Old",
+      aliases: [{ language: "es", phrase: "clima" }],
+      idempotencyKey: "create",
+    });
+    const owned = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Ocean",
+      idempotencyKey: "other",
+    });
+    const foreign = await catalog.createProjectKeyword(owner, other.id, {
+      label: "Foreign",
+      idempotencyKey: "foreign",
+    });
+    await catalog.updateProjectKeyword(owner, project.id, owned.keyword.id, {
+      enabled: false,
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "disable",
+    });
+    const snapshot = (keyword: typeof created.keyword) =>
+      keyword.aliases.map(({ id, version, language, phrase, enabled }) => ({
+        id,
+        expectedAliasVersion: version,
+        language,
+        phrase,
+        enabled,
+      }));
+    const command = {
+      label: "Atmosphere",
+      description: null,
+      expectedKeywordVersion: 1,
+      aliases: [
+        ...snapshot(created.keyword).map((alias) =>
+          alias.language === "es" ? { ...alias, enabled: false } : alias,
+        ),
+        { language: "fr", phrase: "air", enabled: true },
+      ],
+      idempotencyKey: "save",
+    };
+    const save = (input: typeof command, actor = owner) =>
+      catalog.updateProjectKeywordDetails(
+        actor,
+        project.id,
+        created.keyword.id,
+        input,
+      );
+    const before = await catalog.listProjectKeywords(owner, project.id);
+    const receiptCount = async () =>
+      Number(
+        (
+          await database.query(
+            "SELECT count(*) AS count FROM project_keyword_commands WHERE project_id=$1",
+            [project.id],
+          )
+        ).rows[0]!.count,
+      );
+    const receipts = await receiptCount();
+    await expect(save(command, researcher)).rejects.toMatchObject({
+      code: "project_access_denied",
+    });
+    await expect(
+      catalog.updateProjectKeywordDetails(
+        owner,
+        other.id,
+        created.keyword.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      save({ ...command, expectedKeywordVersion: 2 }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await expect(
+      save({ ...command, aliases: command.aliases.slice(1) }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await expect(
+      save({
+        ...command,
+        aliases: [snapshot(foreign.keyword)[0]!, ...command.aliases.slice(1)],
+      }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await expect(
+      save({
+        ...command,
+        aliases: command.aliases.map((alias) =>
+          "id" in alias ? { ...alias, expectedAliasVersion: 9 } : alias,
+        ),
+      }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    const conflicting = {
+      ...command,
+      aliases: [
+        ...command.aliases,
+        { language: "de", phrase: " OCEAN ", enabled: true },
+      ],
+    };
+    const inner = asCloudDatabase(database);
+    const writes: string[] = [];
+    const observed = new SharedProjectCatalog(
+      {
+        ...inner,
+        query<Row extends Record<string, unknown>>(
+          sql: string,
+          values?: readonly unknown[],
+        ) {
+          if (/(UPDATE|INSERT INTO) project_keyword(?:s|_aliases)/i.test(sql))
+            writes.push(sql);
+          return inner.query<Row>(sql, values);
+        },
+      },
+      store,
+    );
+    await expect(
+      observed.updateProjectKeywordDetails(
+        owner,
+        project.id,
+        created.keyword.id,
+        conflicting,
+      ),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: owned.keyword.id },
+    });
+    expect(writes).toEqual([]);
+    // Inject failure at receipt insertion, after all row changes and scan enqueue.
+    const failing = new SharedProjectCatalog(
+      {
+        ...inner,
+        query<Row extends Record<string, unknown>>(
+          sql: string,
+          values?: readonly unknown[],
+        ) {
+          if (/INSERT INTO project_keyword_commands/i.test(sql))
+            return Promise.reject(new Error("injected receipt failure"));
+          return inner.query<Row>(sql, values);
+        },
+      },
+      store,
+    );
+    await expect(
+      failing.updateProjectKeywordDetails(
+        owner,
+        project.id,
+        created.keyword.id,
+        command,
+      ),
+    ).rejects.toThrow("injected receipt failure");
+    expect(await catalog.listProjectKeywords(owner, project.id)).toEqual(
+      before,
+    );
+    expect(await receiptCount()).toBe(receipts);
+    const changed = await save(command, admin);
+    expect(changed.keywordSetVersion).toBe(before.keywordSetVersion + 1);
+    expect(changed.keyword).toMatchObject({
+      id: created.keyword.id,
+      label: "Atmosphere",
+      version: 2,
+    });
+    expect(changed.keyword.description).toBeUndefined();
+    expect(changed.keyword.aliases).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: created.keyword.aliases.find((alias) => alias.language === "mul")!
+            .id,
+          language: "mul",
+          phrase: "Atmosphere",
+          enabled: true,
+          version: 2,
+        }),
+        expect.objectContaining({
+          language: "es",
+          phrase: "clima",
+          enabled: false,
+          version: 2,
+        }),
+        expect.objectContaining({
+          language: "fr",
+          phrase: "air",
+          enabled: true,
+          version: 1,
+        }),
+      ]),
+    );
+    expect(changed.keyword.aliases).toHaveLength(3);
+    expect(await save(command, admin)).toEqual(changed);
+    await expect(
+      save({ ...command, description: "Different" }, admin),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(save(command)).rejects.toMatchObject({ code: "stale_change" });
+    expect(await receiptCount()).toBe(receipts + 1);
+    const current = {
+      ...command,
+      expectedKeywordVersion: 2,
+      aliases: snapshot(changed.keyword),
+      idempotencyKey: "noop",
+    };
+    await expect(save(current)).rejects.toMatchObject({ code: "conflict" });
+    const alternate = changed.keyword.aliases.find(
+      (alias) => alias.language === "fr",
+    )!;
+    await catalog.updateProjectKeywordAlias(
+      owner,
+      project.id,
+      created.keyword.id,
+      alternate.id,
+      {
+        enabled: false,
+        expectedAliasVersion: alternate.version,
+        expectedKeywordSetVersion: changed.keywordSetVersion,
+        idempotencyKey: "concurrent",
+      },
+    );
+    await expect(
+      save({ ...current, description: "Stale alias" }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await database.query("UPDATE projects SET state='archived' WHERE id=$1", [
+      project.id,
+    ]);
+    await expect(
+      save({ ...current, description: "Archived" }),
+    ).rejects.toMatchObject({ code: "project_archived" });
+  });
+
   it("uses per-item keyword versions and preserves ownership across maintenance and review", async () => {
     const { database, catalog } = await authorityCatalog();
     const owner = authorityActor("item-owner");

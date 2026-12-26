@@ -125,6 +125,7 @@ import {
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
+  UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordAliasRequestSchema,
   ProjectBookmarkQuerySchema,
   CreateProjectBookmarkRequestSchema,
@@ -1203,6 +1204,21 @@ export function createCloudApi(
       UpdateProjectKeywordRequestSchema.parse(request.body),
     );
   });
+
+  app.patch(
+    "/api/projects/:projectId/keywords/:keywordId/details",
+    async (request) => {
+      const { projectId, keywordId } = ProjectKeywordParamsSchema.parse(
+        request.params,
+      );
+      return catalog.updateProjectKeywordDetails(
+        await authenticate(request),
+        projectId,
+        keywordId,
+        UpdateProjectKeywordDetailsRequestSchema.parse(request.body),
+      );
+    },
+  );
 
   app.patch(
     "/api/projects/:projectId/keywords/:keywordId/aliases/:aliasId",
