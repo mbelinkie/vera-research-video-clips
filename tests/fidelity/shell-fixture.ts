@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SharedProjectCatalog } from "@research-video/catalog";
+import type { CloudDatabase } from "@research-video/db-cloud";
 import type {
   AssignableProjectRole,
   AuthenticatedActor,
@@ -94,7 +95,26 @@ export async function seedShellFixture(
   catalog: SharedProjectCatalog,
   catalogNow: () => Date,
   pinClock: (time: string | null) => void,
+  database: Pick<CloudDatabase, "query">,
 ) {
+  // The pictures compare several stages of one project, all called the same.
+  // Nobody can create two such projects any more (#306), so each stage starts
+  // under its own name, as a project from before that rule would look.
+  const createStage = async (
+    owner: AuthenticatedActor,
+    description?: string,
+  ) => {
+    const project = await catalog.createProject(owner, {
+      name: "Harbor stage " + randomUUID(),
+      ...(description ? { description } : {}),
+      kind: "shared",
+    });
+    await database.query("UPDATE projects SET name=$2 WHERE id=$1", [
+      project.id,
+      "Harbor Lights Explainer",
+    ]);
+    return project;
+  };
   const accounts = new Map<PersonCode, AuthenticatedActor>();
   async function account(code: PersonCode): Promise<AuthenticatedActor> {
     const existing = accounts.get(code);
@@ -121,11 +141,10 @@ export async function seedShellFixture(
 
   async function harbor({ large = false, long = false, pending = false } = {}) {
     const owner = await account(long ? "shell-long-owner" : "shell-owner");
-    const project = await catalog.createProject(owner, {
-      name: "Harbor Lights Explainer",
-      description: "A three-minute explainer on the harbor’s tide lights",
-      kind: "shared",
-    });
+    const project = await createStage(
+      owner,
+      "A three-minute explainer on the harbor’s tide lights",
+    );
     for (const [code, role] of large ? [...ordinary, ...extra] : ordinary) {
       const member = await account(
         long && code === "shell-researcher" ? "shell-long-researcher" : code,
@@ -168,13 +187,7 @@ export async function seedShellFixture(
     long: true,
     pending: true,
   });
-  const firstProject = await catalog.createProject(
-    await account("shell-owner"),
-    {
-      name: "Harbor Lights Explainer",
-      kind: "shared",
-    },
-  );
+  const firstProject = await createStage(await account("shell-owner"));
   await account("shell-no-project");
   await account("shell-invitee");
   return {

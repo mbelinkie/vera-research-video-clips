@@ -107,6 +107,7 @@ import {
   ProjectRoleSchema,
   OwnProjectMembershipSchema,
   ProjectSchema,
+  OwnHomeStateSchema,
   OwnProjectAccessSchema,
   ProjectSummarySchema,
   LibrarySourceSchema,
@@ -116,6 +117,8 @@ import {
   type PublishedClipEvidenceTracks,
   type ClipCandidate,
   type NormalizedTranscript,
+  type OwnHomeState,
+  type PlannedDowntimeProjection,
   type Project,
   type ProjectSummary,
   type ProjectRole,
@@ -154,6 +157,7 @@ import {
   cloudFetch,
   managedResearch,
   managedResearchSession,
+  dismissPlannedDowntime,
   savePlannedDowntime,
   signInUnconfirmed,
   type BrowserSession,
@@ -495,6 +499,7 @@ function App() {
       latestLinkedScope.current = undefined;
       setResearchTab("sources");
       setProjects([]);
+      setHomeState(undefined);
       setLinkedProjectId(link?.projectId);
       setLinkedBootstrapOwned(Boolean(link));
       setProjectId(link?.projectId ?? "");
@@ -1049,6 +1054,12 @@ function App() {
         >
       >)[]
   >([]);
+  // What only this person sees on home (#306). It is a convenience: without
+  // it the page works as before, and the server decides about a name anyway.
+  const [homeState, setHomeState] = useState<{
+    generation: number;
+    own: OwnHomeState;
+  }>();
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
@@ -1080,6 +1091,7 @@ function App() {
     admissionFailure.projectId === projectId &&
     admissionFailure.userId === sessionUserId;
   const activeAdmission = admissionUnavailable ? undefined : knownAdmission;
+  const openedEpoch = activeAdmission?.admissionEpoch;
   const activeAdmissionRef = useRef(activeAdmission);
   activeAdmissionRef.current = activeAdmission;
   const accountRequest = useCallback(
@@ -1120,6 +1132,69 @@ function App() {
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
+  const own = homeState?.generation === generation ? homeState.own : undefined;
+  const ownProjectNames =
+    own?.ownProjectNames ??
+    projects
+      .filter(
+        (project) =>
+          "currentUserRole" in project && project.currentUserRole === "owner",
+      )
+      .map((project) => project.name);
+  const projectsLoaded =
+    projectLoad?.generation === generation && projectLoad.status === "loaded";
+  useEffect(() => {
+    // Only home shows it, so it never competes with opening a project.
+    if (
+      !browserMode ||
+      explicitFixture ||
+      !sessionUserId ||
+      !projectsLoaded ||
+      projectId
+    )
+      return;
+    const controller = new AbortController();
+    // `true`: losing only this request must not take the page away.
+    void accountRequest("/api/home", { signal: controller.signal }, true)
+      .then((payload) => {
+        if (!controller.signal.aborted)
+          setHomeState({ generation, own: OwnHomeStateSchema.parse(payload) });
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [
+    accountRequest,
+    generation,
+    projectId,
+    projects,
+    projectsLoaded,
+    sessionUserId,
+  ]);
+  // Reading an archived project writes nothing (#286). Home does not list one,
+  // and bringing it back while it is open reports it then.
+  const openedProject = projects.find((project) => project.id === projectId);
+  const reportsOpened =
+    openedProject !== undefined &&
+    !("state" in openedProject && openedProject.state === "archived");
+  // Research is this person's last-used mode from here on.
+  useEffect(() => {
+    if (
+      !browserMode ||
+      explicitFixture ||
+      !projectId ||
+      !openedEpoch ||
+      !reportsOpened
+    )
+      return;
+    void accountRequest(
+      `/api/projects/${projectId}/opened`,
+      {
+        method: "POST",
+        body: JSON.stringify({ mode: "research", admissionEpoch: openedEpoch }),
+      },
+      true,
+    ).catch(() => undefined);
+  }, [accountRequest, projectId, openedEpoch, reportsOpened]);
   const readOwnAdmission = useCallback(
     async (
       id: string,
@@ -3000,6 +3075,14 @@ function App() {
       !latestLinkedScope.current &&
       admittedProject(latestProjects.current, id);
     if (!sessionUserId) return;
+    if (
+      own?.projects.find((project) => project.projectId === id)?.opensIn ===
+      "authoring"
+    ) {
+      // Authoring is its own page. The front door checks access there.
+      window.location.assign(`/p/${id}/authoring`);
+      return;
+    }
     try {
       const payload = await accountRequest(
         `/api/projects/${encodeURIComponent(id)}/my-membership`,
@@ -3073,6 +3156,8 @@ function App() {
           },
         }}
         role={frameRole}
+        authoringGated={session.registered && session.authoringGated}
+        ownProjectNames={ownProjectNames}
         // All registered project members may read the scoped roster.
         settings={{
           projectId: activeProject.id,
@@ -3143,16 +3228,9 @@ function App() {
         "Account or project changed or creation is already pending.",
       );
     const parsed = CreateProjectRequestSchema.parse(command);
-    const ownNames = (list: readonly { id: string; name: string }[]) =>
-      list
-        .filter(
-          (project) =>
-            !(projectAccess === "denied" && project.id === scope?.projectId),
-        )
-        .map((project) => project.name);
     const error = newProjectCheck(
       parsed.name,
-      ownNames(latestProjects.current),
+      ownProjectNames,
       parsed.description,
     );
     if (error) throw new ProjectCreationError(error);
@@ -3172,7 +3250,11 @@ function App() {
           throw new ProjectCreationError("unknown");
         }
         if (!active()) throw new ProjectCreationError("unknown");
-        if (newProjectCheck(parsed.name, ownNames(listed)) === "taken") {
+        // A project this lost request did create belongs to this person.
+        const owned = listed
+          .filter((project) => project.currentUserRole === "owner")
+          .map((project) => project.name);
+        if (newProjectCheck(parsed.name, owned) === "taken") {
           throw new ProjectCreationError("taken");
         }
         uncertainCreates.current.delete(retryKey);
@@ -3204,7 +3286,12 @@ function App() {
         if (!response.ok) {
           if (response.status >= 400 && response.status < 500) {
             uncertainCreates.current.delete(retryKey);
-            throw new ProjectCreationError("failed");
+            const refusal = ApiErrorSchema.safeParse(payload);
+            throw new ProjectCreationError(
+              refusal.data?.error.code === "project_name_taken"
+                ? "taken"
+                : "failed",
+            );
           }
           throw new ProjectCreationError("unknown");
         }
@@ -3216,7 +3303,10 @@ function App() {
         };
         uncertainCreates.current.delete(retryKey);
       } catch (error) {
-        if (error instanceof ProjectCreationError && error.reason === "failed")
+        if (
+          error instanceof ProjectCreationError &&
+          (error.reason === "failed" || error.reason === "taken")
+        )
           throw error;
         // Keep the dialog draft; retry reconciles the admitted list first.
         throw new ProjectCreationError("unknown");
@@ -3242,37 +3332,43 @@ function App() {
     }
   }
 
+  const downtimeAuth = {
+    authorization,
+    csrfToken,
+    onUnavailable: (reason?: AccountFailure) => {
+      if (accountScope.current(generation)) loseSession(reason);
+    },
+  };
+  const showDowntime = (updated: PlannedDowntimeProjection) => {
+    if (!accountScope.current(generation)) return;
+    sessionRead.current++;
+    setSession((current) =>
+      current?.authenticated &&
+      session?.authenticated &&
+      current.user?.id === session.user?.id &&
+      current.csrfToken === session.csrfToken
+        ? { ...current, plannedDowntime: updated }
+        : current,
+    );
+  };
   const plannedDowntimeAccount =
     session?.authenticated && session.user && session.plannedDowntime ? (
       <PlannedDowntimeAccount
         key={session.user.id}
         projection={session.plannedDowntime}
-        save={async (command) => {
-          const updated = await savePlannedDowntime(command, {
-            authorization,
-            csrfToken,
-            onUnavailable: (reason) => {
-              if (accountScope.current(generation)) loseSession(reason);
-            },
-          });
-          if (!accountScope.current(generation)) return;
-          sessionRead.current++;
-          setSession((current) =>
-            current?.authenticated &&
-            current.user?.id === session.user?.id &&
-            current.csrfToken === session.csrfToken
-              ? { ...current, plannedDowntime: updated }
-              : current,
-          );
-        }}
+        save={async (command) =>
+          showDowntime(await savePlannedDowntime(command, downtimeAuth))
+        }
       />
     ) : null;
   const plannedDowntimeBanner =
     session?.authenticated && session.user && session.plannedDowntime ? (
       <PlannedDowntimeBanner
         key={session.user.id}
-        userId={session.user.id}
         projection={session.plannedDowntime}
+        dismiss={async (revision) =>
+          showDowntime(await dismissPlannedDowntime(revision, downtimeAuth))
+        }
       />
     ) : null;
 
@@ -3425,6 +3521,8 @@ function App() {
         projects={homeProjects}
         status={homeStatus}
         rosters={rosters}
+        own={own}
+        ownProjectNames={ownProjectNames}
         onOpen={(id) => void openHomeProject(id)}
         onBeginCreate={() => {
           homeOpen.current++;
@@ -3493,9 +3591,7 @@ function App() {
             if (latestLinkedScope.current === linkedScope) loseSession(reason);
           },
         }}
-        ownProjectNames={projects
-          .filter((project) => project.id !== linkedProjectId)
-          .map((project) => project.name)}
+        ownProjectNames={ownProjectNames}
         signOutBusy={sessionBusy}
         onGoHome={() => {
           // "Your projects": leave the denied link, never select another project.

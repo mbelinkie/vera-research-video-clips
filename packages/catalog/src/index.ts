@@ -1,4 +1,14 @@
 import {
+  ObservedShellModeSchema,
+  OwnProjectShellStateSchema,
+  PlannedDowntimeDismissalSchema,
+  OwnHomeStateSchema,
+  type ObservedShellMode,
+  type OwnHomeState,
+  type ProjectOpenedRequest,
+  type OwnProjectShellState,
+} from "@research-video/contracts";
+import {
   quotedEnglish,
   selectPublishedSelectionTrack,
 } from "./clip-language-selection.ts";
@@ -545,6 +555,7 @@ import {
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
   CatalogConflictError,
+  CatalogProjectNameTakenError,
   editorialConflict,
   CatalogExportAccessEndedError,
   CatalogProjectArchivedError,
@@ -583,6 +594,7 @@ export {
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
   CatalogConflictError,
+  CatalogProjectNameTakenError,
   CatalogProjectArchivedError,
   CatalogExportAccessEndedError,
   CatalogStaleChangeError,
@@ -1163,6 +1175,24 @@ const dispatchable = (job: "j" | "jobs") =>
 const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
+
+/** #306: when someone other than the reader ($1) last changed the Research of
+ * project `p`: a source, a Library item, a clip or a comment. A revision is
+ * that moment in milliseconds. */
+const RESEARCH_REVISION = `(
+  SELECT floor(extract(epoch FROM max(changed.at)) * 1000)::bigint FROM (
+    SELECT max(created_at) AS at FROM library_sources
+      WHERE project_id=p.id AND COALESCE(added_by, create_actor_id) IS DISTINCT FROM $1::uuid
+    UNION ALL SELECT max(updated_at) FROM library_items
+      WHERE project_id=p.id AND COALESCE(editorial_actor_id, created_by) <> $1::uuid
+    UNION ALL SELECT max(updated_at) FROM clip_candidates
+      WHERE project_id=p.id AND COALESCE(editorial_actor_id, created_by) <> $1::uuid
+    UNION ALL SELECT max(updated_at) FROM clip_comments
+      WHERE project_id=p.id AND author_id <> $1::uuid
+    UNION ALL SELECT max(created_at) FROM source_discussion_comments
+      WHERE project_id=p.id AND author_id <> $1::uuid
+  ) changed
+)`;
 
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
@@ -3539,6 +3569,35 @@ export class SharedProjectCatalog {
     return this.setExportPresetDefault(actor, "project", projectId, input);
   }
 
+  /** Caller owns the transaction. One creator's creates and renames take turns
+   * until they commit; the lookup itself locks no other project. */
+  private async requireAvailableCreatorName(
+    tx: CatalogQuery,
+    actor: AuthenticatedActor,
+    creatorId: string,
+    name: string,
+    projectId: string | null = null,
+  ) {
+    await tx.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('project-names:' || $1::uuid::text, 0))",
+      [creatorId],
+    );
+    const collision = await tx.query(
+      `SELECT 1 FROM projects p
+       WHERE p.created_by=$1 AND p.state <> 'closed'
+         AND lower(btrim(p.name))=lower(btrim($2))
+         AND ($3::uuid IS NULL OR p.id <> $3)
+         AND NOT EXISTS (
+           SELECT 1 FROM projects current_project
+           WHERE current_project.id=$3 AND lower(btrim(current_project.name))=lower(btrim($2))
+         )
+       LIMIT 1`,
+      [creatorId, name, projectId],
+    );
+    if (collision.rows.length)
+      throw new CatalogProjectNameTakenError(creatorId === actor.userId);
+  }
+
   async createProject(
     actor: AuthenticatedActor,
     input: {
@@ -3568,6 +3627,12 @@ export class SharedProjectCatalog {
         [actor.userId, actor.externalSubject],
       );
       if (!registered.rows.length) throw new AuthorizationError();
+      await this.requireAvailableCreatorName(
+        this.database,
+        actor,
+        actor.userId,
+        input.name.trim(),
+      );
       await this.database.query(
         `INSERT INTO projects
            (id, name, description, kind, visibility, version, created_by,
@@ -3698,6 +3763,171 @@ export class SharedProjectCatalog {
       [actor.userId, writableOnly, state, this.now().toISOString()],
     );
     return result.rows.map((row) => mapProjectSummary(row));
+  }
+
+  /** Own personal state only. A missing row is the normal fresh-admission case. */
+  async getOwnProjectShellState(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<OwnProjectShellState> {
+    const result = await this.database.query<DbRow>(
+      `SELECT s.last_mode, s.research_seen_revision::text, s.authoring_seen_revision::text
+       FROM project_members m JOIN projects p ON p.id=m.project_id
+       JOIN users u ON u.id=m.user_id
+       LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
+       WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
+         AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state <> 'closed'`,
+      [projectId, actor.userId, actor.externalSubject],
+    );
+    const row = result.rows[0];
+    if (!row)
+      throw new AuthorizationError("You do not have access to this project.");
+    return OwnProjectShellStateSchema.parse({
+      lastMode: row.last_mode ?? null,
+      researchSeenRevision: row.research_seen_revision ?? null,
+      authoringSeenRevision: row.authoring_seen_revision ?? null,
+    });
+  }
+
+  /** Only call with a trusted successful mode-load receipt, not a client-chosen
+   * revision. An earlier observation never consumes a later change. */
+  async recordOwnObservedShellMode(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: ObservedShellMode,
+  ): Promise<OwnProjectShellState> {
+    const observed = ObservedShellModeSchema.parse(input);
+    return this.memberWrite(actor, projectId, async (tx, role, project) => {
+      requirePermission(role, "read");
+      if (project.state === "closed")
+        throw new AuthorizationError("You do not have access to this project.");
+      const access = await this.getOwnProjectAccess(actor, projectId);
+      await this.requireRegistered(actor);
+      if (access.membership.admissionEpoch !== observed.admissionEpoch)
+        throw new AuthorizationError("You do not have access to this project.");
+      await tx.query(
+        `INSERT INTO project_member_shell_state
+           (project_id, user_id, last_mode, research_seen_revision, authoring_seen_revision)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (project_id,user_id) DO UPDATE SET
+           last_mode=excluded.last_mode,
+           research_seen_revision=GREATEST(project_member_shell_state.research_seen_revision,excluded.research_seen_revision),
+           authoring_seen_revision=GREATEST(project_member_shell_state.authoring_seen_revision,excluded.authoring_seen_revision)`,
+        [
+          projectId,
+          actor.userId,
+          observed.mode,
+          observed.mode === "research" ? observed.revision : null,
+          observed.mode === "authoring" ? observed.revision : null,
+        ],
+      );
+      return this.getOwnProjectShellState(actor, projectId);
+    });
+  }
+
+  /** Opening Research shows a person everything in it so far. The server reads
+   * that moment itself, so nobody can claim to have seen something later. */
+  async recordOwnResearchOpened(
+    actor: AuthenticatedActor,
+    projectId: string,
+    { mode, admissionEpoch }: ProjectOpenedRequest,
+  ): Promise<void> {
+    const { rows } = await this.database.query<{ revision: string | null }>(
+      `SELECT ${RESEARCH_REVISION}::text AS revision
+       FROM projects p JOIN project_members m ON m.project_id=p.id
+       WHERE m.user_id=$1 AND p.id=$2`,
+      [actor.userId, projectId],
+    );
+    await this.recordOwnObservedShellMode(actor, projectId, {
+      mode,
+      admissionEpoch,
+      revision: rows[0]?.revision ?? null,
+    });
+  }
+
+  /** Last-used modes and what is new, for this person's open projects only.
+   * Authoring keeps its scripts where Research may not read them, so its
+   * updates stay unknown (null) until Authoring reports them. */
+  async getOwnHomeState(
+    actor: AuthenticatedActor,
+    authoringGated: boolean,
+  ): Promise<OwnHomeState> {
+    const ownProjectNames = await this.listOwnProjectNames(actor);
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT p.id, s.last_mode,
+              COALESCE(${RESEARCH_REVISION} > COALESCE(s.research_seen_revision, -1), false) AS research_updated
+       FROM projects p JOIN project_members m ON m.project_id=p.id
+       JOIN users u ON u.id=m.user_id
+       LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
+       WHERE m.user_id=$1 AND u.external_subject=$2
+         AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
+       ORDER BY p.id`,
+      [actor.userId, actor.externalSubject],
+    );
+    return OwnHomeStateSchema.parse({
+      authoringGated,
+      ownProjectNames,
+      projects: rows.map((row) => ({
+        projectId: row.id,
+        lastMode: row.last_mode ?? null,
+        opensIn:
+          !authoringGated && row.last_mode === "authoring"
+            ? "authoring"
+            : "research",
+        researchUpdated: row.research_updated,
+        authoringUpdated: null,
+      })),
+    });
+  }
+
+  /** Only names of projects this creator may still read are advisory to the UI.
+   * The authoritative conflict check also covers projects they can no longer open. */
+  async listOwnProjectNames(actor: AuthenticatedActor): Promise<string[]> {
+    await this.requireRegistered(actor);
+    const { rows } = await this.database.query<{ name: string }>(
+      `SELECT p.name FROM projects p JOIN project_members m ON m.project_id=p.id
+       JOIN users u ON u.id=m.user_id
+       WHERE p.created_by=$1 AND m.user_id=$1 AND u.external_subject=$2
+         AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state <> 'closed'
+       ORDER BY p.name`,
+      [actor.userId, actor.externalSubject],
+    );
+    return rows.map((row) => row.name);
+  }
+
+  async hasOwnDowntimeDismissal(
+    actor: AuthenticatedActor,
+    revision: string,
+  ): Promise<boolean> {
+    PlannedDowntimeDismissalSchema.parse({ revision });
+    await this.requireRegistered(actor);
+    const result = await this.database.query(
+      `SELECT 1 FROM account_downtime_dismissals d JOIN users u ON u.id=d.user_id
+       WHERE d.user_id=$1 AND d.revision=$2 AND u.external_subject=$3
+         AND NOT u.admission_disabled AND NOT u.profile_pending`,
+      [actor.userId, revision, actor.externalSubject],
+    );
+    return result.rows.length > 0;
+  }
+
+  /** The route verifies that the revision is the active notice. Keeping
+   * distinct revisions also makes a delayed older dismissal harmless. */
+  async dismissOwnDowntimeNotice(
+    actor: AuthenticatedActor,
+    revision: string,
+  ): Promise<void> {
+    PlannedDowntimeDismissalSchema.parse({ revision });
+    await this.transaction(async () => {
+      const registered = await this.database.query(
+        "SELECT 1 FROM users WHERE id=$1 AND external_subject=$2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
+        [actor.userId, actor.externalSubject],
+      );
+      if (!registered.rows.length) throw new AuthorizationError();
+      await this.database.query(
+        "INSERT INTO account_downtime_dismissals (user_id,revision) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        [actor.userId, revision],
+      );
+    });
   }
 
   async requirePaidServiceAllowed(
@@ -9020,6 +9250,13 @@ export class SharedProjectCatalog {
         const now = this.now().toISOString();
         if (project[column] !== value) {
           if (kind === "rename") {
+            await this.requireAvailableCreatorName(
+              tx,
+              actor,
+              String(project.created_by),
+              value,
+              projectId,
+            );
             await insertGovernanceEvent(
               tx,
               projectId,

@@ -402,15 +402,20 @@ async function startCloudApiRuntime(
   const peopleProducerSubject = pilot
     ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
     : undefined;
+  /** The VERA Administrator: one configured account, never a project role. */
+  const administratorSubject =
+    peopleProducerSubject &&
+    config.cognitoIssuer &&
+    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
+      ? peopleProducerSubject
+      : undefined;
   const releaseVideoProvider = config.youtubeApiKey
     ? new YouTubeReleaseVideoProvider(config.youtubeApiKey)
     : undefined;
   const apiDependencies: CloudApiDependencies = {
     ...(releaseVideoProvider ? { releaseVideoProvider } : {}),
-    ...(peopleProducerSubject &&
-    config.cognitoIssuer &&
-    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
-      ? { accountCreatorSubject: peopleProducerSubject }
+    ...(administratorSubject
+      ? { accountCreatorSubject: administratorSubject }
       : {}),
     ...(shared ? { sharedAdmission: shared.lifetime } : {}),
     ...(browserAuth ? { browserAuth } : {}),
@@ -418,7 +423,7 @@ async function startCloudApiRuntime(
       ? {
           plannedDowntime: new PlannedDowntime(
             process.env.PILOT_HOME,
-            process.env.PILOT_NOTICE_ADMIN_SUBJECT,
+            administratorSubject,
           ),
         }
       : {}),

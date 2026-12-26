@@ -23,6 +23,17 @@ export class CatalogConflictError extends Error {
   readonly statusCode = 409;
   readonly code: string = "conflict";
 }
+/** #306: do not disclose details of another project in the creator namespace. */
+export class CatalogProjectNameTakenError extends CatalogConflictError {
+  override readonly code = "project_name_taken";
+  constructor(readonly creatorIsAsking: boolean) {
+    super(
+      creatorIsAsking
+        ? "Name already used by one of your projects"
+        : "That name can’t be used for this project",
+    );
+  }
+}
 /** #286: an archived project is read-only; a deleted one is gone for everyone.
  * The database guard raises the same refusal as SQLSTATE VP409. */
 export class CatalogProjectArchivedError extends CatalogConflictError {

@@ -662,18 +662,21 @@ describe("the tunnel switch", () => {
     const statuses = new Set<number>();
     for (const [method, path] of requests.filter(
       ([, , forwarded]) => forwarded,
-    ))
-      statuses.add(
-        (
-          await send(
-            f.port,
-            method,
-            path,
-            { ...f.headers(who, method !== "GET"), ...extra },
-            body(method),
-          )
-        ).status,
+    )) {
+      const { status, headers } = await send(
+        f.port,
+        method,
+        path,
+        { ...f.headers(who, method !== "GET"), ...extra },
+        body(method),
       );
+      // Only a refused page goes anywhere: to the same project's Research (#306).
+      if (status === 303) {
+        expect([method, path]).toEqual(["GET", `/p/${project}/authoring`]);
+        expect(headers.location).toBe(`/p/${project}/research`);
+      }
+      statuses.add(status);
+    }
     statuses.add(
       (await upgrade(f.port, live, { ...f.headers(who, true), ...extra }))
         .status,
@@ -694,14 +697,14 @@ describe("the tunnel switch", () => {
       { "x-forwarded-proto": "https" },
       { via: "1.1 proxy" },
     ])
-      expect(await all(f, marker), JSON.stringify(marker)).toEqual([403]);
+      expect(await all(f, marker), JSON.stringify(marker)).toEqual([303, 403]);
     expect(f.authoring.seen).toHaveLength(served);
   });
 
   it("off: refuses the public host even if a tunnel dropped its headers", async () => {
     const f = await frontDoor({ origin: PUBLIC });
     await f.start();
-    expect(await all(f, {})).toEqual([403]);
+    expect(await all(f, {})).toEqual([303, 403]);
     expect(f.authoring.seen).toEqual([]);
   });
 
@@ -1734,5 +1737,6 @@ it("serves no Authoring address at all unless configured", async () => {
         )
       ).status,
       path,
-    ).toBe(404);
+      // The page address opens the project in Research instead (#306).
+    ).toBe(path.startsWith("/p/") ? 303 : 404);
 });

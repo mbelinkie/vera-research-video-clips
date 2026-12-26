@@ -165,9 +165,9 @@ const rows = {
     await header.locator('[data-mode="research"]').press("Enter");
     must(await ctx.sources.isVisible(), "Research left the screen");
     let image;
-    for (const [name, selector] of [
-      ["Authoring", '[data-mode="authoring"]'],
-      ["View settings", "[data-vs-btn]"],
+    for (const [name, selector, reason] of [
+      ["Authoring", '[data-mode="authoring"]', "Not available yet"],
+      ["View settings", "[data-vs-btn]", "Coming later"],
     ]) {
       const control = header.locator(selector);
       must(
@@ -177,7 +177,7 @@ const rows = {
       await control.focus();
       const tip = header.getByRole("tooltip");
       await tip.waitFor();
-      must((await tip.innerText()) === "Coming later", `${name}: wrong reason`);
+      must((await tip.innerText()) === reason, `${name}: wrong reason`);
       await inside(tip, `${name}'s reason`);
       image = await ctx.shot(`tip-${name.split(" ")[0].toLowerCase()}`);
       await page.keyboard.press("Enter");
@@ -185,11 +185,11 @@ const rows = {
       await page.mouse.move(2, 400);
       await control.blur();
       await control.hover();
-      must((await tip.innerText()) === "Coming later", `${name} on hover`);
+      must((await tip.innerText()) === reason, `${name} on hover`);
       await page.mouse.move(2, 400);
     }
     return {
-      observed: 'Research stays; both others say "Coming later"',
+      observed: "Research stays; both others say why they are off",
       image,
     };
   },

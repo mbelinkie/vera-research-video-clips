@@ -222,6 +222,24 @@ describe("offline production fixture route model", () => {
     expect(route({ url: origin + path, method: "POST" }).kind).toBe("blocked");
   });
 
+  it("answers a person's own home and remembers an opened project, and no more (#306)", () => {
+    const home = "/cloud-api/api/home";
+    expect(json(home)).toMatchObject({
+      projects: [{ projectId, opensIn: "research" }],
+    });
+    const opened = (path: string, method = "POST") =>
+      route({ url: origin + path, method }).kind;
+    expect(opened(scope + "/opened")).toBe("json");
+    for (const path of [
+      home,
+      scope + "/opened?x=1",
+      scope.replace(projectId, "wrong") + "/opened",
+    ])
+      expect(opened(path), path).toBe("blocked");
+    expect(opened(scope + "/opened", "GET")).toBe("blocked");
+    expect(opened(home + "?x=1", "GET")).toBe("blocked");
+  });
+
   it("blocks writes, foreign scopes, invalid queries, unknown endpoints and external requests", () => {
     for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
       expect(route({ url: origin + scope + "/sources", method }).kind).toBe(

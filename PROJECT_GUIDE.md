@@ -2358,6 +2358,10 @@ migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
 `projects.name` is the project's one name in Research and in Authoring; only the
 catalog's rename command changes it (`docs/design/286-one-project.md`).
+A person's own projects each have a different name, ignoring case; closed ones no
+longer count, and duplicates from before that rule stay. Last-used mode, what a
+person has seen in each mode, and a dismissed downtime notice belong to that one
+person and are never project content (#306).
 A project is active, archived or closed. Any Producer archives and restores:
 archived is read-only in both modes. Only the owner deletes, which closes it for
 good and erases nothing. A trigger enforces this on every table that hangs off a

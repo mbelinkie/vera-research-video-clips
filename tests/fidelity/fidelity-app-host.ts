@@ -282,7 +282,7 @@ const pageFixture =
       );
 const shellFixture = homeMode
   ? {}
-  : await seedShellFixture(catalog, catalogNow, pinClock);
+  : await seedShellFixture(catalog, catalogNow, pinClock, database);
 const homeProjects = homeMode
   ? await seedHomeFixture(catalog, catalogNow, homeMode)
   : undefined;

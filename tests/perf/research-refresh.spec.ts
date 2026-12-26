@@ -132,6 +132,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
           serviceWorkers: "block",
         });
         const blocked: string[] = [];
+        let opened = 0;
         const pageErrors: string[] = [];
         const requests: RefreshRequest[] = [];
         let pending = 0;
@@ -180,7 +181,9 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                 contentType: "application/json",
                 body,
               });
-              if (scoped)
+              // Opening the project is one write, never part of a refresh (#306).
+              if (url.pathname === scope + "/opened") opened++;
+              else if (scoped)
                 requests.push(
                   refreshRequest({
                     url: request.url(),
@@ -381,6 +384,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             PERF_ORIGIN,
           );
           await record("changed");
+          expect(opened, "the project is reported opened once").toBe(1);
         } finally {
           await context.close();
         }

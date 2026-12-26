@@ -104,7 +104,7 @@ async function project(owner: string) {
     method: "POST",
     url: "/api/projects",
     headers: auth(owner),
-    payload: { name: "PDF research" },
+    payload: { name: "PDF research " + randomUUID() },
   });
   expect(result.statusCode, result.body).toBe(201);
   return `/api/projects/${result.json<{ id: string }>().id}`;
