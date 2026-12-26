@@ -21,6 +21,7 @@ export type LiftedVeraOnboardingProps = {
   onbErrText: ReactNode;
   onbTitle: ReactNode;
   onbCan: ReactNode;
+  onbLogo: ReactNode;
   onbActions: ReactNode;
 };
 
@@ -35,6 +36,7 @@ export function LiftedVeraOnboarding({
   onbErrText,
   onbTitle,
   onbCan,
+  onbLogo,
   onbActions,
 }: LiftedVeraOnboardingProps) {
   return (
@@ -43,14 +45,7 @@ export function LiftedVeraOnboarding({
       style={css("flex:1 1 auto;display:grid;place-items:center;padding:24px")}
     >
       <div style={css("width:min(460px,100%);display:grid;gap:14px")}>
-        <span
-          aria-hidden="true"
-          style={css(
-            "height:30px;justify-self:start;display:inline-flex;align-items:center;padding:0 10px;border:1px solid #4a5260;border-radius:6px;background:#1c2028;font:800 12px/1 Inter,sans-serif;letter-spacing:.06em;color:#f4e1b9",
-          )}
-        >
-          {"VERA"}
-        </span>
+        {onbLogo}
         <h1
           style={css(
             "margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8",

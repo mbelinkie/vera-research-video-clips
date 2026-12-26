@@ -149,6 +149,7 @@ async function research(
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
+    articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
     markReadFailures?: number;
@@ -198,7 +199,11 @@ async function research(
         value: options.articleTitle ?? "A fixture article",
         state: "automatic",
       },
-      url: confirmed("https://example.org/article"),
+      ...(options.articleUrl === null
+        ? {}
+        : {
+            url: confirmed(options.articleUrl ?? "https://example.org/article"),
+          }),
     },
     details: {
       extraction: options.failedArticle
@@ -702,6 +707,7 @@ async function research(
         details: draft.details,
         id: id(950 + addedSources.length),
         projectId,
+        addedBy: sessionUserId,
         version: 1,
       });
       sources.unshift(saved);
@@ -5519,6 +5525,126 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#420 typed Add entry attribution survives reload without relabeling old sources at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page, {
+      attribution: {
+        browserSession: false,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+      beforeOpen: async (records) => {
+        // Keep the attribution fixture's existing Book intact.
+        records.unshift(
+          LibrarySourceSchema.parse({
+            id: id(905),
+            projectId,
+            addedBy: userId,
+            version: 1,
+            kind: "offline",
+            details: { subtype: "print_article" },
+            bibliography: {
+              title: confirmed("Historical print article"),
+              authors: { value: ["Earlier author"], state: "confirmed" },
+              publication: confirmed("Earlier Gazette"),
+            },
+          }),
+        );
+      },
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (name: string) =>
+      catalog.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const assertOldRows = async () => {
+      await expect(
+        row("Fixture offline").getByText("Fixture Press", { exact: true }),
+      ).toBeVisible();
+      await expect(row("Fixture offline")).not.toContainText("typed by");
+      await expect(
+        row("Historical print article").getByText(
+          "Earlier author · Earlier Gazette",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(row("Historical print article")).not.toContainText(
+        "typed by",
+      );
+    };
+    await assertOldRows();
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await dialog
+      .getByLabel("Article title · required")
+      .fill("New print article");
+    await dialog.getByLabel("Byline", { exact: true }).fill("New author");
+    await dialog.getByLabel("Publication or site").fill("New Gazette");
+    await dialog.getByLabel("Publication date").fill("2026");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("A newly typed quotation.");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "New print article" }),
+    ).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: "print_article", entry: "typed" },
+      bibliography: {
+        title: confirmed("New print article"),
+        authors: { value: ["New author"], state: "confirmed" },
+        publication: confirmed("New Gazette"),
+        date: confirmed("2026"),
+      },
+    });
+    expect(
+      sources.find(({ id: sourceId }) => sourceId === id(951)),
+    ).toMatchObject({
+      addedBy: userId,
+      details: { subtype: "print_article", entry: "typed" },
+    });
+    const assertNewRow = async () => {
+      // The development credential has no hosted-session identity; the
+      // admitted roster resolves the saved creator's name.
+      await expect(
+        row("New print article").getByText(
+          "New author · New Gazette, 2026 · typed by Fixture Owner",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    };
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await assertNewRow();
+    await assertOldRows();
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await assertNewRow();
+    await assertOldRows();
+    expect(addedSources).toHaveLength(1);
+  });
+
   test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -5584,7 +5710,7 @@ for (const viewport of [
     expect(addedSources).toHaveLength(1);
     expect(addedSources[0]).toMatchObject({
       kind: "offline",
-      details: { subtype: book ? "book" : "print_article" },
+      details: { subtype: book ? "book" : "print_article", entry: "typed" },
     });
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
@@ -6922,6 +7048,41 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await expect(topics).toHaveCount(0);
 });
 
+const savedOriginalUrl = "https://example.org/article?q=1#section";
+
+async function expectSavedOriginalTab(
+  page: Page,
+  activate: () => Promise<void>,
+) {
+  const context = page.context();
+  // Context routing also covers the initial request of a newly opened tab.
+  await context.route(
+    "https://example.org/**",
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<title>Saved original fixture</title>",
+      }),
+    { times: 1 },
+  );
+  const previousUrl = page.url();
+  const [originalTab] = await Promise.all([
+    context.waitForEvent("page"),
+    activate(),
+  ]);
+  try {
+    await expect(originalTab).toHaveURL(savedOriginalUrl);
+    await expect(originalTab).toHaveTitle("Saved original fixture");
+    expect(await originalTab.evaluate(() => window.opener === null)).toBe(true);
+    await expect(page).toHaveURL(previousUrl);
+    await expect(
+      page.getByText(webPageExtractionMessages.blocked),
+    ).toBeVisible();
+  } finally {
+    await originalTab.close();
+  }
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -6989,7 +7150,11 @@ for (const viewport of [
     test("failed article keeps manual quote bound and no unsupported action writes", async ({
       page,
     }) => {
-      const { sent, sources } = await research(page, { failedArticle: true });
+      const { sent, sources } = await research(page, {
+        role: "researcher",
+        failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
       const writes: string[] = [];
       page.on("request", (request) => {
         if (request.url().includes("/cloud-api/") && request.method() !== "GET")
@@ -7023,21 +7188,11 @@ for (const viewport of [
         ),
       ).toBe(false);
       const original = page.getByRole("button", { name: "Open original" });
-      // Preserve the approved control appearance while refusing an unmounted action.
-      await expect(original).toHaveAttribute("aria-disabled", "true");
+      await expect(original).toBeEnabled();
       await original.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        "Opening the original is not wired in this view.",
-      );
-      await original.press("Enter");
-      await original.press("Space");
-      expect(
-        await original.evaluate((button) =>
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Enter"));
       await expect(retry).toBeVisible();
       await expect(original).toBeVisible();
       expect(writes).toEqual([]);
@@ -7159,6 +7314,12 @@ for (const viewport of [
       const { sent } = await research(page, {
         reader: true,
         failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+          writes.push(request.method());
       });
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
@@ -7169,6 +7330,13 @@ for (const viewport of [
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Try reading it again" }),
+      ).toHaveCount(0);
+      const original = page.getByRole("button", { name: "Open original" });
+      await expect(original).toBeEnabled();
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Space"));
       await page.getByRole("button", { name: "Page picture" }).click();
       await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
         0,
@@ -7177,7 +7345,64 @@ for (const viewport of [
         page.getByRole("region", { name: "Typed quotes" }),
       ).toHaveCount(0);
       expect(sent).toEqual([]);
+      expect(writes).toEqual([]);
     });
+
+    for (const reader of [false, true]) {
+      for (const articleUrl of [null, "mailto:reader@example.org"]) {
+        test(`failed original is unavailable for ${reader ? "Viewer" : "Editor"} with ${articleUrl === null ? "missing" : "non-web"} address`, async ({
+          page,
+        }) => {
+          const { sent } = await research(page, {
+            reader,
+            role: reader ? "viewer" : "researcher",
+            failedArticle: true,
+            articleUrl,
+          });
+          const writes: string[] = [];
+          page.on("request", (request) => {
+            if (
+              request.url().includes("/cloud-api/") &&
+              request.method() !== "GET"
+            )
+              writes.push(request.method());
+          });
+          await page
+            .getByRole("button", { name: "A fixture article", exact: true })
+            .click();
+          const original = page.getByRole("button", { name: "Open original" });
+          await expect(original).toHaveAttribute("aria-disabled", "true");
+          await original.focus();
+          await expect(page.getByRole("tooltip")).toHaveText(
+            "No web address was saved for this source.",
+          );
+          // Record attempted navigation synchronously; disabled activation must not
+          // even call window.open, irrespective of popup timing or browser policy.
+          await page.evaluate(() => {
+            window.open = () => {
+              throw new Error("Unavailable original attempted navigation");
+            };
+          });
+          const pageErrors: string[] = [];
+          page.on("pageerror", (error) => pageErrors.push(error.message));
+          await original.press("Enter");
+          await original.press("Space");
+          expect(
+            await original.evaluate((button) =>
+              button.dispatchEvent(
+                new MouseEvent("click", { bubbles: true, cancelable: true }),
+              ),
+            ),
+          ).toBe(false);
+          await expect(
+            page.getByText(webPageExtractionMessages.blocked),
+          ).toBeVisible();
+          expect(pageErrors).toEqual([]);
+          expect(sent).toEqual([]);
+          expect(writes).toEqual([]);
+        });
+      }
+    }
   });
 }
 

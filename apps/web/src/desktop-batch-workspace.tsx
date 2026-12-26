@@ -723,7 +723,8 @@ export function BatchWorkspace({
       if (file.size > MAX_CSV_BYTES) {
         throw new CsvImportError("CSV files must be 2 MB or smaller.");
       }
-      const document = parseCsvImport(await file.text());
+      setMessage("Reading the CSV file…");
+      const document = await parseCsvImport(await file.text());
       setCsvDocument(document);
       setCsvColumnIndex(
         document.suggestedColumnIndex === undefined

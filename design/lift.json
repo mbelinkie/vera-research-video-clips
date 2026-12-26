@@ -701,6 +701,14 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"min-height:0;overflow:auto;display:grid;align-content:start;justify-items:center;gap:16px;padding:32px 24px\">",
       "component": "LiftedWebPageFailed",
+      "fills": {
+        "<sc-if value=\"{{ other.canType }}\" hint-placeholder-val=\"{{ false }}\"><div style=\"display:flex;gap:8px;flex-wrap:wrap;justify-content:center\">": "<sc-if value=\"{{ other.showActions }}\" hint-placeholder-val=\"{{ false }}\"><div style=\"display:flex;gap:8px;flex-wrap:wrap;justify-content:center\">",
+        "<button type=\"button\" data-f=\"retry-extract\"": "<sc-if value=\"{{ other.canType }}\" hint-placeholder-val=\"{{ false }}\"><button type=\"button\" data-f=\"retry-extract\"",
+        "Try reading it again</button>": "Try reading it again</button></sc-if>",
+        "<button type=\"button\" data-f=\"type-quote\"": "<sc-if value=\"{{ other.canType }}\" hint-placeholder-val=\"{{ false }}\"><button type=\"button\" data-f=\"type-quote\"",
+        "{{ other.typeLabel }}</button>": "{{ other.typeLabel }}</button></sc-if>",
+        "<sc-if value=\"{{ other.failed }}\" hint-placeholder-val=\"{{ false }}\"><span role=\"status\"": "<sc-if value=\"{{ other.showRetryNote }}\" hint-placeholder-val=\"{{ false }}\"><span role=\"status\""
+      },
       "listKeys": { "other.logged": "id" },
       "code": [
         {
@@ -953,6 +961,7 @@
       "start": "<main data-onb=\"1\"",
       "component": "LiftedVeraOnboarding",
       "slots": {
+        "onbLogo": "<span aria-hidden=\"true\" style=\"height:30px;justify-self:start;",
         "onbActions": "<button type=\"button\" data-onb-go=\"1\""
       },
       "fills": {

@@ -9820,6 +9820,25 @@ describe("project-video language decisions", () => {
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
     expect(review).not.toHaveProperty("objectKey");
+    // An archived project stays readable (#286), for the same people only.
+    const move = async (command: "archive" | "restore") =>
+      catalog.changeProjectState(actor, project.id, command, {
+        expectedVersion: (await catalog.getProject(actor, project.id)).version,
+        idempotencyKey: randomUUID(),
+      });
+    await move("archive");
+    const reviewAs = (who: typeof actor) =>
+      catalog.reviewManualTimedTranscriptCandidate(
+        who,
+        project.id,
+        item.catalogVideoId!,
+        winner.candidate!.candidateId,
+        { offset: 0, limit: 3 },
+      );
+    expect(await reviewAs(actor)).toEqual(review);
+    for (const who of [viewer, outsider])
+      await expect(reviewAs(who)).rejects.toMatchObject({ statusCode: 403 });
+    await move("restore");
 
     const corruptedStore: TranscriptObjectStore = {
       put: (input) => store.put(input),

@@ -15,9 +15,11 @@ export type LiftedWebPageFailedProps = {
     pill: ReactNode;
     pillStyle: string;
     body: ReactNode;
-    canType: unknown;
+    showActions: unknown;
     failed: unknown;
+    canType: unknown;
     typeLabel: ReactNode;
+    showRetryNote: unknown;
     hasMoments: unknown;
     momHead: ReactNode;
     moments: readonly {
@@ -89,7 +91,7 @@ export function LiftedWebPageFailed({
         >
           {fill(other.body)}
         </span>
-        {other.canType ? (
+        {other.showActions ? (
           <>
             <div
               style={css(
@@ -98,17 +100,21 @@ export function LiftedWebPageFailed({
             >
               {other.failed ? (
                 <>
-                  <button
-                    type="button"
-                    data-f="retry-extract"
-                    onClick={oRetry}
-                    style={css(
-                      "height:30px;padding:0 12px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
-                    )}
-                    className="lift-web-page-failed-0"
-                  >
-                    {"Try reading it again"}
-                  </button>
+                  {other.canType ? (
+                    <>
+                      <button
+                        type="button"
+                        data-f="retry-extract"
+                        onClick={oRetry}
+                        style={css(
+                          "height:30px;padding:0 12px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+                        )}
+                        className="lift-web-page-failed-0"
+                      >
+                        {"Try reading it again"}
+                      </button>
+                    </>
+                  ) : null}
                   <button
                     type="button"
                     style={css(
@@ -120,19 +126,23 @@ export function LiftedWebPageFailed({
                   </button>
                 </>
               ) : null}
-              <button
-                type="button"
-                data-f="type-quote"
-                onClick={oTyped}
-                style={css(
-                  "height:30px;padding:0 12px;border:1px solid #806a3f;border-radius:6px;background:#262117;color:#f4e1b9;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
-                )}
-                className="lift-web-page-failed-2"
-              >
-                {fill(other.typeLabel)}
-              </button>
+              {other.canType ? (
+                <>
+                  <button
+                    type="button"
+                    data-f="type-quote"
+                    onClick={oTyped}
+                    style={css(
+                      "height:30px;padding:0 12px;border:1px solid #806a3f;border-radius:6px;background:#262117;color:#f4e1b9;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+                    )}
+                    className="lift-web-page-failed-2"
+                  >
+                    {fill(other.typeLabel)}
+                  </button>
+                </>
+              ) : null}
             </div>
-            {other.failed ? (
+            {other.showRetryNote ? (
               <>
                 <span
                   role="status"

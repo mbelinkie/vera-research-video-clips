@@ -30,6 +30,11 @@ export class CatalogProjectArchivedError extends CatalogConflictError {
     super(message);
   }
 }
+/** #286: this request gave way to other work and changed nothing. An earlier copy
+ * of it may still be running, so a page may not say that nothing happened. */
+export class CatalogProjectBusyError extends CatalogConflictError {
+  override readonly code = "project_busy";
+}
 export class CatalogStaleChangeError extends CatalogConflictError {
   override readonly code = "stale_change";
   constructor(
