@@ -29,6 +29,7 @@ import {
   type ReleaseMenuAction,
 } from "./project-release.ts";
 import type {
+  OwnHomeState,
   ProjectReleaseCommand,
   ProjectSummary,
 } from "@research-video/contracts";
@@ -125,6 +126,8 @@ export function FirstProjectPage({
   projects = noProjects,
   status = "ready",
   rosters,
+  own,
+  ownProjectNames = projects.map((project) => project.name),
   onOpen = () => {},
   onBeginCreate,
   accountNotice,
@@ -140,6 +143,9 @@ export function FirstProjectPage({
   projects?: readonly HomeProject[];
   status?: HomeStatus;
   rosters?: ReadonlyMap<string, HomeRoster>;
+  /** The person's own last modes and what is new to them (#306). */
+  own?: OwnHomeState | undefined;
+  ownProjectNames?: readonly string[];
   onOpen?(id: string): void;
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
@@ -151,6 +157,8 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  // A press remembered from while the list loaded ends if the list fails.
+  if (open && status === "failed") setOpen(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
     null,
@@ -448,7 +456,8 @@ export function FirstProjectPage({
   );
   const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
-    if (status === "ready") {
+    // Pressed while the list is loading, it opens once the names are there.
+    if (status !== "failed") {
       // Home has several New project buttons; close() goes back to this one.
       const active = root.current?.ownerDocument.activeElement;
       newProjectOpener.current =
@@ -495,6 +504,7 @@ export function FirstProjectPage({
           query,
           sort,
           ...(rosters ? { rosters } : {}),
+          own,
           userId,
           tooltip,
           renderMenu: (project) => (
@@ -537,11 +547,10 @@ export function FirstProjectPage({
         }
         seenLegend={
           <span
-            title="Coming later"
-            tabIndex={0}
+            {...(own ? {} : { title: "Coming later", tabIndex: 0 })}
             style={{ color: "#8d949e", fontSize: 11.5 }}
           >
-            New since you last opened that mode · Coming later
+            New since you last opened that mode{own ? "" : " · Coming later"}
           </span>
         }
         accessPanel={
@@ -685,7 +694,7 @@ export function FirstProjectPage({
       {open && status === "ready" && (
         <NewProjectDialog
           onCreate={onCreate}
-          ownProjectNames={projects.map((project) => project.name)}
+          ownProjectNames={ownProjectNames}
           onClose={close}
         />
       )}

@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 import { releaseDate } from "../project-release.ts";
-import type { ProjectSummary, ProjectRole } from "@research-video/contracts";
+import type {
+  OwnHomeState,
+  ProjectSummary,
+  ProjectRole,
+} from "@research-video/contracts";
 import type { LiftedVeraHomeProps } from "./vera-home.generated.tsx";
 import { initials } from "./vera-header-values.ts";
 
@@ -36,6 +40,8 @@ type HomeInput = {
   rosters?: ReadonlyMap<string, HomeRoster>;
   /** The signed-in member, marked "(you)" in the Members popup. */
   userId?: string | undefined;
+  /** The person's own last modes and what is new to them (#306). */
+  own?: OwnHomeState | undefined;
   tooltip: string | null;
   renderMenu?(project: HomeProject): ReactNode;
   onOpen(id: string): void;
@@ -120,38 +126,55 @@ export function veraHomeValues(
               ? "Loading roster…"
               : "Roster unavailable";
           const tipOn = input.tooltip === p.id;
+          const own = input.own?.projects.find((o) => o.projectId === p.id);
+          const gated = input.own?.authoringGated === true;
+          const opensIn =
+            !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
+          const rNew = own?.researchUpdated === true;
+          const rLine = rNew
+            ? "New since you last opened it"
+            : "Last update unavailable";
+          const aLine = gated ? "Not available yet" : "Coming later";
           return {
             id: p.id,
             released: Boolean(p.release),
             releaseLabel: p.release ? "Released " + releaseDate(p.release) : "",
             menu: input.renderMenu?.(p),
-            href: "#",
+            href: `/p/${p.id}/${opensIn.toLowerCase()}`,
             name: p.name,
             desc: p.description || "No description",
             role: ROLE[p.currentUserRole],
             owner: p.currentUserRole === "owner",
-            opensLabel: "Opens in Research",
+            opensLabel: "Opens in " + opensIn,
             aria:
               "Open " +
               p.name +
-              " in Research. Research: last update unavailable. Authoring: Coming later.",
+              " in " +
+              opensIn +
+              ". Research: " +
+              (rNew
+                ? "new since you last opened it"
+                : "last update unavailable") +
+              ". Authoring: " +
+              aLine +
+              ".",
             open: (event) => {
               event.preventDefault();
               input.onOpen(p.id);
             },
-            rNew: false,
-            rSeen: true,
-            rWho: "Last update unavailable",
-            rLine: "Last update unavailable",
+            rNew,
+            rSeen: !rNew,
+            rWho: rLine,
+            rLine,
             rSep: "",
             rWhen: "",
-            // Reuse the muted text slot, not a fabricated activity timestamp
-            // or the generated fixed legacy label. Seen tracking remains deferred.
-            aNA: false,
+            // Nothing says yet who changed what in Authoring, or when. Reuse the
+            // muted text slot, not a fabricated activity timestamp.
+            aNA: gated,
             aNew: false,
-            aSeen: true,
-            aLine: "Coming later",
-            aWho: "Coming later",
+            aSeen: !gated,
+            aLine,
+            aWho: aLine,
             aSep: "",
             aWhen: "",
             rowStyle,

@@ -114,3 +114,21 @@ jobs:
           status="$(git status --porcelain --untracked-files=all)"
           test -z "$status"
           finished=1
+
+  switched-off-controls:
+    # A control that is drawn but off needs an open ticket (#734). `npm test`
+    # checks the list against the code; this checks each ticket is still open.
+    name: Switched-off controls have open tickets
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node scripts/unavailable-controls.mjs --open
