@@ -16,8 +16,9 @@ import type {
   FrontDoorSessions,
 } from "../browser-auth/routes.ts";
 import { proxyHeaderPattern } from "../pilot-operations.ts";
-import type { UsageControl } from "../usage-control.ts";
+import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
+  isLookup,
   matchAuthoringAddress,
   type AuthoringAddressKind,
   type MatchedAddress,
@@ -56,6 +57,17 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 /** Authoring takes only two bodies above this at once, for everybody. */
 const LARGE_BODY_BYTES = 512 * 1024;
 const RESPONSE_TIMEOUT_MS = 120_000;
+const PROBLEM_REPORTS = "/api/problem-reports";
+const frontDoorRoutes = [
+  "/p/:project/authoring",
+  "/next/*",
+  "/:file(^[a-z0-9-]+\\.(?:js|css)$)",
+  "/contracts/*",
+  // Named, because signing out also works while saving is paused.
+  "/authoring/account/sign-out",
+  "/authoring/*",
+  PROBLEM_REPORTS,
+];
 const MAX_LIVE_PER_SESSION = 16;
 /** How long Authoring has to close a connection with its own reason. */
 const CLOSE_GRACE_MS = 1_000;
@@ -98,16 +110,34 @@ const unavailable = () =>
 export const isAuthoringPageFile = (request: FastifyRequest) =>
   matchAuthoringAddress(request.raw.method ?? "", request.raw.url ?? "")
     ?.kind === "asset";
-/** Track ordinary authenticated Authoring reads until their responses end. */
-export const isAuthoringHttpRead = (request: FastifyRequest) => {
-  const address = matchAuthoringAddress(request.method, request.raw.url ?? "");
-  return (
-    request.method === "GET" &&
-    (address?.kind === "page" ||
-      address?.kind === "account" ||
-      address?.kind === "data")
-  );
+/** Reads whose running place is tracked (#890). A change always is. */
+export const isAuthoringRead = (request: FastifyRequest) =>
+  request.method === "GET" && takesPlace(request);
+/** Every request the front door will answer, also at an address it does not
+ * know, however that is written. Page files hold nobody's data, signing out must
+ * always work, and Research's own hook counts a problem report. */
+const takesPlace = (request: FastifyRequest) => {
+  const route = request.routeOptions.url;
+  if (!frontDoorRoutes.includes(route ?? "") || route === PROBLEM_REPORTS)
+    return false;
+  const kind = matchAuthoringAddress(
+    request.raw.method ?? "",
+    request.raw.url ?? "",
+  )?.kind;
+  return kind !== "asset" && kind !== "sign-out";
 };
+/**
+ * Holds one person to their running places before their request may touch the
+ * maintenance lock or the database, where everybody waits in one line (#890).
+ * The session is only read from memory: this decides whom to count, never who
+ * may enter. Install after `trackRequestWork` and before anything that waits.
+ */
+export const authoringPlaces =
+  (usage: UsageControl, sessions: Pick<FrontDoorSessions, "known">) =>
+  async (request: FastifyRequest) => {
+    const known = takesPlace(request) ? sessions.known(request) : undefined;
+    if (known) await usage.takePlace(request, known.subject);
+  };
 /** Any other `Upgrade` request stays the ordinary request it always was. */
 export const isLiveConnection = (request: IncomingMessage) =>
   request.headers.upgrade?.toLowerCase() === "websocket" &&
@@ -142,6 +172,17 @@ const csrfMatches = (request: FastifyRequest, expected: string) => {
 /** Reads never extend a session by themselves when the page makes them unasked. */
 const countsAsActivity = (kind: AuthoringAddressKind, target: string) =>
   kind === "page" || (kind === "data" && !/\/access(?:\?|$)/u.test(target));
+
+async function wholeBody(request: FastifyRequest): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  if (Number(request.headers["content-length"] ?? 0) > 0)
+    try {
+      for await (const part of request.raw) parts.push(part as Buffer);
+    } catch {
+      throw refusal(400, "client_disconnected", "The client disconnected.");
+    }
+  return Buffer.concat(parts);
+}
 
 export function registerAuthoringFrontDoor(
   app: FastifyInstance,
@@ -263,6 +304,24 @@ export function registerAuthoringFrontDoor(
   }, options.recheckMs ?? 5_000);
   recheck.unref();
 
+  /** Whom to charge. Whether the request is allowed stays Authoring's decision. */
+  const mayUse = async (
+    session: FrontDoorSession,
+    project: string,
+    read: boolean,
+  ) => {
+    try {
+      const { role } = await options.catalog.getOwnMembership(
+        session.actor,
+        project,
+      );
+      return read || role === "owner" || role === "editor";
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 403) return false;
+      throw error;
+    }
+  };
+
   /** Checks 4–9 of the design. The app's own hooks have already done 1–3. */
   async function admit(request: FastifyRequest): Promise<Admitted> {
     const method = request.raw.method ?? "";
@@ -298,44 +357,18 @@ export function registerAuthoringFrontDoor(
     if (!session) throw signedOut();
     if (method !== "GET" && !csrfMatches(request, session.csrf))
       throw forbidden();
-    // Problem reports already enter the shared API budget in the parent hook.
-    // Sign-out and page files were handled above; live connections have their
-    // own lifetime and must not occupy an ordinary HTTP slot indefinitely.
-    if (
-      options.usage &&
-      address.kind !== "live" &&
-      address.path !== "/api/problem-reports"
-    ) {
-      options.usage.admit(request, {
-        person: session.actor.userId,
-        // A connection ticket is needed to resume typing and is not a save.
-        read: method === "GET" || address.kind === "ticket",
-        bytes:
-          method === "GET" ? 0 : Number(request.headers["content-length"] ?? 0),
+    if (options.usage && address.path !== PROBLEM_REPORTS) {
+      const { project } = address;
+      const read = isLookup(method, address);
+      await options.usage.charge(request, {
+        person: session.actor.externalSubject,
+        project:
+          project && (await mayUse(session, project, read))
+            ? project
+            : undefined,
+        read,
+        bytes: Number(request.headers["content-length"] ?? 0),
       });
-      if (address.project && address.kind !== "page") {
-        let membership:
-          | Awaited<ReturnType<typeof options.catalog.getOwnMembership>>
-          | undefined;
-        try {
-          membership = await options.catalog.getOwnMembership(
-            session.actor,
-            address.project,
-          );
-        } catch (error) {
-          // Authoring still owns the route's authorization and response.
-          if ((error as { statusCode?: number }).statusCode !== 403)
-            throw error;
-        }
-        if (
-          membership &&
-          (method === "GET" ||
-            address.kind === "ticket" ||
-            membership.role === "owner" ||
-            membership.role === "editor")
-        )
-          options.usage.attachProject(request, address.project);
-      }
     }
     if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
     return { ...address, known: session, session };
@@ -378,7 +411,11 @@ export function registerAuthoringFrontDoor(
         if (await paused())
           throw refusal(503, "writes_paused", "Saving is paused.");
         reply.hijack();
-        await connect(request, session, upgrade);
+        try {
+          await connect(request, session, upgrade);
+        } finally {
+          endTurn(request);
+        }
         return;
       }
       if (kind === "sign-out") return sessions.signOut(request, reply);
@@ -392,33 +429,23 @@ export function registerAuthoringFrontDoor(
           // Research already explains having no access, or no such project.
           return reply.code(303).redirect(`/p/${project}/research`);
         }
-        options.usage?.attachProject(request, project!);
         target.pathname = "/next/";
         target.searchParams.set("project", project!);
       }
       return forward(request, reply, allowed, target.pathname + target.search);
     };
-    for (const url of [
-      "/p/:project/authoring",
-      "/next/*",
-      "/:file",
-      "/contracts/*",
-      // Named, because signing out also works while saving is paused.
-      "/authoring/account/sign-out",
-      "/authoring/*",
-      "/api/problem-reports",
-    ])
+    for (const url of frontDoorRoutes)
       scope.route({
         // An unlisted method must meet the list, not a different handler.
         method: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-        url: url === "/:file" ? "/:file(^[a-z0-9-]+\\.(?:js|css)$)" : url,
+        url,
         exposeHeadRoute: false,
         bodyLimit: MAX_BODY_BYTES,
         handler,
       });
   });
 
-  function forward(
+  async function forward(
     request: FastifyRequest,
     reply: import("fastify").FastifyReply,
     allowed: Admitted,
@@ -439,6 +466,10 @@ export function registerAuthoringFrontDoor(
       uploading.add(key);
       reply.raw.once("close", () => uploading.delete(key));
     }
+    // Authoring starts work on the first line of a request, and goes on after a
+    // browser leaves. So it hears of a request only when all of it is here, and
+    // the place is held until it answers: leaving early must not start more.
+    const body = large ? undefined : await wholeBody(request);
     const statement = handover("http", allowed, method, path);
     const headers: OutgoingHttpHeaders = {
       host: authoringHost,
@@ -475,6 +506,11 @@ export function registerAuthoringFrontDoor(
             reject(unavailable());
             return;
           }
+          if (reply.raw.destroyed) {
+            response.destroy();
+            reject(unavailable());
+            return;
+          }
           reply.code(response.statusCode ?? 502);
           for (const name of responseHeaders) {
             const value = response.headers[name];
@@ -486,9 +522,11 @@ export function registerAuthoringFrontDoor(
       );
       outgoing.once("timeout", () => outgoing.destroy());
       outgoing.once("error", () => reject(unavailable()));
-      reply.raw.once("close", () => outgoing.destroy());
-      if (method === "GET") outgoing.end();
+      if (body) outgoing.end(body);
       else {
+        reply.raw.once("close", () => {
+          if (!request.raw.complete) outgoing.destroy();
+        });
         let bytes = 0;
         request.raw.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
@@ -535,6 +573,8 @@ export function registerAuthoringFrontDoor(
       trusted: (response) =>
         isAuthoringAnswer(secret, statement, response.headers[ANSWER_HEADER]),
       onEdit: () => session.active(),
+      pace: () => options.usage?.typingWait(session.actor.externalSubject) ?? 0,
+      onAnswer: () => endTurn(request),
     });
     // Registered before the next check, so a sign-out either finds it here or
     // is found by the check. There is no gap between the two.

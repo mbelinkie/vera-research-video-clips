@@ -28,6 +28,7 @@
     "clip:cut": "node --import tsx apps/local-agent/src/clip-cut-cli.ts",
     "db:migrate:cloud:test": "node --import tsx packages/db-cloud/src/cli.ts --test",
     "front-door:live-edit": "node --import tsx scripts/front-door/live-edit.ts",
+    "front-door:busy-person": "node --import tsx scripts/front-door/busy-person.ts",
     "shared:migrate": "node --import tsx scripts/pilot-host/shared-migrate.ts",
     "pilot:backup": "node --import tsx scripts/pilot-data.ts backup",
     "pilot:restore": "node --import tsx scripts/pilot-data.ts restore",

@@ -46,6 +46,8 @@ type Work = {
   workEnded: boolean;
   /** The response was delivered, or the client is gone. */
   transportEnded: boolean;
+  /** Ends a wait for a place when the client leaves. */
+  leave?: (() => void) | undefined;
 };
 const work = new WeakMap<FastifyRequest, Work>();
 
@@ -56,9 +58,25 @@ export function onWorkEnd(request: FastifyRequest, release: () => void) {
   state.releases.push(release);
 }
 
+const releaseAll = (state: Work) => {
+  for (const release of state.releases.splice(0)) release();
+};
+/** Gives the places back now, for a request that lives on as a connection. */
+export function endTurn(request: FastifyRequest) {
+  const state = work.get(request);
+  if (state) releaseAll(state);
+}
+
+const clientLeft = () =>
+  Object.assign(new Error("The client disconnected."), {
+    statusCode: 400,
+    code: "client_disconnected",
+  });
+
 type Charge = {
   person: string;
   project?: string;
+  /** 0 for a read, which uses a running place but no change allowance. */
   writes: number;
   bodyBytes: number;
   /** Body bytes already charged that stored bytes may still use. */
@@ -71,7 +89,10 @@ export class UsageControl {
   private readonly running = new InFlightLimit();
   private readonly counts: Record<"person" | "project", RollingLimit>;
   private readonly bytes: Record<"person" | "project", RollingLimit>;
+  private readonly typing: RollingLimit;
 
+  /** A person's key is the account's `externalSubject`: the one name for them
+   * that the front door knows before it asks the database anything (#890). */
   constructor(
     private readonly limits: WriteLimits = usageLimits.writes,
     now: () => number = Date.now,
@@ -82,6 +103,8 @@ export class UsageControl {
     });
     this.counts = pair(limits.count);
     this.bytes = pair(limits.bytes);
+    const { perPerson, windowMs } = limits.typing;
+    this.typing = new RollingLimit(perPerson, windowMs, now);
   }
 
   private check(
@@ -110,7 +133,6 @@ export class UsageControl {
   private enter(
     request: FastifyRequest,
     keys: (readonly ["person" | "project", string])[],
-    writes: number,
   ) {
     const release = this.running.enter(
       keys.map(([scope, key]) => [
@@ -123,41 +145,32 @@ export class UsageControl {
     if (typeof release === "string")
       throw new UsageLimitError(
         release.startsWith("person:") ? "person_busy" : "project_busy",
-        writes
-          ? "Too many changes are still being saved. This one was not saved. Try again shortly."
-          : "Too many requests are still running. Try again shortly.",
+        "Too many changes are still being saved. This one was not saved. Try again shortly.",
         5,
       );
     onWorkEnd(request, release);
   }
 
-  /** Admits one request. Reads share the running limit, not the write budget.
-   * `project` must already be authorized for the kind of work being admitted. */
+  /** Admits one change. `project` must already be proven writable. */
   admit(
     request: FastifyRequest,
-    input: {
-      person: string;
-      project?: string | undefined;
-      bytes?: number;
-      read?: boolean;
-    },
+    input: { person: string; project?: string | undefined; bytes?: number },
   ) {
-    const writes = input.read ? 0 : 1;
     const bytes = input.bytes ?? 0;
     const scopes: (readonly ["person" | "project", string])[] = [
       ["person", input.person],
       ...(input.project ? [["project", input.project] as const] : []),
     ];
-    for (const [scope, key] of scopes) this.check(scope, key, writes, bytes);
-    this.enter(request, scopes, writes);
+    for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
+    this.enter(request, scopes);
     for (const [scope, key] of scopes) {
-      this.counts[scope].add(key, writes);
+      this.counts[scope].add(key);
       this.bytes[scope].add(key, bytes);
     }
     this.charges.set(request, {
       person: input.person,
-      writes,
       ...(input.project ? { project: input.project } : {}),
+      writes: 1,
       bodyBytes: bytes,
       credit: bytes,
     });
@@ -167,11 +180,82 @@ export class UsageControl {
   attachProject(request: FastifyRequest, project: string) {
     const charge = this.charges.get(request);
     if (!charge || charge.project) return;
-    this.check("project", project, charge.writes, charge.bodyBytes);
-    this.enter(request, [["project", project]], charge.writes);
-    this.counts.project.add(project, charge.writes);
+    this.check("project", project, 1, charge.bodyBytes);
+    this.enter(request, [["project", project]]);
+    this.counts.project.add(project);
     this.bytes.project.add(project, charge.bodyBytes);
     charge.project = project;
+  }
+
+  /**
+   * Takes one running place for an Authoring request (#890), reads included,
+   * after a wait if the person has none left: a busy page is slowed, not broken.
+   */
+  async takePlace(
+    request: FastifyRequest,
+    person: string,
+    scope: "person" | "project" = "person",
+    key = person,
+  ) {
+    const state = work.get(request);
+    if (!state) throw new Error("Request work is not tracked");
+    const { inFlight, waiting } = this.limits;
+    const release = await this.running.enterInTurn(
+      `${scope}:${key}`,
+      scope === "person" ? inFlight.perPerson : inFlight.perProject,
+      `${scope}:${person}`,
+      waiting.perPerson,
+      (leave) => (state.leave = leave),
+    );
+    state.leave = undefined;
+    if (release === "full")
+      throw new UsageLimitError(
+        `${scope}_busy`,
+        changes.has(request.method)
+          ? "Too many requests are still running. This one was not saved. Try again shortly."
+          : "Too many requests are still running. Try again shortly.",
+        5,
+      );
+    if (typeof release === "function") onWorkEnd(request, release);
+    if (release === "left" || state.transportEnded) throw clientLeft();
+  }
+
+  private spend(scope: "person" | "project", key: string, charge: Charge) {
+    this.check(scope, key, charge.writes, charge.bodyBytes);
+    this.counts[scope].add(key, charge.writes);
+    this.bytes[scope].add(key, charge.bodyBytes);
+  }
+
+  /** Charges an Authoring request that has its place. A read costs nothing.
+   * `project` must already be authorized for this kind of request. */
+  async charge(
+    request: FastifyRequest,
+    input: {
+      person: string;
+      project?: string | undefined;
+      read: boolean;
+      bytes: number;
+    },
+  ) {
+    const { person, project, read } = input;
+    const bytes = read ? 0 : input.bytes;
+    const charge: Charge = {
+      person,
+      writes: read ? 0 : 1,
+      bodyBytes: bytes,
+      credit: bytes,
+    };
+    this.spend("person", person, charge);
+    this.charges.set(request, charge);
+    if (!project) return;
+    await this.takePlace(request, person, "project", project);
+    this.spend("project", project, charge);
+    charge.project = project;
+  }
+
+  /** Milliseconds until this person's next live edit may pass, or 0: now. */
+  typingWait(person: string) {
+    return this.typing.take(person);
   }
 
   private addBytes(charge: Charge, bytes: number) {
@@ -238,10 +322,12 @@ export function trackRequestWork(
   const settle = (state: Work) => {
     if (!state.workEnded || !state.transportEnded || state.handlerRunning)
       return;
-    for (const release of state.releases.splice(0)) release();
+    releaseAll(state);
   };
   app.addHook("onRequest", async (request, reply) => {
     if (!changes.has(request.method) && !trackRead?.(request)) return;
+    // Its `close` has been and gone, so a place could never be given back.
+    if (request.raw.destroyed || reply.raw.destroyed) throw clientLeft();
     const state: Work = {
       releases: [],
       handlerRunning: false,
@@ -252,6 +338,7 @@ export function trackRequestWork(
     // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
       state.transportEnded = true;
+      state.leave?.();
       settle(state);
     });
   });
@@ -261,12 +348,7 @@ export function trackRequestWork(
   // has to start listening before anything else runs.
   app.addHook("preParsing", (request, _reply, payload, done) => {
     if (work.get(request)?.transportEnded || request.raw.destroyed)
-      done(
-        Object.assign(new Error("The client disconnected."), {
-          statusCode: 400,
-          code: "client_disconnected",
-        }),
-      );
+      done(clientLeft());
     else done(null, payload);
   });
   app.addHook("onRoute", (route) => {
@@ -351,7 +433,7 @@ export function installUsageLimits(
         else if (!(error instanceof CatalogProjectArchivedError)) throw error;
       }
     usage.admit(request, {
-      person: actor.userId,
+      person: actor.externalSubject,
       project,
       bytes: declaredBytes(request) ?? 0,
     });
