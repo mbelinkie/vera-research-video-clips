@@ -782,6 +782,7 @@ async function startCloudApiRuntime(
       port,
       publicPort: config.cloudApiPort,
       operatorPort: config.operatorPort,
+      authoringAvailable: authoring !== undefined,
       // This entry has no password, so it keeps shorter limits than hosted
       // sign-in.
       sessionIdleMs: Math.min(config.browserSessionIdleMs, 30 * 60_000),

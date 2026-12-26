@@ -173,6 +173,7 @@ import {
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
 import {
+  ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
@@ -3047,6 +3048,13 @@ function App() {
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
         projectName={activeProject.name}
+        authoringHref={ownerAuthoringAddress(
+          ownerEntry,
+          session,
+          !explicitFixture && !signInPaused && projectRequestCurrent()
+            ? activeProject.id
+            : undefined,
+        )}
         projectSwitcher={{
           currentId: activeProject.id,
           projects,

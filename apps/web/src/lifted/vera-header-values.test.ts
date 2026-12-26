@@ -159,3 +159,18 @@ it("keeps the generated old tooltip off and describes each deferred or refused h
   expect(headerControlReason("gear", true)).toBeUndefined();
   expect(headerControlReason("home", true)).toBeUndefined();
 });
+
+it("uses the existing Authoring control for the admitted same-origin project", () => {
+  const href = "/p/11111111-1111-4111-8111-111111111111/authoring";
+  const v = veraHeaderValues(input({ authoringHref: href }));
+  expect(v.swA.href).toBe(href);
+  expect(v.swA.dis).toBe("false");
+  expect(v.swA.desc).toBeUndefined();
+  expect(v.swA.go).toBeUndefined();
+  expect(v.swA.style).not.toContain("cursor:not-allowed");
+  expect(headerControlReason("authoring", true)).toBeUndefined();
+  expect(
+    veraHeaderValues(input({ authoringHref: href, home: { onNew: () => {} } }))
+      .swA.dis,
+  ).toBe("true");
+});

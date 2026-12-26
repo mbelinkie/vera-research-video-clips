@@ -1,6 +1,6 @@
 {
   "name": "research-video-clip-tool",
-  "productName": "Research Video Clips",
+  "productName": "VERA",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -27,6 +27,7 @@
     "backfill:local-video-dimensions": "node --import tsx apps/local-agent/src/local-video-dimensions-backfill-cli.ts",
     "clip:cut": "node --import tsx apps/local-agent/src/clip-cut-cli.ts",
     "db:migrate:cloud:test": "node --import tsx packages/db-cloud/src/cli.ts --test",
+    "desktop:fixture": "node --import tsx scripts/front-door/desktop-fixture.ts",
     "front-door:live-edit": "node --import tsx scripts/front-door/live-edit.ts",
     "shared:migrate": "node --import tsx scripts/pilot-host/shared-migrate.ts",
     "pilot:backup": "node --import tsx scripts/pilot-data.ts backup",

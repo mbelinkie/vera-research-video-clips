@@ -22,8 +22,15 @@ describe("desktop IPC sender policy", () => {
     expect(() =>
       requireTrustedRenderer({ senderFrame: frame } as never),
     ).not.toThrow();
+    expect(() =>
+      requireTrustedRenderer({
+        senderFrame: { url: frame.url, top: frame },
+      } as never),
+    ).toThrow("Untrusted");
     for (const url of [
       "https://attacker.example/",
+      "http://127.0.0.1:42317/",
+      "http://127.0.0.1:42317/p/019fbb95-cd76-7920-93fa-e23ba755ee42/authoring",
       "file:///tmp/index.html",
       "rvc://evil/index.html",
     ]) {

@@ -29,6 +29,8 @@ export function createOwnerEntry(options: {
   operatorPort: number;
   sessionAbsoluteMs: number;
   sessionIdleMs: number;
+  /** The shared Authoring adapter is configured on this listener. */
+  authoringAvailable?: boolean;
 }) {
   const { catalog, subject, port } = options;
   if (
@@ -234,6 +236,9 @@ export function createOwnerEntry(options: {
               registered: true,
               user: { id: user.id, displayName: user.displayName },
               csrfToken: csrf,
+              ...(options.authoringAvailable
+                ? { authoringAvailable: true }
+                : {}),
             };
           } catch (error) {
             // Status is a snapshot, not a protected action. Only a missing or

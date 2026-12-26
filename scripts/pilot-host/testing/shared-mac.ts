@@ -6,12 +6,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
   realpath,
   rm,
   symlink,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { request } from "node:http";
@@ -72,7 +74,12 @@ const narration = (document: NarrationDocument) =>
 
 export type SyntheticMac = Awaited<ReturnType<typeof startSyntheticMac>>;
 
-export async function startSyntheticMac() {
+export async function startSyntheticMac(
+  options: {
+    secondRoot?: string;
+    researchWeb?: string;
+  } = {},
+) {
   const checkout = authoringCheckout;
   if (!checkout) throw new Error("Set VERA_AUTHORING_CHECKOUT");
   const cleanup: (() => unknown)[] = [];
@@ -83,9 +90,17 @@ export async function startSyntheticMac() {
         .catch((error: unknown) => console.error(error));
   };
   try {
-    const root = await mkdtemp(join(await realpath(tmpdir()), "vera-mac-"));
+    const root = await mkdtemp(
+      join(
+        await realpath(process.platform === "darwin" ? "/tmp" : tmpdir()),
+        "vera-mac-",
+      ),
+    );
     cleanup.push(() => rm(root, { recursive: true, force: true }));
-    const second = await mkdtemp("/dev/shm/vera-mac-");
+    const secondRoot = await realpath(options.secondRoot ?? "/dev/shm");
+    if ((await stat(root)).dev === (await stat(secondRoot)).dev)
+      throw new Error("Synthetic journal requires a separate scratch device.");
+    const second = await mkdtemp(join(secondRoot, "vera-mac-"));
     cleanup.push(() => rm(second, { recursive: true, force: true }));
     // PostgreSQL's own user must be able to reach these programs.
     const bin = await mkdtemp(join(await realpath(tmpdir()), "vera-bin-"));
@@ -126,9 +141,11 @@ export async function startSyntheticMac() {
     ])
       await symlink(join(serverBinaryFolder()!, tool), join(bin, tool));
     const fake = join(repo, "scripts/pilot-host/testing/fake-launchd.mjs");
+    const shellQuote = (value: string) =>
+      "'" + value.replaceAll("'", "'\"'\"'") + "'";
     await writeFile(
       join(bin, "launchctl"),
-      `#!/bin/sh\nexec ${process.execPath} ${fake} ${at("launchd")} "$@"\n`,
+      `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fake)} ${shellQuote(at("launchd"))} "$@"\n`,
       { mode: 0o755 },
     );
     const launchd = spawn(process.execPath, [fake, at("launchd"), "serve"], {
@@ -250,15 +267,22 @@ export async function startSyntheticMac() {
         `${commit.slice(0, 12)}-${product}`,
       );
       await run("cp", [
-        "-al",
+        process.platform === "darwin" ? "-R" : "-al",
         product === "research" ? repo : checkout,
         folder,
       ]);
       await rm(join(folder, ".git"), { recursive: true, force: true });
       if (product === "research") {
         await rm(join(folder, "dist"), { recursive: true, force: true });
-        await mkdir(join(folder, "dist/web"), { recursive: true });
-        await writeFile(join(folder, "dist/web/index.html"), "Research page");
+        if (options.researchWeb) {
+          await mkdir(join(folder, "dist"), { recursive: true });
+          await cp(options.researchWeb, join(folder, "dist/web"), {
+            recursive: true,
+          });
+        } else {
+          await mkdir(join(folder, "dist/web"), { recursive: true });
+          await writeFile(join(folder, "dist/web/index.html"), "Research page");
+        }
         await writeFile(join(folder, ".pilot-pending"), "", { mode: 0o600 });
       }
       await change?.(folder);
@@ -693,7 +717,7 @@ export async function startSyntheticMac() {
           primary: sharedEnv.SHARED_JOURNAL_PRIMARY!,
           second: sharedEnv.SHARED_JOURNAL_SECOND!,
         };
-        const fresh = await mkdtemp("/dev/shm/vera-mac-");
+        const fresh = await mkdtemp(join(secondRoot, "vera-mac-"));
         cleanup.push(() => rm(fresh, { recursive: true, force: true }));
         sharedEnv.SHARED_JOURNAL_PRIMARY = await mkdtemp(at("journal-"));
         sharedEnv.SHARED_JOURNAL_SECOND = fresh;

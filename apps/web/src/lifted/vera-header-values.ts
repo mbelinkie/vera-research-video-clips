@@ -6,9 +6,9 @@
  * the design's expression for Research mode, with the design's sample data
  * replaced by the app's.
  *
- * Research is the only mode this app runs, so Authoring is shown as the
- * design's rollout gate draws it: disabled, with its own "Coming later"
- * tooltip, in its own blue (#848). Presence keeps its width but is hidden in Research, as designed.
+ * Authoring uses the design's disabled rollout gate until the shared owner
+ * front door provides the admitted project's canonical mode address. Presence
+ * keeps its width but is hidden in Research, as designed.
  */
 import type { ComponentProps, MouseEvent } from "react";
 
@@ -46,6 +46,7 @@ export type VeraHeaderInput = {
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   onGoHome?(): void;
+  authoringHref?: string | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   ui?: VeraHeaderUi;
@@ -93,7 +94,8 @@ export function headerControlReason(
   control: "authoring" | "view" | "gear" | "home",
   mounted: boolean,
 ): string | undefined {
-  if (control === "authoring" || control === "view") return "Coming later";
+  if (control === "view" || (control === "authoring" && !mounted))
+    return "Coming later";
   if (mounted) return undefined;
   return control === "gear"
     ? "Project settings are unavailable in this context."
@@ -102,6 +104,7 @@ export function headerControlReason(
 
 export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   const { wide } = input;
+  const authoringEnabled = Boolean(input.authoringHref && !input.home);
   const ui = input.ui ?? { open: null, naTip: false, gearTip: false };
   const setUi = input.onUi ?? (() => {});
   const role = ROLE[input.role];
@@ -139,14 +142,16 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
       go: prevent as AnchorClick,
     },
     swA: {
-      href: "#authoring",
+      href: authoringEnabled ? input.authoringHref : "#authoring",
       cur: "false",
-      dis: "true",
-      desc: "na-tip",
-      style: design.side(true, false, true) + ";border-radius:0 5px 5px 0",
-      go: prevent as AnchorClick,
-      tipIn: () => setUi({ naTip: true }),
-      tipOut: () => setUi({ naTip: false }),
+      dis: authoringEnabled ? "false" : "true",
+      desc: authoringEnabled ? undefined : "na-tip",
+      style:
+        design.side(true, false, !authoringEnabled) +
+        ";border-radius:0 5px 5px 0",
+      go: authoringEnabled ? undefined : (prevent as AnchorClick),
+      tipIn: authoringEnabled ? undefined : () => setUi({ naTip: true }),
+      tipOut: authoringEnabled ? undefined : () => setUi({ naTip: false }),
     },
     // The generated tooltip has fixed legacy copy. The handwritten header renders the replacement.
     naTip: false,

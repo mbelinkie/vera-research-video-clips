@@ -28,6 +28,7 @@ export const BrowserSessionSchema = z.union([
     csrfToken: z.string().regex(/^[\w-]{43}$/u),
     user: z.object({ id: z.string().min(1), displayName: z.string() }),
     plannedDowntime: downtime.optional(),
+    authoringAvailable: z.boolean().optional(),
   }),
 ]);
 export type AccountScreen =

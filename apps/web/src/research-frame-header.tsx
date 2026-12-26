@@ -76,6 +76,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     actions?: ProjectActions;
   };
   onGoHome?(): void;
+  authoringHref?: string | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -250,7 +251,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
 
   const reasonFor = (control: Element) =>
     control.matches('[data-mode="authoring"]')
-      ? headerControlReason("authoring", false)
+      ? headerControlReason(
+          "authoring",
+          Boolean(props.authoringHref && !props.home),
+        )
       : control.matches("[data-vs-btn]")
         ? headerControlReason("view", false)
         : control.matches("[data-gear]")
@@ -505,12 +509,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           onClose={closeProjectAction}
         />
       )}
-      {!tip?.authoring && !props.home && (
+      {!tip?.authoring && !props.home && !props.authoringHref && (
         <span id="na-tip" className="visually-hidden">
           Coming later
         </span>
       )}
-      {tip && (
+      {tip && (!tip.authoring || !props.authoringHref) && (
         <span
           role="tooltip"
           id={tip.authoring ? "na-tip" : undefined}

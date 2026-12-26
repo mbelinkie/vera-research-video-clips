@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { approvedWhisperModelPin } from "./release-config.ts";
+import {
+  parseOwnerOrigin,
+  validateOwnerLauncher,
+} from "./front-door-launch.ts";
 
 export const WhisperModelPinSchema = z
   .object({
@@ -141,4 +145,30 @@ function readTrustRoots(value: string | undefined): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+export type DesktopLaunchProfile =
+  | { readonly kind: "native" }
+  | {
+      readonly kind: "owner";
+      readonly origin: string;
+      readonly launcherUrl: Awaited<ReturnType<typeof validateOwnerLauncher>>;
+    };
+
+/** Explicit local launch settings are independent of the public cloud schema.
+ * A bad owner setting must not silently launch the separate native account. */
+export async function loadDesktopLaunchProfile(
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<DesktopLaunchProfile> {
+  const origin = environment.VERA_DESKTOP_OWNER_ORIGIN;
+  const home = environment.VERA_DESKTOP_OWNER_HOME;
+  if (origin === undefined && home === undefined) return { kind: "native" };
+  if (origin === undefined || home === undefined) {
+    throw new Error("Invalid VERA owner front-door configuration.");
+  }
+  return {
+    kind: "owner",
+    origin: parseOwnerOrigin(origin),
+    launcherUrl: await validateOwnerLauncher(home),
+  };
 }

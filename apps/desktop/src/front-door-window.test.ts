@@ -1,0 +1,116 @@
+import type { BrowserWindow } from "electron";
+import { describe, expect, it, vi } from "vitest";
+
+import { OwnerFrontDoorWindow } from "./front-door-window.ts";
+import type { DesktopLaunchProfile } from "./runtime-config.ts";
+
+const origin = "http://127.0.0.1:42317";
+const launcherUrl = "file:///tmp/synthetic/VERA%20Research.html" as Extract<
+  DesktopLaunchProfile,
+  { kind: "owner" }
+>["launcherUrl"];
+const profile = { kind: "owner", origin, launcherUrl } as const;
+type Navigation = {
+  url: string;
+  isMainFrame: boolean;
+  preventDefault(): void;
+};
+function fakeWindow() {
+  const listeners = new Map<string, (event: Navigation) => void>();
+  const loadURL = vi.fn(async (_url: string) => {
+    expect(listeners.has("will-navigate")).toBe(true);
+    expect(listeners.has("will-redirect")).toBe(true);
+  });
+  const window = {
+    webContents: {
+      on: (name: string, listener: (event: Navigation) => void) =>
+        listeners.set(name, listener),
+    },
+    loadURL,
+  } as unknown as BrowserWindow;
+  const navigate = (name: string, url: string, isMainFrame = true) => {
+    const preventDefault = vi.fn();
+    const listener = listeners.get(name);
+    expect(listener).toBeDefined();
+    listener?.({ url, isMainFrame, preventDefault });
+    return !preventDefault.mock.calls.length;
+  };
+  return { window, loadURL, navigate };
+}
+
+describe("owner front-door window lifecycle", () => {
+  it("binds guards before the private launcher, then only permits the approved origin", async () => {
+    const owner = new OwnerFrontDoorWindow(profile);
+    const first = fakeWindow();
+    await owner.open(first.window);
+    expect(first.loadURL.mock.calls).toEqual([[launcherUrl]]);
+    expect(owner.canOpen()).toBe(false);
+    expect(first.navigate("will-navigate", launcherUrl)).toBe(false);
+    expect(first.navigate("will-navigate", origin + "/")).toBe(false);
+    expect(first.navigate("will-navigate", origin + "/auth/owner")).toBe(true);
+    expect(first.navigate("will-redirect", "https://example.invalid/")).toBe(
+      false,
+    );
+    expect(first.navigate("will-redirect", origin + "/")).toBe(true);
+    expect(owner.canOpen()).toBe(true);
+    const project = "019fbb95-cd76-7920-93fa-e23ba755ee42";
+    for (const mode of ["research", "authoring"]) {
+      expect(
+        first.navigate("will-navigate", origin + "/p/" + project + "/" + mode),
+      ).toBe(true);
+    }
+    for (const event of ["will-navigate", "will-redirect"]) {
+      for (const url of [
+        launcherUrl,
+        "rvc://app/index.html",
+        "https://example.invalid/",
+        "http://127.0.0.1:42318/",
+        "data:text/plain,fixture",
+      ])
+        expect(first.navigate(event, url)).toBe(false);
+      expect(
+        first.navigate(event, "https://www.youtube.com/embed/fixture", false),
+      ).toBe(true);
+    }
+    expect(first.loadURL.mock.calls).toEqual([[launcherUrl]]);
+    const reopened = fakeWindow();
+    await owner.open(reopened.window);
+    expect(reopened.loadURL.mock.calls).toEqual([[origin + "/"]]);
+    expect(reopened.navigate("will-navigate", launcherUrl)).toBe(false);
+  });
+
+  it("never retries a consumed launcher if the window closes before entry", async () => {
+    const owner = new OwnerFrontDoorWindow(profile);
+    await owner.open(fakeWindow().window);
+    const second = fakeWindow();
+    await expect(owner.open(second.window)).rejects.toThrow("Owner entry");
+    expect(second.loadURL).not.toHaveBeenCalled();
+  });
+
+  it("tolerates only Chromium's expected initial abort after the permitted submission", async () => {
+    const owner = new OwnerFrontDoorWindow(profile);
+    const first = fakeWindow();
+    first.loadURL.mockImplementationOnce(async () => {
+      expect(first.navigate("will-navigate", origin + "/auth/owner")).toBe(
+        true,
+      );
+      throw Object.assign(new Error("initial navigation interrupted"), {
+        code: "ERR_ABORTED",
+      });
+    });
+    await owner.open(first.window);
+    expect(owner.canOpen()).toBe(false);
+    expect(first.navigate("will-redirect", origin + "/")).toBe(true);
+    expect(owner.canOpen()).toBe(true);
+  });
+
+  it("does not expose private load errors or retry an unsuccessful launch", async () => {
+    const owner = new OwnerFrontDoorWindow(profile);
+    const first = fakeWindow();
+    first.loadURL.mockRejectedValueOnce(new Error("private launcher path"));
+    await expect(owner.open(first.window)).rejects.toThrow(
+      "VERA owner front door could not be opened.",
+    );
+    expect(owner.canOpen()).toBe(false);
+  });
+});

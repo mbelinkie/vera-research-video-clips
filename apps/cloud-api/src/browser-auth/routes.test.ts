@@ -2863,6 +2863,7 @@ it("isolates the Mac launcher, hosted identity and paired Chrome access from tun
   expect(opened.statusCode, opened.body).toBe(303);
   const cookie = opened.headers["set-cookie"]!.toString().split(";")[0]!;
   const state = (await get({ cookie })).json();
+  expect(state).not.toHaveProperty("authoringAvailable");
   expect(state).toMatchObject({
     authenticated: true,
     registered: true,

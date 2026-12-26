@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 const packageJson = JSON.parse(
   readFileSync(new URL("package.json", root), "utf8"),
 ) as {
+  productName: string;
   devDependencies: Record<string, string>;
   scripts: Record<string, string>;
 };
@@ -100,6 +101,48 @@ describe("local Intel desktop package boundary", () => {
     expect(forge).toContain("NSAllowsArbitraryLoads: false");
   });
 
+  it("uses one VERA package name and the approved icon without renaming native identity", () => {
+    expect(packageJson.productName).toBe("VERA");
+    expect(forge).toContain('name: "VERA"');
+    expect(forge).toContain('CFBundleDisplayName: "VERA"');
+    expect(forge).toContain('executableName: "research-video-clips"');
+    expect(forgeBundleId).toBe("com.researchvideoclips.desktop");
+    expect(forge).toContain('icon: "dist/desktop/vera.icns"');
+    const build = readFileSync(
+      new URL("scripts/build-desktop.ts", root),
+      "utf8",
+    );
+    expect(build).toContain('resolve(repositoryRoot, "design/logo/vera.icns")');
+    expect(build).toContain('resolve(outputRoot, "vera.icns")');
+    expect(build).not.toContain("VERA_DESKTOP_OWNER_");
+    const icon = readFileSync(new URL("design/logo/vera.icns", root));
+    expect(icon.toString("ascii", 0, 4)).toBe("icns");
+    expect(icon.readUInt32BE(4)).toBe(icon.length);
+    const sizes = [];
+    for (let offset = 8; offset < icon.length;) {
+      const length = icon.readUInt32BE(offset + 4);
+      expect(length).toBeGreaterThan(32);
+      expect(offset + length).toBeLessThanOrEqual(icon.length);
+      expect(icon.subarray(offset + 8, offset + 16)).toEqual(
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      );
+      const width = icon.readUInt32BE(offset + 24);
+      expect(icon.readUInt32BE(offset + 28)).toBe(width);
+      sizes.push(width);
+      offset += length;
+    }
+    expect(sizes).toEqual([16, 32, 64, 128, 256, 512, 1024]);
+    const lock = main.indexOf("app.requestSingleInstanceLock()");
+    expect(main.indexOf('app.setPath("userData", profilePath)')).toBeLessThan(
+      lock,
+    );
+    expect(
+      main.indexOf('app.setPath("sessionData", profilePath)'),
+    ).toBeLessThan(lock);
+    expect(main).toContain('app.setPath("userData", profilePath)');
+    expect(main).toContain('app.setPath("sessionData", profilePath)');
+  });
+
   it("packages only the strict renderer and resolves it without a hosted fallback", () => {
     expect(packageJson.scripts["build:desktop"]).toBe(
       "npm run build:desktop-web && node --import tsx scripts/build-desktop.ts",
@@ -181,7 +224,7 @@ describe("local Intel desktop package boundary", () => {
     const initialLoad = main.indexOf(
       'await mainWindow.loadURL("rvc://app/index.html")',
     );
-    const activate = main.indexOf('app.on("activate", () => {');
+    const activate = main.indexOf('app.on("activate", () => {', initialLoad);
 
     expect(ready).toBeGreaterThan(-1);
     expect(install).toBeGreaterThan(ready);
@@ -200,6 +243,48 @@ describe("local Intel desktop package boundary", () => {
       'app.on("window-all-closed", () => {\n    mainWindow = undefined;\n    if (process.platform !== "darwin") app.quit();',
     );
     expect(main).not.toMatch(/partition:\s*["']/u);
+  });
+
+  it("selects the owner profile before any native authority and never gives it a preload", () => {
+    const profile = main.indexOf("await loadDesktopLaunchProfile()");
+    const owner = main.indexOf('if (launchProfile.kind === "owner")', profile);
+    const native = main.indexOf(
+      'const userData = app.getPath("userData")',
+      owner,
+    );
+    const ownerBranch = main.slice(owner, native);
+    expect(profile).toBeGreaterThan(-1);
+    expect(owner).toBeGreaterThan(profile);
+    expect(native).toBeGreaterThan(owner);
+    expect(ownerBranch).toContain('mainWindow = createMainWindow("owner")');
+    expect(ownerBranch).toContain("await ownerWindow.open(mainWindow)");
+    expect(ownerBranch).toContain("reopenOwnerWindow = openOwnerWindow");
+    expect(ownerBranch).toContain("pendingCallbacks.splice(0)");
+    expect(ownerBranch).toContain(
+      "await openOwnerWindow().catch(startupFailed);",
+    );
+    expect(ownerBranch).toMatch(/return;\s*\}\s*$/u);
+    for (const authority of [
+      "new DesktopAuthenticationBroker",
+      "startLoopbackCloudCredentialProxy(",
+      'await protocol.handle("rvc"',
+      "installIpcHandlers({",
+      "new LocalServiceSupervisor",
+    ])
+      expect(main.indexOf(authority)).toBeGreaterThan(native);
+    expect(main).toMatch(
+      /kind === "native"\s*\?\s*\{ preload: join\(desktopRoot, "preload.cjs"\) \}\s*:\s*\{\}/u,
+    );
+    expect(main).toContain("if (ownerWindow) return;");
+    expect(main).toContain("contextIsolation: true");
+    expect(main).toContain("nodeIntegration: false");
+    expect(main).toContain("sandbox: true");
+    expect(main).toContain("webSecurity: true");
+    expect(main).toContain("allowRunningInsecureContent: false");
+    expect(main).toContain('setWindowOpenHandler(() => ({ action: "deny" }))');
+    expect(main).toContain('on("will-attach-webview"');
+    expect(main).toContain("setPermissionCheckHandler(() => false)");
+    expect(main).toContain("callback(false)");
   });
 
   it("hardens BrowserWindow and obtains the child-owned port over private IPC", () => {
