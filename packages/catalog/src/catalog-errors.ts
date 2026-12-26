@@ -23,8 +23,12 @@ export class CatalogConflictError extends Error {
 /** #306: do not disclose details of another project in the creator namespace. */
 export class CatalogProjectNameTakenError extends CatalogConflictError {
   override readonly code = "project_name_taken";
-  constructor() {
-    super("Name already used by one of your projects");
+  constructor(readonly creatorIsAsking: boolean) {
+    super(
+      creatorIsAsking
+        ? "Name already used by one of your projects"
+        : "That name can’t be used for this project",
+    );
   }
 }
 /** #286: an archived project is read-only; a deleted one is gone for everyone.

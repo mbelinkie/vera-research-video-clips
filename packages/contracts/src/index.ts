@@ -1115,6 +1115,28 @@ export const ObservedShellModeSchema = z.strictObject({
   admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   revision: ShellActivityRevisionSchema.nullable(),
 });
+/** The person's own home (#306). Null means the mode reports nothing yet. */
+export const OwnHomeStateSchema = z.strictObject({
+  authoringGated: z.boolean(),
+  /** What the creator's next project can't be called. Advisory: the server decides. */
+  ownProjectNames: z.array(z.string()),
+  projects: z.array(
+    z.strictObject({
+      projectId: IdSchema,
+      lastMode: ShellModeSchema.nullable(),
+      opensIn: ShellModeSchema,
+      researchUpdated: z.boolean(),
+      authoringUpdated: z.boolean().nullable(),
+    }),
+  ),
+});
+/** Research says it was opened; the front door says so for Authoring. */
+export const ProjectOpenedRequestSchema = z.strictObject({
+  mode: z.literal("research"),
+  admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
+});
+export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
+export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
 export type ShellMode = z.infer<typeof ShellModeSchema>;
 export type OwnProjectShellState = z.infer<typeof OwnProjectShellStateSchema>;
 export type ObservedShellMode = z.infer<typeof ObservedShellModeSchema>;

@@ -61,6 +61,8 @@ type FakeCode =
   | "home611new"
   | "signin850"
   | "signin850other"
+  | "shell306owner"
+  | "shell306editor"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number];
@@ -8595,7 +8597,12 @@ for (const viewport of [
         body: await strip.screenshot(),
         contentType: "image/png",
       });
+      const dismissed = bob.waitForResponse((response) =>
+        response.url().endsWith("/api/planned-downtime/dismissal"),
+      );
       await bob.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await expect(strip).toHaveCount(0);
+      expect((await dismissed).ok()).toBe(true);
       await bob.reload();
       await expect(
         bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
@@ -8623,6 +8630,97 @@ for (const viewport of [
     }
   });
 }
+
+test("306 Home and the header say Authoring is gated, mark what is new to each person, and refuse a repeated name", async ({
+  browser,
+}) => {
+  const [a, b] = await Promise.all(
+    [0, 1].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  try {
+    const alice = await signIn(a!, "shell306owner");
+    const bob = await signIn(b!, "shell306editor");
+    const name = "Shell " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(a!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const invitation = await json<{ id: string; version: number }>(
+      await api(
+        a!,
+        `/cloud-api/api/projects/${project.id}/members/by-email`,
+        "POST",
+        {
+          email: "shell306editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+    expect(
+      (
+        await api(
+          b!,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).ok(),
+    ).toBe(true);
+    // Alice adds something. It is new to Bob, never to Alice.
+    expect(
+      (
+        await api(a!, `/cloud-api/api/projects/${project.id}/sources`, "POST", {
+          kind: "offline",
+          bibliography: { title: confirmed274("Interview") },
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(201);
+    const row = (page: Page) => page.locator(`[data-prow="${project.id}"]`);
+    for (const page of [alice, bob]) {
+      await page.reload();
+      await expect(row(page)).toContainText("Opens in Research");
+      await expect(row(page).locator("[data-a-na]")).toHaveText(
+        "Not available yet",
+      );
+    }
+    await expect(row(bob).locator("[data-rnew]")).toContainText(
+      "New since you last opened it",
+    );
+    await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
+
+    const opened = bob.waitForResponse((response) =>
+      response.url().endsWith(`/api/projects/${project.id}/opened`),
+    );
+    await row(bob).locator("[data-popen]").click();
+    expect((await opened).status()).toBe(204);
+    await bob.locator('[data-mode="authoring"]').hover();
+    await expect(bob.getByRole("tooltip")).toHaveText("Not available yet");
+    await bob.locator("[data-vera-home]").click();
+    await expect(row(bob)).toBeVisible();
+    await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
+
+    // A name of someone else's project is free; one's own is not.
+    const create = async (page: Page) => {
+      await page.locator("[data-newp-btn]").click();
+      await page.locator("[data-np-name]").fill(name.toUpperCase());
+      await page.locator("[data-np-create]").click();
+    };
+    await create(alice);
+    await expect(
+      alice.getByRole("alert").getByText(/You already have a project called/),
+    ).toBeVisible();
+    await create(bob);
+    await expect(bob.locator("[data-toptitle]")).toHaveText(name.toUpperCase());
+  } finally {
+    await a!.close();
+    await b!.close();
+  }
+});
 
 test.describe("Research #276 live arrivals", () => {
   test.describe.configure({ timeout: 120_000 });

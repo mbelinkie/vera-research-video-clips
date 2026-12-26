@@ -6,14 +6,20 @@ import {
   type PlannedDowntimeRequest,
 } from "@research-video/contracts";
 
-export const dismissalKey = (userId: string, revision: string) =>
-  `vera:planned-downtime:${userId}:${revision}`;
-
 export function activeNotice(
   notice: PlannedDowntimeNotice | null,
   now: number,
 ) {
   return notice && Date.parse(notice.endsAt) > now ? notice : null;
+}
+
+/** What this person still has to see: the server remembers what they dismissed. */
+export function visibleNotice(
+  { notice, dismissedRevision }: PlannedDowntimeProjection,
+  now: number,
+) {
+  const active = activeNotice(notice, now);
+  return active && active.revision !== dismissedRevision ? active : null;
 }
 
 export function noticeCommand(
@@ -61,22 +67,18 @@ function useActiveNotice(notice: PlannedDowntimeNotice | null) {
 }
 
 export function PlannedDowntimeBanner({
-  userId,
   projection,
+  dismiss,
 }: {
-  userId: string;
   projection: PlannedDowntimeProjection;
+  /** Resolves once the server has it, and the projection says so. */
+  dismiss(revision: string): Promise<void>;
 }) {
-  const notice = useActiveNotice(projection.notice);
-  const key = notice ? dismissalKey(userId, notice.revision) : undefined;
-  const [dismissed, setDismissed] = useState<string>();
-  let stored = false;
-  try {
-    stored = Boolean(key && sessionStorage.getItem(key) === "1");
-  } catch {
-    /* in-memory fallback */
-  }
-  if (!notice || !key || dismissed === key || stored) return null;
+  const active = useActiveNotice(projection.notice);
+  // Gone at once; back again if the server could not remember it.
+  const [dismissing, setDismissing] = useState<string>();
+  const notice = active && visibleNotice(projection, Date.now());
+  if (!notice || dismissing === notice.revision) return null;
   return (
     <div className="planned-downtime-banner" role="status" data-downtime="1">
       <span>{notice.message}</span>
@@ -84,12 +86,8 @@ export function PlannedDowntimeBanner({
         type="button"
         data-downtime-dismiss="1"
         onClick={() => {
-          setDismissed(key);
-          try {
-            sessionStorage.setItem(key, "1");
-          } catch {
-            /* in-memory fallback */
-          }
+          setDismissing(notice.revision);
+          dismiss(notice.revision).catch(() => setDismissing(undefined));
         }}
       >
         Dismiss

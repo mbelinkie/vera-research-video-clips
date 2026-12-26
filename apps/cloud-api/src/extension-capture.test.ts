@@ -2,7 +2,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { deflateSync } from "node:zlib";
 
@@ -63,7 +63,7 @@ async function createProject(owner: string) {
     method: "POST",
     url: "/api/projects",
     headers: auth(owner),
-    payload: { name: "Extension capture fixture" },
+    payload: { name: "Extension capture " + randomUUID() },
   });
   expect(response.statusCode, response.body).toBe(201);
   return response.json<{ id: string }>().id;

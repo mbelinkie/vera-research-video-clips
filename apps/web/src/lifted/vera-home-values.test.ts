@@ -159,3 +159,50 @@ test("980 retains the release marker and menu slot without changing open order",
   expect(values.rows[1]?.released).toBe(false);
   expect(menu).toHaveBeenCalledTimes(2);
 });
+
+test("306 opens each row in the person's own last mode, shows what is new, and closes Authoring to a gated person", () => {
+  const own = (authoringGated: boolean) => ({
+    authoringGated,
+    ownProjectNames: [],
+    projects: [
+      {
+        projectId: "own",
+        lastMode: "authoring" as const,
+        opensIn: authoringGated
+          ? ("research" as const)
+          : ("authoring" as const),
+        researchUpdated: true,
+        authoringUpdated: null,
+      },
+    ],
+  });
+  const rows = (gated: boolean) =>
+    veraHomeValues(input({ own: own(gated) })).rows;
+  // This one is new to the person, and the other has nothing to tell.
+  const [other, free] = rows(false);
+  expect(free).toMatchObject({
+    href: "/p/own/authoring",
+    opensLabel: "Opens in Authoring",
+    aria: "Open Alpha in Authoring. Research: new since you last opened it. Authoring: Coming later.",
+    rNew: true,
+    rSeen: false,
+    aNA: false,
+  });
+  expect(other).toMatchObject({
+    href: "/p/view/research",
+    opensLabel: "Opens in Research",
+    rNew: false,
+    rSeen: true,
+  });
+  for (const row of rows(true))
+    expect(row).toMatchObject({
+      href: `/p/${row.id}/research`,
+      opensLabel: "Opens in Research",
+      aria: expect.stringMatching(
+        / in Research\..*Authoring: Not available yet\.$/u,
+      ),
+      aNA: true,
+      aNew: false,
+      aSeen: false,
+    });
+});

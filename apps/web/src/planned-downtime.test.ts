@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import {
   activeNotice,
-  dismissalKey,
   noticeCommand,
+  visibleNotice,
 } from "./planned-downtime.tsx";
 
 const now = Date.parse("2026-12-09T12:00:00Z");
@@ -21,10 +21,7 @@ it("validates exact future time, explicit zone and message", () => {
     command: { message: "offline", endsAt: "2026-12-10T16:00:00-05:00" },
   });
 });
-it("scopes dismissal by account and revision and expires at the exact instant", () => {
-  const key = dismissalKey("alice", "revision1");
-  expect(key).not.toBe(dismissalKey("bob", "revision1"));
-  expect(key).not.toBe(dismissalKey("alice", "revision2"));
+it("hides only the notice this person dismissed, and expires at the exact instant", () => {
   const notice = {
     message: "offline",
     endsAt: "2026-12-09T12:00:00Z",
@@ -32,4 +29,17 @@ it("scopes dismissal by account and revision and expires at the exact instant", 
   };
   expect(activeNotice(notice, now - 1)).toBe(notice);
   expect(activeNotice(notice, now)).toBeNull();
+  const mine = (dismissedRevision?: string) =>
+    visibleNotice(
+      {
+        canManage: false,
+        notice,
+        ...(dismissedRevision ? { dismissedRevision } : {}),
+      },
+      now - 1,
+    );
+  expect(mine()).toBe(notice);
+  expect(mine("revision1")).toBeNull();
+  // Dismissing an earlier notice does not hide this one.
+  expect(mine("revision0")).toBe(notice);
 });

@@ -16,11 +16,8 @@ CREATE TABLE account_downtime_dismissals (
   PRIMARY KEY (user_id, revision)
 );
 
--- Serialize name changes by creator, including a rename by another Producer.
--- A non-unique index deliberately preserves all pre-existing duplicate names.
--- Closed projects permanently release their names. Archived ones do not.
-CREATE TABLE project_creator_name_locks (
-  creator_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
-);
+-- The catalog compares a creator's names in this form. The index is not unique,
+-- which deliberately preserves all pre-existing duplicate names. Closed projects
+-- permanently release their names. Archived ones do not.
 CREATE INDEX projects_creator_normalized_name
   ON projects (created_by, lower(btrim(name))) WHERE state <> 'closed';

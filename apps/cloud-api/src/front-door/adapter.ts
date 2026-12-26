@@ -10,17 +10,18 @@ import {
 import type { Duplex } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SharedProjectCatalog } from "@research-video/catalog";
+import type { OwnProjectMembership } from "@research-video/contracts";
 import { constantEqual, digestSecret } from "../browser-auth/flow.ts";
 import type {
   FrontDoorSession,
   FrontDoorSessions,
 } from "../browser-auth/routes.ts";
-import { proxyHeaderPattern } from "../pilot-operations.ts";
 import {
   matchAuthoringAddress,
   type AuthoringAddressKind,
   type MatchedAddress,
 } from "./addresses.ts";
+import { isAuthoringGated } from "./gate.ts";
 import {
   ANSWER_HEADER,
   authoringSessionId,
@@ -45,6 +46,11 @@ export type AuthoringFrontDoorOptions = {
   catalog: Pick<SharedProjectCatalog, "getOwnMembership">;
   /** Saving is paused or blocked, so live editing must stop as well. */
   writesPaused?: () => Promise<boolean>;
+  /** Authoring answered with this member's project: their last-used mode (#306). */
+  opened?: (
+    actor: FrontDoorSession["actor"],
+    membership: OwnProjectMembership,
+  ) => Promise<unknown>;
   /** Tests only. */
   recheckMs?: number;
 };
@@ -113,11 +119,6 @@ type Upgrade = { socket: Duplex; head: Buffer };
 const upgradeKey = Symbol("vera live connection");
 type Raw = IncomingMessage & { [upgradeKey]?: Upgrade };
 
-const loopbackHost = (host: string | undefined) =>
-  /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/u.test(host ?? "");
-const loopbackPeer = (address: string | undefined) =>
-  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address ?? "");
-
 const csrfMatches = (request: FastifyRequest, expected: string) => {
   const supplied = request.headers["x-vera-csrf"];
   return (
@@ -146,14 +147,6 @@ export function registerAuthoringFrontDoor(
   const told = new Map<string, number>();
   const uploading = new Set<string>();
   const paused = async () => (await options.writesPaused?.()) ?? false;
-
-  const tunnelled = (request: FastifyRequest) =>
-    !sessions.macOnly &&
-    (!loopbackPeer(request.raw.socket.remoteAddress) ||
-      !loopbackHost(request.headers.host) ||
-      Object.keys(request.headers).some((name) =>
-        proxyHeaderPattern.test(name),
-      ));
 
   const handover = (
     kind: "http" | "upgrade",
@@ -254,7 +247,7 @@ export function registerAuthoringFrontDoor(
   async function admit(request: FastifyRequest): Promise<Admitted> {
     const method = request.raw.method ?? "";
     const upgrade = (request.raw as Raw)[upgradeKey];
-    if (!options.throughTunnel && tunnelled(request))
+    if (isAuthoringGated(options, request))
       throw refusal(
         403,
         "authoring_not_available",
@@ -331,9 +324,15 @@ export function registerAuthoringFrontDoor(
       }
       if (kind === "sign-out") return sessions.signOut(request, reply);
       const target = new URL(request.raw.url!, authoringOrigin);
+      let opened: (() => Promise<unknown>) | undefined;
       if (kind === "page" && session) {
         try {
-          await options.catalog.getOwnMembership(session.actor, project!);
+          const membership = await options.catalog.getOwnMembership(
+            session.actor,
+            project!,
+          );
+          opened = async () =>
+            (await paused()) || options.opened?.(session.actor, membership);
         } catch (error) {
           if (((error as { statusCode?: number }).statusCode ?? 500) >= 500)
             throw error;
@@ -343,7 +342,13 @@ export function registerAuthoringFrontDoor(
         target.pathname = "/next/";
         target.searchParams.set("project", project!);
       }
-      return forward(request, reply, allowed, target.pathname + target.search);
+      return forward(
+        request,
+        reply,
+        allowed,
+        target.pathname + target.search,
+        opened,
+      );
     };
     for (const url of [
       "/p/:project/authoring",
@@ -370,6 +375,7 @@ export function registerAuthoringFrontDoor(
     reply: import("fastify").FastifyReply,
     allowed: Admitted,
     path: string,
+    opened?: () => Promise<unknown>,
   ) {
     const method = request.raw.method!;
     const length = request.headers["content-length"];
@@ -428,7 +434,11 @@ export function registerAuthoringFrontDoor(
             if (typeof value === "string") reply.header(name, value);
           }
           reply.raw.once("close", () => response.destroy());
-          resolve(reply.send(response));
+          const deliver = () => resolve(reply.send(response));
+          // Remembering the mode is a convenience: it never costs the page.
+          if (opened && response.statusCode === 200)
+            void opened().then(deliver, deliver);
+          else deliver();
         },
       );
       outgoing.once("timeout", () => outgoing.destroy());

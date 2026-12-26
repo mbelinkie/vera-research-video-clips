@@ -1,0 +1,579 @@
+// The data behind home and the shared header (#306), on the real routes with a
+// real catalog and real sign-in sessions.
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  OwnHomeStateSchema,
+  type AuthenticatedActor,
+  type OwnHomeState,
+} from "@research-video/contracts";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import { createCloudApi } from "./app.ts";
+import { createBrowserAuth } from "./browser-auth/routes.ts";
+import { MemorySessionStore, SESSION_COOKIE } from "./browser-auth/sessions.ts";
+import { ANSWER_HEADER, FRONT_DOOR_HEADER } from "./front-door/handover.ts";
+import { registerWebApp } from "./front-door/web-app.ts";
+import { PlannedDowntime } from "./planned-downtime.ts";
+
+const PUBLIC = "https://vera.example";
+const secret = randomBytes(32).toString("base64url");
+const tunnel = { "cf-connecting-ip": "203.0.113.9" };
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+type Person = {
+  actor: AuthenticatedActor;
+  headers: { host: string; cookie: string };
+  change: Record<string, string>;
+};
+type Answer = {
+  statusCode: number;
+  body: string;
+  headers: Record<string, unknown>;
+  json: <T>() => T;
+};
+
+async function setup(
+  options: {
+    authoring?: "through tunnel" | "Mac only";
+    origin?: string;
+    authoringStatus?: number;
+    writesPaused?: boolean;
+  } = {},
+) {
+  // Every change gets its own later moment.
+  let now = Date.parse("2026-12-26T12:00:00Z");
+  const tick = () => (now += 1_000);
+  const database = await createMigratedCloudTestDatabase();
+  cleanup.push(() => database.close());
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+    () => new Date(tick()),
+  );
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vera-306-")));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, "index.html"),
+    "<!doctype html><title>VERA</title>",
+  );
+
+  const served: string[] = [];
+  const authoring: Server = createServer((incoming, outgoing) => {
+    served.push(incoming.url!);
+    outgoing
+      .writeHead(options.authoringStatus ?? 200, {
+        "content-type": "text/html",
+        [ANSWER_HEADER]: createHmac("sha256", secret)
+          .update("vera-front-door-answer/v1\n")
+          .update(String(incoming.headers[FRONT_DOOR_HEADER]))
+          .digest("base64url"),
+      })
+      .end("<title>Authoring</title>");
+  });
+  await new Promise<void>((done) => authoring.listen(0, "127.0.0.1", done));
+  cleanup.push(() => new Promise((done) => authoring.close(done)));
+
+  const provider = { logoutUrl: () => "https://idp.example/logout" } as never;
+  const sessions = new MemorySessionStore(provider, Date.now);
+  const origin = options.origin ?? PUBLIC;
+  const auth = createBrowserAuth({
+    publicOrigin: origin,
+    trustedProxyPeers: ["127.0.0.1"],
+    provider,
+    catalog,
+    sessions,
+  });
+  const administrator = "cognito:issuer#administrator";
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vera-306-home-")));
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const app = createCloudApi({
+    catalog,
+    browserAuth: auth,
+    authenticate: (request) => auth.authenticate(request),
+    plannedDowntime: new PlannedDowntime(home, administrator, () => now),
+    ...(options.authoring
+      ? {
+          authoring: {
+            port: (authoring.address() as AddressInfo).port,
+            secret,
+            throughTunnel: options.authoring === "through tunnel",
+            sessions: auth.frontDoor,
+          },
+        }
+      : {}),
+    ...(options.writesPaused
+      ? {
+          localArtifacts: {
+            store: {},
+            issuer: {},
+            objectRoot: home,
+            gate: { diskPaused: async () => true },
+          } as never,
+        }
+      : {}),
+  });
+  await registerWebApp(app, root);
+  await app.ready();
+  cleanup.push(() => app.close());
+
+  const host = new URL(origin).host;
+  const person = async (name: string): Promise<Person> => {
+    const externalSubject = `cognito:issuer#${name}`;
+    const known = await catalog.findUserByVerifiedSubject(externalSubject);
+    const actor = {
+      userId: known?.id ?? randomUUID(),
+      externalSubject,
+    };
+    if (!known) await catalog.registerUser(actor, name);
+    const { id, session } = sessions.create(
+      {
+        subject: externalSubject,
+        expiresAtMs: Date.now() + 86_400_000,
+        refreshToken: "r",
+      } as never,
+      Date.now(),
+      0,
+    );
+    const headers = { host, cookie: `${SESSION_COOKIE}=${id}` };
+    return {
+      actor,
+      headers,
+      change: { ...headers, origin, "x-vera-csrf": session.csrf },
+    };
+  };
+  const get = (who: Person, url: string, extra: object = {}) =>
+    app.inject({
+      method: "GET",
+      url,
+      headers: { ...who.headers, ...extra },
+    }) as unknown as Promise<Answer>;
+  const change = (
+    who: Person,
+    method: "POST" | "PUT" | "DELETE" | "PATCH",
+    url: string,
+    payload?: object,
+  ) =>
+    app.inject({
+      method,
+      url,
+      headers: who.change,
+      ...(payload ? { payload } : {}),
+    }) as unknown as Promise<Answer>;
+  const homeOf = async (who: Person, extra: object = {}) => {
+    const answer = await get(who, "/api/home", extra);
+    expect(answer.statusCode, answer.body).toBe(200);
+    expect(answer.headers["cache-control"]).toMatch(/no-store/u);
+    return OwnHomeStateSchema.parse(answer.json());
+  };
+  const row = (state: OwnHomeState, id: string) =>
+    state.projects.find((project) => project.projectId === id)!;
+  const open = async (who: Person, id: string) => {
+    const { admissionEpoch } = await catalog.getOwnMembership(who.actor, id);
+    return change(who, "POST", `/api/projects/${id}/opened`, {
+      mode: "research",
+      admissionEpoch,
+    });
+  };
+  /** Someone adds a source, which is new Research for everyone else. */
+  const addSource = async (who: Person, id: string) => {
+    await database.query(
+      `INSERT INTO library_sources(project_id,id,kind,bibliography,details,create_actor_id,added_by,created_at)
+       VALUES ($1,$2,'web_page','{}','{}',NULL,$3,$4)`,
+      [id, randomUUID(), who.actor.userId, new Date(tick()).toISOString()],
+    );
+  };
+  return {
+    app,
+    catalog,
+    database,
+    served,
+    person,
+    get,
+    change,
+    homeOf,
+    row,
+    open,
+    addSource,
+  };
+}
+
+it("306 opens each project in each person's own last mode and keeps both modes' seen markers apart", async () => {
+  const f = await setup({ authoring: "through tunnel" });
+  const [alex, jonah] = [await f.person("alex"), await f.person("jonah")];
+  const shared = await f.catalog.createProject(alex.actor, { name: "Harbor" });
+  const second = await f.catalog.createProject(alex.actor, { name: "Second" });
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    alex.actor,
+    shared.id,
+    jonah.actor.userId,
+    "editor",
+  );
+  // A third person's work is new to both of them.
+  const mira = await f.person("mira");
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    alex.actor,
+    shared.id,
+    mira.actor.userId,
+    "researcher",
+  );
+  await f.addSource(mira, shared.id);
+  for (const who of [alex, jonah])
+    expect(f.row(await f.homeOf(who), shared.id)).toEqual({
+      projectId: shared.id,
+      lastMode: null,
+      opensIn: "research",
+      researchUpdated: true,
+      authoringUpdated: null,
+    });
+
+  expect((await f.open(jonah, shared.id)).statusCode).toBe(204);
+  const page = await f.get(alex, `/p/${shared.id}/authoring`);
+  expect([page.statusCode, page.body]).toEqual([
+    200,
+    "<title>Authoring</title>",
+  ]);
+
+  expect(f.row(await f.homeOf(jonah), shared.id)).toMatchObject({
+    lastMode: "research",
+    opensIn: "research",
+    researchUpdated: false,
+  });
+  // Alex used Authoring, so Research is still new to Alex.
+  expect(f.row(await f.homeOf(alex), shared.id)).toMatchObject({
+    lastMode: "authoring",
+    opensIn: "authoring",
+    researchUpdated: true,
+  });
+  expect(f.row(await f.homeOf(alex), second.id)).toMatchObject({
+    lastMode: null,
+    opensIn: "research",
+    researchUpdated: false,
+  });
+  expect(
+    await f.catalog.getOwnProjectShellState(alex.actor, shared.id),
+  ).toEqual({
+    lastMode: "authoring",
+    researchSeenRevision: null,
+    authoringSeenRevision: expect.stringMatching(/^\d{13}$/u),
+  });
+  expect(
+    await f.catalog.getOwnProjectShellState(jonah.actor, shared.id),
+  ).toMatchObject({ lastMode: "research", authoringSeenRevision: null });
+
+  // A person's own work is never new to them; it is to the others.
+  await f.addSource(jonah, shared.id);
+  expect(f.row(await f.homeOf(jonah), shared.id).researchUpdated).toBe(false);
+  await f.addSource(mira, shared.id);
+  expect(f.row(await f.homeOf(jonah), shared.id).researchUpdated).toBe(true);
+  expect(JSON.stringify(await f.homeOf(jonah))).not.toContain(second.id);
+});
+
+it("306 accepts an opened project only from its member, for the current membership and for Research", async () => {
+  const f = await setup({ authoring: "through tunnel" });
+  const [alex, eve] = [await f.person("alex"), await f.person("eve")];
+  const project = await f.catalog.createProject(alex.actor, { name: "P" });
+  const url = `/api/projects/${project.id}/opened`;
+  const answers = [];
+  for (const id of [project.id, randomUUID()])
+    answers.push(
+      await f.change(eve, "POST", `/api/projects/${id}/opened`, {
+        mode: "research",
+        admissionEpoch: 1,
+      }),
+    );
+  expect(answers.map((a) => [a.statusCode, a.body])).toEqual([
+    [403, answers[0]!.body],
+    [403, answers[0]!.body],
+  ]);
+  const { admissionEpoch } = await f.catalog.getOwnMembership(
+    alex.actor,
+    project.id,
+  );
+  for (const [body, status] of [
+    [{ mode: "research", admissionEpoch: admissionEpoch + 1 }, 403],
+    // Only the front door says that Authoring was opened.
+    [{ mode: "authoring", admissionEpoch }, 400],
+    [{ mode: "research", admissionEpoch, userId: eve.actor.userId }, 400],
+    [{ mode: "research", admissionEpoch, revision: "9" }, 400],
+  ] as const)
+    expect((await f.change(alex, "POST", url, body)).statusCode).toBe(status);
+  expect(
+    await f.catalog.getOwnProjectShellState(alex.actor, project.id),
+  ).toMatchObject({ lastMode: null });
+  expect(
+    (
+      await f.app.inject({
+        method: "GET",
+        url: "/api/home",
+        headers: { host: "vera.example" },
+      })
+    ).statusCode,
+  ).toBe(401);
+});
+
+it("306 does not call a mode used when its page did not open", async () => {
+  const f = await setup({ authoring: "through tunnel", authoringStatus: 503 });
+  const alex = await f.person("alex");
+  const project = await f.catalog.createProject(alex.actor, { name: "P" });
+  expect((await f.get(alex, `/p/${project.id}/authoring`)).statusCode).toBe(
+    503,
+  );
+  expect(f.row(await f.homeOf(alex), project.id).lastMode).toBeNull();
+
+  // While saving is paused the page still opens, and nothing is written.
+  const g = await setup({ authoring: "through tunnel", writesPaused: true });
+  const mira = await g.person("mira");
+  const { id } = await g.catalog.createProject(mira.actor, { name: "P" });
+  expect((await g.get(mira, `/p/${id}/authoring`)).statusCode).toBe(200);
+  expect(await g.catalog.getOwnProjectShellState(mira.actor, id)).toMatchObject(
+    { lastMode: null, authoringSeenRevision: null },
+  );
+});
+
+it("306 tells a gated person that Authoring is closed, and opens their projects in Research", async () => {
+  const f = await setup({
+    authoring: "Mac only",
+    origin: "http://127.0.0.1:43999",
+  });
+  const [onMac, invited] = [await f.person("alex"), await f.person("jonah")];
+  const project = await f.catalog.createProject(onMac.actor, { name: "P" });
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    onMac.actor,
+    project.id,
+    invited.actor.userId,
+    "editor",
+  );
+  // Both last used Authoring; only one of them comes through the tunnel.
+  for (const who of [onMac, invited])
+    expect((await f.get(who, `/p/${project.id}/authoring`)).statusCode).toBe(
+      200,
+    );
+  const session = async (who: Person, extra: object = {}) =>
+    (await f.get(who, "/api/session", extra)).json<{
+      authoringGated: boolean;
+    }>().authoringGated;
+
+  expect(await session(invited, tunnel)).toBe(true);
+  const gated = await f.homeOf(invited, tunnel);
+  expect(gated.authoringGated).toBe(true);
+  expect(f.row(gated, project.id)).toMatchObject({
+    lastMode: "authoring",
+    opensIn: "research",
+    authoringUpdated: null,
+  });
+  const direct = await f.get(invited, `/p/${project.id}/authoring`, tunnel);
+  expect([direct.statusCode, direct.headers.location]).toEqual([
+    303,
+    `/p/${project.id}/research`,
+  ]);
+  // Everything else in Authoring stays refused.
+  expect((await f.get(invited, "/authoring/account", tunnel)).statusCode).toBe(
+    403,
+  );
+
+  expect(await session(onMac)).toBe(false);
+  const free = await f.homeOf(onMac);
+  expect(free.authoringGated).toBe(false);
+  expect(f.row(free, project.id).opensIn).toBe("authoring");
+});
+
+it("306 gates everyone while Authoring is not configured, and nobody once the tunnel serves it", async () => {
+  const off = await setup();
+  const alex = await off.person("alex");
+  const project = await off.catalog.createProject(alex.actor, { name: "P" });
+  expect((await off.homeOf(alex)).authoringGated).toBe(true);
+  expect(
+    (await off.get(alex, `/p/${project.id}/authoring`)).headers.location,
+  ).toBe(`/p/${project.id}/research`);
+  const on = await setup({ authoring: "through tunnel" });
+  expect(
+    (await on.homeOf(await on.person("alex"), tunnel)).authoringGated,
+  ).toBe(false);
+});
+
+it.each([
+  ["off", undefined, {}],
+  ["for the Mac only, asked through the tunnel", "Mac only", tunnel],
+  ["through the tunnel", "through tunnel", tunnel],
+] as const)(
+  "306 answers someone who is not a member exactly as if the project did not exist, with Authoring %s",
+  async (_name, authoring, extra) => {
+    const f = await setup(authoring ? { authoring } : {});
+    const [alex, eve] = [await f.person("alex"), await f.person("eve")];
+    const name = "Secret harbor film";
+    const real = await f.catalog.createProject(alex.actor, { name });
+    const deleted = await f.catalog.createProject(alex.actor, {
+      name: name + " two",
+    });
+    await f.catalog.changeProjectState(alex.actor, deleted.id, "delete", {
+      expectedVersion: deleted.version,
+      idempotencyKey: "delete",
+    });
+    const missing = randomUUID();
+    const ask = async (id: string) => {
+      const answers = [];
+      for (const path of [
+        `/p/${id}/research`,
+        `/p/${id}/authoring`,
+        `/api/projects/${id}`,
+        `/api/projects/${id}/my-membership`,
+        "/api/home",
+        "/api/projects",
+        "/api/projects?state=archived",
+      ]) {
+        const answer = await f.get(eve, path, extra);
+        const { date: _date, ...headers } = answer.headers;
+        const text = JSON.stringify([answer.statusCode, headers, answer.body]);
+        expect(text, path).not.toMatch(/secret|harbor/iu);
+        // The address repeats only the id the person typed.
+        answers.push(text.replaceAll(id, "<id>"));
+      }
+      return answers;
+    };
+    const answers = await ask(missing);
+    expect(await ask(real.id)).toEqual(answers);
+    expect(await ask(deleted.id)).toEqual(answers);
+    expect(answers[0]).toMatch(/^\[200,.*<title>VERA<\/title>/u);
+    expect(answers[1]).toMatch(/^\[303,.*"location":"\/p\/<id>\/research"/u);
+    // Authoring is never asked about someone else's project.
+    expect(f.served).toEqual([]);
+  },
+);
+
+it("306 refuses a creator's second project with the same name, and only theirs", async () => {
+  const f = await setup();
+  const [alex, jonah] = [await f.person("alex"), await f.person("jonah")];
+  const create = (who: Person, name: string) =>
+    f.change(who, "POST", "/api/projects", { name });
+  const first = await create(alex, "Harbor");
+  expect(first.statusCode).toBe(201);
+  const taken = await create(alex, " harbor ");
+  expect(taken.statusCode).toBe(409);
+  expect(taken.json()).toMatchObject({
+    error: {
+      code: "project_name_taken",
+      message: "Name already used by one of your projects",
+    },
+  });
+  const theirs = await create(jonah, "Harbor");
+  expect(theirs.statusCode).toBe(201);
+  const other = await create(jonah, "Other");
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    jonah.actor,
+    other.json<{ id: string }>().id,
+    alex.actor.userId,
+    "administrator",
+  );
+  // Being a member of someone's project does not use up its name.
+  expect((await f.homeOf(alex)).ownProjectNames).toEqual(["Harbor"]);
+  expect((await create(alex, "Other")).statusCode).toBe(201);
+  // Another Producer hears that the name is taken, not whose project has it.
+  const renamed = await f.change(
+    alex,
+    "PATCH",
+    `/api/projects/${other.json<{ id: string }>().id}`,
+    { name: "Harbor", expectedVersion: 1, idempotencyKey: "rename" },
+  );
+  expect(renamed.statusCode).toBe(409);
+  expect(renamed.json()).toMatchObject({
+    error: {
+      code: "project_name_taken",
+      message: "That name can’t be used for this project",
+    },
+  });
+});
+
+it("306 shows the downtime notice to each member until that member dismisses it", async () => {
+  const f = await setup();
+  const [admin, jonah, mira] = [
+    await f.person("administrator"),
+    await f.person("jonah"),
+    await f.person("mira"),
+  ];
+  const url = "/api/planned-downtime";
+  const notice = { message: "Back at noon", endsAt: "2027-01-01T12:00:00Z" };
+  const seenBy = async (who: Person) =>
+    (await f.get(who, "/api/session")).json<{
+      plannedDowntime: {
+        canManage: boolean;
+        notice: { revision: string } | null;
+        dismissedRevision?: string;
+      };
+    }>().plannedDowntime;
+  const dismiss = (who: Person, revision: string) =>
+    f.change(who, "POST", url + "/dismissal", { revision });
+
+  // A project's owner is not the VERA Administrator.
+  await f.catalog.createProject(jonah.actor, { name: "Own" });
+  for (const method of ["PUT", "DELETE"] as const)
+    expect(
+      (
+        await f.change(
+          jonah,
+          method,
+          url,
+          method === "PUT" ? notice : undefined,
+        )
+      ).statusCode,
+    ).toBe(403);
+  expect((await f.change(admin, "PUT", url, notice)).statusCode).toBe(200);
+  const { revision } = (await seenBy(jonah)).notice!;
+  expect((await seenBy(mira)).notice!.revision).toBe(revision);
+
+  for (let twice = 0; twice < 2; twice++)
+    expect((await dismiss(jonah, revision)).json()).toEqual({
+      canManage: false,
+      notice: expect.objectContaining({ revision }),
+      dismissedRevision: revision,
+    });
+  // It holds on another browser of the same person, and for nobody else.
+  expect((await seenBy(await f.person("jonah"))).dismissedRevision).toBe(
+    revision,
+  );
+  for (const who of [mira, admin])
+    expect(await seenBy(who)).not.toHaveProperty("dismissedRevision");
+  // The Administrator can dismiss the strip and still change the notice.
+  expect((await dismiss(admin, revision)).json()).toMatchObject({
+    canManage: true,
+    notice: { revision },
+    dismissedRevision: revision,
+  });
+
+  await f.change(admin, "PUT", url, { ...notice, message: "Now at one" });
+  const next = (await seenBy(jonah)).notice!.revision;
+  expect(next).not.toBe(revision);
+  expect(await seenBy(jonah)).not.toHaveProperty("dismissedRevision");
+  // A late click on the old strip does not hide the new one.
+  expect((await dismiss(mira, revision)).json()).not.toHaveProperty(
+    "dismissedRevision",
+  );
+  expect(
+    (await f.change(jonah, "POST", url + "/dismissal", { revision: "x" }))
+      .statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await f.app.inject({
+        method: "POST",
+        url: url + "/dismissal",
+        headers: jonah.headers,
+        payload: { revision: next },
+      })
+    ).statusCode,
+  ).toBe(403);
+});

@@ -984,7 +984,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
   it.each(["archive", "delete"] as const)(
     "fails a write whose next statement comes after the %s, whole",
     async (command) => {
-      const id = await create("Mid-write", false);
+      const id = await create("Mid-write " + randomUUID(), false);
       const mine = await clip(id, "Before");
       await connection(async (db) => {
         await db.query("BEGIN");
@@ -1012,7 +1012,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
   it.each(["archive", "delete"] as const)(
     "waits for an edit that holds its member, then the %s wins the next one",
     async (command) => {
-      const id = await create("Held member", false);
+      const id = await create("Held member " + randomUUID(), false);
       const mine = await clip(id, "Before");
       let done: Promise<ProjectSummary> | undefined;
       await connection(async (db) => {
@@ -1188,5 +1188,52 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
     expect(begun).toEqual([
       rows.map((m) => ({ kind: "member-remove", project: id, ...m })),
     ]);
+  });
+
+  it("306 gives a name to one of several simultaneous creates or renames by its creator", async () => {
+    const [ann, ben] = [await person("ann"), await person("ben")];
+    const other = await catalog.createProject(ann, { name: "Other" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      ann,
+      other.id,
+      ben.userId,
+      "administrator",
+    );
+    for (let round = 0; round < 5; round++) {
+      const name = `Race ${round}`;
+      const { version } = await catalog.getProjectSummary(ann, other.id);
+      const results = await Promise.allSettled([
+        ...[name, name.toUpperCase(), ` ${name} `].map((spelling) =>
+          catalog.createProject(ann, { name: spelling }),
+        ),
+        // Another Producer renames a project that Ann created.
+        catalog.renameProject(ben, other.id, {
+          name,
+          expectedVersion: version,
+          idempotencyKey: randomUUID(),
+        }),
+      ]);
+      const lost = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason as unknown] : [],
+      );
+      expect(lost).toHaveLength(3);
+      for (const reason of lost)
+        expect(reason).toMatchObject({
+          statusCode: 409,
+          code: "project_name_taken",
+        });
+      const { rows } = await admin.query<{ projects: number; owners: number }>(
+        `SELECT count(DISTINCT p.id)::int AS projects, count(m.user_id)::int AS owners
+         FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.role='owner'
+         WHERE p.created_by=$1 AND lower(p.name)=lower($2)`,
+        [ann.userId, name],
+      );
+      expect(rows[0]).toEqual({ projects: 1, owners: 1 });
+    }
+    // Someone else's names never get in the way.
+    await expect(
+      catalog.createProject(ben, { name: "Race 0" }),
+    ).resolves.toMatchObject({ name: "Race 0" });
   });
 });
