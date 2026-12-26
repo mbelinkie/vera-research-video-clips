@@ -209,7 +209,8 @@ it("backfills exact canonical keys without changing records and enforces project
       "0113_library_import",
       "0114_batch_submission_receipts",
       "0115_paid_translation_calls",
-      "0116_project_rights_basis",
+      "0117_project_shell_state",
+      "0118_project_rights_basis",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);

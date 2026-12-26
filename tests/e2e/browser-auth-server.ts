@@ -120,6 +120,8 @@ const codes = [
   "expiry622editor",
   "expiry772owner",
   "expiry772other",
+  "shell306owner",
+  "shell306editor",
   "onboarding573wide",
   "onboarding573compact",
   "profile538",

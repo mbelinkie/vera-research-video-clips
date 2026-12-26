@@ -563,13 +563,14 @@ provider transition deduplication is not an exactly-once phone guarantee.
 
 ### Planned downtime notice (TL1104 r2)
 
-Set optional `PILOT_NOTICE_ADMIN_SUBJECT` to the **full verified Cognito
-external subject** of the registered host administrator, not an email, raw
-UUID or project role. With it unset nobody may publish/remove the notice.
-The administrator's Account action opens Planned downtime notice. Enter
-the message and a future ISO timestamp with explicit offset or Z; the
-viewer sees a gold strip below the header. Dismissal is per browser
-session, user and revision; editing creates a new revision. Remove or
+Only the VERA Administrator, the account in `PILOT_PEOPLE_PRODUCER_SUBJECT`,
+may publish or remove the notice. With it unset nobody may. An earlier
+`PILOT_NOTICE_ADMIN_SUBJECT` setting is no longer read and can be deleted
+from `pilot.env`. The Administrator's Account action opens Planned downtime
+notice. Enter the message and a future ISO timestamp with explicit offset or
+Z; every signed-in person sees a gold strip below the header until they
+dismiss it. A dismissal belongs to the person and the revision, so it holds on
+every device; editing creates a new revision that everyone sees again. Remove or
 expiry hides it for everyone. The private durable
 `state/planned-downtime.json` survives release changes and normal reboot,
 but is not restored from old project backups. This is informational:
