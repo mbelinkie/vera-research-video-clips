@@ -5388,6 +5388,21 @@ h1 {
   margin-inline: 0;
   min-width: 0;
 }
+/* The alternative reader heads follow the shared strip, not each other. */
+.video-source-view > .web-page-source-head {
+  flex: 0 0 auto;
+  margin-inline: 0;
+}
+.web-page-reason-details {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #262b33;
+}
+.web-page-reason-details p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .web-page-source-strip {
   display: flex;
   align-items: center;

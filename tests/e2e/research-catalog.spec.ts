@@ -8562,7 +8562,6 @@ for (const viewport of [
     const sourceBack = page.locator('[data-f="back"]');
     const initialGeometry = async () => ({
       nav: (await header.boundingBox())!.y,
-      back: (await sourceBack.boundingBox())!.y,
       switch: (await pictureButton.boundingBox())!.y,
       outer: await page.evaluate(() => document.scrollingElement!.scrollTop),
     });
@@ -8598,12 +8597,15 @@ for (const viewport of [
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
     await expect(header).toBeInViewport({ ratio: 1 });
-    await expect(sourceBack).toBeInViewport({ ratio: 1 });
+    await expect(panel.locator('[data-f="pback"]')).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(sourceBack).toHaveCount(0);
     await expect(pictureButton).toBeInViewport({ ratio: 1 });
     const afterSwitch = await initialGeometry();
     expect(afterSwitch.outer).toBe(before.outer);
     expect(afterSwitch.nav).toBeCloseTo(before.nav, 0);
-    expect(afterSwitch.back).toBeCloseTo(before.back, 0);
+    expect(afterSwitch.switch).toBeCloseTo(before.switch, 0);
     await expect(panel.locator('[data-f="picline"]')).toHaveText(
       "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );

@@ -39,13 +39,28 @@ import {
 import {
   ResearchImage,
   researchError,
+  sourceKinds,
+  sourceTitle,
   useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
 import { findExactQuoteSpan, selectionQuote } from "./quote-spans.ts";
 import { articleWords, spanOf } from "./lifted/web-page-body-values.ts";
-import { readWordSelection, WebPageBody } from "./web-page-body.tsx";
-import { useCompact } from "./video-source-head.tsx";
+import {
+  readWordSelection,
+  WebPageBody,
+  WebPageFailedHead,
+} from "./web-page-body.tsx";
+import {
+  useCompact,
+  VideoSourceHead,
+  WhyStatus,
+} from "./video-source-head.tsx";
+import {
+  useSourceReason,
+  type PendingSourceReason,
+  type SourceReasonHead,
+} from "./source-reason.ts";
 import { useMemberNames } from "./video-rail-records.ts";
 import { useProjectKeywords } from "./video-transcript-records.ts";
 import { LiftedWebPageFailed } from "./lifted/web-page-failed.generated.tsx";
@@ -162,6 +177,68 @@ function FailedArticle({
   );
 }
 
+/** The same guarded Why note is available in Source details in either view. */
+function SourceReasonDetails({ head }: { head: SourceReasonHead }) {
+  const { controller, state } = head;
+  const disabled =
+    !controller.canWrite || state.busy || !state.confirmed || state.needsReload;
+  return (
+    <section aria-label="Why added" className="web-page-reason-details">
+      <strong>Why added</strong>
+      {state.editing ? (
+        <>
+          <textarea
+            aria-label="Why added"
+            rows={3}
+            value={state.draft}
+            readOnly={!controller.canWrite || state.busy}
+            onChange={(event) => controller.change(event.target.value)}
+          />
+          <span aria-live="polite">
+            {state.over
+              ? "200-character limit. The extra text wasn’t added."
+              : `${state.draft.length} / 200`}
+          </span>
+          <div className="action-row">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void controller.save()}
+            >
+              Save Why note
+            </button>
+            <button
+              type="button"
+              disabled={state.busy}
+              onClick={controller.cancel}
+            >
+              Cancel Why edit
+            </button>
+          </div>
+          <span>Shared with the project. Leave empty to remove.</span>
+        </>
+      ) : (
+        <>
+          <p>
+            {state.confirmed
+              ? (state.confirmed.reason?.text ?? "No Why note.")
+              : "Why note could not be read."}
+          </p>
+          {state.confirmed?.reason && (
+            <span>Last edited by {state.confirmed.reason.updatedByName}</span>
+          )}
+          {controller.canWrite && (
+            <button type="button" disabled={disabled} onClick={controller.edit}>
+              Edit Why note
+            </button>
+          )}
+        </>
+      )}
+      <WhyStatus head={{ controller, state: { ...state, open: true } }} />
+    </section>
+  );
+}
+
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
 export function WebPageWorkspace({
@@ -171,6 +248,8 @@ export function WebPageWorkspace({
   refresh,
   onSourceChange,
   onBackToSources,
+  pendingReason,
+  onReasonResolved,
   onLogged,
   onManualQuote,
   onViewInLibrary,
@@ -189,6 +268,8 @@ export function WebPageWorkspace({
   refresh: number;
   onSourceChange(source: LibrarySource): void;
   onBackToSources(): void;
+  pendingReason?: PendingSourceReason | undefined;
+  onReasonResolved?(): void;
   onLogged(): void;
   onManualQuote(quote?: Quote): void;
   onViewInLibrary?(quote: Quote): void;
@@ -218,6 +299,16 @@ export function WebPageWorkspace({
       setView("text");
     }
   }, [storedView, setDetailsOpen, setView]);
+  // The reason controller stays alive across both headers and Source details.
+  const reasonHead = useSourceReason(
+    request,
+    projectId,
+    sourceId,
+    canWrite,
+    pendingReason,
+    onLogged,
+    onReasonResolved,
+  );
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
@@ -828,6 +919,12 @@ export function WebPageWorkspace({
     </form>
   );
 
+  // The lifted structured picture already has its own source heading.
+  // Text and legacy/word pictures use the original heading instead.
+  const structuredPicture = view === "picture" && showPageWorkspace;
+  const visibleReasonHead = detailsOpen
+    ? { ...reasonHead, state: { ...reasonHead.state, open: false } }
+    : reasonHead;
   // r5 places the shared source controls above either reader. The remaining
   // records and quote actions keep their existing callbacks.
   return (
@@ -859,14 +956,36 @@ export function WebPageWorkspace({
         onDetails={setDetailsOpen}
         comments={comments?.(() => setDetailsOpen(false))}
         details={
-          <CitationEditor
-            request={request}
-            source={source}
-            canWrite={canWrite}
-            onSourceChange={onSourceChange}
-          />
+          <>
+            <CitationEditor
+              request={request}
+              source={source}
+              canWrite={canWrite}
+              onSourceChange={onSourceChange}
+            />
+            <SourceReasonDetails head={reasonHead} />
+          </>
         }
       />
+      {!structuredPicture && (
+        <div className="web-page-source-head">
+          {extraction?.status === "ready" ? (
+            <VideoSourceHead
+              title={sourceTitle(source)}
+              kindLine={sourceKinds[source.kind]}
+              onBack={onBackToSources}
+              head={visibleReasonHead}
+            />
+          ) : (
+            <WebPageFailedHead
+              title={sourceTitle(source)}
+              kind={sourceKinds[source.kind]}
+              onBack={onBackToSources}
+              head={visibleReasonHead}
+            />
+          )}
+        </div>
+      )}
       <div
         className="web-page-reader-scroll"
         ref={readerScroll}
