@@ -1600,10 +1600,10 @@ test("the web page source regions are locked with only the accepted differences 
       ]),
     ],
     "review-frame-corners": [
-      part(article, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
-      part(failed, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
-      part(article, compact, [rect(0, 630, 9, 9), rect(1015, 630, 9, 9)]),
-      part(failed, compact, [rect(0, 599, 9, 9), rect(1015, 599, 9, 9)]),
+      part(article, wide, [rect(0, 598, 9, 9), rect(1271, 598, 9, 9)]),
+      part(failed, wide, [rect(0, 598, 9, 9), rect(1271, 598, 9, 9)]),
+      part(article, compact, [rect(0, 564, 9, 9), rect(1015, 564, 9, 9)]),
+      part(failed, compact, [rect(0, 533, 9, 9), rect(1015, 533, 9, 9)]),
     ],
     "rs-644-refusal-accessibility": [
       part(
@@ -1735,7 +1735,56 @@ test("the web page source regions are locked with only the accepted differences 
       "1280x800": "#F1280",
       "1024x768": "#F1024",
     });
+    assert.deepEqual(region.design.frameHeight, {
+      "1280x800": 738,
+      "1024x768": 702,
+    });
+    assert.equal(regionAt(region, "1280x800").design.frameHeight, 738);
+    assert.equal(regionAt(region, "1024x768").design.frameHeight, 702);
   }
+});
+
+test("#1009 design frame heights are restricted to the approved r14 web-page locks", () => {
+  const { regions, references } = inputs;
+  const id = "research.source.web-page.article";
+  const heights = { "1280x800": 738, "1024x768": 702 };
+  assert.doesNotThrow(() => validateRegionMap(regions, references));
+  assert.deepEqual(
+    regions.regions
+      .filter((r) => r.design.frameHeight !== undefined)
+      .map((r) => r.id),
+    [id, "research.source.web-page.failed"],
+  );
+  for (const invalid of [
+    738,
+    null,
+    { "1280x800": 738 },
+    { ...heights, "1024x768": 768 },
+    { ...heights, "1280x800": "738" },
+    { ...heights, extra: 1 },
+  ]) {
+    const map = clone(regions);
+    map.regions.find((r) => r.id === id).design.frameHeight = invalid;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /frameHeight requires/,
+    );
+  }
+  const wrongRegion = clone(regions);
+  wrongRegion.regions.find(
+    (r) => r.id === "research.source.video.head",
+  ).design.frameHeight = heights;
+  assert.throws(
+    () => validateRegionMap(wrongRegion, references),
+    /frameHeight requires/,
+  );
+  const wrongFrame = clone(regions);
+  wrongFrame.regions.find((r) => r.id === id).design.frame["1024x768"] =
+    "#F1280";
+  assert.throws(
+    () => validateRegionMap(wrongFrame, references),
+    /frameHeight requires/,
+  );
 });
 
 test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF-17, #260)", () => {

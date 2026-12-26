@@ -4060,7 +4060,7 @@ for (const desktop of [false, true]) {
       await check(
         title,
         title === "A fixture article"
-          ? '[aria-label="Source view"]'
+          ? '[aria-label="Source view"] > button:first-child'
           : '[data-f="back"], .research-source-heading button',
         "standard",
       );
@@ -7549,11 +7549,11 @@ async function expectPagePictureGeometry(
     .toBeLessThanOrEqual(16);
   const layout = await pagePictureLayout(panel);
   const { wrap, pane, rail, hint } = layout;
-  expect(wrap.width).toBeCloseTo(viewport.width - 16, 0);
-  expect(wrap.x).toBeCloseTo(8, 0);
+  expect(wrap.width).toBeCloseTo(viewport.width, 0);
+  expect(wrap.x).toBeCloseTo(0, 0);
   expect(wrap.height).toBeLessThanOrEqual(viewport.height);
   expect(rail.width).toBeCloseTo(380, 0);
-  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 16 - 380, 0);
+  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 380, 0);
   expect(pane.right + 1).toBeCloseTo(rail.x, 0);
   expect(pane.bottom).toBeCloseTo(wrap.bottom, 0);
   expect(rail.bottom).toBeCloseTo(wrap.bottom, 0);
@@ -8782,7 +8782,10 @@ for (const viewport of [
       exact: true,
     });
     await details.click();
-    const detailsPanel = page.getByRole("dialog", { name: "Source details" });
+    const detailsPanel = page.getByRole("dialog", {
+      name: "Source details",
+      exact: true,
+    });
     await expect(detailsPanel).toBeVisible();
     await expect(details).toHaveAttribute("aria-expanded", "true");
     await expect(textButton).toHaveAttribute("aria-pressed", "true");

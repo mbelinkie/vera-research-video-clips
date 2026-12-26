@@ -441,6 +441,16 @@ Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
 yet; RS-DF-02 adds it.
 
+### Saved web-page body frame (#1009)
+
+The article and failed web-page bodies stay locked to r14 at both nominal
+viewports. Approved r5 adds the shared Source view strip above that same
+body. Only these two locks use `design.frameHeight`: 738 px for 1280 × 800
+and 702 px for 1024 × 768. The gate reflows the sized child of the r14 review
+frame before pixel alignment; the real app viewport, body selectors and
+comparison rules are unchanged. The existing 9 × 9 bottom-corner allowances
+move with the body edge; no size allowance or new exception is introduced.
+
 ### Frame size versus browser content (RS-DF-22, #537)
 
 A nominal viewport key names the design's outer frame, not necessarily its

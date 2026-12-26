@@ -1286,6 +1286,15 @@ export async function openDesign(
   );
   await assertMembersRosterPreset(page, region);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
+  if (region.design.frameHeight !== undefined) {
+    // The review wrapper also contains the jump controls; resize only its
+    // sized app child so the original body is laid out at its new height.
+    await page
+      .locator(`${region.design.frame} > :last-child`)
+      .evaluate((element, height) => {
+        element.style.height = `${height}px`;
+      }, region.design.frameHeight);
+  }
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   await assertSigninBrowserFrame(page, region, viewportName);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
