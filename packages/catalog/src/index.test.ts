@@ -9669,6 +9669,35 @@ describe("project-video language decisions", () => {
         finalizeCommand,
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
+    // A demotion before reservation must not even change the import version.
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const importSnapshot = () =>
+      database.query(
+        "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        [grant.importId],
+      );
+    const beforeReservation = (await importSnapshot()).rows;
+    const reservationRace = racingCatalog(database, store, {
+      beforeWriteTransaction: async () => {
+        await database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+      },
+    });
+    await expect(
+      reservationRace.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        grant.importId,
+        finalizeCommand,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await importSnapshot()).rows).toEqual(beforeReservation);
     // Revoke an initially authorized editor after candidate upload begins.
     await database.query(
       "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
@@ -10533,6 +10562,38 @@ describe("project-video language decisions", () => {
         resumed.grant.importId,
       ],
     );
+    // A stale reservation must not be taken over by a removed editor.
+    await database.query(
+      "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'editor')",
+      [project.id, viewer.userId],
+    );
+    const resumeSnapshot = () =>
+      database.query(
+        "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        [resumed.grant.importId],
+      );
+    const beforeTakeover = (await resumeSnapshot()).rows;
+    const takeoverRace = racingCatalog(database, store, {
+      afterQuery: {
+        sqlFragment: "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        run: async () => {
+          await database.query(
+            "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+            [project.id, viewer.userId],
+          );
+        },
+      },
+    });
+    await expect(
+      takeoverRace.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        resumed.grant.importId,
+        resumed.finalize,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await resumeSnapshot()).rows).toEqual(beforeTakeover);
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
