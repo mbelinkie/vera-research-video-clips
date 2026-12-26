@@ -8468,7 +8468,11 @@ for (const viewport of [
       "A long fixture article about the neighbourhood and its history. "
         .repeat(4)
         .trim();
+    // The approved window uses the rebuilt app chrome, not the taller
+    // development credential/project picker. Keep the existing half-window
+    // picture-pane assertion on the actual desktop-frame fixture.
     const { sent } = await research(page, {
+      desktop: true,
       reader,
       articleTitle: title,
       articleBody: Array.from(
@@ -8554,10 +8558,7 @@ for (const viewport of [
     });
     await expect(articleTextPane).toBeVisible();
     const textScroll = articleTextPane.locator("..");
-    const header = page.getByRole("navigation", {
-      name: "Research",
-      exact: true,
-    });
+    const header = page.locator(".research-frame-header");
     const sourceBack = page.locator('[data-f="back"]');
     const initialGeometry = async () => ({
       nav: (await header.boundingBox())!.y,
