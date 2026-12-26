@@ -6867,6 +6867,23 @@ for (const [name, viewport, zoom] of [
   });
 }
 
+function articleWordPoint(text: Locator, needle: string, at: number) {
+  return text.evaluate(
+    (element, [needle, at]) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode()!;
+      while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
+      const range = document.createRange();
+      const start = node.textContent!.indexOf(needle) + at;
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const { x, y, height } = range.getBoundingClientRect();
+      return { x: x + 1, y: y + height / 2 };
+    },
+    [needle, at] as const,
+  );
+}
+
 test("selects whole words with the mouse or Shift and the arrows, and Escape clears (r13)", async ({
   page,
 }) => {
@@ -6915,20 +6932,7 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
 
   // A click puts the caret on the clicked word, so Shift+arrow starts there.
   const pointAt = (needle: string, at: number) =>
-    text.evaluate(
-      (element, [needle, at]) => {
-        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode()!;
-        while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
-        const range = document.createRange();
-        const start = node.textContent!.indexOf(needle) + at;
-        range.setStart(node, start);
-        range.setEnd(node, start + 1);
-        const { x, y, height } = range.getBoundingClientRect();
-        return { x: x + 1, y: y + height / 2 };
-      },
-      [needle, at] as const,
-    );
+    articleWordPoint(text, needle, at);
   const literal = await pointAt("Literal", 2);
   await page.mouse.click(literal.x, literal.y);
   await text.press("Shift+ArrowRight");
@@ -6967,6 +6971,92 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
   await text.press("Shift+ArrowLeft");
   await expect(excerpt).toHaveText("followed by a quote.");
   await expect(speaker).toHaveValue("Kept speaker");
+});
+
+test("click clears the article quote selection without discarding metadata (#399)", async ({
+  page,
+}) => {
+  const { sent } = await research(page);
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const text = page.getByRole("document", { name: /^Article text/ });
+  const form = page.locator(".research-quote-form");
+  const excerpt = form.locator("blockquote");
+  const nativeText = () =>
+    page.evaluate(() => window.getSelection()!.toString());
+  const pointAt = (needle: string) => articleWordPoint(text, needle, 2);
+  async function drag(fromWord: string, toWord: string) {
+    const from = await pointAt(fromWord);
+    const to = await pointAt(toWord);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+  }
+  async function clickWord(word: string) {
+    const point = await pointAt(word);
+    await page.mouse.click(point.x, point.y);
+  }
+  await expect(text).toContainText("Literal <strong>markup</strong>");
+  await drag("markup", "followed");
+  await expect(excerpt).toHaveText("<strong>markup</strong> followed");
+  await expect.poll(nativeText).toBe("<strong>markup</strong> followed");
+  await clickWord("Literal");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  expect(sent).toEqual([]);
+
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  const speaker = form.getByRole("textbox", { name: "Speaker", exact: true });
+  const title = form.getByRole("textbox", {
+    name: "Speaker title",
+    exact: true,
+  });
+  const topics = form.getByLabel("Topics", { exact: true });
+  const note = form.getByRole("textbox", { name: "Note", exact: true });
+  await speaker.fill("Kept speaker");
+  await title.fill("Kept title");
+  await topics.fill("Kept topic");
+  await note.fill("Kept note");
+
+  // The next click also dismisses a keyboard draft without losing its fields.
+  await clickWord("quote.");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  await text.press("Shift+ArrowLeft");
+  await expect(excerpt).toHaveText("quote.");
+  await expect(speaker).toHaveValue("Kept speaker");
+  await expect(title).toHaveValue("Kept title");
+  await expect(topics).toHaveValue("Kept topic");
+  await expect(note).toHaveValue("Kept note");
+
+  // A backwards drag is still a selection, not a dismissal.
+  await drag("quote.", "followed");
+  await expect(excerpt).toHaveText("followed by a quote.");
+  await expect.poll(nativeText).toBe("followed by a quote.");
+  await expect(note).toHaveValue("Kept note");
+  await clickWord("Literal");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  await expect(speaker).toHaveValue("Kept speaker");
+  await expect(title).toHaveValue("Kept title");
+  await expect(topics).toHaveValue("Kept topic");
+  await expect(note).toHaveValue("Kept note");
+
+  await form.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await clickWord("followed");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("followed");
+  await expect(speaker).toHaveValue("");
+  await expect(title).toHaveValue("");
+  await expect(topics).toHaveValue("");
+  await expect(note).toHaveValue("");
 });
 
 test("discards cancelled quote metadata but retains the next draft on failed save and retry", async ({
