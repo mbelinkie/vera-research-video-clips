@@ -593,20 +593,24 @@
 .ps-kw-count-plain {
   padding: 0 8px;
 }
-.ps-kw-count {
+.ps-dialog .ps-kw-count {
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: #c49b50;
+  font:
+    500 11.5px/1 ui-monospace,
+    Menlo,
+    monospace;
   height: 28px;
   padding: 0 8px;
   cursor: pointer;
 }
-.ps-kw-count:hover {
+.ps-dialog .ps-kw-count:hover {
   background: #232833;
   color: #d8bd86;
 }
-.ps-kw-count:disabled {
+.ps-dialog .ps-kw-count:disabled {
   cursor: default;
 }
 .ps-kw-form-error {
