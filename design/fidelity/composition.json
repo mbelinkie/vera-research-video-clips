@@ -9,7 +9,7 @@
       "selector": "[data-topline1]",
       "requirement": "Header remains visible and horizontally contained",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -29,7 +29,7 @@
       "selector": "[data-topline2]",
       "requirement": "Research navigation does not overlap header or overflow",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -49,7 +49,7 @@
       "selector": ".research-sources-frame",
       "requirement": "Sources list starts inside the window and spans its available width",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/792",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -69,7 +69,7 @@
       "selector": ".research-catalog:not([hidden]) > .research-toolbar",
       "requirement": "Search and Topic fit a compact desktop toolbar without clipped controls",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/792",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -88,7 +88,7 @@
       "selector": ".research-library-view",
       "requirement": "Library toolbar, list and detail composition and actions",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/793",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/769",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -108,7 +108,7 @@
       "selector": "section[aria-label=\"Library item detail\"]",
       "requirement": "Docked item detail header, actions and saved range",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/793",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/769",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -300,7 +300,7 @@
       "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
       "requirement": "Link, Typed, File and PDF intake states",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/796",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -319,7 +319,7 @@
       "selector": "[data-pop=\"acct\"]",
       "requirement": "Account popover entries and keyboard dismissal",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -350,73 +350,6 @@
       ],
       "existingBehaviorEvidence": [
         "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members"
-      ],
-      "knownFindings": [
-        {
-          "profile": "1280x800",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "1024x768",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "wide",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "page is wider than the window",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Close",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Role for the invitation",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Invite",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Role for Jun Park",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: More actions for Jun Park",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: Role for Maya Chen",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "control cut off at the side: More actions for Maya Chen",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        },
-        {
-          "profile": "narrow-large-text",
-          "finding": "area escapes viewport horizontally",
-          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735"
-        }
       ]
     }
   ],
@@ -435,7 +368,7 @@
         "signin-session-expired"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -462,7 +395,7 @@
         "new-create-failed"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -490,7 +423,7 @@
         "home-no-match"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -509,7 +442,7 @@
       "capture": "scripts/capture-recheck-797.mjs",
       "states": ["not-member", "linked-checking", "linked-failed"],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -535,7 +468,7 @@
         "desktop-home"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/770",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -577,7 +510,7 @@
         "add-viewer"
       ],
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/796",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/768",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -588,6 +521,449 @@
       "existingBehaviorEvidence": [
         "tests/e2e/research-catalog.spec.ts — Add dialog branches, explicit URL handoff and cancel are read-only",
         "tests/e2e/workspace.spec.ts — desktop staged file picker commits only the selected receipt and opens its local source"
+      ]
+    }
+  ],
+  "unavailableNote": "Drawn as designed, but switched off because nobody has connected it. Each names the open ticket that will. scripts/unavailable-controls.mjs checks this list against the code.",
+  "unavailableControls": [
+    {
+      "id": "header.authoring",
+      "area": "header",
+      "control": "Authoring",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/287",
+      "sites": [
+        {
+          "file": "lifted/vera-header-values.ts",
+          "text": "control === \"authoring\""
+        },
+        {
+          "file": "research-frame-header.tsx",
+          "text": "Coming later"
+        }
+      ]
+    },
+    {
+      "id": "header.view-settings",
+      "area": "header",
+      "control": "View settings",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "lifted/vera-header-values.ts",
+          "text": "control === \"view\""
+        }
+      ]
+    },
+    {
+      "id": "home.activity",
+      "area": "home",
+      "control": "Last update, Authoring column and New since you last opened",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/306",
+      "sites": [
+        {
+          "file": "lifted/vera-home-values.ts",
+          "text": "Coming later"
+        },
+        {
+          "file": "research-account-pages.tsx",
+          "text": "Coming later"
+        }
+      ]
+    },
+    {
+      "id": "source-article.show-images",
+      "area": "source-article",
+      "control": "Show images",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "web-page-body.tsx",
+          "text": "Coming later"
+        }
+      ]
+    },
+    {
+      "id": "source-failed.read-again",
+      "area": "source-failed",
+      "control": "Try reading it again",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "lifted/web-page-failed-values.ts",
+          "text": "No same-source extraction retry is available."
+        }
+      ]
+    },
+    {
+      "id": "source-page.edit-text-region",
+      "area": "source-page",
+      "control": "Edit, on a region made of selected words",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
+      "sites": [
+        {
+          "file": "page-picture-workspace.tsx",
+          "text": "Editing text regions is not available yet."
+        }
+      ]
+    },
+    {
+      "id": "add-source.open-in-desktop",
+      "area": "add-source-states",
+      "control": "File tab: Open in Desktop",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1057",
+      "sites": [
+        {
+          "file": "add-source-dialog.tsx",
+          "text": "Open VERA Desktop directly to add local files."
+        }
+      ]
+    },
+    {
+      "id": "library-detail.open-in-desktop",
+      "area": "library-detail",
+      "control": "Export on the web: Open in Desktop",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1057",
+      "sites": [
+        {
+          "file": "library-web-export-panel.tsx",
+          "text": "direct handoff is not available yet."
+        },
+        {
+          "file": "library-web-export-panel.tsx",
+          "text": "desktopUnavailable: true"
+        }
+      ]
+    },
+    {
+      "id": "library-detail.delete",
+      "area": "library-detail",
+      "control": "⋯ menu: Delete…, for a clip, still or audio item",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1058",
+      "sites": [
+        {
+          "file": "lifted/library-view-values.ts",
+          "text": "Deleting this item type is not supported."
+        }
+      ]
+    },
+    {
+      "id": "library-detail.export-destination",
+      "area": "library-detail",
+      "control": "Export on Desktop: Change…, beside the destination",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1059",
+      "sites": [
+        {
+          "file": "lifted/library-detail-values.ts",
+          "text": "The local export location is configured outside this sheet."
+        },
+        {
+          "file": "library-detail-export.tsx",
+          "text": "Destination is configured outside this sheet."
+        },
+        {
+          "file": "lifted/library-detail-values.ts",
+          "text": "exDestDisabled: true"
+        }
+      ]
+    },
+    {
+      "id": "settings.desc",
+      "area": "settings",
+      "control": "Project settings: Description",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"desc\", \"Description\""
+        }
+      ]
+    },
+    {
+      "id": "settings.rights",
+      "area": "settings",
+      "control": "Project settings: Rights basis",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/335",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"rights\", \"Rights basis\""
+        }
+      ]
+    },
+    {
+      "id": "settings.svc-asr",
+      "area": "settings",
+      "control": "Project settings: Online transcription",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"svc-asr\", \"Online transcription\""
+        }
+      ]
+    },
+    {
+      "id": "settings.svc-mt",
+      "area": "settings",
+      "control": "Project settings: Online translation",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"svc-mt\", \"Online translation\""
+        }
+      ]
+    },
+    {
+      "id": "settings.svc-tts",
+      "area": "settings",
+      "control": "Project settings: Narration voices",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"svc-tts\", \"Narration voices\""
+        }
+      ]
+    },
+    {
+      "id": "settings.limit",
+      "area": "settings",
+      "control": "Project settings: Monthly limit",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"limit\", \"Monthly limit\""
+        }
+      ]
+    },
+    {
+      "id": "settings.keywords",
+      "area": "settings",
+      "control": "Project settings: Keywords",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1008",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"keywords\", \"Keywords\""
+        }
+      ]
+    },
+    {
+      "id": "settings.presenter",
+      "area": "settings",
+      "control": "Project settings: Presenter image",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"presenter\", \"Presenter image\""
+        }
+      ]
+    },
+    {
+      "id": "settings.pace",
+      "area": "settings",
+      "control": "Project settings: Narration pace",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"pace\", \"Narration pace\""
+        }
+      ]
+    },
+    {
+      "id": "settings.cutwarn",
+      "area": "settings",
+      "control": "Project settings: B-roll cut warnings",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/331",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"cutwarn\", \"B-roll cut warnings\""
+        }
+      ]
+    },
+    {
+      "id": "settings.fmt",
+      "area": "settings",
+      "control": "Project settings: Video format",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"fmt\", \"Video format\""
+        }
+      ]
+    },
+    {
+      "id": "settings.voice",
+      "area": "settings",
+      "control": "Project settings: Narrator voice",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"voice\", \"Narrator voice\""
+        }
+      ]
+    },
+    {
+      "id": "settings.trlist",
+      "area": "settings",
+      "control": "Project settings: Transitions",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"trlist\", \"Transitions\""
+        }
+      ]
+    },
+    {
+      "id": "settings.trans",
+      "area": "settings",
+      "control": "Project settings: Default transitions",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"trans\", \"Default transitions\""
+        }
+      ]
+    },
+    {
+      "id": "settings.tpl",
+      "area": "settings",
+      "control": "Project settings: Graphics templates",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"tpl\", \"Graphics templates\""
+        }
+      ]
+    },
+    {
+      "id": "settings.tplfile",
+      "area": "settings",
+      "control": "Project settings: Add a template from a file",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1065",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"tplfile\", \"Add a template from a file\""
+        }
+      ]
+    },
+    {
+      "id": "settings.wot",
+      "area": "settings",
+      "control": "Project settings: Wall of Text countdown",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"wot\", \"Wall of Text countdown\""
+        }
+      ]
+    },
+    {
+      "id": "settings.still",
+      "area": "settings",
+      "control": "Project settings: Still length",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"still\", \"Still length\""
+        }
+      ]
+    },
+    {
+      "id": "settings.motion",
+      "area": "settings",
+      "control": "Project settings: Image motion",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"motion\", \"Image motion\""
+        }
+      ]
+    },
+    {
+      "id": "settings.bg",
+      "area": "settings",
+      "control": "Project settings: Background behind images",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"bg\", \"Background behind images\""
+        }
+      ]
+    },
+    {
+      "id": "settings.bars",
+      "area": "settings",
+      "control": "Project settings: Hide black bars in footage",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"bars\", \"Hide black bars in footage\""
+        }
+      ]
+    },
+    {
+      "id": "settings.grade",
+      "area": "settings",
+      "control": "Project settings: Grade and framing per recording",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/558",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"grade\", \"Grade and framing per recording\""
+        }
+      ]
+    },
+    {
+      "id": "settings.color",
+      "area": "settings",
+      "control": "Project settings: Color conversion",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1065",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"color\", \"Color conversion\""
+        }
+      ]
+    },
+    {
+      "id": "settings.drive",
+      "area": "settings",
+      "control": "Project settings: Drive uploads",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"drive\", \"Drive uploads\""
+        }
+      ]
+    },
+    {
+      "id": "settings.presets",
+      "area": "settings",
+      "control": "Project settings: Render presets",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "sites": [
+        {
+          "file": "research-settings-r7.tsx",
+          "text": "[\"presets\", \"Render presets\""
+        }
       ]
     }
   ]

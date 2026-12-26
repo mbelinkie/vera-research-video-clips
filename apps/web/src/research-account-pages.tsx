@@ -157,6 +157,8 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  // A press remembered from while the list loaded ends if the list fails.
+  if (open && status === "failed") setOpen(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
     null,
@@ -454,7 +456,8 @@ export function FirstProjectPage({
   );
   const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
-    if (status === "ready") {
+    // Pressed while the list is loading, it opens once the names are there.
+    if (status !== "failed") {
       // Home has several New project buttons; close() goes back to this one.
       const active = root.current?.ownerDocument.activeElement;
       newProjectOpener.current =

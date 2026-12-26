@@ -112,6 +112,15 @@ async function start(browser) {
     topics: ["Canopy"],
     notes: "Best plain-language explanation",
   });
+  // The sample items have no Topics, so one quote gets one here.
+  const items = await api(app, owner, "GET", `${project}/items?limit=100`);
+  const tree = items.find((item) =>
+    item.content.text?.includes("cheapest air conditioner"),
+  );
+  await api(app, owner, "PATCH", `${project}/items/${tree.id}`, {
+    expectedVersion: tree.version,
+    topics: ["Canopy"],
+  });
   return { app, project, owner, viewer, editor, sources };
 }
 
@@ -176,12 +185,7 @@ async function openLibrary(context, app, size = profiles["1280x800"]) {
 }
 async function reopen(page, app) {
   await page.reload();
-  // The app forgets the open project on a reload unless a source link names
-  // it, so go back in through Projects when that is where it lands.
-  const tab = page.locator('[data-restab="library"]');
-  const link = page.getByRole("link", { name: /^Open Urban Heat Research/ });
-  await tab.or(link).first().waitFor({ timeout: 30_000 });
-  if (await link.count()) await link.click();
+  // The address names the open project, so a reload stays in it (#810).
   await page
     .getByRole("navigation", { name: "Research" })
     .locator('[data-restab="library"]')
