@@ -1037,6 +1037,11 @@ authority.
   instead while that one may still be charged. A saved transcript that an
   unfinished job paid for is reused, never bought again. When the free
   translator replaces a paid one, the item says so (#963).
+- A paid translation is one provider call per operation, ever. A second attempt
+  waits for it and uses the result stored with its settlement. Work cut off with
+  an unknown outcome is settled as spent, never as free and never bought again
+  without a new Start (#1021, #1022). A canceled job's open operation is settled
+  by the server when its worker does not report within five minutes (#1023).
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
@@ -1822,6 +1827,12 @@ slice adds retry only: safe cancellation still requires durable execution
 start/lease/heartbeat state, cancel intent, cooperative local abort and child
 process termination, verified scratch cleanup, and immutable canceled-result
 reconciliation mutually exclusive with success and failure.
+
+A computer sets an accepted export aside only when the server answers
+`logged_export_access_ended`: its project was deleted or the person left it. The
+finished files stay and the reason is recorded apart from the terminal outcome.
+Every other failure is retried on that export's own schedule while others run
+(#1020).
 
 M5-21 completed 2026-08-21. Accepted logged work now starts only after the
 cloud creates or exactly replays one durable execution identity bound to its

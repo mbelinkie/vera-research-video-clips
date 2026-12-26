@@ -88,6 +88,14 @@ The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera
 | `TL1106 Project settings r7.dc.html` | `9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c` |
 | `assets/tl1106-presenter.png`        | `06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4` |
 
+### Research #980 — Archive and Delete leave Project settings (2026-12-25)
+
+[Producer-approved r7 rules](https://github.com/mbelinkie/vera-script-to-timeline/blob/a3e3ae5e7d53230d2e4cb69ce0c63dd00329dce8/docs/prototypes/issue-2000/r7-approved/rules.md): Archive and Delete are only on the projects list, and that mockup's own Project settings list General as "Name, description, rights". The revision changes exactly those words in the file above (it was "Name, description, rights, archive"); the original stays byte-for-byte locked beside it. The Producer has not looked at this file separately.
+
+| File                                                    | SHA-256                                                            |
+| ------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1106 Project settings r7 - Research 980 nav.dc.html` | `1ffce7f05fcd80d8b038f0fe166a1c35fe161c174cd8772968bac28d4c0aeb94` |
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)

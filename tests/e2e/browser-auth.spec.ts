@@ -7789,16 +7789,16 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name, Archive and Delete are connected so far (#286).
+        // Only the name is connected so far. Archive and Delete are on the
+        // projects list alone (#980).
         const connected =
-          section === "general"
-            ? [
-                body.getByLabel("Project name"),
-                ...["archive", "delete"].map((kind) =>
-                  body.locator(`[data-closure-open="${kind}"]`),
-                ),
-              ]
-            : [];
+          section === "general" ? [body.getByLabel("Project name")] : [];
+        await expect(
+          panel.locator("[data-closure-open], [data-closure-note]"),
+        ).toHaveCount(0);
+        await expect(
+          body.getByText(/Archive project|Delete project/),
+        ).toHaveCount(0);
         for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(

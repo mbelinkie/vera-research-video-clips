@@ -476,6 +476,58 @@ it.skipIf(!enabled)(
         (await left.lookupYouTubeSource(owner, other.id, mixedVideo, "author"))
           .sourceId,
       ).toBeNull();
+
+      // #976: simultaneous retries on independent PG connections return one
+      // named batch, not two batches sharing a source/job.
+      const submission = { id: randomUUID(), fingerprint: "a".repeat(64) };
+      const namedSubmission = { ...ordinary, submission };
+      const [namedA, namedB] = await Promise.all([
+        left.createTranscriptionBatch(owner, namedSubmission),
+        right.createTranscriptionBatch(owner, namedSubmission),
+      ]);
+      expect(namedA.batch.id).toBe(namedB.batch.id);
+      expect(namedA.items).toEqual(namedB.items);
+      const receiptRows = () =>
+        a.query(
+          "SELECT id FROM transcription_batches WHERE project_id=$1 AND created_by=$2 AND submission_id=$3",
+          [project.id, owner.userId, submission.id],
+        );
+      expect((await receiptRows()).rows).toEqual([{ id: namedA.batch.id }]);
+      await expect(
+        right.createTranscriptionBatch(owner, {
+          ...namedSubmission,
+          submission: { ...submission, fingerprint: "b".repeat(64) },
+        }),
+      ).rejects.toThrow("different inputs");
+      expect((await receiptRows()).rows).toEqual([{ id: namedA.batch.id }]);
+      const differentActor = await right.createTranscriptionBatch(
+        member,
+        namedSubmission,
+      );
+      const differentProject = await right.createTranscriptionBatch(owner, {
+        ...namedSubmission,
+        projectId: other.id,
+      });
+      expect(
+        new Set([
+          namedA.batch.id,
+          differentActor.batch.id,
+          differentProject.batch.id,
+        ]).size,
+      ).toBe(3);
+      // The unique index and paired-null constraint are independent backstops.
+      await expect(
+        b.query(
+          "UPDATE transcription_batches SET submission_id=$1, submission_fingerprint=$2 WHERE id=$3",
+          [submission.id, submission.fingerprint, ordinaryA.batch.id],
+        ),
+      ).rejects.toMatchObject({ code: "23505" });
+      await expect(
+        b.query(
+          "UPDATE transcription_batches SET submission_fingerprint=NULL WHERE id=$1",
+          [namedA.batch.id],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
     } finally {
       await Promise.all(pools.map((pool) => pool.end()));
     }

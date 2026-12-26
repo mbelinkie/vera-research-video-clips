@@ -4,6 +4,8 @@ import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
+  batchSubmissionFor,
+  type BatchSubmission,
   sameBatchSnapshot,
   currentBatchInputs,
   type BatchScope,
@@ -64,9 +66,6 @@ import {
   type DesktopNotificationNavigationTarget,
   type LanguageGate,
   type ManualTimedTranscriptFormat,
-  type ManualTimedTranscriptImportStatus,
-  type ManualTimedTranscriptActivationStatus,
-  type ManualTimedTranscriptCandidateReviewPage,
   type ManualTimedTranscriptUploadReceipt,
   type ProjectSummary,
   type ProjectKeywordCatalog,
@@ -95,6 +94,12 @@ import {
   type CsvImportDocument,
 } from "./csv-import.ts";
 import { ClipQueue } from "./desktop-clip-queue.tsx";
+import {
+  expiredTimedImportDraft,
+  failedTimedImportDraft,
+  retryTimedImportDraft,
+  type TimedImportDraft,
+} from "./timed-transcript-retry.ts";
 import { uploadTimedTranscriptInBrowser } from "./timed-transcript-upload.ts";
 import { apiFetch, desktopBridge, isDesktopRuntime } from "./api-client.ts";
 import {
@@ -274,6 +279,7 @@ export function BatchWorkspace({
   const lastAppliedRefreshGeneration = useRef(0);
   const batchRequestGeneration = useRef(0);
   const createBatchInFlight = useRef(false);
+  const batchSubmission = useRef<BatchSubmission | undefined>(undefined);
   // Batch reads (including same-batch polling) have their own generation.
   // Only a real batch selection change retires all local timed imports.
   const timedImportBatchId = useRef("");
@@ -815,20 +821,33 @@ export function BatchWorkspace({
     createBatchInFlight.current = true;
     setBusy(true);
     try {
+      const intent = {
+        name: batchName.trim(),
+        inputs,
+        ...requestOptions,
+      };
+      const submission = batchSubmissionFor(
+        batchSubmission.current,
+        JSON.stringify([projectId, currentUserId]),
+        intent,
+      );
+      batchSubmission.current = submission;
       const payload = await request(
         `/api/projects/${projectId}/transcription-batches`,
         {
           method: "POST",
           body: JSON.stringify({
-            name: batchName,
-            inputs,
-            ...requestOptions,
-            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
+            ...intent,
             ...paidStart.start,
+            submissionId: submission.id,
+            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
       );
       const created = CreateTranscriptionBatchResponseSchema.parse(payload);
+      // Answered, so the same form is a new batch next time, even if the
+      // person has moved to another project since.
+      batchSubmission.current = undefined;
       if (
         created.batch.projectId !== projectId ||
         currentSnapshot.current.scope !== snapshot.scope
@@ -1945,8 +1964,10 @@ export function BatchWorkspace({
     )
       return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
-    const draft = timedImportDrafts[key];
-    if (!draft?.original || !draft.english) return;
+    const savedDraft = timedImportDrafts[key];
+    if (!savedDraft) return;
+    const draft = retryTimedImportDraft(savedDraft);
+    if (!draft.original || !draft.english) return;
     const generation = requestGeneration.current;
     const selectionGeneration = timedImportSelectionGeneration.current;
     const operationGeneration = beginTimedImport(key);
@@ -2014,7 +2035,11 @@ export function BatchWorkspace({
         return;
       setTimedImportDrafts((current) => ({
         ...current,
-        [key]: { ...current[key]!, phase: "uploading" },
+        [key]: {
+          ...current[key]!,
+          phase: "uploading",
+          importId: created.importId,
+        },
       }));
       const [originalReceipt, englishReceipt] = await Promise.all([
         uploadTimedFile(
@@ -2076,11 +2101,7 @@ export function BatchWorkspace({
       finishTimedImport(key, operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
-        [key]: {
-          ...current[key]!,
-          phase: "failed",
-          error: errorMessage(error),
-        },
+        [key]: failedTimedImportDraft(current[key]!, error),
       }));
     }
   }
@@ -2149,6 +2170,15 @@ export function BatchWorkspace({
         await refreshProject(projectId, selectedBatchId);
         return;
       }
+      if (status.state === "expired" && status.importId === input.importId) {
+        finishTimedImport(input.key, input.operationGeneration);
+        setTimedImportDrafts((current) => ({
+          ...current,
+          [input.key]: expiredTimedImportDraft(current[input.key]!, status),
+        }));
+        await refreshProject(projectId, selectedBatchId);
+        return;
+      }
       setTimedImportDrafts((current) => ({
         ...current,
         [input.key]: {
@@ -2193,15 +2223,16 @@ export function BatchWorkspace({
       finishTimedImport(input.key, input.operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
-        [input.key]: {
-          ...current[input.key]!,
-          phase: "failed",
-          importId: input.importId,
-          originalReceipt: input.original,
-          englishReceipt: input.english,
-          finalizeIdempotencyKey: input.finalizeIdempotencyKey,
-          error: errorMessage(error),
-        },
+        [input.key]: failedTimedImportDraft(
+          {
+            ...current[input.key]!,
+            importId: input.importId,
+            originalReceipt: input.original,
+            englishReceipt: input.english,
+            finalizeIdempotencyKey: input.finalizeIdempotencyKey,
+          },
+          error,
+        ),
       }));
     }
   }
@@ -2252,6 +2283,15 @@ export function BatchWorkspace({
           setTimedImportDrafts((current) => ({
             ...current,
             [input.key]: { phase: "finalized", status },
+          }));
+          await refreshProject(projectId, selectedBatchId);
+          return;
+        }
+        if (status.state === "expired" && status.importId === input.importId) {
+          finishTimedImport(input.key, input.operationGeneration);
+          setTimedImportDrafts((current) => ({
+            ...current,
+            [input.key]: expiredTimedImportDraft(current[input.key]!, status),
           }));
           await refreshProject(projectId, selectedBatchId);
           return;
@@ -4682,32 +4722,6 @@ type LanguageDecisionDraft = Readonly<{
   resolvedLanguage: string;
   busy: boolean;
   idempotencyKey?: string;
-  error?: string;
-}>;
-
-type TimedImportDraft = Readonly<{
-  phase:
-    | "idle"
-    | "creating"
-    | "uploading"
-    | "finalizing"
-    | "finalized"
-    | "reviewing"
-    | "activating"
-    | "activated"
-    | "failed";
-  original?: File;
-  english?: File;
-  importId?: string;
-  originalReceipt?: ManualTimedTranscriptUploadReceipt;
-  englishReceipt?: ManualTimedTranscriptUploadReceipt;
-  createIdempotencyKey?: string;
-  finalizeIdempotencyKey?: string;
-  finalizeTakeoverAttempts?: number;
-  status?: ManualTimedTranscriptImportStatus;
-  review?: ManualTimedTranscriptCandidateReviewPage;
-  activationIdempotencyKey?: string;
-  activation?: ManualTimedTranscriptActivationStatus;
   error?: string;
 }>;
 

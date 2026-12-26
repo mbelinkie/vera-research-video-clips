@@ -384,8 +384,12 @@ that journal, both releases and the named backup until recovery finishes.
   changes, stored bytes and work running at once. A project gets more than a
   person, so one member cannot use up a shared project, and only people who can
   write to a project count against it. Refusals answer 429, save nothing and say
-  when to retry. They cover Research's own changes and problem reports. Saving and
-  typing in Authoring do not count: Authoring has its own limits. All numbers are in `apps/cloud-api/src/usage-limits.ts`.
+  when to retry. One person has one allowance for Research and Authoring, over
+  all their browsers. In Authoring reads need a running place too; when a person
+  has none left, their next requests wait, up to 100, before any is refused.
+  Live typing is never refused: past 20 edits a second it is slowed. How much
+  Authoring stores as saved script versions is not counted yet.
+  All numbers are in `apps/cloud-api/src/usage-limits.ts`.
   Counters are in memory and restart with the API. They limit how fast storage
   grows, not its lifetime total; the disk guard stays the final stop.
 

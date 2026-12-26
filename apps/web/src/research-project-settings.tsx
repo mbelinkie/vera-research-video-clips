@@ -28,7 +28,6 @@ import {
 } from "./project-settings-command.ts";
 import { INVITATION_NAMES } from "./invitation-names.ts";
 import type { UnavailableReason } from "./browser-api.ts";
-import type { ProjectLeft } from "./project-closure.ts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import {
   projectSettingsValues,
@@ -50,9 +49,6 @@ export type ProjectSettingsSource = Readonly<{
   archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
-  /** Leaves for the project list once this person has archived or deleted the
-   * project. Without it neither can be done here yet (#286). */
-  onClosed?: ((left: ProjectLeft) => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
@@ -306,11 +302,6 @@ export function ResearchProjectSettings(
       role={members?.find((member) => member.userId === props.selfUserId)?.role}
       onClose={props.onClose}
       onEscape={closeMemberMenu}
-      ask={(path, init) => {
-        const controller = lifetime.current;
-        if (!controller) throw new Error("Settings closed.");
-        return request(controller, path, init);
-      }}
       members={
         members ? (
           <LiftedVeraProjectMembers

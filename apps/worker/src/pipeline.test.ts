@@ -2618,6 +2618,97 @@ describe("transcript pipeline", () => {
     },
   );
 
+  // The provider bills the whole recording, whatever was said in it (#1024).
+  it.each([
+    ["ends in 8 minutes of silence", 600, 120, { quantity: 600 }],
+    ["has no speech", 600, 0, { quantity: 600 }],
+    ["cannot be measured", undefined, 120, { quantity: 120 }],
+    ["has no speech or length", undefined, 0, { billed: true }],
+  ] as const)(
+    "records the billed length of a paid recording that %s",
+    async (_, audioSeconds, spokenSeconds, recorded) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const finishCloudSpeechToText = vi.fn(async () => undefined);
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        sourcePolicy: "force-generate",
+        languageDecision: languageDecision("en", 4),
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "provider-beta",
+          fallback: "none",
+        },
+        transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publicationFixture().client,
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            const scratchPath = join(scratch, "audio.flac");
+            const header = Buffer.alloc(42);
+            if (audioSeconds) {
+              header.write("fLaC", 0, "latin1");
+              header[4] = 0x80;
+              header.writeUIntBE(34, 5, 3);
+              header[18] = 16_000 >> 12;
+              header[19] = (16_000 >> 4) & 0xff;
+              header[20] = ((16_000 & 0x0f) << 4) | 0x02;
+              header.writeUInt32BE(16_000 * audioSeconds, 22);
+            }
+            await writeFile(scratchPath, header);
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 42,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        resolveCloudSpeechToText: (providerId) => ({
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: providerId,
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+            version: "fixture-v1",
+          }),
+          transcribe: async ({ videoId }) => {
+            const transcript = normalizeGeneratedTranscript({
+              videoId,
+              language: "en",
+              provider: providerId,
+              model: "fixture",
+              segments: [
+                {
+                  startMs: 0,
+                  endMs: Math.max(spokenSeconds, 1) * 1_000,
+                  text: "Speech.",
+                },
+              ],
+            });
+            return spokenSeconds
+              ? transcript
+              : { ...transcript, segments: [], tokens: [] };
+          },
+        }),
+        finishCloudSpeechToText,
+      });
+      await executor(claimed, executionContext()).catch(() => undefined);
+      expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
+        operationId: claimed.job.id,
+        attempt: claimed.lease.attempt,
+        state: "succeeded",
+        ...recorded,
+      });
+    },
+  );
+
   it("observes conflicting Korean automatic caption evidence before any provider work", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
     temporaryDirectories.add(scratchRoot);

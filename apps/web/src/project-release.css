@@ -1,0 +1,62 @@
+/* #980, approved r7. Only what an inline style can't say: pointing, focus and
+   the Theater lights. In the page's one stylesheet (project-settings-entry). */
+/* Outranks the page's button reset, as the Archived list's buttons do. */
+.research-frame-page .release-row-trigger {
+  border: 1px solid transparent;
+  background: none;
+  color: #c3c8d0;
+}
+.research-frame-page .release-row-trigger:hover,
+.research-frame-page .release-row-trigger[aria-expanded="true"] {
+  border-color: #4a5260;
+  background: #262b33;
+  color: #fff;
+}
+.release-item {
+  background: none;
+}
+.release-item:hover {
+  background: #232833;
+}
+.release-item:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
+.release-bulb {
+  background: #5d5036;
+  animation: release-chase 0.96s linear 5 both;
+}
+.release-theater:is(:hover, :focus-visible) .release-bulb {
+  animation-iteration-count: infinite;
+}
+.release-success .release-bulb {
+  animation: release-all-on 0.9s ease-in-out both !important;
+}
+@keyframes release-chase {
+  0%,
+  30%,
+  100% {
+    background: #fff3cf;
+  }
+  42%,
+  88% {
+    background: #5d5036;
+  }
+}
+@keyframes release-all-on {
+  0%,
+  40% {
+    background: #5d5036;
+  }
+  15%,
+  65%,
+  100% {
+    background: #fff3cf;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .release-bulb {
+    animation: none !important;
+    background: #fff3cf;
+  }
+}

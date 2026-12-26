@@ -76,6 +76,12 @@ const subtitleArtifact = {
   sha256: "e".repeat(64),
 };
 
+/** Nothing is paid for yet, and the one call runs here. */
+const firstCall = {
+  readPaidTranslation: async () => undefined,
+  whileProviderCallRuns: (_id: string, call: () => Promise<unknown>) => call(),
+};
+
 describe("claimed transcription translation route", () => {
   it("authorizes the exact lease and invokes only the injected cloud provider", async () => {
     const loadClaimedTranscriptTranslationSource = vi.fn(async () => source);
@@ -114,6 +120,7 @@ describe("claimed transcription translation route", () => {
       authenticate: async () => actor,
       translationProvider: { translate },
       languageServices: {
+        ...firstCall,
         beginProviderOperation,
         checkProviderOperation,
         finishProviderOperation,
@@ -206,6 +213,7 @@ describe("claimed transcription translation route", () => {
       authenticate: async () => actor,
       translationProvider: { translate },
       languageServices: {
+        ...firstCall,
         beginProviderOperation,
         checkProviderOperation: async () => undefined,
         finishProviderOperation,
@@ -274,6 +282,7 @@ describe("claimed transcription translation route", () => {
         ...(state === "off"
           ? {
               languageServices: {
+                ...firstCall,
                 checkProviderOperation: async () => undefined,
                 beginProviderOperation,
               } as unknown as LanguageServiceControlPlane,

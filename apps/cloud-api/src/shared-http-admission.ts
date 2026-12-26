@@ -54,6 +54,13 @@ export function installSharedHttpAdmission(
       state.exempt = true;
       return;
     }
+    // Someone who left during an earlier hook: `close` has been and gone, so a
+    // lease taken now could never be given back (#890).
+    if (request.raw.destroyed || reply.raw.destroyed)
+      throw Object.assign(new Error("The client disconnected."), {
+        statusCode: 400,
+        code: "client_disconnected",
+      });
     // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
       state.transportEnded = true;

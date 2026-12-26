@@ -1,5 +1,8 @@
 import type { SqlDatabase } from "@research-video/db-cloud";
-import type { ProjectKeyword } from "@research-video/contracts";
+import {
+  LoggedExportAccessEndedCode,
+  type ProjectKeyword,
+} from "@research-video/contracts";
 
 export class CatalogNotFoundError extends Error {
   readonly statusCode = 404;
@@ -28,6 +31,14 @@ export class CatalogProjectArchivedError extends CatalogConflictError {
     message = "This project is archived or deleted and cannot be changed.",
   ) {
     super(message);
+  }
+}
+/** #1020: this person can no longer report this export, because the project was
+ * deleted or they left it. Unlike other conflicts, repeating it never helps. */
+export class CatalogExportAccessEndedError extends CatalogConflictError {
+  override readonly code = LoggedExportAccessEndedCode;
+  constructor() {
+    super("Access to this export's project has ended.");
   }
 }
 /** #286: this request gave way to other work and changed nothing. An earlier copy
