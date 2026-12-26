@@ -779,6 +779,17 @@ const sameFinalizedObject = (
   left.byteSize === right.byteSize &&
   left.sha256 === right.sha256;
 
+/** The same content at the same address. A retry uploads its source again, which
+ * makes a new stored version of identical bytes (#1022). */
+const sameStoredContent = (
+  left: Parameters<typeof sameFinalizedObject>[0],
+  right: Parameters<typeof sameFinalizedObject>[1],
+) =>
+  sameFinalizedObject(left, {
+    ...right,
+    objectVersionId: left.objectVersionId,
+  });
+
 type ClipLibraryCursor = {
   projectId: string;
   id: string;
@@ -17676,7 +17687,7 @@ export class SharedProjectCatalog {
     if (!receipt) return undefined;
     if (
       receipt.uploadId !== input.uploadId ||
-      !sameFinalizedObject(
+      !sameStoredContent(
         FinalizedObjectSchema.parse(receipt.sourceArtifact),
         input.sourceArtifact,
       ) ||
@@ -17983,7 +17994,7 @@ export class SharedProjectCatalog {
           !sourceManifest ||
           !normalizedManifest ||
           !subtitleManifest ||
-          !sameFinalizedObject(sourceReceipt.data, sourceManifest) ||
+          !sameStoredContent(sourceReceipt.data, sourceManifest) ||
           !sameFinalizedObject(normalizedReceipt.data, normalizedManifest) ||
           !sameFinalizedObject(subtitleReceipt.data, subtitleManifest)
         ) {
@@ -22170,9 +22181,12 @@ export class SharedProjectCatalog {
       [earlier.rows.flatMap(operationIds)],
     );
     const mayStillCharge = new Set(charging.rows.map((row) => String(row.id)));
-    // Retry recovers what these may still be charged for.
-    const recoverable = earlier.rows.find((job) =>
-      operationIds(job).some((id) => mayStillCharge.has(id)),
+    // Retry recovers what these may still be charged for. A canceled job has no
+    // Retry; its cost is settled without it (#1023).
+    const recoverable = earlier.rows.find(
+      (job) =>
+        job.state !== "canceled" &&
+        operationIds(job).some((id) => mayStillCharge.has(id)),
     );
     if (recoverable) return String(recoverable.idempotency_key);
     const newestKey = String(newest.idempotency_key);
