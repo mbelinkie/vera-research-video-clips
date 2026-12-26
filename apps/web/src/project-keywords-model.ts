@@ -419,10 +419,16 @@ export async function writeKeyword(
   return result;
 }
 
-export function keywordCount(k: ProjectKeyword, updating: boolean) {
+export function keywordCount(
+  k: ProjectKeyword,
+  updating: boolean,
+  stale = false,
+) {
   if (!k.enabled) return "Not marked while disabled";
   if (updating)
     return k.matchCount ? k.matchCount + " · updating" : "Counting…";
+  if (stale)
+    return k.matchCount ? `${k.matchCount} · not current` : "Count unavailable";
   return k.matchCount
     ? `${k.matchCount} in ${k.sourceCount} ${k.sourceCount === 1 ? "source" : "sources"}`
     : "No matches";

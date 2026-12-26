@@ -9803,7 +9803,9 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
       .getByRole("textbox", { name: "Keyword", exact: true })
       .fill("Sea");
     await form.getByRole("button", { name: "Disable phrase Mar" }).click();
-    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await form
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
     await expect(card.getByText("Saved Sea.")).toBeVisible();
     await page.reload();
     await openProjectInUi(page, project.id);

@@ -104,6 +104,10 @@ describe("project keyword model and transport", () => {
     expect(canEditKeywords("owner", true)).toBe(false);
     expect(keywordCount(k, true)).toBe("Counting…");
     expect(keywordCount(k, false)).toBe("No matches");
+    expect(keywordCount(k, false, true)).toBe("Count unavailable");
+    expect(
+      keywordCount({ ...k, matchCount: 4, sourceCount: 1 }, false, true),
+    ).toBe("4 · not current");
     expect(keywordCount({ ...k, matchCount: 4, sourceCount: 1 }, false)).toBe(
       "4 in 1 source",
     );

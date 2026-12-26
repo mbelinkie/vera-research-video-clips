@@ -295,7 +295,10 @@ export function ResearchCatalog({
   const sources = tab === "sources";
   const keywordId = sources ? keywordSources?.id : undefined;
   const keywordFilterRef = useRef<HTMLButtonElement>(null);
+  const previousKeywordId = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
+    if (previousKeywordId.current === keywordId) return;
+    previousKeywordId.current = keywordId;
     if (!sources) return;
     setFilters((current) => (current.page ? { ...current, page: 0 } : current));
   }, [keywordId, sources]);

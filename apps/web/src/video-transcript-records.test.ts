@@ -1313,7 +1313,17 @@ describe("useProjectKeywords", () => {
     );
     await hook.rerender({ enabled: true, refresh: 1 });
     expect(hook.current).toEqual(["New"]);
-    expect(textReads(request)).toHaveLength(2);
+    request.mockResolvedValueOnce(
+      Response.json(catalog([keyword(55, "New", false)])),
+    );
+    await hook.rerender({ enabled: true, refresh: 2 });
+    expect(hook.current).toEqual([]);
+    request.mockResolvedValueOnce(
+      Response.json(catalog([keyword(55, "New", true)])),
+    );
+    await hook.rerender({ enabled: true, refresh: 3 });
+    expect(hook.current).toEqual(["New"]);
+    expect(textReads(request)).toHaveLength(4);
     for (const call of request.mock.calls)
       expect(call).toEqual([
         keywordsPath,

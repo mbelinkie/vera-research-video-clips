@@ -793,7 +793,14 @@ export function ProjectKeywordsCard({
                     </button>
                   ) : (
                     <span className="ps-kw-mono">
-                      {keywordCount(k, current.counts.updating)}
+                      {keywordCount(
+                        k,
+                        current.counts.updating,
+                        Boolean(
+                          current.counts.failedSourceCount ||
+                          current.counts.notCurrentSourceCount,
+                        ),
+                      )}
                     </span>
                   )}
                   {writable && (
