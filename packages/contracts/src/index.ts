@@ -1020,12 +1020,73 @@ export const ProjectSchema = z
   .object(ProjectShape)
   .superRefine(validateProjectKindVisibility);
 
+/** Catalog-owned release metadata, never accepted from the browser. */
+export const ReleaseVideoIdSchema = z.string().regex(/^[A-Za-z0-9_-]{11}$/u);
+export const ReleaseVideoSchema = z
+  .object({
+    videoId: ReleaseVideoIdSchema,
+    title: z.string().trim().min(1).max(1000),
+    publishedAt: UtcTimestampSchema,
+    metadataFetchedAt: UtcTimestampSchema,
+  })
+  .strict();
+export const ProjectReleaseSchema = z
+  .object({
+    markId: IdSchema,
+    revision: z.number().int().positive(),
+    markedBy: IdSchema,
+    markedAt: UtcTimestampSchema,
+    video: ReleaseVideoSchema.optional(),
+  })
+  .strict();
+const releaseCommandBase = z.object({
+  expectedRevision: z.number().int().nonnegative().max(2147483647),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+export const ProjectReleaseCommandSchema = z.discriminatedUnion("command", [
+  releaseCommandBase
+    .extend({
+      command: z.literal("mark"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("change-video"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase.extend({ command: z.literal("undo") }).strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("put-back"),
+      undoKey: releaseCommandBase.shape.idempotencyKey,
+    })
+    .strict(),
+]);
+export const ProjectReleaseReceiptSchema = z
+  .object({
+    projectId: IdSchema,
+    revision: z.number().int().positive(),
+    markId: IdSchema.optional(),
+  })
+  .strict();
+export type ReleaseVideo = z.infer<typeof ReleaseVideoSchema>;
+export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
+export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
+export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
     /** Present only when the project is not active. "closed" appears only in
      * the receipt of its deletion: nobody can read a deleted project. */
     state: z.enum(["archived", "closed"]).optional(),
+    releaseRevision: z.number().int().nonnegative().optional(),
+    release: ProjectReleaseSchema.optional(),
+    ownerDisplayName: UserSchema.shape.displayName.optional(),
+    archivedByDisplayName: UserSchema.shape.displayName.optional(),
+    archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
     memberCount: z.number().int().positive().max(100_000),
   })
@@ -1251,6 +1312,10 @@ export const ProjectGovernanceEventSchema = z
       "project_archived",
       "project_restored",
       "project_closed",
+      "project_released",
+      "project_release_video_changed",
+      "project_release_undone",
+      "project_release_restored",
     ]),
     actorId: IdSchema,
     targetUserId: IdSchema.optional(),

@@ -350,7 +350,8 @@
         "Shared r7 Project settings dialog mounted from Research gear"
       ],
       "background": [
-        "Other header, account and new project regions retain TL1104 r2 authority; only the pending project-settings region moves to r7."
+        "Other header, account and new project regions retain TL1104 r2 authority; only the pending project-settings region moves to r7.",
+        "Research #980 (approved with Timeline #2000, December 25, 2026) takes Archive and Delete out of Project settings, so the default file says 'Name, description, rights'. The original r7 file stays locked."
       ],
       "source": {
         "kind": "repo-files",
@@ -359,6 +360,10 @@
           "TL1106 Project settings r7.dc.html": {
             "size": 530068,
             "sha256": "9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c"
+          },
+          "TL1106 Project settings r7 - Research 980 nav.dc.html": {
+            "size": 530059,
+            "sha256": "1ffce7f05fcd80d8b038f0fe166a1c35fe161c174cd8772968bac28d4c0aeb94"
           },
           "support.js": {
             "size": 69150,
@@ -371,7 +376,7 @@
         }
       },
       "entries": {
-        "default": "TL1106 Project settings r7.dc.html"
+        "default": "TL1106 Project settings r7 - Research 980 nav.dc.html"
       }
     }
   ]
