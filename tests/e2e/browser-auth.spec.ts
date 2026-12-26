@@ -7755,8 +7755,11 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
-                // The design's plain button has 10px each side, its red one 12px.
-                padding: button.matches(".ps-btn-danger") ? 12 : 10,
+                // The approved r7 plain button has 10px each side;
+                // the red and gold variants have 12px.
+                padding: button.matches(".ps-btn-danger, .ps-btn-gold")
+                  ? 12
+                  : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
