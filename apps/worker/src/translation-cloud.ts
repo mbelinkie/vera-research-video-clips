@@ -16,11 +16,11 @@ import {
 
 import {
   TranscriptPipelineError,
+  PaidTranslationUnconfirmedError,
   PaidApprovalUsedError,
   PaidEstimateRoseError,
   PaidServiceDeniedError,
   PaidTermsChangedError,
-  PaidTranslationUnconfirmedError,
   type ClaimedTranslationClient,
 } from "./pipeline.ts";
 

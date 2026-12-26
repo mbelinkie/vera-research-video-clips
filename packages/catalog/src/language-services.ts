@@ -297,10 +297,6 @@ export async function insertBatchProviderAuthority(
   return grant.id;
 }
 
-/**
- * Durable, provider-neutral control plane. Project grants never expose a secret;
- * historical account grants retain their original read/receipt behavior.
- */
 export type ProviderOperationTurn = "started" | "in_progress";
 
 type ProviderOperationOutcome = {
@@ -344,6 +340,10 @@ const unknownOutcome = (service: string) =>
     sanitizedFailureCode: "outcome_unknown",
   }) as const;
 
+/**
+ * Durable, provider-neutral control plane. Project grants never expose a secret;
+ * historical account grants retain their original read/receipt behavior.
+ */
 export class LanguageServiceControlPlane {
   readonly #database: CloudDatabase;
 
