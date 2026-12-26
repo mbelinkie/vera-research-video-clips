@@ -138,7 +138,7 @@ test("980 retains the release marker and menu slot without changing open order",
     markId: "m",
     revision: 1,
     markedBy: "owner",
-    markedAt: "2026-12-25T12:00:00Z",
+    markedAt: "2026-12-25T09:00:00Z",
   };
   const menu = vi.fn(() => "row menu");
   const values = veraHomeValues(

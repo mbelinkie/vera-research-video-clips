@@ -56,7 +56,7 @@ test("change video starts unchanged and explicit removal enables Save", async ()
       markId: "m",
       revision: 1,
       markedBy: "p",
-      markedAt: "2026-12-25T12:00:00Z",
+      markedAt: "2026-12-25T09:00:00Z",
       video: {
         videoId: "abcdefghijk",
         title: "Original",

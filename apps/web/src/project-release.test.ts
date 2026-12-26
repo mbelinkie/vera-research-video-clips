@@ -12,7 +12,7 @@ const release: ProjectRelease = {
   markId: "00000000-0000-4000-8000-000000000003",
   markedBy: "producer",
   revision: 2,
-  markedAt: "2026-12-25T12:00:00Z",
+  markedAt: "2026-12-25T09:00:00Z",
   video: {
     videoId: "abcdefghijk",
     title: "Film",
