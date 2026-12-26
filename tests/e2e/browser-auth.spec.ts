@@ -9112,8 +9112,8 @@ test.describe("Research #276 live arrivals", () => {
       await expect(saved.getByText("No clips logged yet.")).toBeVisible();
       const name = workspace.getByLabel("Name", { exact: true });
       await name.fill("Unsaved audio");
-      const from = workspace.getByLabel("In");
-      const to = workspace.getByLabel("Out");
+      const from = workspace.getByLabel("In", { exact: true });
+      const to = workspace.getByLabel("Out", { exact: true });
       await from.fill("0:00.2");
       await to.fill("0:00.8");
       const item = accepted<SharedItem>(

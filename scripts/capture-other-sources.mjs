@@ -129,8 +129,8 @@ const walkthroughs = {
     const form = page.locator("form.audio-form");
     await page.getByRole("button", { name: "Play selection" }).waitFor(WAIT);
     await form.getByLabel("Name").fill("Cooling centre hours");
-    await form.getByLabel("In").fill("2");
-    await form.getByLabel("Out").fill("5.5");
+    await form.getByLabel("In", { exact: true }).fill("2");
+    await form.getByLabel("Out", { exact: true }).fill("5.5");
     await absent(form.getByLabel("Selection role"));
     await form.getByLabel("Topics").fill("Canopy");
     await page.getByRole("button", { name: "Play selection" }).click();

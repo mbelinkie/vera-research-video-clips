@@ -9161,7 +9161,7 @@ for (const edit of ["numeric", "player"] as const) {
       ] as const) {
         if (edit === "numeric") {
           await form
-            .getByLabel(bound === "in" ? "In" : "Out")
+            .getByLabel(bound === "in" ? "In" : "Out", { exact: true })
             .fill(String(seconds));
         } else {
           const player = workspace.locator("audio");
@@ -9334,8 +9334,8 @@ for (const viewport of [
       topics: string,
     ) => {
       await form.getByLabel("Name", { exact: true }).fill(name);
-      await form.getByLabel("In").fill(start);
-      await form.getByLabel("Out").fill(end);
+      await form.getByLabel("In", { exact: true }).fill(start);
+      await form.getByLabel("Out", { exact: true }).fill(end);
       await form.getByLabel("Topics", { exact: true }).fill(topics);
     };
     const save = form.getByRole("button", { name: "Log clip · C" });
@@ -9427,8 +9427,12 @@ for (const viewport of [
     await attachAudioEvidence(page, "saved-role-snapshots");
 
     await row("Second range").getByRole("button").click();
-    await expect(form.getByLabel("In")).toHaveValue("0:04.125");
-    await expect(form.getByLabel("Out")).toHaveValue("0:06.875");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:04.125",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue(
+      "0:06.875",
+    );
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
     expect(sent).toHaveLength(3);
@@ -9452,8 +9456,8 @@ for (const viewport of [
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
-    await expect(form.getByLabel("In")).toHaveValue("0:00.0");
-    await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
     // The whole handle must be inside the visible waveform, including at the
     // exact beginning/end. Grabbing the inset handle without moving is not an edit.
     const editableWaveform = workspace.locator(".audio-editable-waveform");
@@ -9466,8 +9470,12 @@ for (const viewport of [
       expect(box.x).toBeGreaterThanOrEqual(track.x);
       expect(box.x + box.width).toBeLessThanOrEqual(track.x + track.width);
       await handle.click();
-      await expect(form.getByLabel("In")).toHaveValue("0:00.0");
-      await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
+      await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+        "0:00.0",
+      );
+      await expect(form.getByLabel("Out", { exact: true })).toHaveValue(
+        "0:12.0",
+      );
     }
     const startHandle = workspace.getByRole("slider", {
       name: "In handle",
@@ -9483,17 +9491,21 @@ for (const viewport of [
     );
     await page.mouse.up();
     expect(
-      Number((await form.getByLabel("In").inputValue()).split(":").at(-1)),
+      Number(
+        (await form.getByLabel("In", { exact: true }).inputValue())
+          .split(":")
+          .at(-1),
+      ),
     ).toBeCloseTo(3, 1);
-    await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
     await form.getByLabel("Name", { exact: true }).fill("Manual interview");
-    await form.getByLabel("In").fill("0:02.0");
-    await form.getByLabel("Out").fill("0:01.0");
+    await form.getByLabel("In", { exact: true }).fill("0:02.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:01.0");
 
     await expect(
       form.getByRole("button", { name: "Log clip · C" }),
     ).toBeDisabled();
-    await form.getByLabel("Out").fill("0:05.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:05.0");
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await form
       .getByLabel("Topics", { exact: true })
@@ -9501,8 +9513,8 @@ for (const viewport of [
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
       "Manual interview",
     );
-    await expect(form.getByLabel("In")).toHaveValue("0:02.0");
-    await expect(form.getByLabel("Out")).toHaveValue("0:05.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:02.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:05.0");
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
@@ -9535,8 +9547,10 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(form.getByLabel("In")).toHaveValue("0:00.010");
-    await expect(form.getByLabel("Out")).toHaveValue("0:01.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:00.010",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:01.0");
     // Selecting a saved range is not an edit of the saved record.
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
@@ -9594,11 +9608,11 @@ for (const viewport of [
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
     await form.getByLabel("Name", { exact: true }).fill("Unavailable draft");
-    await form.getByLabel("In").fill("0:03.0");
-    await form.getByLabel("Out").fill("0:04.5");
+    await form.getByLabel("In", { exact: true }).fill("0:03.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:04.5");
     await form.getByLabel("Topics", { exact: true }).fill("Evidence");
-    await expect(form.getByLabel("In")).toHaveValue("0:03.0");
-    await expect(form.getByLabel("Out")).toHaveValue("0:04.5");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:04.5");
     await expect
       .poll(() =>
         waveform.locator(".audio-waveform-selection").evaluate((element) => {
@@ -9655,8 +9669,8 @@ for (const viewport of [
     await expect(form.getByLabel("Topics", { exact: true })).toHaveValue(
       "Evidence",
     );
-    await expect(form.getByLabel("In")).toHaveValue("0:03.0");
-    await expect(form.getByLabel("Out")).toHaveValue("0:04.5");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:04.5");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
@@ -9732,8 +9746,8 @@ for (const viewport of [
     await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
       256,
     );
-    await expect(form.getByLabel("In")).toHaveValue("0:00.0");
-    await expect(form.getByLabel("Out")).toHaveValue("0:12.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
@@ -9746,8 +9760,10 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(form.getByLabel("In")).toHaveValue("0:00.010");
-    await expect(form.getByLabel("Out")).toHaveValue("0:01.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:00.010",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:01.0");
     expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
     expect(audioReads.playback).toBeGreaterThan(0);
     expect(sent).toHaveLength(0);
@@ -9871,8 +9887,8 @@ test("Sound starts recognition automatically and keeps logging while pending", a
       workspace.getByRole("button", { name: /Transcribe speech/ }),
     ).toHaveCount(0);
     await form.getByLabel("Name", { exact: true }).fill("Logged while pending");
-    await form.getByLabel("In").fill("0:02.0");
-    await form.getByLabel("Out").fill("0:04.0");
+    await form.getByLabel("In", { exact: true }).fill("0:02.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:04.0");
     await form.getByRole("button", { name: "Log clip · C" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
