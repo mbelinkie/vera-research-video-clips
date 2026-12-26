@@ -9835,3 +9835,606 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await context.close();
   }
 });
+test("RS-1008 signed-in role matrix and revoked or archived writes", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    [
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+      "outsider",
+    ].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  try {
+    const [owner, admin, editor, researcher, viewer, outsider] = contexts;
+    const pages: Page[] = [];
+    for (const [i, code] of role285Codes.entries()) {
+      pages.push(await signIn(contexts[i]!, code));
+    }
+    const [, , editorPage, researcherPage, viewerPage] = pages;
+    const name = "RS-1008 roles " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(owner!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const path = base + "/keywords";
+    for (const [context, code, role] of [
+      [admin!, role285Codes[1], "administrator"],
+      [editor!, role285Codes[2], "editor"],
+      [researcher!, role285Codes[3], "researcher"],
+      [viewer!, role285Codes[4], "viewer"],
+    ] as const) {
+      const pending = await json<{ id: string; version: number }>(
+        await api(owner!, base + "/members/by-email", "POST", {
+          email: code + "@example.test",
+          role,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            context,
+            "/cloud-api/api/project-invitations/" + pending.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: pending.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+    }
+    const created = await json<{
+      keyword: {
+        id: string;
+        version: number;
+        aliases: Array<{
+          id: string;
+          version: number;
+          phrase: string;
+          language: string;
+          enabled: boolean;
+        }>;
+      };
+    }>(
+      await api(owner!, path, "POST", {
+        label: "Tide",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json<typeof created>(
+      await api(owner!, path, "POST", {
+        label: "Harbor",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const payload = (keyword: typeof created.keyword, label: string) => ({
+      label,
+      description: null,
+      expectedKeywordVersion: keyword.version,
+      aliases: keyword.aliases.map(
+        ({ id, version, phrase, language, enabled }) => ({
+          id,
+          expectedAliasVersion: version,
+          phrase,
+          language,
+          enabled,
+        }),
+      ),
+      idempotencyKey: randomUUID(),
+    });
+    const open = async (page: Page) => {
+      await page.reload();
+      await openProjectInUi(page, project.id);
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      const card = dialog.locator('[data-sub="keywords"]');
+      await expect(card.locator("[data-kw-summary]")).toContainText(
+        "2 keywords",
+      );
+      return card;
+    };
+    for (const [context, page] of [
+      [editor!, editorPage!],
+      [researcher!, researcherPage!],
+      [viewer!, viewerPage!],
+    ] as const) {
+      const card = await open(page);
+      await expect(
+        card.getByRole("textbox", { name: "New keyword" }),
+      ).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Edit Tide" })).toHaveCount(
+        0,
+      );
+      await card.getByRole("searchbox", { name: "Find keywords" }).fill("Tide");
+      await expect(card.getByRole("listitem")).toHaveCount(1);
+      expect(
+        (
+          await api(context, path, "POST", {
+            label: "Forbidden",
+            idempotencyKey: randomUUID(),
+          })
+        ).status(),
+      ).toBe(403);
+      expect(
+        (
+          await api(
+            context,
+            path + "/" + created.keyword.id + "/details",
+            "PATCH",
+            payload(created.keyword, "Forbidden"),
+          )
+        ).status(),
+      ).toBe(403);
+    }
+    expect((await api(outsider!, path)).status()).toBe(403);
+    expect(
+      (
+        await api(
+          outsider!,
+          path + "/" + created.keyword.id + "/details",
+          "PATCH",
+          payload(created.keyword, "Foreign"),
+        )
+      ).status(),
+    ).toBe(403);
+    // A former Producer cannot forge a new command after the role changes.
+    const roster = await json<Member[]>(await api(owner!, base + "/members"));
+    const adminMember = roster.find(
+      (member) => member.role === "administrator",
+    )!;
+    expect(adminMember).toBeDefined();
+    expect(
+      (
+        await api(owner!, base + "/members/" + adminMember.userId, "PATCH", {
+          role: "researcher",
+          expectedVersion: adminMember.version,
+        })
+      ).status(),
+    ).toBe(204);
+    expect(
+      (
+        await api(admin!, path, "POST", {
+          label: "Revoked role witness",
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(403);
+    const membership = await json<{ project: { version: number } }>(
+      await api(owner!, base + "/my-membership"),
+    );
+    expect(
+      (
+        await api(owner!, base + "/state/archive", "POST", {
+          expectedVersion: membership.project.version,
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(200);
+    const archivedWrite = await api(owner!, path, "POST", {
+      label: "Archived write witness",
+      idempotencyKey: randomUUID(),
+    });
+    expect(archivedWrite.status()).toBe(409);
+  } finally {
+    await Promise.all(contexts.map((c) => c.close()));
+  }
+});
+
+test("RS-1008 signed-in Producers reject stale edits and replay lost response", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    ["owner", "administrator"].map(() =>
+      browser.newContext({ ignoreHTTPSErrors: true }),
+    ),
+  );
+  try {
+    const [owner, admin] = contexts;
+    const pages: Page[] = [];
+    for (const [i, code] of role285Codes.slice(0, 2).entries()) {
+      pages.push(await signIn(contexts[i]!, code));
+    }
+    const [ownerPage, adminPage] = pages;
+    const name = "RS-1008 roles " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(owner!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const path = base + "/keywords";
+    for (const [context, code, role] of [
+      [admin!, role285Codes[1], "administrator"],
+    ] as const) {
+      const pending = await json<{ id: string; version: number }>(
+        await api(owner!, base + "/members/by-email", "POST", {
+          email: code + "@example.test",
+          role,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            context,
+            "/cloud-api/api/project-invitations/" + pending.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: pending.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+    }
+    const created = await json<{
+      keyword: {
+        id: string;
+        version: number;
+        aliases: Array<{
+          id: string;
+          version: number;
+          phrase: string;
+          language: string;
+          enabled: boolean;
+        }>;
+      };
+    }>(
+      await api(owner!, path, "POST", {
+        label: "Tide",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const other = await json<typeof created>(
+      await api(owner!, path, "POST", {
+        label: "Harbor",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const payload = (keyword: typeof created.keyword, label: string) => ({
+      label,
+      description: null,
+      expectedKeywordVersion: keyword.version,
+      aliases: keyword.aliases.map(
+        ({ id, version, phrase, language, enabled }) => ({
+          id,
+          expectedAliasVersion: version,
+          phrase,
+          language,
+          enabled,
+        }),
+      ),
+      idempotencyKey: randomUUID(),
+    });
+    const open = async (page: Page) => {
+      await page.reload();
+      await openProjectInUi(page, project.id);
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      const card = dialog.locator('[data-sub="keywords"]');
+      await expect(card.locator("[data-kw-summary]")).toContainText(
+        "2 keywords",
+      );
+      return card;
+    };
+    const ownerCard = await open(ownerPage!);
+    const adminCard = await open(adminPage!);
+    await ownerCard
+      .getByRole("button", { name: "Edit Tide", exact: true })
+      .click();
+    await adminCard
+      .getByRole("button", { name: "Edit Tide", exact: true })
+      .click();
+    const ownerForm = ownerCard.locator("[data-kw-form]");
+    const adminForm = adminCard.locator("[data-kw-form]");
+    await ownerForm
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Tidal");
+    await adminForm
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Tidal rival");
+    await ownerForm
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(ownerCard.getByText("Saved Tidal.")).toBeVisible();
+    await adminForm
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(adminForm.getByRole("alert")).toContainText(
+      "changed in another session",
+    );
+    await expect(
+      adminForm.getByRole("textbox", { name: "Keyword", exact: true }),
+    ).toHaveValue("Tidal rival");
+    await adminForm
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    // A change to a different keyword with its original version is not rejected.
+    expect(
+      (
+        await api(
+          admin!,
+          path + "/" + other.keyword.id + "/details",
+          "PATCH",
+          payload(other.keyword, "Harbour"),
+        )
+      ).status(),
+    ).toBe(200);
+    // The first real POST reaches the server, but the browser loses its response.
+    const keys: string[] = [];
+    await ownerPage!.route(
+      "**/cloud-api/api/projects/" + project.id + "/keywords",
+      async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        keys.push(route.request().postDataJSON().idempotencyKey);
+        if (keys.length === 1) {
+          const response = await route.fetch();
+          expect(response.status()).toBe(201);
+          await route.abort("failed");
+        } else await route.continue();
+      },
+    );
+    const quick = ownerCard.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await quick.fill("Lost reply witness");
+    await quick.press("Enter");
+    await ownerCard.getByRole("button", { name: "Retry save" }).click();
+    await expect(
+      ownerCard.getByText("Added Lost reply witness."),
+    ).toBeVisible();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    const list = await json<{ keywords: Array<{ label: string }> }>(
+      await api(owner!, path),
+    );
+    expect(list.keywords.map((k) => k.label).sort()).toEqual([
+      "Harbour",
+      "Lost reply witness",
+      "Tidal",
+    ]);
+  } finally {
+    await Promise.all(contexts.map((c) => c.close()));
+  }
+});
+
+test("RS-1008 pending keyword reads and writes cannot leak into a different project", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release: (() => void) | undefined;
+  try {
+    const page = await signIn(ctx, "alice");
+    const create = async (label: string) => {
+      const name = "RS-1008 " + label + " " + randomUUID();
+      const { id } = await json<{ id: string }>(
+        await api(ctx, "/cloud-api/api/projects", "POST", { name }),
+      );
+      const path = "/cloud-api/api/projects/" + id + "/keywords";
+      await json(
+        await api(ctx, path, "POST", { label, idempotencyKey: randomUUID() }),
+      );
+      return { id, name, path, label };
+    };
+    const first = await create("Old scope witness");
+    const next = await create("New scope witness");
+    await page.reload();
+    await openProjectInUi(page, first.id);
+    const open = async (project: typeof first) => {
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + project.name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      return dialog;
+    };
+    const card = (dialog: Locator) => dialog.locator('[data-sub="keywords"]');
+    const waitHeld = async (method: "GET" | "POST") => {
+      let captured!: () => void;
+      const requested = new Promise<void>((resolve) => {
+        captured = resolve;
+      });
+      let complete!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let seen = false;
+      const handler = async (route: import("@playwright/test").Route) => {
+        if (seen || route.request().method() !== method)
+          return route.continue();
+        seen = true;
+        try {
+          const response = await route.fetch();
+          expect(response.status()).toBe(method === "GET" ? 200 : 201);
+          captured();
+          await held;
+          // Closing a real panel can abort the fetch before this old response arrives.
+          await route.fulfill({ response }).catch(() => {});
+        } finally {
+          complete();
+        }
+      };
+      await page.route("**" + first.path, handler);
+      return {
+        requested,
+        finished,
+        unroute: () => page.unroute("**" + first.path, handler),
+      };
+    };
+    const read = await waitHeld("GET");
+    let old = await open(first);
+    await read.requested;
+    await expect(card(old).getByText("Reading keywords…")).toBeVisible();
+    await old.locator("[data-set-close]").click();
+    await openProjectInUi(page, next.id);
+    let current = await open(next);
+    await expect(
+      card(current).getByText(next.label, { exact: true }),
+    ).toBeVisible();
+    release!();
+    await read.finished;
+    await read.unroute();
+    release = undefined;
+    await expect(
+      card(current).getByText(first.label, { exact: true }),
+    ).toHaveCount(0);
+    await expect(card(current).locator("[data-kw-summary]")).toHaveText(
+      "1 keyword",
+    );
+    await current.locator("[data-set-close]").click();
+    await openProjectInUi(page, first.id);
+    old = await open(first);
+    await expect(
+      card(old).getByText(first.label, { exact: true }),
+    ).toBeVisible();
+    const write = await waitHeld("POST");
+    const quick = card(old).getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await quick.fill("Committed but late");
+    await quick.press("Enter");
+    await write.requested;
+    await old.locator("[data-set-close]").click();
+    await openProjectInUi(page, next.id);
+    current = await open(next);
+    await expect(
+      card(current).getByText(next.label, { exact: true }),
+    ).toBeVisible();
+    release!();
+    await write.finished;
+    await write.unroute();
+    release = undefined;
+    await expect(
+      card(current).getByText("Committed but late", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      card(current).getByText("Added Committed but late."),
+    ).toHaveCount(0);
+    await expect(card(current).locator("[data-kw-summary]")).toHaveText(
+      "1 keyword",
+    );
+    const persisted = await json<{ keywords: Array<{ label: string }> }>(
+      await api(ctx, first.path),
+    );
+    expect(persisted.keywords.map((k) => k.label).sort()).toEqual(
+      ["Committed but late", first.label].sort(),
+    );
+  } finally {
+    release?.();
+    await ctx.close();
+  }
+});
+
+test("RS-1008 revoked Producer write refreshes membership before retry", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const admin = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, role285Codes[0]);
+    const page = await signIn(admin, role285Codes[1]);
+    const name = "RS-1008 revoked Producer " + randomUUID();
+    const { id } = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + id;
+    const path = base + "/keywords";
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner, base + "/members/by-email", "POST", {
+        email: role285Codes[1] + "@example.test",
+        role: "administrator",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          admin,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    await json(
+      await api(owner, path, "POST", {
+        label: "Role witness",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await page.reload();
+    await openProjectInUi(page, id);
+    await page.locator("[data-gear]").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Project settings · " + name,
+    });
+    await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    const card = dialog.locator('[data-sub="keywords"]');
+    const quick = card.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await expect(quick).toBeEnabled();
+    await quick.fill("Rejected role witness");
+    const roster = await json<Member[]>(await api(owner, base + "/members"));
+    const member = roster.find((m) => m.role === "administrator")!;
+    expect(member).toBeDefined();
+    // Revoke while this already-open panel still has the earlier role.
+    await page.route("**" + path, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      expect(
+        (
+          await api(owner, base + "/members/" + member.userId, "PATCH", {
+            role: "researcher",
+            expectedVersion: member.version,
+          })
+        ).status(),
+      ).toBe(204);
+      await route.continue();
+    });
+    const refusal = page.waitForResponse(
+      (res) => res.url().endsWith(path) && res.request().method() === "POST",
+    );
+    await quick.press("Enter");
+    expect((await refusal).status()).toBe(403);
+    await expect(card.getByText("Role witness", { exact: true })).toBeVisible();
+    await expect(quick).toHaveCount(0);
+    await expect(
+      card.getByRole("button", { name: "Edit Role witness" }),
+    ).toHaveCount(0);
+    const persisted = await json<{ keywords: Array<{ label: string }> }>(
+      await api(owner, path),
+    );
+    expect(persisted.keywords.map((k) => k.label)).toEqual(["Role witness"]);
+  } finally {
+    await Promise.all([owner.close(), admin.close()]);
+  }
+});

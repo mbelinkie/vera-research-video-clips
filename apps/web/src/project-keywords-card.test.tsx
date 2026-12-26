@@ -129,6 +129,57 @@ describe("mounted project keywords", () => {
     expect(panel.host.querySelector("button")).toBeNull();
   });
 
+  it("refreshes the membership when a cached Producer write is denied", async () => {
+    const denied = vi.fn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture()))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "project_access_denied",
+              message: "You do not have access to this project.",
+              retryable: false,
+            },
+          },
+          { status: 403 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(keywordCatalogFixture()));
+    vi.stubGlobal("fetch", fetch);
+    const scoped = { ...source, onKeywordPermissionDenied: denied };
+    panel = await renderPanel(
+      <ProjectKeywordsCard source={scoped} role="administrator" />,
+    );
+    await act(async () =>
+      panel!.type(panel!.find("[data-kw-quick]"), "Denied"),
+    );
+    await act(async () =>
+      panel!
+        .find("form")
+        .dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    );
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
+    expect(panel.host.textContent).not.toContain("Retry save");
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    // The parent invalidates the cached role before re-reading the roster.
+    await panel.rerender(
+      <ProjectKeywordsCard source={scoped} role={undefined} />,
+    );
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await panel.rerender(
+      <ProjectKeywordsCard source={scoped} role="researcher" />,
+    );
+    expect(panel.host.textContent).toContain("Ocean");
+    expect(panel.host.querySelector("[data-kw-quick]")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it("ignores a late read from a switched project and shows no unverified keywords", async () => {
     const old = deferredResponse();
     const next = deferredResponse();

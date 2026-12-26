@@ -220,7 +220,13 @@ export function ProjectKeywordsCard({
             ? cause.message
             : "Could not save keyword.",
       );
-      if (confirmed) setCatalog(undefined);
+      if (cause instanceof KeywordRequestError && cause.status === 403) {
+        // A denied write must not let a successful read re-enable controls
+        // using the role cached when the settings dialog was opened.
+        setPending(undefined);
+        setCatalog(undefined);
+        latest.current.source.onKeywordPermissionDenied?.();
+      } else if (confirmed) setCatalog(undefined);
       else if (
         cause instanceof KeywordRequestError &&
         !cause.retryable &&
@@ -238,8 +244,7 @@ export function ProjectKeywordsCard({
           } catch {
             if (valid(scope)) setCatalog(undefined);
           }
-        } else if (cause.status === 401 || cause.status === 403)
-          setCatalog(undefined);
+        } else if (cause.status === 401) setCatalog(undefined);
       }
     } finally {
       if (valid(scope)) {
