@@ -21,7 +21,10 @@ import {
 } from "@research-video/providers/public-egress";
 import { pdfProcessor } from "@research-video/media/pdf-documents";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { pdfFixture } from "../../../tests/fixtures/pdf-document.ts";
+import {
+  pdfFixture,
+  scannedPdfFixture,
+} from "../../../tests/fixtures/pdf-document.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import { createPublicPdfReader } from "./pdf-import.ts";
 
@@ -250,6 +253,31 @@ it("retains exact file bytes, verified page count, and scoped reads; rejects uns
     401,
   );
 }, 30_000);
+
+it("refuses an oversized scanned page before publishing a PDF source", async () => {
+  const owner = await user("Scan owner");
+  const base = await project(owner);
+  const rejected = await upload(
+    base,
+    owner,
+    "oversized-scan",
+    scannedPdfFixture(600, { leadingBlank: true }),
+  );
+  expect(rejected.statusCode, rejected.body).toBe(422);
+  expect(rejected.json()).toMatchObject({
+    error: {
+      code: "invalid_pdf",
+      message: expect.stringMatching(/page 2.*image/i),
+      retryable: false,
+    },
+  });
+  const sources = await cloud.inject({
+    url: `${base}/sources`,
+    headers: auth(owner),
+  });
+  expect(sources.statusCode, sources.body).toBe(200);
+  expect(sources.json()).toEqual([]);
+});
 
 it("distinguishes historical PDFs without retained documents from other missing assets", async () => {
   const owner = await user("Historical PDF owner");

@@ -1,4 +1,5 @@
 export function isTallPdfPage(width: number, height: number): boolean;
+export const maxPdfImagePixels: number;
 export const maxPdfPictureWidth: number;
 export const maxPdfPictureHeight: number;
 export const maxPdfPicturePixels: number;
