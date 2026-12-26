@@ -9,6 +9,7 @@ import {
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import {
   firstPdfLine,
+  longPdfFixture,
   pdfFixture,
   secondPdfLine,
 } from "../fixtures/pdf-document.ts";
@@ -60,6 +61,7 @@ async function pdfWorkspaceScenario(
   tallPageHeight?: 8000 | 14400,
   followup?: "characters" | "rectangles" | "historical",
   viewerCopy = false,
+  longReport = false,
 ) {
   const database = await createMigratedCloudTestDatabase();
   const cloud = createCloudApi({
@@ -95,6 +97,21 @@ async function pdfWorkspaceScenario(
     }
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
+    if (longReport) {
+      for (const label of [
+        "finding",
+        "verdict",
+        ...Array.from({ length: 28 }, (_, i) => `absent ${i + 1}`),
+      ]) {
+        const keyword = await cloud.inject({
+          method: "POST",
+          url: `/api/projects/${research}/keywords`,
+          headers,
+          payload: { label, idempotencyKey: randomUUID() },
+        });
+        expect(keyword.statusCode, keyword.body).toBe(201);
+      }
+    }
     let legacyId: string | undefined;
     let documentGets = 0;
     if (followup === "historical") {
@@ -267,18 +284,84 @@ async function pdfWorkspaceScenario(
     await page.getByLabel("PDF file").setInputFiles({
       name: "Public record.pdf",
       mimeType: "application/pdf",
-      buffer: pdfFixture(
-        firstPdfLine,
-        false,
-        tallPageHeight,
-        followup,
-        undefined,
-        viewerCopy,
-      ),
+      buffer: longReport
+        ? longPdfFixture()
+        : pdfFixture(
+            firstPdfLine,
+            false,
+            tallPageHeight,
+            followup,
+            undefined,
+            viewerCopy,
+          ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    if (longReport) {
+      const progress = workspace.getByRole("status").filter({
+        hasText: /Searching PDF… \d+ of 300 pages/,
+      });
+      const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
+      const pageNumber = workspace.getByRole("textbox", {
+        name: "PDF page number, 1 to 300",
+      });
+      const next = workspace.getByRole("button", { name: "Next page" });
+      await expect(progress).toBeVisible({ timeout: 30_000 });
+      const start = Date.now();
+      await expect(pageNumber).toHaveValue("1");
+      await next.click();
+      await expect(pageNumber).toHaveValue("2");
+      await expect(
+        workspace
+          .getByRole("group", { name: "PDF page 2" })
+          .locator(".pdf-text-layer span")
+          .first(),
+      ).toHaveText("Report page 2: finding");
+      await expect(progress).toBeVisible();
+      const turned = Date.now();
+      await find.fill("finding");
+      await find.fill("");
+      await find.pressSequentially("verdict");
+      await expect(find).toHaveValue("verdict");
+      await expect(progress).toBeVisible();
+      await expect(
+        workspace.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      const typed = Date.now();
+      // Only the final query may publish a result and move to its first match.
+      await expect(workspace.getByText("1 of 90", { exact: true })).toBeVisible(
+        { timeout: 30_000 },
+      );
+      await expect(pageNumber).toHaveValue("3");
+      await expect(
+        workspace.getByRole("button", {
+          name: "finding, 270 mentions. Jump to next",
+        }),
+      ).toBeEnabled({ timeout: 30_000 });
+      await expect(
+        workspace.getByRole("button", {
+          name: "verdict, 90 mentions. Jump to next",
+        }),
+      ).toBeEnabled();
+      await expect(
+        workspace.getByText("+28 no hits", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        workspace.getByText("30 pages not searched", { exact: true }),
+      ).toBeVisible();
+      await expect(progress).toHaveCount(0);
+      console.log(
+        `300-page PDF: rendered next page in ${turned - start}ms; typed final query by ${typed - start}ms; completed Find and keywords by ${Date.now() - start}ms (from first visible indexing status).`,
+      );
+      await workspace.getByRole("button", { name: "Previous match" }).click();
+      await expect(
+        workspace.getByText("90 of 90", { exact: true }),
+      ).toBeVisible();
+      await expect(pageNumber).toHaveValue("297");
+      expect(quotePosts).toBe(0);
+      return;
+    }
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
       firstPdfLine,
       { timeout: 30_000 },
@@ -995,4 +1078,11 @@ test("Viewer finds across printed PDF pages and copies exact words with citation
 }) => {
   test.setTimeout(120_000);
   await pdfWorkspaceScenario(page, false, undefined, undefined, true);
+});
+
+test("300-page PDF turns pages and accepts typing during indexing, then reports exact counts", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, false, undefined, undefined, false, true);
 });

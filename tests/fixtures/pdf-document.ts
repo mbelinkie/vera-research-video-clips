@@ -3,6 +3,37 @@ import { deflateSync } from "node:zlib";
 export const firstPdfLine = "The record includes the first finding.";
 export const secondPdfLine = "The next finding follows on this line.";
 
+/** A real 300-page text report, with 30 blank pages. Each nonblank page
+ * contains one finding; every third nonblank page number also has a verdict.
+ * Filler lines exercise ordinary extraction rather than a one-word PDF. */
+export function longPdfFixture() {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${Array.from({ length: 300 }, (_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count 300 >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  for (let page = 1; page <= 300; page++) {
+    const contents =
+      page % 10 === 0
+        ? ""
+        : `BT /F1 12 Tf 20 TL 40 740 Td (Report page ${page}: finding${page % 3 === 0 ? " verdict" : ""}) Tj ${Array.from({ length: 29 }, (_, i) => `T* (Section ${i + 1} records the evidence and supporting details.) Tj`).join(" ")} ET`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + (page - 1) * 2} 0 R >>`,
+      `<< /Length ${contents.length} >>\nstream\n${contents}\nendstream`,
+    );
+  }
+  // All generated content is ASCII, so character and byte offsets coincide.
+  let pdf = "%PDF-1.7\n";
+  const xref = ["0000000000 65535 f "];
+  for (const [index, object] of objects.entries()) {
+    xref.push(`${String(pdf.length).padStart(10, "0")} 00000 n `);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  return Buffer.from(
+    `${pdf}xref\n0 ${xref.length}\n${xref.join("\n")}\ntrailer\n<< /Size ${xref.length} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`,
+  );
+}
+
 /** `compressed` stores page content the way real PDFs do, as bytes that are not
  * text, so page 1 only opens if every byte arrives unchanged. */
 export function pdfFixture(
