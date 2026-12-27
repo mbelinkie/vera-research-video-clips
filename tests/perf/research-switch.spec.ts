@@ -122,7 +122,11 @@ test("project switches measure cold, warm, Home reopen and refusal; held reads c
             const request = route.request();
             const url = new URL(request.url());
             const decision = decide(
-              { url: request.url(), method: request.method() },
+              {
+                url: request.url(),
+                method: request.method(),
+                body: request.postData(),
+              },
               revoked,
             );
             if (decision.kind === "asset") return route.continue();

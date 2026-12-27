@@ -53,6 +53,7 @@ import {
 } from "@research-video/storage";
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { createSourceKeywordGuardDatabase } from "../../../tests/fixtures/source-keyword-guard-database.ts";
 
 import {
   CatalogConflictError,
@@ -60,7 +61,7 @@ import {
   SharedProjectCatalog,
 } from "./index.ts";
 
-const databases = new Set<PGlite>();
+const databases = new Set<{ close(): Promise<void> }>();
 
 async function createCatalogTestDatabase() {
   const database = await createMigratedCloudTestDatabase();
@@ -5975,7 +5976,10 @@ describe("project local processing policy", () => {
   });
 
   it("projects keyword counts from only the latest completed scan per source", async () => {
-    const { database, catalog, store } = await authorityCatalog();
+    const database = await createSourceKeywordGuardDatabase();
+    databases.add(database);
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
     const owner = authorityActor("latest-scan-owner");
     await catalog.registerUser(owner, "Latest Scan Owner", "latest_scan_owner");
     const project = await catalog.createProject(owner, {
@@ -6094,6 +6098,11 @@ describe("project local processing policy", () => {
       [sources[3], "pending", null],
     ]);
     expect(projection.matchedSourceCount).toBe(4);
+    const outsider = authorityActor("1046-outsider");
+    await catalog.registerUser(outsider, "Outside Project");
+    await expect(
+      catalog.listSourceKeywordHits(outsider, project.id, projection.query),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
     expect(projection.rows[0]?.hits.identity).toEqual({
       kind: "video",
       transcriptVersionId: transcripts[0],
@@ -6644,6 +6653,19 @@ describe("project local processing policy", () => {
     });
     await expect(
       catalog.resolveSourceKeywordHit(owner, other.id, resolverInput),
+    ).resolves.toBeNull();
+    await expect(
+      catalog.resolveSourceKeywordHit(outsider, project.id, resolverInput),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, {
+        ...resolverInput,
+        identity: {
+          kind: "video",
+          transcriptVersionId: transcripts[2]!,
+          scanId: randomUUID(),
+        },
+      }),
     ).resolves.toBeNull();
     // A keyword edit advances the set version: the identical source rows can
     // no longer offer those exact hits, and the response revision must change.

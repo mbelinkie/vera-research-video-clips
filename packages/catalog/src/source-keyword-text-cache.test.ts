@@ -6,7 +6,7 @@ import {
   ExtensionCaptureRequestSchema,
   SourceKeywordHitsQuerySchema,
 } from "@research-video/contracts";
-import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { createSourceKeywordGuardDatabase } from "../../../tests/fixtures/source-keyword-guard-database.ts";
 import { savedPageRequest } from "../../../tests/fixtures/saved-page.ts";
 import {
   pdfFixture,
@@ -19,7 +19,7 @@ import {
 } from "./source-keyword-text-cache.ts";
 
 it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses stale results and retries errors", async () => {
-  const db = await createMigratedCloudTestDatabase();
+  const db = await createSourceKeywordGuardDatabase();
   try {
     const store = new MemoryTranscriptObjectStore();
     let catalog = new SharedProjectCatalog(db, store);
@@ -230,6 +230,16 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
       aliasPhrase: "speech",
     });
     await expect(resolve(settled, blank.id)).resolves.toBeNull();
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, id, {
+        ...resolveInput(settled, web.id),
+        identity: {
+          kind: "web_page",
+          contentKey: "f".repeat(64),
+          matcherVersion: 1,
+        },
+      }),
+    ).resolves.toBeNull();
     await expect(
       catalog.resolveSourceKeywordHit(owner, id, {
         ...resolveInput(settled, web.id),

@@ -159,7 +159,11 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                 url.searchParams.get("sort") === "recent"
                 ? recentModel
                 : model
-            )({ url: request.url(), method: request.method() });
+            )({
+              url: request.url(),
+              method: request.method(),
+              body: request.postData(),
+            });
             if (decision.kind === "asset") return route.continue();
             if (decision.kind === "blocked") {
               blocked.push(

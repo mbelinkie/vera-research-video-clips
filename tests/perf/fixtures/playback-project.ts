@@ -76,7 +76,7 @@ export const words2 = published2.transcript.tokens.map((token) => token.text);
 export const offsets = wordOffsets(words);
 export const offsets2 = wordOffsets(words2);
 
-export function playbackRoute(request: { url: string; method: string }) {
+export function playbackRoute(request: Parameters<typeof route1>[0]) {
   const url = new URL(request.url);
   const second =
     url.pathname === scope + "/sources/" + source2.id ||
