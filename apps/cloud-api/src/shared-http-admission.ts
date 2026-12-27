@@ -3,7 +3,7 @@
 // application work is still running, so neither one decides anything here: the
 // request keeps its lease until its own work has ended, then gives it back.
 // Work that never ends keeps the lease, and the drain refuses.
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
   SharedProcessAdmission,
   WorkAdmission,
@@ -22,6 +22,28 @@ type RequestState = {
 const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as PromiseLike<unknown> | null | undefined)?.then ===
   "function";
+
+/** Fastify's reply thenable can stay pending after a response is cut off.
+ * Settle the wait for transport so the handler itself can finish. */
+function settleReplyOnClose(reply: FastifyReply) {
+  const then = reply.then.bind(reply);
+  const { raw } = reply;
+  reply.then = (fulfilled, rejected) => {
+    const delivery = new Promise<void>((resolve, reject) => {
+      const finish = () => {
+        raw.off("close", finish);
+        resolve();
+      };
+      if (raw.destroyed) return finish();
+      raw.once("close", finish);
+      then(finish, (error) => {
+        raw.off("close", finish);
+        reject(error);
+      });
+    });
+    void delivery.then(fulfilled, rejected);
+  };
+}
 
 export function installSharedHttpAdmission(
   app: FastifyInstance,
@@ -61,6 +83,7 @@ export function installSharedHttpAdmission(
         statusCode: 400,
         code: "client_disconnected",
       });
+    settleReplyOnClose(reply);
     // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
       state.transportEnded = true;
