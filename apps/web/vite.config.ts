@@ -118,6 +118,8 @@ export function webConfig(
     build: {
       outDir: target === "hosted" ? "../../dist/web" : "../../dist/desktop-web",
       emptyOutDir: true,
+      // A single hosted stylesheet lets gzip compress across feature styles.
+      cssCodeSplit: target === "desktop",
       // The performance runner opts in with --manifest; release builds omit it.
       manifest: false,
     },
