@@ -923,7 +923,11 @@ async function captureSide(
     // (#423). The whole design region fits in the viewport after scrolling
     // the outer document; use the same Chromium clip without capturing
     // beyond the viewport.
-    groupedSpotlight,
+    // The saved web page fits the app's window (#1009), so Playwright no
+    // longer captures it beyond the viewport, while the tall review page always
+    // was. That mode alone makes Chromium pick another monospace font and
+    // re-raster rounded corners one level apart. Take both sides in the window.
+    groupedSpotlight || region.design.frameHeight !== undefined,
   );
   if (groupedSpotlight)
     await assertGroupedSpotlightScroll(page, groupedSpotlightScrollLimit);

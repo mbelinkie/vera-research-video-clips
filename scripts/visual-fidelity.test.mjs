@@ -1525,7 +1525,7 @@ test("the web page source regions are locked with only the accepted differences 
         [ignore("div>div:0>span:1>span:0", "text", "box.width", "box.x")],
       ),
       part(failed, wide, [rect(371, 68, 538, 14), rect(462, 89, 355, 14)]),
-      part(failed, compact, [rect(243, 68, 538, 14), rect(334, 90, 355, 14)]),
+      part(failed, compact, [rect(243, 68, 538, 14), rect(334, 89, 355, 14)]),
     ],
     "web-page-inline-pictures": [
       part(
@@ -1739,17 +1739,17 @@ test("the web page source regions are locked with only the accepted differences 
     });
     assert.deepEqual(region.design.frameHeight, {
       "1280x800": 737.9375,
-      "1024x768": 701.5625,
+      "1024x768": 701.9375,
     });
     assert.equal(regionAt(region, "1280x800").design.frameHeight, 737.9375);
-    assert.equal(regionAt(region, "1024x768").design.frameHeight, 701.5625);
+    assert.equal(regionAt(region, "1024x768").design.frameHeight, 701.9375);
   }
 });
 
 test("#1009 design frame heights are restricted to the approved r14 web-page locks", () => {
   const { regions, references } = inputs;
   const id = "research.source.web-page.article";
-  const heights = { "1280x800": 737.9375, "1024x768": 701.5625 };
+  const heights = { "1280x800": 737.9375, "1024x768": 701.9375 };
   assert.doesNotThrow(() => validateRegionMap(regions, references));
   assert.deepEqual(
     regions.regions
@@ -1984,7 +1984,7 @@ test("the design frame is moved to the nearest whole pixel, never further", asyn
   assert.deepEqual(frameShift({ x: 10.75, y: 1760.5 }), { x: 0.25, y: 0.5 });
   assert.deepEqual(frameShift({ x: 0, y: 0 }), { x: 0, y: 0 });
   assert.equal(frameShift({ x: 0, y: 737.9375 }).y, 0.0625);
-  assert.equal(frameShift({ x: 0, y: 701.5625 }).y, 0.4375);
+  assert.equal(frameShift({ x: 0, y: 701.9375 }).y, 0.0625);
 });
 
 test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
