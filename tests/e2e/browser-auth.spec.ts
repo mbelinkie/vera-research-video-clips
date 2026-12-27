@@ -42,6 +42,7 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "renew1054owner"
   | "live276owner"
   | "rights335owner"
   | "expiry622owner"
@@ -2327,7 +2328,7 @@ for (const place of ["Home", "project header", "denied link"] as const) {
 test("1054 source link draft returns only after the same member is readmitted", async ({
   browser,
 }) => {
-  const project = await sharedProject(browser);
+  const project = await sharedProject(browser, ["renew1054owner", "bob"]);
   const [owner, editor] = project.actors;
   const { page, context } = editor!;
   const dialog = page.getByRole("dialog", { name: "Add a source" });

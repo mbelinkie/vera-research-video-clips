@@ -118,6 +118,7 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "renew1054owner",
   "live276owner",
   "rights335owner",
   "expiry622owner",
