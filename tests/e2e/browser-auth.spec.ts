@@ -1782,11 +1782,33 @@ test("850 signing out while the identity provider is unreachable ends the sessio
     });
   try {
     await provider(false);
+    const revoked = Promise.withResolvers<void>();
+    const deliverLogout = Promise.withResolvers<void>();
+    await context.route("**/cloud-api/api/projects", async (route) => {
+      await revoked.promise;
+      await route.continue();
+    });
     const page = await signIn(context, "signin850");
     const kept = await context.cookies();
     await provider(true);
+    const oldRead = page.waitForResponse("**/cloud-api/api/projects");
+    await page.route("**/cloud-api/auth/logout", async (route) => {
+      const response = await route.fetch();
+      revoked.resolve();
+      await deliverLogout.promise;
+      await route.fulfill({ response });
+    });
     const answer = page.waitForResponse("**/cloud-api/auth/logout");
     await signOut(page);
+    // Let the browser receive the old read's refusal before the logout reply.
+    expect((await oldRead).status()).toBe(401);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    deliverLogout.resolve();
     expect((await answer).status()).toBe(200);
     await expect(
       page.getByRole("button", { name: "Sign in", exact: true }),
