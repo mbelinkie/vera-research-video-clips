@@ -18,13 +18,15 @@ import {
   type LoginAttemptStore,
 } from "./flow.ts";
 import {
-  LOGIN_COOKIE,
+  loginCookieName,
+  loginCookieNames,
   SESSION_COOKIE,
   MemorySessionStore,
   SIGNED_IN_MS,
   clearCookie,
   cookieHeader,
   readCookie,
+  surplusLoginCookies,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
@@ -44,6 +46,11 @@ export type FrontDoorSession = Readonly<{
   active(): void;
 }>;
 /** The one sign-in authority. Both listeners provide it; neither checks a second time elsewhere. */
+export type SignOutHandler = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+) => Promise<{ logoutUrl: string }>;
+
 export interface FrontDoorSessions {
   readonly origin: string;
   /** The Mac-only listener, which a tunnel can never reach. */
@@ -60,10 +67,7 @@ export interface FrontDoorSessions {
     | undefined;
   onEnd(listener: (key: string) => void): void;
   /** Ends this browser's session and clears its cookies. */
-  signOut(
-    request: FastifyRequest,
-    reply: FastifyReply,
-  ): Promise<{ logoutUrl: string }>;
+  signOut: SignOutHandler;
 }
 
 export interface BrowserAuth {
@@ -73,6 +77,7 @@ export interface BrowserAuth {
     downtime?: PlannedDowntime,
     /** Whether Authoring is closed to whoever asks (#306). */
     authoringGated?: (request: FastifyRequest) => boolean,
+    sharedSignOut?: SignOutHandler,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
@@ -248,7 +253,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     await sessions.invalidate(id);
     reply.header("set-cookie", [
       clearCookie(SESSION_COOKIE),
-      clearCookie(LOGIN_COOKIE),
+      ...loginCookieNames(request.headers.cookie).map(clearCookie),
     ]);
     return { logoutUrl: options.provider.logoutUrl() };
   };
@@ -338,7 +343,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime, authoringGated) {
+    routes(app, downtime, authoringGated, sharedSignOut) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
         if (
@@ -373,10 +378,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const admissionClock = await options.catalog.pilotAdmissionClock();
         const login = beginLogin(now(), query.returnTo);
         await attempts.put({ ...login.pending, admissionClock });
-        reply.header(
-          "set-cookie",
-          cookieHeader(LOGIN_COOKIE, login.browserBinding, 300),
-        );
+        reply.header("set-cookie", [
+          cookieHeader(loginCookieName(login.state), login.browserBinding, 300),
+          ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+        ]);
         return reply.code(303).redirect(
           options.provider.authorizeUrl({
             state: login.state,
@@ -386,8 +391,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
       });
       app.get("/auth/callback", async (request, reply) => {
-        // Clear transaction binding on *every* callback result, including failures.
-        reply.header("set-cookie", clearCookie(LOGIN_COOKIE));
+        // Only a well-formed state identifies a binding to clear. Even a
+        // malformed code or failed exchange must not clear another flow.
+        const stateSchema = z.string().regex(/^[\w-]{43}$/u);
+        const state = z.object({ state: stateSchema }).safeParse(request.query);
+        if (state.success)
+          reply.header(
+            "set-cookie",
+            clearCookie(loginCookieName(state.data.state)),
+          );
         const refuse = () => {
           // This fixed presentation hint grants no authority. Preserve the JSON
           // contract for API clients; never reflect code, state or returnTo.
@@ -402,7 +414,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const query = z
           .object({
             code: z.string().min(1).max(4096),
-            state: z.string().regex(/^[\w-]{43}$/u),
+            state: stateSchema,
           })
           .safeParse(request.query);
         if (!query.success) return refuse();
@@ -412,7 +424,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           !matchesCallback(
             pending,
             query.data.state,
-            readCookie(request.headers.cookie, LOGIN_COOKIE),
+            readCookie(
+              request.headers.cookie,
+              loginCookieName(query.data.state),
+            ),
             now(),
           )
         )
@@ -464,14 +479,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             throw error;
           }
           await sessions.flush();
-          reply.header("set-cookie", [
-            clearCookie(LOGIN_COOKIE),
+          reply.header(
+            "set-cookie",
             cookieHeader(
               SESSION_COOKIE,
               id,
               Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
             ),
-          ]);
+          );
           return reply.code(303).redirect(pending.returnTo);
         } catch {
           return refuse();
@@ -522,7 +537,11 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           return noticeFor(downtime, actor);
         });
       }
-      app.post("/auth/logout", signOut);
+      app.post(
+        "/auth/logout",
+        { ...(sharedSignOut && { config: { sharedSignOut: true } }) },
+        sharedSignOut ?? signOut,
+      );
     },
   };
 }

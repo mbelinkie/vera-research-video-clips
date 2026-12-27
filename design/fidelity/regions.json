@@ -1941,6 +1941,10 @@
           "1280x800": "#F1280",
           "1024x768": "#F1024"
         },
+        "frameHeight": {
+          "1280x800": 737.9375,
+          "1024x768": 701.9375
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -1987,6 +1991,10 @@
         "frame": {
           "1280x800": "#F1280",
           "1024x768": "#F1024"
+        },
+        "frameHeight": {
+          "1280x800": 737.9375,
+          "1024x768": 701.9375
         },
         "window": {
           "width": 1600,
@@ -2193,15 +2201,30 @@
             }
           },
           {
+            "action": "wait",
+            "target": {
+              "role": "button",
+              "name": "Show hidden (1)"
+            }
+          },
+          {
             "action": "click",
             "target": {
               "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Interview, Dr. Lena Ortiz (raw).m4a\"]"
             }
           },
           {
+            "action": "wait",
+            "target": {
+              "role": "button",
+              "name": "Show hidden (2)"
+            }
+          },
+          {
             "action": "click",
             "target": {
-              "selector": "[data-f=\"showhidden\"]"
+              "role": "button",
+              "name": "Show hidden (2)"
             }
           }
         ]
@@ -4010,7 +4033,7 @@
         "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. Four lines of text differ (the Producer approved them on #903), and so does the page showing behind the notice's four rounded corners. #903 owns the lock."
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. What still differs is 92 pixels at the notice's four rounded corners, where the page behind shows through. The lock is #1077."
     },
     {
       "id": "research.account.signin-unavailable",

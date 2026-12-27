@@ -16,6 +16,8 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
+import { ProjectRightsBasisCard } from "./project-rights-basis-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
 import { ProjectDescriptionCard } from "./project-description-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
@@ -54,11 +56,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     cards: [
       ["name", "Project name", ""],
       ["desc", "Description", ""],
-      [
-        "rights",
-        "Rights basis",
-        "You can’t confirm the rights basis here yet.",
-      ],
+      ["rights", "Rights basis", ""],
     ],
   },
   {
@@ -83,7 +81,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
       "What people see while they research and write. Each setting says when a change shows up.",
     subs: ["keywords", "presenter", "pace", "cutwarn"],
     cards: [
-      ["keywords", "Keywords", "You can’t add keywords here yet."],
+      ["keywords", "Keywords", ""],
       ["presenter", "Presenter image", notYet],
       ["pace", "Narration pace", notYet],
       [
@@ -469,17 +467,6 @@ function UnavailableControls({
     </label>
   );
   switch (id) {
-    case "rights":
-      return (
-        writable && (
-          <div className="ps-stack">
-            {radio("Fair use (research and commentary)")}
-            {radio("Licensed or public domain")}
-            {radio("Permission on file")}
-            {button("Confirm for this project")}
-          </div>
-        )
-      );
     case "svc-asr":
     case "svc-mt":
     case "svc-tts":
@@ -503,16 +490,6 @@ function UnavailableControls({
           {radio("Limit to")}
           {input("Monthly limit in dollars", "number")}
         </div>
-      );
-    case "keywords":
-      return (
-        writable && (
-          <div className="ps-row">
-            {input("New keyword")}
-            {button("Add")}
-            {button("Add with details…")}
-          </div>
-        )
       );
     case "presenter":
       return writable && button("Upload image…");
@@ -618,12 +595,14 @@ export function ResearchSettingsR7({
   source,
   role,
   members,
+  producerNames = [],
   onClose,
   onEscape,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
   members: ReactNode;
+  producerNames?: readonly string[];
   onClose: () => void;
   /** Returns true when Escape closed something inside the panel instead. */
   onEscape?: (() => boolean) | undefined;
@@ -667,7 +646,20 @@ export function ResearchSettingsR7({
         if (help?.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (!onEscape?.()) onClose();
+        const cancelRights =
+          dialog.current?.querySelector<HTMLButtonElement>("[data-rt-cancel]");
+        if (cancelRights) {
+          cancelRights.click();
+          return;
+        }
+        const form = (event.target as Element | null)?.closest?.(
+          "[data-kw-form]",
+        );
+        if (form) {
+          const cancel =
+            form.querySelector<HTMLButtonElement>("[data-kw-f-cancel]");
+          if (cancel && !cancel.disabled) cancel.click();
+        } else if (!onEscape?.()) onClose();
         return;
       }
       if (!dialog.current || event.defaultPrevented) return;
@@ -786,6 +778,19 @@ export function ResearchSettingsR7({
               {section.cards.map(([id, label, reason, deferred]) =>
                 id === "transcripts" && role ? (
                   <SourceCaptionsCard
+                    key={source.projectId}
+                    source={source}
+                    role={role}
+                  />
+                ) : id === "rights" && role ? (
+                  <ProjectRightsBasisCard
+                    key={`${id}:${source.projectId}`}
+                    source={source}
+                    role={role}
+                    producerNames={producerNames}
+                  />
+                ) : id === "keywords" ? (
+                  <ProjectKeywordsCard
                     key={source.projectId}
                     source={source}
                     role={role}

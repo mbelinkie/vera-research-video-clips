@@ -598,7 +598,7 @@
       "sites": [
         {
           "file": "page-picture-workspace.tsx",
-          "text": "Editing text regions is not available yet."
+          "text": "Text regions cannot be edited with Draw box."
         }
       ]
     },
@@ -663,18 +663,6 @@
       ]
     },
     {
-      "id": "settings.rights",
-      "area": "settings",
-      "control": "Project settings: Rights basis",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/335",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"rights\", \"Rights basis\""
-        }
-      ]
-    },
-    {
       "id": "settings.svc-asr",
       "area": "settings",
       "control": "Project settings: Online transcription",
@@ -719,18 +707,6 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"limit\", \"Monthly limit\""
-        }
-      ]
-    },
-    {
-      "id": "settings.keywords",
-      "area": "settings",
-      "control": "Project settings: Keywords",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1008",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"keywords\", \"Keywords\""
         }
       ]
     },

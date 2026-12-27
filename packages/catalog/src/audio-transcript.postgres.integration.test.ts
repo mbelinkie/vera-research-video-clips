@@ -74,8 +74,9 @@ it.skipIf(!enabled)(
       );
       expect(new Set(backendIds).size).toBe(2);
       const migrations = new URL("../../db-cloud/migrations/", import.meta.url);
+      // A live database already has the later migrations: only 0116 is missing.
       for (const file of await readdir(migrations))
-        if (/^\d+_.+\.sql$/u.test(file) && file < "0116_")
+        if (/^\d+_.+\.sql$/u.test(file) && !file.startsWith("0116_"))
           await copyFile(new URL(file, migrations), join(prior, file));
       await runCloudMigrations(a, prior);
 
@@ -148,9 +149,9 @@ it.skipIf(!enabled)(
         "UPDATE library_audio_assets SET speech_transcript=$3::jsonb WHERE project_id=$1 AND source_id=$2",
         [project.id, legacy.id, JSON.stringify(transcript)],
       );
-      expect(await runCloudMigrations(a)).toContain(
+      expect(await runCloudMigrations(a)).toEqual([
         "0116_library_audio_transcript_jobs",
-      );
+      ]);
       expect(
         await left.library.getAudioTranscriptStatus(
           owner,

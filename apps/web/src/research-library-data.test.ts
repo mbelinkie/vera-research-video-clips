@@ -627,3 +627,20 @@ describe("saved source picture receipt lookup (#696)", () => {
     },
   );
 });
+
+it("passes keyword ID and pagination to the server and uses only the returned source rows", async () => {
+  const request = vi.fn(async () => Response.json([]));
+  const keywordId = "019fbd01-1c70-72ea-8dbc-000000000099";
+  const read = catalogPageReader(
+    request,
+    projectId,
+    `keywordId=${keywordId}&offset=30&hidden=exclude`,
+    true,
+  );
+  expect(await read(signal)).toEqual([]);
+  expect(request).toHaveBeenCalledWith(
+    `/api/projects/${projectId}/sources?keywordId=${keywordId}&offset=30&hidden=exclude&includeLoggedCounts=true&known=`,
+    { signal },
+    undefined,
+  );
+});

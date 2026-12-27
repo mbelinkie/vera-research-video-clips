@@ -51,6 +51,10 @@ export type ProjectSettingsSource = Readonly<{
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
   onDescriptionOpen?: (() => void) | undefined;
+  onKeywordsChanged?: (() => void) | undefined;
+  onKeywordPermissionDenied?: (() => void) | undefined;
+  onOpenKeywordSources?:
+    ((keyword: { id: string; label: string }) => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
@@ -300,10 +304,30 @@ export function ResearchProjectSettings(
   });
   return (
     <ResearchSettingsR7
-      source={props}
+      source={{
+        ...props,
+        onKeywordPermissionDenied: () => {
+          const controller = lifetime.current;
+          if (!controller || !active(controller)) return;
+          // The open panel's cached role is no longer authoritative.
+          setMembers(undefined);
+          setInvitations([]);
+          void refresh(controller).then(() => {
+            if (active(controller)) latest.current.onChanged?.();
+          });
+        },
+      }}
       role={members?.find((member) => member.userId === props.selfUserId)?.role}
       onClose={props.onClose}
       onEscape={closeMemberMenu}
+      producerNames={
+        members
+          ?.filter(
+            (member) =>
+              member.role === "owner" || member.role === "administrator",
+          )
+          .map((member) => member.displayName) ?? []
+      }
       members={
         members ? (
           <LiftedVeraProjectMembers

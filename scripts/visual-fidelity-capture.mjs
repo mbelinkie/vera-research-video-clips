@@ -331,6 +331,8 @@ async function runStep(page, step, side, viewport) {
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
   else if (step.action === "select") await locator.selectOption(step.value);
+  else if (step.action === "wait")
+    await locator.waitFor({ state: "visible", timeout: 30_000 });
   return "done";
 }
 
@@ -921,7 +923,11 @@ async function captureSide(
     // (#423). The whole design region fits in the viewport after scrolling
     // the outer document; use the same Chromium clip without capturing
     // beyond the viewport.
-    groupedSpotlight,
+    // The saved web page fits the app's window (#1009), so Playwright no
+    // longer captures it beyond the viewport, while the tall review page always
+    // was. That mode alone makes Chromium pick another monospace font and
+    // re-raster rounded corners one level apart. Take both sides in the window.
+    groupedSpotlight || region.design.frameHeight !== undefined,
   );
   if (groupedSpotlight)
     await assertGroupedSpotlightScroll(page, groupedSpotlightScrollLimit);
@@ -1286,7 +1292,31 @@ export async function openDesign(
   );
   await assertMembersRosterPreset(page, region);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
+  if (region.design.frameHeight !== undefined) {
+    // The review wrapper also contains the jump controls; resize only its
+    // sized app child so the original body is laid out at its new height.
+    await page
+      .locator(`${region.design.frame} > :last-child`)
+      .evaluate((element, height) => {
+        element.style.height = `${height}px`;
+      }, region.design.frameHeight);
+  }
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
+  if (region.design.frameHeight !== undefined) {
+    // Preserve the fractional body origin of the r5 app at each viewport.
+    // The validator restricts this correction to the two r14 web-page locks.
+    await page
+      .locator(region.design.frame)
+      .first()
+      .evaluate(
+        (element, shift) => {
+          const top = Number.parseFloat(getComputedStyle(element).top) || 0;
+          element.style.position = "relative";
+          element.style.top = `${top + shift}px`;
+        },
+        frameShift({ x: 0, y: region.design.frameHeight }).y,
+      );
+  }
   await assertSigninBrowserFrame(page, region, viewportName);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
   return { context, page, log, groupedSpotlightScrollLimit };

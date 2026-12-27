@@ -113,6 +113,7 @@ import {
   LanguageTagSchema,
   TranscriptWorkspaceResponseSchema,
   type TranscriptWorkspaceResponse,
+  rightsBasisRequiredMessage,
 } from "@research-video/contracts";
 import {
   currentExportWorkerAdvertisement,
@@ -2699,6 +2700,8 @@ function localFailureMessage(
   if (candidateCode === "local_original_relink_required") {
     return LocalOriginalRelinkMessage;
   }
+  if (candidateCode === "rights_basis_required")
+    return rightsBasisRequiredMessage;
   if (candidateCode === "offline_transcript_not_authorized") {
     return "Reconnect to verify project access before reviewing this cached transcript.";
   }
@@ -2748,6 +2751,7 @@ const SafeLocalMessageCodes = new Set([
 ]);
 
 const SafeLocalErrorCodes = new Set([
+  "rights_basis_required",
   "working_files_busy",
   "working_files_unavailable",
   "local_original_relink_required",

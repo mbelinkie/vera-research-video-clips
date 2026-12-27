@@ -61,6 +61,7 @@ import { SoundWaveform } from "./sound-waveform.tsx";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
 import { registeredFile, useLocalOriginal } from "./local-file-player.tsx";
 
+import { keywordPhrasesFor } from "./project-keyword-phrases.ts";
 import { useProjectKeywords } from "./video-transcript-records.ts";
 import {
   moveAudioBound,
@@ -866,7 +867,11 @@ export function AudioWorkspace({
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
   const keywordHits = useMemo(
-    () => audioKeywordHits(transcript.data ?? undefined, keywords),
+    () =>
+      audioKeywordHits(
+        transcript.data ?? undefined,
+        keywordPhrasesFor(keywords, transcript.data?.track.language),
+      ),
     [transcript.data, keywords],
   );
   const matches = useMemo(

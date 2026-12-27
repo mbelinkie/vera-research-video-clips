@@ -46,6 +46,19 @@ export function languagesEquivalent(left: string, right: string): boolean {
   return primaryLanguage(left) === primaryLanguage(right);
 }
 
+/** A project phrase matches text in its own language, or any text for "mul". */
+export function keywordPhraseAppliesTo(
+  phraseLanguage: string,
+  textLanguage: string | undefined,
+): boolean {
+  const language = normalizeLanguageTag(phraseLanguage);
+  return (
+    language === "mul" ||
+    (textLanguage !== undefined &&
+      language === normalizeLanguageTag(textLanguage))
+  );
+}
+
 export function formatLanguageLabel(
   value: string,
   displayLocale = "en",
@@ -2177,6 +2190,68 @@ export const UpdateProjectKeywordRequestSchema = z
     { message: "A keyword update must change at least one editable field." },
   );
 
+// Complete versioned alias snapshot; existing aliases are never removed by Save.
+const keywordDetailsAliasFields = {
+  language: LanguageTagSchema,
+  phrase: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .refine(
+      (value) => validKeywordPhrase(value, 160),
+      "Keyword phrase must contain 1–160 normalized characters.",
+    ),
+  enabled: z.boolean(),
+};
+
+export const UpdateProjectKeywordDetailsRequestSchema = z
+  .strictObject({
+    label: CreateProjectKeywordRequestSchema.shape.label,
+    description: z.string().trim().max(1_000).nullable(),
+    expectedKeywordVersion: z.number().int().positive(),
+    aliases: z
+      .array(
+        z.union([
+          z.strictObject({
+            ...keywordDetailsAliasFields,
+            id: IdSchema,
+            expectedAliasVersion: z.number().int().positive(),
+          }),
+          z.strictObject(keywordDetailsAliasFields),
+        ]),
+      )
+      .min(1)
+      .max(100),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .superRefine((command, context) => {
+    const ids = new Set<string>();
+    let additions = 0;
+    for (const alias of command.aliases) {
+      if ("id" in alias) {
+        if (ids.has(alias.id))
+          context.addIssue({
+            code: "custom",
+            message: "Duplicate saved alias ID.",
+          });
+        ids.add(alias.id);
+      } else {
+        additions++;
+        if (!alias.enabled)
+          context.addIssue({
+            code: "custom",
+            message: "New aliases must be enabled.",
+          });
+      }
+    }
+    if (additions > 20)
+      context.addIssue({
+        code: "custom",
+        message: "Add at most 20 phrases per save.",
+      });
+  });
+
 export const UpdateProjectKeywordResponseSchema = z
   .object({
     projectId: IdSchema,
@@ -2764,6 +2839,58 @@ export const UpdateProjectLocalProcessingResponseSchema =
     enqueuedCount: z.number().int().min(0).max(50),
     remainingUnprocessedCount: z.number().int().nonnegative(),
   }).strict();
+
+/** The legal basis one project uses its sources under. */
+export const RightsBasisSchema = z.enum([
+  "fair_use",
+  "licensed_or_public_domain",
+  "permission_on_file",
+]);
+
+/** The one sentence a person sees when the rights basis gate refuses. */
+export const rightsBasisRequiredMessage =
+  "A Producer must confirm this project's rights basis before paid online work or media export.";
+
+/** Version 0 is not confirmed. Each confirmation or change adds a version. */
+export const ProjectRightsBasisSchema = z
+  .object({
+    projectId: IdSchema,
+    version: z.number().int().nonnegative(),
+    state: z.enum(["not_confirmed", "confirmed"]),
+    basis: RightsBasisSchema.optional(),
+    confirmedBy: ProjectVideoReviewActorSchema.optional(),
+    confirmedAt: UtcTimestampSchema.optional(),
+    /** Exports requested under the current version. Retries are not counted. */
+    exportsCovered: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(
+    (value) => {
+      const confirmed = value.state === "confirmed";
+      return (
+        value.version > 0 === confirmed &&
+        [value.basis, value.confirmedBy, value.confirmedAt].every(
+          (evidence) => (evidence !== undefined) === confirmed,
+        )
+      );
+    },
+    { message: "Rights basis evidence is present exactly when confirmed." },
+  );
+
+export const UpdateProjectRightsBasisRequestSchema = z
+  .object({
+    basis: RightsBasisSchema,
+    expectedVersion: z.number().int().nonnegative(),
+    expectedExportsCovered: z.number().int().nonnegative().optional(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
+export const UpdateProjectRightsBasisResponseSchema =
+  ProjectRightsBasisSchema.safeExtend({
+    /** Exports covered by the previous basis when the command was saved. */
+    previousExportsCovered: z.number().int().nonnegative(),
+  });
 
 export const UpdateOwnProjectVideoFlagRequestSchema = z
   .object({
@@ -8437,6 +8564,14 @@ export const ExportRequestSchema = z
     selection: ClipSelectionSchema,
     sourceLanguageClass: ExportSourceLanguageClassSchema,
     sourceRights: ExportSourceRightsSnapshotSchema.optional(),
+    /** The project basis it was requested under. Absent on older exports. */
+    rightsBasis: z
+      .object({
+        version: z.number().int().positive(),
+        basis: RightsBasisSchema,
+      })
+      .strict()
+      .optional(),
     subtitleTracks: ExportSubtitleTrackSnapshotsSchema.optional(),
     noSpeechAttestation: NoSpeechAttestationSchema.optional(),
     preset: ExportPresetSnapshotSchema,
@@ -11176,6 +11311,9 @@ export type WithdrawProjectKeywordSuggestionRequest = z.infer<
 export type WithdrawProjectKeywordSuggestionResponse = z.infer<
   typeof WithdrawProjectKeywordSuggestionResponseSchema
 >;
+export type UpdateProjectKeywordDetailsRequest = z.infer<
+  typeof UpdateProjectKeywordDetailsRequestSchema
+>;
 export type UpdateProjectKeywordRequest = z.infer<
   typeof UpdateProjectKeywordRequestSchema
 >;
@@ -11272,6 +11410,10 @@ export type ProjectKeywordScanArtifactUploadGrant = z.infer<
 >;
 export type ProjectKeywordScanArtifactDownloadTarget = z.infer<
   typeof ProjectKeywordScanArtifactDownloadTargetSchema
+>;
+export type ProjectRightsBasis = z.infer<typeof ProjectRightsBasisSchema>;
+export type UpdateProjectRightsBasisRequest = z.infer<
+  typeof UpdateProjectRightsBasisRequestSchema
 >;
 export type UpdateProjectLocalProcessingRequest = z.infer<
   typeof UpdateProjectLocalProcessingRequestSchema

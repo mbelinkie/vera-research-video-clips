@@ -14,3 +14,8 @@ Sound recordings do not need a role. When automatic processing is enabled,
 Research writes out the words by itself, one sound at a time, using local
 speech recognition in the Mac app or on the Research host.
 For a referenced recording, keep the original available on the workstation.
+
+If your session ends while a picture is saving, sign back in to the same
+account. In the reopened form, select the same picture and choose **Add file**
+again with the same details. If the first upload finished, VERA opens the still
+already saved in the Library.

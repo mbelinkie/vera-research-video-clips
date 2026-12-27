@@ -1799,30 +1799,72 @@ describe("files registered by reference", () => {
     );
   });
 
-  it("re-registering a moved file through the picker replaces the stale locator", async () => {
-    const first = join(root, "Moved before re-adding.mp4");
-    await writeFile(
-      first,
-      Buffer.concat([
+  it.each([
+    ["mp4", "mov"],
+    ["mov", "mp4"],
+  ])(
+    "re-registers a moved %s as %s through its legacy receipt",
+    async (from, to) => {
+      const first = join(root, `Before re-adding ${from}.${from}`);
+      const bytes = Buffer.concat([
         await readFile(video),
-        Buffer.from("re-registration padding"),
-      ]),
-    );
-    const source = await register(first);
-    const availability = async () =>
-      (
-        await agent.inject({
-          url: `${project}/local-files/${source.id}/availability`,
-          headers: desktopHeaders(),
-        })
-      ).json();
-    expect(await availability()).toEqual({ status: "available" });
-    const moved = join(scratch, "Moved before re-adding.mp4");
-    await rename(first, moved);
-    expect(await availability()).toEqual({ status: "relink_required" });
-    expect(await register(moved)).toEqual(source);
-    expect(await availability()).toEqual({ status: "available" });
-  }, 30_000);
+        Buffer.from(`re-registration padding ${from}`),
+      ]);
+      await writeFile(first, bytes);
+      const source = await register(first);
+      const identity = {
+        sha256: digest(bytes),
+        byteSize: bytes.length,
+        format: from,
+      };
+      // A receipt written before extension-independent matching was introduced.
+      await database.query(
+        "UPDATE library_sources SET create_fingerprint=$1 WHERE id=$2",
+        [
+          digest(
+            Buffer.from(JSON.stringify({ kind: "local_video", identity })),
+          ),
+          source.id,
+        ],
+      );
+      const availability = async () =>
+        (
+          await agent.inject({
+            url: `${project}/local-files/${source.id}/availability`,
+            headers: desktopHeaders(),
+          })
+        ).json();
+      expect(await availability()).toEqual({ status: "available" });
+      const moved = join(scratch, `Renamed after moving ${from}.${to}`);
+      await rename(first, moved);
+      expect(await availability()).toEqual({ status: "relink_required" });
+      for (const different of [
+        Buffer.concat([bytes.subarray(0, -1), Buffer.from("!")]),
+        Buffer.concat([bytes, Buffer.from("!")]),
+      ]) {
+        await writeFile(first, different);
+        expect((await choose(first, source.id)).statusCode).toBe(409);
+      }
+      expect(await availability()).toEqual({ status: "relink_required" });
+      expect(
+        (
+          await cloudWrite("/local-files", {
+            kind: "image",
+            title: "Wrong kind",
+            identity: { ...identity, format: "png" },
+            width: 480,
+            height: 240,
+            thumbnail: (await sharp(image).resize(240).toBuffer()).toString(
+              "base64",
+            ),
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect(await register(moved)).toEqual(source);
+      expect(await availability()).toEqual({ status: "available" });
+    },
+    30_000,
+  );
 
   it("reports relink-required after the original is rewritten in place between range requests", async () => {
     const path = join(root, "Rewritten in place.mp4");

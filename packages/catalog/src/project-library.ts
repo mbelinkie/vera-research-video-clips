@@ -207,14 +207,13 @@ function createRetry(
       };
 }
 
-async function readCreateReceipt(
+async function findCreateReceipt(
   tx: Session,
   table: "library_sources" | "library_items",
   projectId: string,
   actorId: string,
-  retry: ReturnType<typeof createRetry>,
+  key: string,
 ) {
-  if (!retry) return undefined;
   const actorColumn =
     table === "library_sources" ? "create_actor_id" : "created_by";
   const reuseReceipts =
@@ -230,9 +229,26 @@ async function readCreateReceipt(
     `SELECT id,create_fingerprint,'created' AS disposition FROM ${table}
      WHERE project_id=$1 AND ${actorColumn}=$2 AND create_idempotency_key=$3
      ${reuseReceipts}`,
-    [projectId, actorId, retry.key],
+    [projectId, actorId, key],
   );
-  const existing = result.rows[0];
+  return result.rows[0];
+}
+
+async function readCreateReceipt(
+  tx: Session,
+  table: "library_sources" | "library_items",
+  projectId: string,
+  actorId: string,
+  retry: ReturnType<typeof createRetry>,
+) {
+  if (!retry) return undefined;
+  const existing = await findCreateReceipt(
+    tx,
+    table,
+    projectId,
+    actorId,
+    retry.key,
+  );
   if (existing && existing.create_fingerprint !== retry.fingerprint)
     throw new CatalogConflictError(
       "This idempotency key was already used for a different request.",
@@ -1297,6 +1313,72 @@ export class ProjectLibrary {
       return result(id, "created");
     });
   }
+  // Extension requests identify the submitted URL, not the changing contents
+  // of a remote document. Keep the original request receipt and immutable PDF.
+  private pdfUrlRetry(url: string, key: string) {
+    return {
+      key,
+      fingerprint: createHash("sha256")
+        .update(JSON.stringify(["extension-pdf-url", url]))
+        .digest("hex"),
+    };
+  }
+
+  private async reusePdfUrlInTransaction(
+    tx: Session,
+    actor: Actor,
+    projectId: string,
+    url: string,
+    retry: NonNullable<ReturnType<typeof createRetry>>,
+  ) {
+    const existing = await readCreateReceipt(
+      tx,
+      "library_sources",
+      projectId,
+      actor.userId,
+      retry,
+    );
+    const match =
+      existing?.id ??
+      (
+        await tx.query<{ id: string }>(
+          `SELECT s.id FROM library_sources s
+       JOIN library_pdf_documents d ON (d.project_id,d.source_id)=(s.project_id,s.id)
+       WHERE s.project_id=$1 AND s.kind='pdf' AND s.bibliography->'url'->>'value'=$2
+       ORDER BY s.created_at,s.id LIMIT 1`,
+          [projectId, url],
+        )
+      ).rows[0]?.id;
+    if (!match) return undefined;
+    const ref = await readPdfDocumentRow(tx, projectId, match);
+    await readPdfAsset(this.store, projectId, match, ref);
+    if (!existing) {
+      await tx.query(
+        `INSERT INTO library_source_reuse_receipts(
+           project_id,actor_id,idempotency_key,create_fingerprint,source_id
+         ) VALUES($1,$2,$3,$4,$5)`,
+        [projectId, actor.userId, retry.key, retry.fingerprint, match],
+      );
+    }
+    return {
+      source: await readLibrarySource(tx, projectId, match),
+      disposition: existing?.disposition ?? ("reused" as const),
+    };
+  }
+
+  async reusePdfUrl(actor: Actor, projectId: string, url: string, key: string) {
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      return this.reusePdfUrlInTransaction(
+        tx,
+        actor,
+        projectId,
+        url,
+        this.pdfUrlRetry(url, key),
+      );
+    });
+  }
+
   async publishPdf(
     actor: Actor,
     projectId: string,
@@ -1304,30 +1386,64 @@ export class ProjectLibrary {
     pageCount: number,
     bytes: Uint8Array,
   ) {
+    return (
+      await this.publishPdfWithDisposition(
+        actor,
+        projectId,
+        input,
+        pageCount,
+        bytes,
+      )
+    ).source;
+  }
+
+  async publishPdfWithDisposition(
+    actor: Actor,
+    projectId: string,
+    input: CreateSourceRequest,
+    pageCount: number,
+    bytes: Uint8Array,
+    reuseUrl = false,
+  ) {
     if (
       input.kind !== "pdf" ||
       !("pageCount" in input.details) ||
       input.details.pageCount !== pageCount ||
-      !input.idempotencyKey
+      !input.idempotencyKey ||
+      (reuseUrl && !input.bibliography.url?.value)
     )
       throw new CatalogConflictError("Invalid PDF publication metadata.");
-    const retry = createRetry(
-      CreateSourceRequestSchema.parse(input),
-      `pdf:${pdfDigest(bytes)}`,
-    );
+    const validated = CreateSourceRequestSchema.parse(input);
+    const retry = reuseUrl
+      ? this.pdfUrlRetry(input.bibliography.url!.value, input.idempotencyKey)
+      : createRetry(validated, `pdf:${pdfDigest(bytes)}`)!;
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
-      const existing = await readCreateReplay(
-        tx,
-        "library_sources",
-        projectId,
-        actor.userId,
-        retry,
-      );
-      if (existing) {
-        const ref = await readPdfDocumentRow(tx, projectId, existing);
-        await readPdfAsset(this.store, projectId, existing, ref);
-        return readLibrarySource(tx, projectId, existing);
+      if (reuseUrl) {
+        const reused = await this.reusePdfUrlInTransaction(
+          tx,
+          actor,
+          projectId,
+          input.bibliography.url!.value,
+          retry,
+        );
+        if (reused) return reused;
+      } else {
+        const existing = await readCreateReplay(
+          tx,
+          "library_sources",
+          projectId,
+          actor.userId,
+          retry,
+        );
+        if (existing) {
+          const ref = await readPdfDocumentRow(tx, projectId, existing);
+          await readPdfAsset(this.store, projectId, existing, ref);
+          return {
+            source: await readLibrarySource(tx, projectId, existing),
+            disposition: "created" as const,
+          };
+        }
       }
       const id = randomUUID();
       if (
@@ -1345,7 +1461,10 @@ export class ProjectLibrary {
           "Could not create this PDF source. Try again.",
         );
       await insertPdfAsset(tx, this.store, projectId, id, bytes, { pageCount });
-      return readLibrarySource(tx, projectId, id);
+      return {
+        source: await readLibrarySource(tx, projectId, id),
+        disposition: "created" as const,
+      };
     });
   }
 
@@ -1946,19 +2065,38 @@ export class ProjectLibrary {
     const retry = {
       key: localFileRegistrationKey(identity),
       fingerprint: createHash("sha256")
-        .update(JSON.stringify({ kind: input.kind, identity }))
+        .update(
+          JSON.stringify({
+            kind: input.kind,
+            sha256: identity.sha256,
+            byteSize: identity.byteSize,
+          }),
+        )
         .digest("hex"),
     };
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
-      const existing = await readCreateReplay(
+      const existing = await findCreateReceipt(
         tx,
         "library_sources",
         projectId,
         actor.userId,
-        retry,
+        retry.key,
       );
-      if (existing) return readLibrarySource(tx, projectId, existing);
+      if (existing) {
+        const source = await readLibrarySource(tx, projectId, existing.id);
+        // Legacy receipt fingerprints included the extension-derived format.
+        const saved = "localFile" in source.details && source.details.localFile;
+        if (
+          source.kind === input.kind &&
+          saved &&
+          sameLocalFile(saved, identity)
+        )
+          return source;
+        throw new CatalogConflictError(
+          "This idempotency key was already used for a different request.",
+        );
+      }
       const id = randomUUID();
       if (
         !(await insertLibrarySource(
