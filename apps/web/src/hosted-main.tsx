@@ -3626,6 +3626,7 @@ function App() {
     return (
       <ResearchNoAccessPage
         account={{ name: session.user.displayName }}
+        accountNotice={browserMode ? plannedDowntimeBanner : null}
         auth={{
           authorization,
           csrfToken,
