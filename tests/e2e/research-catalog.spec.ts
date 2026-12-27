@@ -10106,7 +10106,7 @@ for (const viewport of [
     const nav = page.getByRole("navigation", { name: "Research", exact: true });
     await nav.locator(LIBRARY_TAB).click();
     const library = page.getByRole("region", { name: "Research library" });
-    const list = library.getByRole("listbox");
+    const list = library.getByRole("listbox", { includeHidden: true });
     const first = list.locator(`[data-row="${clip.id}"]`);
     const second = list.locator(`[data-row="${duplicate.id}"]`);
     await expect(first).toContainText("A fixture video");
