@@ -11629,3 +11629,233 @@ test("RS-1008 revoked Producer write refreshes membership before retry", async (
     await Promise.all([owner.close(), admin.close()]);
   }
 });
+
+test("#1072 Sources reopens read-only after an Editor becomes a Viewer during a sign-in outage", async ({
+  browser,
+}) => {
+  const p = await sharedProject(browser, ["expiry622owner", "expiry622editor"]);
+  const listReady = deferred();
+  const listRequested = deferred();
+  try {
+    const [owner, editor] = p.actors as [Actor, Actor];
+    const { page } = editor;
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        owner.context,
+        `/__fixture/projects/${p.id}/transcript`,
+        "POST",
+      ),
+    );
+    await openCaptureSource(page, p.id, sourceId);
+    const sessionPath = "**/cloud-api/api/session";
+    await page.route(sessionPath, (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: { code: "signin_unavailable" } },
+      }),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const retry = page.locator("[data-sync-retry]");
+    await expect(retry).toBeVisible();
+
+    const member = (
+      await json<Member[]>(await api(owner.context, p.root + "/members"))
+    ).find(({ userId }) => userId === editor.id)!;
+    expect(
+      (
+        await api(owner.context, p.root + "/members/" + editor.id, "PATCH", {
+          role: "viewer",
+          expectedVersion: member.version,
+        })
+      ).status(),
+    ).toBe(204);
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      listRequested.release();
+      await listReady.promise;
+      await route.continue();
+    });
+    await page.unroute(sessionPath);
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(p.root + "/my-membership") && response.ok(),
+      ),
+      retry.click(),
+    ]);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await listRequested.promise;
+    const add = sources.getByRole("button", { name: "+ Add source" });
+    await expect(add).toBeDisabled();
+    listReady.release();
+    await expect(sources.locator(`[data-srow="${sourceId}"]`)).toBeVisible();
+    await expect(
+      page
+        .locator(".research-frame-header")
+        .getByRole("status", { name: "Your role: Viewer, read only" }),
+    ).toBeVisible();
+    await expect(add).toBeDisabled();
+  } finally {
+    listReady.release();
+    await p.close();
+  }
+});
+
+for (const scenario of [
+  "same image",
+  "different bytes",
+  "different person",
+  "different project",
+  "discarded draft",
+] as const) {
+  test(`#1072 retry an unconfirmed image save with ${scenario}`, async ({
+    browser,
+  }) => {
+    const p = await sharedProject(
+      browser,
+      scenario === "different person"
+        ? ["expiry772owner", "expiry772other"]
+        : ["expiry772owner"],
+    );
+    try {
+      const [actor, other] = p.actors as [Actor, Actor?];
+      const { page, context } = actor;
+      const nextProject =
+        scenario === "different project"
+          ? await json<{ id: string }>(
+              await api(context, accessListPath, "POST", {
+                name: "Second image project " + randomUUID(),
+              }),
+            )
+          : undefined;
+      const pictures = (
+        await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 8;
+          const context = canvas.getContext("2d")!;
+          return ["#aabbcc", "#aaccbb"].map((color) => {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 8, 8);
+            return Array.from(
+              atob(canvas.toDataURL("image/png").split(",")[1]!),
+              (c) => c.charCodeAt(0),
+            );
+          });
+        })
+      ).map((bytes) => ({
+        name: "fixture.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(bytes),
+      }));
+      const dialog = page.getByRole("dialog", { name: "Add a source" });
+      const upload = dialog.getByLabel("Image or audio file");
+      const title = dialog.getByRole("textbox", {
+        name: "Title · required",
+        exact: true,
+      });
+      const save = dialog.getByRole("button", {
+        name: "Add file",
+        exact: true,
+      });
+      const openUpload = async () => {
+        await page.getByRole("button", { name: "+ Add source" }).click();
+        await dialog.getByRole("tab", { name: "File", exact: true }).click();
+        await dialog
+          .getByRole("button", { name: "File copy or preview" })
+          .click();
+      };
+      const submit = async (picture = pictures[0]!) => {
+        await upload.setInputFiles(picture);
+        await title.fill("Synthetic still");
+        await save.click();
+      };
+      const attempts: { id: string; key: string }[] = [];
+      await page.route("**/stills/from-file", async (route) => {
+        const request = route.request();
+        const form = await new Response(
+          Uint8Array.from(request.postDataBuffer()!),
+          {
+            headers: { "content-type": request.headers()["content-type"]! },
+          },
+        ).formData();
+        const { idempotencyKey: key } = JSON.parse(
+          String(form.get("metadata")),
+        ) as { idempotencyKey: string };
+        const response = await route.fetch();
+        expect(response.status()).toBe(201);
+        attempts.push({ id: (await response.json()).id, key });
+        if (attempts.length === 1) {
+          await context.clearCookies();
+          if (scenario === "same image") await route.abort("failed");
+          else await route.fulfill(unauthorized);
+        } else await route.fulfill({ response });
+      });
+
+      await openUpload();
+      await submit();
+      if (scenario === "same image") {
+        await expect(
+          page.getByRole("heading", { name: "VERA is unavailable" }),
+        ).toBeVisible();
+        await page.getByRole("button", { name: "Try now" }).click();
+      }
+      await expect(
+        page.getByRole("alertdialog", { name: "Your session has ended" }),
+      ).toBeVisible();
+      await readmitExpiredProject(
+        context,
+        page,
+        other?.name ?? actor.name,
+        other?.id ?? actor.id,
+      );
+      if (other) {
+        await expect(dialog).toHaveCount(0);
+        await openProjectInUi(page, p.id);
+        await openUpload();
+      } else {
+        await expect(dialog).toBeVisible();
+        if (scenario === "discarded draft" || nextProject) {
+          await dialog
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+          await expect(dialog).toHaveCount(0);
+          if (nextProject) await openProjectInUi(page, nextProject.id);
+          await openUpload();
+        }
+      }
+      await submit(
+        scenario === "different bytes"
+          ? pictures[1]!
+          : { ...pictures[0]!, name: "renamed.png" },
+      );
+      await expect(dialog).toHaveCount(0);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]!.key).toBeTruthy();
+
+      if (scenario === "same image") {
+        expect(attempts[1]).toEqual(attempts[0]);
+        expect(await paged<SharedItem>(actor, p.root + "/items")).toHaveLength(
+          1,
+        );
+        // A new draft after the confirmed save can intentionally reuse the file.
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="sources"], button:text-is("Sources")')
+          .click();
+        await openUpload();
+        await submit();
+        await expect(dialog).toHaveCount(0);
+        expect(attempts).toHaveLength(3);
+        expect(attempts[2]!.key).not.toBe(attempts[0]!.key);
+      } else {
+        expect(attempts[1]!.key).not.toBe(attempts[0]!.key);
+        expect(attempts[1]!.id).not.toBe(attempts[0]!.id);
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}
