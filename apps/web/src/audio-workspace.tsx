@@ -1,6 +1,7 @@
 import { offReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
+  memo,
   useCallback,
   useId,
   useEffect,
@@ -309,6 +310,9 @@ function savedDetails(item: Extract<LibraryItem, { kind: "audio" }>) {
 function soundLength(ms: number) {
   return `${(ms / 1000).toFixed(ms % 100 === 0 ? 1 : 3)} s`;
 }
+
+/** Half an hour of words is too much to draw again on every keystroke. */
+const SpeechTranscript = memo(VirtualTranscript);
 
 type Selection = AudioRange & {
   excerpt?: (AudioRange & { text: string }) | undefined;
@@ -862,6 +866,24 @@ export function AudioWorkspace({
         .map((token) => token.id),
     );
   }, [transcript.data, selectionText, excerpt]);
+  const latest = useRef({ seek, selectWords });
+  latest.current = { seek, selectWords };
+  const transcriptHandlers = useMemo(() => {
+    const select = (
+      anchor: TranscriptSelectionBoundary,
+      focus: TranscriptSelectionBoundary,
+    ) => latest.current.selectWords(anchor, focus);
+    return {
+      onSelect: select,
+      onSeek: (ms: number) => latest.current.seek(ms),
+      onFollowSuspended: () => {},
+      onWordSelect: (word: TranscriptSelectionBoundary, extend: boolean) => {
+        const cue = { segmentId: word.segmentId };
+        if (!extend || !wordAnchor.current) wordAnchor.current = cue;
+        select(wordAnchor.current, cue);
+      },
+    };
+  }, []);
   const activeMatch = matches[matchIndex % Math.max(1, matches.length)];
   function find(value: string) {
     setQuery(value);
@@ -1011,6 +1033,7 @@ export function AudioWorkspace({
               <span className="audio-section-label">Keywords</span>
               {keywordHits
                 .filter((hit) => hit.matches.length)
+                .toSorted((a, b) => b.matches.length - a.matches.length)
                 .map((hit) => (
                   <button
                     type="button"
@@ -1029,7 +1052,7 @@ export function AudioWorkspace({
               )}
             </div>
             <section aria-label="Speech transcript" className="audio-speech">
-              <VirtualTranscript
+              <SpeechTranscript
                 segments={transcript.data.segments}
                 tokens={transcript.data.tokens}
                 follow={false}
@@ -1041,14 +1064,7 @@ export function AudioWorkspace({
                 {...(activeMatch
                   ? { activeSearchMatchId: activeMatch.id }
                   : {})}
-                onWordSelect={(word, extend) => {
-                  const cue = { segmentId: word.segmentId };
-                  if (!extend || !wordAnchor.current) wordAnchor.current = cue;
-                  selectWords(wordAnchor.current, cue);
-                }}
-                onFollowSuspended={() => {}}
-                onSeek={seek}
-                onSelect={selectWords}
+                {...transcriptHandlers}
               />
             </section>
           </>

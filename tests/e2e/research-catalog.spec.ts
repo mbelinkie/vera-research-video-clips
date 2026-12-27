@@ -9873,6 +9873,195 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   expect(sent[1]).toEqual(sent[0]);
 });
 
+test("1006 every Sound control works: handles, keys, sentences, zoom, playing and Open source", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const from = form.getByLabel("In", { exact: true });
+  const to = form.getByLabel("Out", { exact: true });
+  const audio = workspace.locator("audio");
+  const at = () =>
+    audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+  const seek = (seconds: number) =>
+    audio.evaluate((element: HTMLAudioElement, time) => {
+      element.currentTime = time;
+    }, seconds);
+  const shown = async () => [
+    await workspace.locator(".audio-window-start").textContent(),
+    await workspace.locator(".audio-window-end").textContent(),
+  ];
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeEnabled();
+
+  // A sentence selects itself, with its words.
+  await workspace.getByRole("button", { name: "passage" }).first().click();
+  await expect(from).toHaveValue("0:02.0");
+  await expect(to).toHaveValue("0:04.0");
+  await expect(workspace.locator(".transcript-token.selected")).toHaveText([
+    "Alpha",
+    "passage",
+  ]);
+  await expect.poll(at).toBeCloseTo(2, 1);
+
+  // Small arrows, then both gold handles, then keys at the playhead.
+  await form.getByRole("button", { name: "In a little later" }).click();
+  await expect(from).toHaveValue("0:02.1");
+  await form.getByRole("button", { name: "Out a little earlier" }).click();
+  await expect(to).toHaveValue("0:03.9");
+  const track = (await workspace
+    .locator(".audio-editable-waveform")
+    .boundingBox())!;
+  const drag = async (name: string, seconds: number) => {
+    const box = (await workspace
+      .getByRole("slider", { name, exact: true })
+      .boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + (track.width * seconds) / 12, y, {
+      steps: 4,
+    });
+    await page.mouse.up();
+  };
+  const seconds = async (field: Locator) =>
+    Number((await field.inputValue()).split(":")[1]);
+  await drag("In handle", 6);
+  // In cannot pass Out.
+  expect(await seconds(from)).toBeLessThan(await seconds(to));
+  await drag("Out handle", 9);
+  expect(await seconds(to)).toBeCloseTo(9, 1);
+  await drag("In handle", 3);
+  expect(await seconds(from)).toBeCloseTo(3, 1);
+  await workspace.locator(".audio-current-time").click();
+  await workspace.focus();
+  await seek(5);
+  await page.keyboard.press("i");
+  await expect(from).toHaveValue("0:05.0");
+  await seek(6.5);
+  await page.keyboard.press("o");
+  await expect(to).toHaveValue("0:06.5");
+  // In after the old Out starts a new selection instead of a sliver.
+  await seek(10);
+  await workspace.getByRole("button", { name: "In · I" }).click();
+  await expect(from).toHaveValue("0:10.0");
+  await expect(to).toHaveValue("0:12.0");
+
+  // Zoom, the thin strip, Fit selection and Whole sound move only the view.
+  await from.fill("0:05");
+  await to.fill("0:05.5");
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Zoom in" }).click();
+  expect(await shown()).toEqual(["0:02.3", "0:08.3"]);
+  await workspace.getByRole("button", { name: "Zoom out" }).click();
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Fit selection" }).click();
+  expect(await shown()).toEqual(["0:03.0", "0:07.5"]);
+  const strip = (await workspace
+    .getByRole("slider", { name: "Whole sound overview" })
+    .boundingBox())!;
+  await page.mouse.click(strip.x + strip.width - 2, strip.y + 8);
+  expect(await shown()).toEqual(["0:07.5", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await expect(from).toHaveValue("0:05.0");
+  await expect(to).toHaveValue("0:05.5");
+
+  // Play selection plays from In and stops at Out.
+  await audio.evaluate((element: HTMLAudioElement) => {
+    element.muted = true;
+  });
+  await form.getByRole("button", { name: "Play selection" }).click();
+  await expect(
+    workspace.getByRole("button", { name: "Pause audio" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
+  expect(await at()).toBeCloseTo(5.5, 2);
+
+  // C is a letter in a field, and logs the clip once anywhere else.
+  await form.getByLabel("Name", { exact: true }).fill("Shade");
+  await form.getByLabel("Name", { exact: true }).press("c");
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("Shadec");
+  expect(sent).toHaveLength(0);
+  await form.getByLabel("Speaker").fill("Fixture speaker");
+  await form.getByLabel("Topics").fill("Evidence");
+  await form.getByLabel("Note").fill("First line\nSecond line");
+  await workspace.focus();
+  await page.keyboard.press("c");
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    content: {
+      title: "Shadec",
+      speaker: "Fixture speaker",
+      startMs: 5000,
+      endMs: 5500,
+    },
+    topics: ["Evidence"],
+    notes: "First line\nSecond line",
+  });
+
+  // A logged clip plays by itself, and Library returns to exactly its range.
+  await workspace.getByRole("button", { name: "Play Shadec" }).click();
+  await expect(
+    workspace.getByRole("button", { name: "Pause audio" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
+  expect(await at()).toBeCloseTo(5.5, 2);
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+  await from.fill("0:01");
+  await page
+    .getByRole("navigation", { name: "Research" })
+    .getByRole("button", { name: /^Library/ })
+    .click();
+  await page.getByRole("option", { name: /Shadec/ }).click();
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("Fixture speaker");
+  await expect(detail).toContainText("Second line");
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await expect(from).toHaveValue("0:05.0");
+  await expect(to).toHaveValue("0:05.5");
+  expect(sent).toHaveLength(1);
+});
+
+test("1006 hides a sound from its own menu and returns to Sources", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  const source = page.getByRole("button", {
+    name: "Fixture audio",
+    exact: true,
+  });
+  await source.click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const more = workspace.getByRole("button", { name: "More for this sound" });
+  await more.click();
+  const hide = workspace.getByRole("menuitem", { name: "Hide this source" });
+  await expect(hide).toBeFocused();
+  // This sound came from the web, so there is no original file to relink.
+  await expect(workspace.getByRole("menuitem")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(hide).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await more.click();
+  await hide.click();
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+  await expect(source).toHaveCount(0);
+});
+
 test("Sound starts recognition automatically and keeps logging while pending", async ({
   page,
 }) => {
