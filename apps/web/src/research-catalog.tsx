@@ -2599,7 +2599,7 @@ function LibraryDetail({
   ]);
   async function openSource() {
     if (!source && pdfQuotePage(item)) {
-      setOpenNotice("The saved PDF source is not available yet.");
+      setOpenNotice("The saved PDF source is still loading.");
       return;
     }
     if (
