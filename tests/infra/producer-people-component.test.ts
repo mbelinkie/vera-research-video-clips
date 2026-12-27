@@ -182,4 +182,15 @@ it("renders account-wide permission, protects the Owner, and confirms exact rost
   await runInContext('peopleChange("remove")', context);
   expect(said(4)).toContain("refresh first");
   expect(requests[4]).not.toHaveProperty("removalRevision");
+
+  // #1114: refreshing can't help while an invitation is waiting.
+  runInContext("fixture.roster.rows[0].pendingInvitation = true", context);
+  await runInContext('peopleChange("remove")', context);
+  expect(said(5)).toContain(
+    "They have a pending invitation to a project, so nothing is removed. That project’s Producer needs to withdraw it first.",
+  );
+  expect(said(5)).not.toContain("refresh");
+  expect(said(5)).not.toContain("This removes them");
+  expect(requests[5]).not.toHaveProperty("removalRevision");
+  runInContext("delete fixture.roster.rows[0].pendingInvitation", context);
 });

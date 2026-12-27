@@ -774,6 +774,14 @@ export class ProviderPeoplePort implements PeoplePort {
           try {
             const state = await this.inspect(projectId, row.subject);
             const inventory = state.removalInventory;
+            // Once they are shut out, an invitation no longer stops a removal.
+            if (
+              inventory &&
+              state.pending &&
+              !state.disabled &&
+              this.binding.soleWriter
+            )
+              row = { ...row, pendingInvitation: true };
             if (inventory && !state.pending && this.binding.soleWriter) {
               const names = (owned: boolean) =>
                 inventory

@@ -641,6 +641,8 @@ export type RosterRow = {
   permissionRevision?: string | undefined;
   /** What removing this account would do, as of `revision` (#944). */
   removal?: { revision: string; takeOver: string[]; leave: string[] };
+  /** Why there is no `removal`: an invitation they haven't answered (#1114). */
+  pendingInvitation?: true;
 };
 const accessRowSchema = z.strictObject({
   email: MemberEmailSchema,
