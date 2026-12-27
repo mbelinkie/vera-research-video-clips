@@ -5326,7 +5326,7 @@ for (const view of ["Sources", "Library"] as const) {
       const { pending, peak } = await page.evaluate(
         () =>
           (
-            window as Window & {
+            window as typeof window & {
               researchReadCounts: { pending: number; peak: number };
             }
           ).researchReadCounts,
