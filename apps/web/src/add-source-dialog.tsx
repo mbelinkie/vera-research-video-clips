@@ -5,8 +5,13 @@ import {
   waitReason,
 } from "./off-reason.ts";
 import { wrapDialogTab } from "./dialog-focus.ts";
-import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
+  ProjectDraftContext,
+  useExpiryField,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
+import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -693,6 +698,31 @@ export function AddSourceDialog({
   const addIntent = useRef<{ entry: string; file?: File; key: string }>(
     undefined,
   );
+  // The hosted draft registry is scoped to the admitted person and project.
+  const registry = useContext(ProjectDraftContext);
+  type ImageIntent = { entry: string; checksum: string; key: string };
+  const imageIntent = useRef<{
+    registry: ProjectDraftRegistry;
+    value: ImageIntent | undefined;
+  }>(undefined);
+  const releaseImageIntent = useRef<() => void>(undefined);
+  const imageDraftKey = "add:image-upload";
+  useLayoutEffect(() => {
+    if (!registry) return;
+    if (imageIntent.current?.registry !== registry) {
+      imageIntent.current = {
+        registry,
+        value: registry.peek<ImageIntent>(imageDraftKey)?.value,
+      };
+      registry.consume(imageDraftKey);
+    }
+    if (imageIntent.current.value)
+      releaseImageIntent.current = registry.bind(
+        imageDraftKey,
+        imageIntent.current.value,
+      );
+    return () => releaseImageIntent.current?.();
+  }, [registry]);
   const [singleReasonDraft, setSingleReasonDraft] = useExpiryField<
     string | undefined
   >("add:single-reason", undefined, canWrite, "Source reason");
@@ -1029,6 +1059,37 @@ export function AddSourceDialog({
           (write) => addAudio(write, link, linkDetails),
         );
   }
+  async function addImageCopy(write: AddWrite, image: File) {
+    const intent = imageIntent.current;
+    if (!registry || intent?.registry !== registry)
+      return addImage(write, image, copyDetails);
+    // Bound the read before hashing the upload. The still endpoint
+    // accepts images up to 20 MiB.
+    if (image.size > 20 * 1024 * 1024)
+      throw new Error("This image exceeds the size limit.");
+    const hash = await crypto.subtle.digest(
+      "SHA-256",
+      await image.arrayBuffer(),
+    );
+    write.signal.throwIfAborted();
+    const checksum = Array.from(new Uint8Array(hash), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const entry = JSON.stringify(copyDetails);
+    const previous = intent.value;
+    const key =
+      previous?.entry === entry && previous.checksum === checksum
+        ? previous.key
+        : write.key;
+    // Register before sending. A failed fetch can snapshot the draft
+    // and retire the session before its rejection reaches this dialog.
+    intent.value = { entry, checksum, key };
+    releaseImageIntent.current?.();
+    releaseImageIntent.current = registry.bind(imageDraftKey, intent.value);
+    const added = await addImage({ ...write, key }, image, copyDetails);
+    if (!write.signal.aborted) discardImageIntent();
+    return added;
+  }
   function addCopy() {
     if (!copyFile) return;
     const copy = copyKind(copyFile);
@@ -1037,7 +1098,7 @@ export function AddSourceDialog({
           ["image-file", copyDetails],
           copyFile,
           "The image could not be added.",
-          (write) => addImage(write, copyFile, copyDetails),
+          (write) => addImageCopy(write, copyFile),
         )
       : runAdd(
           ["audio-file", copyDetails],
@@ -1045,6 +1106,12 @@ export function AddSourceDialog({
           "The audio could not be added.",
           (write) => addAudio(write, copyFile, copyDetails),
         );
+  }
+  function discardImageIntent() {
+    if (imageIntent.current) imageIntent.current.value = undefined;
+    releaseImageIntent.current?.();
+    releaseImageIntent.current = undefined;
+    addIntent.current = undefined;
   }
   function addPdfTab() {
     const pdf = pdfMode === "file" ? pdfFile : pdfUrl;
@@ -1091,6 +1158,7 @@ export function AddSourceDialog({
     if (file.snapshot().pending === "commit") return;
     file.reset();
     operation.current?.abort();
+    discardImageIntent();
     onClose();
   }
   function close() {
