@@ -362,7 +362,12 @@ describe("provider-neutral language-service API", () => {
       [
         "transcription-batches",
         // The 1.001 seconds of audio round up to 26 estimated characters.
-        { ...options, ...translation, name: "Text", acceptedEstimateMicros: 26 },
+        {
+          ...options,
+          ...translation,
+          name: "Text",
+          acceptedEstimateMicros: 26,
+        },
       ],
       [exportPath, exportCommand],
       [exportPath, { ...exportCommand, requestOrigin: "authoring_build" }],
