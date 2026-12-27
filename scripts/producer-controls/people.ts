@@ -514,7 +514,6 @@ export async function runPeopleSteps(
         if (same(actual, seen)) return;
         const gone = step !== undefined && actual.state === "absent";
         if (
-          layer !== "access" &&
           (seen.subject !== actual.subject ||
             seen.identity !== actual.identity) &&
           !(gone && seen.subject === null)

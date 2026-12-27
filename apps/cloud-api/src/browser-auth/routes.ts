@@ -433,7 +433,8 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     async admitPublicLogin(request, reply) {
       if (
         !options.publicClientKey ||
-        !["/auth/login", "/auth/discord/login"].includes(request.routeOptions.url) ||
+        (request.routeOptions.url !== "/auth/login" &&
+          request.routeOptions.url !== "/auth/discord/login") ||
         !["GET", "HEAD"].includes(request.method)
       )
         return;
@@ -628,7 +629,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             ? publicAdmitted.has(request)
               ? 0
               : publicSignIns.take(options.publicClientKey(request))
-            : identity ? signIns.take(identity) : 0;
+            : identity
+              ? signIns.take(identity)
+              : 0;
           if (waitMs > 0)
             return reply
               .code(429)

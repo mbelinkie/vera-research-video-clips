@@ -1672,13 +1672,9 @@ function renderPeople() {
         h(
           "tr",
           {},
-          [
-            "Person",
-            "Account",
-            "Project",
-            "Can start projects",
-            "Status",
-          ].map((t) => h("th", { scope: "col" }, t)),
+          ["Person", "Account", "Project", "Can start projects", "Status"].map(
+            (t) => h("th", { scope: "col" }, t),
+          ),
         ),
       ),
       h(

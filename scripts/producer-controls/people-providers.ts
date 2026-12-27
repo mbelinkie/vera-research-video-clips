@@ -864,7 +864,8 @@ export class ProviderPeoplePort implements PeoplePort {
     mode: Goal | "undo",
   ): Promise<KnownLayer> {
     try {
-      const { observation, account, catalog, through } = await this.read(target);
+      const { observation, account, catalog, through } =
+        await this.read(target);
       if (hash(observation) !== hash(expected)) return refusal("conflict");
       if (mode === "undo" && observation.otherMemberships !== 0)
         return refusal("protected");

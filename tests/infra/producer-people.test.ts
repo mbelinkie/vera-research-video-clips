@@ -1304,12 +1304,7 @@ describe("private People adapters", () => {
             )
           ).ok,
         ).toBe(true);
-        expect(f.writes).toEqual([
-          "remove",
-          "remove",
-          "disable",
-          "signout",
-        ]);
+        expect(f.writes).toEqual(["remove", "remove", "disable", "signout"]);
       } else {
         // The lost answer is recognised in the same run.
         expect(first.ok).toBe(true);

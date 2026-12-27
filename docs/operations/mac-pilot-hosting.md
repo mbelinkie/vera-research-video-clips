@@ -128,7 +128,7 @@ descriptions, not credentials.
 | `PILOT_PEOPLE_TOKEN_FILE`       | Absolute path to a separate owner-private regular file (0600), containing a random base64url token of 43–128 characters. The service and controls read it independently; never use a browser token or Cognito client secret. |
 | `PILOT_PEOPLE_AWS_ACCOUNT`      | Expected 12-digit AWS account for the configured Cognito pool.                                                                                                                                                               |
 | `PILOT_PEOPLE_AWS_PROFILE`      | Existing named, authorized AWS CLI profile on the Mac. The profile must be usable from the Finder-launched process; no automatic login or credential discovery.                                                              |
-| `PILOT_PEOPLE_SOLE_WRITER` | Set to `yes` only when the Producer confirms no other operator changes the same account or membership during People operations. Otherwise mutations are refused. |
+| `PILOT_PEOPLE_SOLE_WRITER`      | Set to `yes` only when the Producer confirms no other operator changes the same account or membership during People operations. Otherwise mutations are refused.                                                             |
 | `PILOT_PEOPLE_AWS_CLI`          | Absolute path to the installed AWS CLI v2 executable.                                                                                                                                                                        |
 
 Leave the private token file outside the repository, and do not paste their contents
