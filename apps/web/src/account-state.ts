@@ -4,6 +4,10 @@ import {
   OwnSignInMethodsSchema,
   type PlannedDowntimeProjection,
 } from "@research-video/contracts";
+import {
+  discordFailureMessage,
+  type DiscordFailure,
+} from "./discord-account-values.ts";
 import type { LiftedVeraSigninProps } from "./lifted/vera-signin.generated.tsx";
 
 const downtime = z
@@ -175,4 +179,74 @@ export function signInValues(
     ),
     siFootOn: Boolean(siFoot),
   };
+}
+
+/** A provider result is presentation only and belongs to the session read
+ * that accepted it, never another cookie/account. */
+export type DiscordResultNotice = {
+  identity: string | undefined;
+  message: string;
+  linked: boolean;
+};
+
+export function discordSignInAvailable(
+  session: AccountSession | undefined,
+  ownerEntry: boolean,
+): boolean {
+  return !ownerEntry && session?.discordSignInEnabled === true;
+}
+
+export function discordResultNotice(
+  session: AccountSession,
+  ownerEntry: boolean,
+  incoming: DiscordFailure | "discord_linked" | undefined,
+  previous: DiscordResultNotice | undefined,
+): DiscordResultNotice | undefined {
+  if (!discordSignInAvailable(session, ownerEntry)) return;
+  if (session.authenticated && !session.registered) return;
+  const identity = sessionIdentity(session);
+  const connected =
+    session.authenticated &&
+    session.registered &&
+    Boolean(session.ownSignInMethods?.discordUsername);
+  if (incoming === "discord_linked") {
+    // A URL cannot establish a connection, nor prove a new link took place.
+    if (!connected) return;
+    return { identity, message: "Discord is connected.", linked: true };
+  }
+  if (incoming)
+    return {
+      identity,
+      message: discordFailureMessage(incoming),
+      linked: false,
+    };
+  if (
+    previous?.identity === identity &&
+    previous &&
+    (!previous.linked || connected)
+  )
+    return previous;
+}
+
+/** Use only on the hosted sign-in screen after a successful server read. */
+export function showDiscordChoice(
+  enabled: boolean,
+  screen: AccountScreen,
+  ownerEntry: boolean,
+): boolean {
+  return (
+    enabled && !ownerEntry && screen !== "checking" && screen !== "unavailable"
+  );
+}
+
+export function hostedLoginUrl(
+  provider: "email" | "discord",
+  returnTo: string,
+) {
+  return (
+    "/cloud-api/auth/" +
+    (provider === "discord" ? "discord/login" : "login") +
+    "?returnTo=" +
+    encodeURIComponent(returnTo)
+  );
 }

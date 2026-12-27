@@ -133,6 +133,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
 export function ResearchAccessCheckPage(props: {
   account: { name: string };
   failed: boolean;
+  accountNotice?: ReactNode;
   signOutBusy: boolean;
   onRetry(): void;
   onGoHome(): void;
@@ -154,6 +155,7 @@ export function ResearchAccessCheckPage(props: {
         onSignOut={props.onSignOut}
         home={{ onNew: () => {} }}
       />
+      {props.accountNotice}
       <main>
         <div data-access-check={props.failed ? "failed" : "checking"}>
           {props.failed ? (
