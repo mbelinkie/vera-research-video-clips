@@ -509,6 +509,104 @@ it("authorizes URL import before downloading and reads the retained PDF without 
   expect(replay.json()).toMatchObject({ id: source.id });
 });
 
+it("replays a saved PDF URL after the origin disappears and rejects mismatched retries", async () => {
+  const owner = await user("PDF lost reply");
+  const outsider = await user("PDF outsider");
+  const viewer = await user("PDF retry viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const url = "https://example.org/retry.pdf";
+  const payload = { url: url + "#page=2", idempotencyKey: "lost-pdf-reply" };
+  const add = (actor: string, fields = payload) =>
+    cloud.inject({
+      method: "POST",
+      url: `${base}/pdfs/from-url`,
+      headers: auth(actor),
+      payload: fields,
+    });
+  publicPdfReader.mockClear();
+  transport.request.mockClear();
+  processor.validate.mockClear();
+  try {
+    const first = await add(owner);
+    expect(first.statusCode, first.body).toBe(201);
+    const saved = first.json<{ id: string; version: number }>();
+    // Independently reconstruct the pre-fix persisted fingerprint.
+    const oldFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify([
+          `pdf:${createHash("sha256").update(pdf).digest("hex")}`,
+          {
+            kind: "pdf",
+            idempotencyKey: payload.idempotencyKey,
+            bibliography: { url: { value: url, state: "automatic" } },
+            details: { pageCount: 3 },
+          },
+        ]),
+      )
+      .digest("hex");
+    const receipt = await database.query(
+      "SELECT create_fingerprint FROM library_sources WHERE id=$1",
+      [saved.id],
+    );
+    expect(receipt.rows).toEqual([{ create_fingerprint: oldFingerprint }]);
+    const pins = () =>
+      database.query(
+        "SELECT * FROM library_pdf_documents WHERE project_id=$1",
+        [base.split("/").pop()],
+      );
+    const original = (await pins()).rows;
+    expect(original).toHaveLength(1);
+
+    transport.request.mockImplementation(async () =>
+      transportResponse({ status: 404 }),
+    );
+    const replay = await add(owner);
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toEqual(first.json());
+    expect(
+      (await add(owner, { ...payload, url: "https://example.org/other.pdf" }))
+        .statusCode,
+    ).toBe(409);
+    for (const actor of [viewer, outsider]) {
+      const denied = await add(actor);
+      const unknown = await add(actor, {
+        ...payload,
+        idempotencyKey: "unknown",
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json()).toEqual(unknown.json());
+    }
+    expect(publicPdfReader).toHaveBeenCalledTimes(1);
+    expect(transport.request).toHaveBeenCalledTimes(1);
+    expect(processor.validate).toHaveBeenCalledTimes(1);
+
+    const retained = await cloud.inject({
+      url: `${base}/pdfs/${saved.id}/document`,
+      headers: auth(owner),
+    });
+    expect(retained.statusCode, retained.body).toBe(200);
+    expect(retained.rawPayload).toEqual(pdf);
+    expect((await pins()).rows).toEqual(original);
+    expect(
+      (
+        await cloud.inject({ url: base + "/sources", headers: auth(owner) })
+      ).json(),
+    ).toHaveLength(1);
+    expect(
+      (await add(owner, { ...payload, idempotencyKey: "fresh-key" }))
+        .statusCode,
+    ).toBe(422);
+  } finally {
+    transport.request.mockImplementation(async () => transportResponse());
+  }
+});
+
 async function pairedPdfClient(owner: string) {
   const origin = "chrome-extension://" + "a".repeat(32);
   const key = randomBytes(32);
