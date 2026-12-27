@@ -229,10 +229,17 @@ function check(label, file, title, mutated) {
   const assertion = details.some(
     (t) =>
       t.status === "failed" &&
-      t.failureMessages.some((m) =>
-        /AssertionError|expected .* (to|not to) |promise resolved|promise rejected .* instead of resolving/i.test(
-          m,
-        ),
+      t.failureMessages.some(
+        (m) =>
+          /AssertionError|expected .* (to|not to) |promise resolved/i.test(m) ||
+          (label === "project-join" &&
+            /promise rejected "ZodError:[\s\S]*instead of resolving/i.test(m) &&
+            m.includes("__VITEST_RESOLVES__")) ||
+          (label === "archive-publication" &&
+            /promise rejected[\s\S]*archived or deleted[\s\S]*instead of resolving/i.test(
+              m,
+            ) &&
+            m.includes("__VITEST_RESOLVES__")),
       ),
   );
   const ok = mutated

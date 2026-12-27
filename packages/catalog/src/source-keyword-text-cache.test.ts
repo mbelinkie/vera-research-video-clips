@@ -380,7 +380,7 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
     expect(inFlight).toBeDefined();
     await db.query("UPDATE projects SET state='archived' WHERE id=$1", [id]);
     expect(await discoverSourceTextInputs(db, id)).toEqual([]);
-    expect(
+    await expect(
       publishSourceTextHits(db, inFlight, {
         state: "complete",
         counts: [],
