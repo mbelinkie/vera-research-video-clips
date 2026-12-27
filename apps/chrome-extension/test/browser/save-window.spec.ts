@@ -71,19 +71,25 @@ async function press(
     const { chrome } = globalThis as any;
     const tab = await chrome.tabs.get(tabId);
     if (tab.windowId !== windowId) throw new Error("Source window changed");
+    await chrome.tabs.update(tabId, { active: true });
     await chrome.windows.update(windowId, { focused: true });
-    if (!tab.active) await chrome.tabs.update(tabId, { active: true });
-    const tabs = await chrome.tabs.query({
-      active: true,
-      lastFocusedWindow: true,
-    });
-    if (
-      tabs.length !== 1 ||
-      tabs[0].id !== tabId ||
-      tabs[0].windowId !== windowId
-    )
-      throw new Error("Source tab is not active");
   }, source);
+  // Window focus events may settle after windows.update resolves.
+  await expect
+    .poll(
+      () =>
+        lab.worker.evaluate(async () => {
+          const { chrome } = globalThis as any;
+          const tabs = await chrome.tabs.query({
+            active: true,
+            lastFocusedWindow: true,
+          });
+          if (tabs.length !== 1) return null;
+          return { tabId: tabs[0].id, windowId: tabs[0].windowId };
+        }),
+      { timeout: 5_000, message: "Source tab is not active" },
+    )
+    .toEqual(source);
   // The first popup closes asynchronously after opening its confirmation.
   // Never click a leftover view when starting a second capture.
   await helper.waitForFunction(
