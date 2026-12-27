@@ -2495,6 +2495,74 @@ test("1054 same-account renewal keeps an unsaved clip note and tags", async ({
   await expect(tags).toHaveCount(0);
 });
 
+for (const range of [
+  "In only",
+  "manual range",
+  "adjusted transcript range",
+  "manual range without a published transcript",
+]) {
+  test(`1054 same-account renewal keeps clip notes and tags with ${range}`, async ({
+    context,
+  }) => {
+    await context.route("https://www.youtube.com/**", (route) => route.abort());
+    const page = await signIn(context, "alice");
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Clip renewal " + randomUUID(),
+      }),
+    );
+    const withoutTranscript =
+      range === "manual range without a published transcript";
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        context,
+        `/__fixture/projects/${id}/transcript`,
+        "POST",
+        withoutTranscript ? { mode: "missing-english" } : undefined,
+      ),
+    );
+    if (withoutTranscript) {
+      await page.goto(`/?projectId=${id}&sourceId=${sourceId}`);
+      await expect(
+        page.getByRole("region", { name: "Transcript" }),
+      ).toContainText(
+        "This project has no published English transcript for this video yet.",
+      );
+    } else {
+      await openCaptureSource(page, id, sourceId);
+    }
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const inTime = rail.getByRole("textbox", { name: /^In time/ });
+    const outTime = rail.getByRole("textbox", { name: /^Out time/ });
+    if (range === "adjusted transcript range") {
+      await selectCaptureRange(page);
+    } else {
+      await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    }
+    if (range !== "In only") {
+      await outTime.fill("0:05.0");
+      await outTime.press("Enter");
+    }
+    const expectedOut = range === "In only" ? "" : "0:05.0";
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+    const note = rail.getByLabel("Context (optional)");
+    const tags = rail.getByLabel("Topics", { exact: true });
+    await note.fill("Unsaved clip note");
+    await tags.fill("first, second");
+
+    const refreshed = page.waitForResponse(
+      `**/cloud-api/api/projects/${id}/my-membership`,
+    );
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(note).toHaveValue("Unsaved clip note");
+    await expect(tags).toHaveValue("first, second");
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+  });
+}
+
 for (const place of ["Home", "project header", "denied link"] as const) {
   test(`1054 same-account renewal keeps the new project draft from ${place}`, async ({
     context,
