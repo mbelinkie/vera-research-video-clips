@@ -150,7 +150,10 @@ test("project switches measure cold, warm, Home reopen and refusal; held reads c
             records.push(record);
             active.set(request, record);
             const isHeld =
-              hold && url.pathname === `${base}/${alpha.id}/sources` && !held;
+              hold &&
+              !held &&
+              (url.pathname === `${base}/${alpha.id}/sources` ||
+                url.pathname === `${base}/${alpha.id}/sources/keyword-hits`);
             if (isHeld && hold) {
               held = true;
               raceStart = performance.now();
@@ -159,7 +162,7 @@ test("project switches measure cold, warm, Home reopen and refusal; held reads c
             if (
               delayMs &&
               url.pathname.startsWith(base + "/") &&
-              /\/(sources|items)(\/snapshot)?$/.test(url.pathname)
+              /\/(sources|items)(\/(snapshot|keyword-hits))?$/.test(url.pathname)
             )
               await delay(delayMs);
             try {

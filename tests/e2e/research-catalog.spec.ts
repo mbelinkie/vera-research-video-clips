@@ -158,6 +158,8 @@ async function research(
     articleTitle?: string;
     articleBody?: string;
     keywordFixture?: boolean;
+    keywordAudio?: boolean;
+    keywordStaleOnMount?: boolean;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -189,6 +191,26 @@ async function research(
     };
   } = {},
 ) {
+  let keywordResolveCalls = 0;
+  const keywordAudioSegments = [
+    { startMs: 2000, endMs: 4000, text: "Alpha passage" },
+    {
+      startMs: 8000,
+      endMs: 10000,
+      text: options.keywordAudio ? "Council passage" : "Beta passage",
+    },
+  ];
+  const keywordAudioDigest = createHash("sha256")
+    .update(
+      JSON.stringify(
+        keywordAudioSegments.map(({ text, startMs, endMs }) => [
+          text,
+          startMs,
+          endMs,
+        ]),
+      ),
+    )
+    .digest("hex");
   const sessionUserId = options.sessionUserId ?? userId;
   const retryAudio = options.localAudio === "retry";
   const audioIdentity = retryAudio ? retryAudioIdentity : localAudioIdentity;
@@ -679,7 +701,9 @@ async function research(
       const textFor = (source: LibrarySource) =>
         source.id === articleId && !options.failedArticle
           ? (options.articleBody ?? articleText)
-          : "";
+          : source.id === audioId && options.keywordAudio
+            ? keywordAudioSegments.map(({ text }) => text).join(" ")
+            : "";
       const countsFor = (source: LibrarySource) =>
         labels.flatMap(({ keywordId, label }) => {
           const count = keywordTerms(textFor(source)).filter(
@@ -742,10 +766,16 @@ async function research(
                       ),
                       counts,
                       identity: {
-                        kind: "web_page" as const,
-                        contentKey: createHash("sha256")
-                          .update(textFor(source))
-                          .digest("hex"),
+                        kind:
+                          source.id === audioId
+                            ? ("audio" as const)
+                            : ("web_page" as const),
+                        contentKey:
+                          source.id === audioId
+                            ? keywordAudioDigest
+                            : createHash("sha256")
+                                .update(textFor(source))
+                                .digest("hex"),
                         matcherVersion: 1,
                       },
                     }
@@ -813,6 +843,9 @@ async function research(
     }
     if (path === "/sources/keyword-first-hit" && method === "POST") {
       const input = SourceKeywordResolveRequestSchema.parse(req.postDataJSON());
+      keywordResolveCalls++;
+      if (options.keywordStaleOnMount && keywordResolveCalls > 1)
+        return route.fulfill({ json: { target: null } });
       const text = options.articleBody ?? articleText;
       const digest = createHash("sha256").update(text).digest("hex");
       const terms = keywordTerms(text);
@@ -825,6 +858,31 @@ async function research(
         ),
       );
       const source = scopedSources.find((s) => s.id === input.sourceId);
+      if (
+        options.keywordFixture &&
+        options.keywordAudio &&
+        source?.id === audioId &&
+        input.identity.kind === "audio" &&
+        input.identity.contentKey === keywordAudioDigest &&
+        input.keywordSetVersion === 1 &&
+        Boolean(source.hidden) === (input.query.hidden === "only") &&
+        (!input.query.selectedKeywordIds.length ||
+          input.query.selectedKeywordIds.includes(id(9801)))
+      ) {
+        return route.fulfill({
+          json: {
+            target: {
+              kind: "audio_keyword",
+              projectId: scope,
+              sourceId: audioId,
+              transcriptSha256: keywordAudioDigest,
+              firstTerm: 2,
+              aliasPhrase: "council",
+              seekMs: 8000,
+            },
+          },
+        });
+      }
       const target =
         options.keywordFixture &&
         source?.id === articleId &&
@@ -1048,10 +1106,7 @@ async function research(
             audioSha256: audioHash,
             language: "en",
             model: "fixture",
-            segments: [
-              { startMs: 2000, endMs: 4000, text: "Alpha passage" },
-              { startMs: 8000, endMs: 10000, text: "Beta passage" },
-            ],
+            segments: keywordAudioSegments,
           },
         },
       });
@@ -19951,3 +20006,68 @@ for (const desktop of [false, true]) {
     ).toHaveCount(0);
   });
 }
+
+test("RS-1046 refuses a first hit that becomes stale before workspace mount", async ({
+  page,
+}) => {
+  await research(page, {
+    articleBody: "Canopy. Council passage.",
+    keywordFixture: true,
+    keywordStaleOnMount: true,
+  });
+  await page
+    .locator(".source-keyword-chip")
+    .filter({ hasText: "Council" })
+    .click();
+  await page
+    .locator('[data-srow="' + articleId + '"]')
+    .getByRole("button", { name: "Open first of 1 keyword hits" })
+    .click();
+  await expect(
+    page.getByText(
+      "The keyword hit is no longer available in this exact source. Return to Sources and try again.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Opened first keyword hit.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("document", { name: /^Article text/ }),
+  ).toContainText("Council passage.");
+});
+
+test("RS-1046 retained speech opens the exact cue without autoplay or logging", async ({
+  page,
+}) => {
+  const { sent } = await research(page, {
+    speech: true,
+    keywordFixture: true,
+    keywordAudio: true,
+  });
+  await page
+    .locator(".source-keyword-chip")
+    .filter({ hasText: "Council" })
+    .click();
+  await page
+    .locator('[data-srow="' + audioId + '"]')
+    .getByRole("button", { name: "Open first of 1 keyword hits" })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByText("Opened first keyword hit.", { exact: true }),
+  ).toBeVisible();
+  const audio = workspace.locator("audio");
+  await expect
+    .poll(() =>
+      audio.evaluate((el: HTMLAudioElement) => ({
+        paused: el.paused,
+        position: el.currentTime,
+      })),
+    )
+    .toEqual({ paused: true, position: 8 });
+  await expect(
+    workspace.getByText("Council passage", { exact: true }),
+  ).toBeInViewport();
+  expect(sent).toEqual([]);
+});
