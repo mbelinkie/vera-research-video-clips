@@ -589,10 +589,8 @@ function ScopedYouTubeSourceView({
     if (
       !details ||
       !videoId ||
-      !captureTranscript ||
-      !capturePublication ||
       actualDuration === undefined ||
-      !publication
+      targetTranscriptState === "loading"
     )
       return;
     if (
@@ -611,34 +609,39 @@ function ScopedYouTubeSourceView({
       publication,
     });
     if (!restored) return;
-    const restoredDraft = draftFromSelection(restored.selection);
-    try {
-      captureSaveCommand(
-        {
-          projectId,
-          sourceId,
-          canWrite: captureLog.canWrite,
-          userId: captureLog.userId,
-          providerMediaId: captureLog.providerMediaId,
-          details,
-          transcript: captureTranscript,
-          published: capturePublication,
-          desktopPreferredEvidence,
-          durationMs: actualDuration,
-          marks: restoredDraft.marks,
-          inText: restoredDraft.inText,
-          outText: restoredDraft.outText,
-          selection: restored.selection,
-          speech: undefined,
-          attach: false,
-          attestation: undefined,
-          description: restored.description,
-          topics: restored.topics,
-        },
-        "capture:preview",
-      );
-    } catch {
-      return;
+    const restoredDraft = restored.selection
+      ? draftFromSelection(restored.selection)
+      : restored.manual;
+    if (restored.selection) {
+      if (!captureTranscript || !capturePublication) return;
+      try {
+        captureSaveCommand(
+          {
+            projectId,
+            sourceId,
+            canWrite: captureLog.canWrite,
+            userId: captureLog.userId,
+            providerMediaId: captureLog.providerMediaId,
+            details,
+            transcript: captureTranscript,
+            published: capturePublication,
+            desktopPreferredEvidence,
+            durationMs: actualDuration,
+            marks: restoredDraft.marks,
+            inText: restoredDraft.inText,
+            outText: restoredDraft.outText,
+            selection: restored.selection,
+            speech: undefined,
+            attach: false,
+            attestation: undefined,
+            description: restored.description,
+            topics: restored.topics,
+          },
+          "capture:preview",
+        );
+      } catch {
+        return;
+      }
     }
     setDraft(restoredDraft);
     setRecoveredMetadata({
@@ -658,6 +661,7 @@ function ScopedYouTubeSourceView({
     publication,
     captureRecovery,
     sourceTarget,
+    targetTranscriptState,
     handledTarget,
     targetMismatch,
     read.refused,
@@ -865,14 +869,15 @@ function ScopedYouTubeSourceView({
           onLock={setCaptureLocked}
           initialMetadata={recoveredMetadata}
           onDraft={(metadata) => {
-            captureRecovery?.record(
-              metadata && draft.selection && videoId && publication
+            if (!captureRecovery) return;
+            const { selection, ...manual } = draft;
+            captureRecovery.record(
+              metadata && videoId && (!selection || publication)
                 ? {
                     projectId,
                     sourceId,
                     videoId,
-                    publication,
-                    selection: draft.selection,
+                    ...(selection ? { selection, publication } : { manual }),
                     ...metadata,
                   }
                 : undefined,

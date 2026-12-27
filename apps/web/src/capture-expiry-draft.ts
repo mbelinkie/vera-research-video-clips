@@ -1,4 +1,5 @@
 import type { TranscriptSelection } from "@research-video/contracts";
+import type { CaptureDraft } from "./youtube-source-view.tsx";
 
 export type CaptureDraftIdentity = Readonly<{
   projectId: string;
@@ -6,12 +7,15 @@ export type CaptureDraftIdentity = Readonly<{
   videoId: string;
   publication: string;
 }>;
-export type CaptureDraftEvidence = CaptureDraftIdentity &
+export type CaptureDraftEvidence = Omit<CaptureDraftIdentity, "publication"> &
   Readonly<{
-    selection: TranscriptSelection;
     description: string;
     topics: string;
-  }>;
+  }> &
+  (
+    | { selection: TranscriptSelection; publication: string }
+    | { selection?: undefined; manual: Omit<CaptureDraft, "selection"> }
+  );
 export type CaptureRecoveryBinding = Readonly<{
   record(draft: CaptureDraftEvidence | undefined): void;
   take(identity: CaptureDraftIdentity): CaptureDraftEvidence | undefined;
@@ -130,7 +134,7 @@ export class CaptureExpiryDraft {
       draft.projectId === identity.projectId &&
       draft.sourceId === identity.sourceId &&
       draft.videoId === identity.videoId &&
-      draft.publication === identity.publication
+      (!draft.selection || draft.publication === identity.publication)
       ? draft
       : undefined;
   }

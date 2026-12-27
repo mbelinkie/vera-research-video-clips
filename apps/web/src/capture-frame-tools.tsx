@@ -182,15 +182,15 @@ export function CaptureFrameTools({
       return error instanceof Error ? error.message : "Invalid clip.";
     }
   }, [canPreview, saveInput]);
-  // Capture only a complete, verified and not-yet-submitted transcript draft.
+  const recoverable = input.selection
+    ? range && !data.fieldError && !refusal
+    : description || topics;
   // Never retain a possibly committed command under a new idempotency key.
   useLayoutEffect(() => {
     onDraft?.(
       show &&
-        range &&
-        input.selection &&
-        !data.fieldError &&
-        !refusal &&
+        canWrite &&
+        recoverable &&
         !saving &&
         !locked &&
         !submitting.current

@@ -677,17 +677,6 @@ export function ResearchProject({
         transcript.load.transcript.track.contentSha256);
 
   useEffect(() => {
-    if (
-      video &&
-      (transcript.load.state === "error" ||
-        transcript.load.state === "terminal" ||
-        transcript.load.state === "pending" ||
-        transcript.load.state === "unavailable")
-    )
-      captureRecovery?.discard();
-  }, [video, transcript.load.state, captureRecovery]);
-
-  useEffect(() => {
     if (tab !== "sources") return;
     if (sourceId) {
       focusSource.current = sourceId;
