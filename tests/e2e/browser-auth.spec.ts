@@ -10004,11 +10004,7 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await form
       .getByRole("button", { name: "Add keyword", exact: true })
       .click();
-    await expect(
-      card.getByText(
-        "Added “Ocean” with 2 phrases. Match counts are updating.",
-      ),
-    ).toBeVisible();
+    await expect(card.getByText("Added “Ocean” with 2 phrases.")).toBeVisible();
     await card.getByRole("searchbox", { name: "Find keywords" }).fill("Mar");
     await expect(card.getByRole("listitem")).toHaveCount(1);
     await card.getByRole("button", { name: "Edit Ocean" }).click();
@@ -10019,9 +10015,7 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await form
       .getByRole("button", { name: "Save keyword", exact: true })
       .click();
-    await expect(
-      card.getByText("Saved “Sea”. Match counts are updating."),
-    ).toBeVisible();
+    await expect(card.getByText("Saved “Sea”.")).toBeVisible();
     await page.reload();
     await openProjectInUi(page, project.id);
     card = await openKeywords();
@@ -10121,6 +10115,105 @@ test("RS-1008 a keyword added in settings is marked in a video and a web page, b
       await expect(chip("word")).toHaveCount(0);
       await expect(page.getByTitle(/^No hits here: \S/)).toHaveCount(0);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+test("RS-1008 a keyword count opens its sources whatever the list was filtered to", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const name = "RS-1008 count link " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    await json(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/transcript`,
+        "POST",
+      ),
+    );
+    await json(
+      await api(context, base + "/keywords", "POST", {
+        label: "Accurate",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    // No scan worker runs here: report the finished count, and let the server
+    // answer the filtered list with every other filter the page sent.
+    await page.route(
+      (url) => url.pathname === base + "/keywords",
+      async (route) => {
+        const response = await route.fetch();
+        const catalog = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            ...catalog,
+            counts: {
+              updating: false,
+              pendingSourceCount: 0,
+              failedSourceCount: 0,
+              notCurrentSourceCount: 0,
+              countedSourceCount: 1,
+            },
+            keywords: catalog.keywords.map((k: object) => ({
+              ...k,
+              matchCount: 1,
+              sourceCount: 1,
+            })),
+          },
+        });
+      },
+    );
+    await page.route(
+      (url) =>
+        url.pathname === base + "/sources" && url.searchParams.has("keywordId"),
+      async (route) => {
+        const url = new URL(route.request().url());
+        url.searchParams.delete("keywordId");
+        await route.fulfill({
+          response: await route.fetch({ url: url.toString() }),
+        });
+      },
+    );
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const video = page.getByRole("button", {
+      name: "Synthetic browser transcript",
+      exact: true,
+    });
+    const kind = page.getByRole("combobox", { name: "Kind" });
+    const search = page.getByRole("searchbox", { name: "Search sources" });
+    const openCount = async () => {
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      await dialog.locator("[data-kw-count]").click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByText("Keyword: Accurate")).toBeVisible();
+      await expect(video).toBeVisible();
+      await expect(kind).toHaveValue("any");
+      await expect(search).toHaveValue("");
+    };
+    await expect(video).toBeVisible();
+    await kind.selectOption("Web page");
+    await expect(video).toHaveCount(0);
+    await openCount();
+    // The same count again, after filtering its own list.
+    await search.fill("no such source");
+    await expect(video).toHaveCount(0);
+    await openCount();
   } finally {
     await context.close();
   }
@@ -10250,9 +10343,7 @@ test("RS-1008 a Producer approves and rejects Researcher suggestions in settings
       .getByRole("button", { name: "Approve riptide", exact: true })
       .click();
     await expect(
-      card.getByText(
-        "Approved “riptide” for “Rip current”. Match counts are updating.",
-      ),
+      card.getByText("Approved “riptide” for “Rip current”."),
     ).toBeVisible();
     await expect(
       card.getByRole("button", { name: "Approve pan", exact: true }),
@@ -10612,9 +10703,7 @@ test("RS-1008 signed-in Producers reject stale edits and replay lost response", 
     await ownerForm
       .getByRole("button", { name: "Save keyword", exact: true })
       .click();
-    await expect(
-      ownerCard.getByText("Saved “Tidal”. Match counts are updating."),
-    ).toBeVisible();
+    await expect(ownerCard.getByText("Saved “Tidal”.")).toBeVisible();
     await adminForm
       .getByRole("button", { name: "Save keyword", exact: true })
       .click();
@@ -10662,9 +10751,7 @@ test("RS-1008 signed-in Producers reject stale edits and replay lost response", 
     await expect(retry).toBeVisible();
     await retry.click();
     await expect(
-      ownerCard.getByText(
-        "Added “Lost reply witness”. Match counts are updating.",
-      ),
+      ownerCard.getByText("Added “Lost reply witness”."),
     ).toBeVisible();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
@@ -10797,9 +10884,7 @@ test("RS-1008 pending keyword reads and writes cannot leak into a different proj
       card(current).getByText("Committed but late", { exact: true }),
     ).toHaveCount(0);
     await expect(
-      card(current).getByText(
-        "Added “Committed but late”. Match counts are updating.",
-      ),
+      card(current).getByText("Added “Committed but late”."),
     ).toHaveCount(0);
     await expect(card(current).locator("[data-kw-summary]")).toHaveText(
       "1 keyword",

@@ -154,7 +154,11 @@ export function ProjectKeywordsCard({
       if (!valid(scope) || operation.current) return;
       try {
         const next = await readKeywords(scope);
-        if (!cancelled && valid(scope) && !operation.current) setCatalog(next);
+        if (!cancelled && valid(scope) && !operation.current) {
+          setCatalog(next);
+          // As in r7, the message goes once counting ends.
+          if (!next.counts.updating) setNotice(undefined);
+        }
       } catch (cause) {
         if (!cancelled && valid(scope) && !operation.current) {
           setCatalog(undefined);
@@ -185,16 +189,17 @@ export function ProjectKeywordsCard({
     let confirmed = false;
     try {
       let result: { keywordSetVersion: number; keyword?: ProjectKeyword };
-      let message: string;
+      let message: (updating: boolean) => string;
       if ("suggestionId" in command) {
         const reviewed = await writeReview(scope, command);
         const { keywordSetVersion, keyword } = reviewed;
         result = { keywordSetVersion, ...(keyword ? { keyword } : {}) };
-        message = reviewNotice(reviewed);
+        message = (updating) => reviewNotice(reviewed, updating);
       } else {
         const written = await writeKeyword(scope, command);
         result = written;
-        message = keywordSaveNotice(command, written.keyword);
+        message = (updating) =>
+          keywordSaveNotice(command, written.keyword, updating);
       }
       if (!valid(scope)) return;
       confirmed = true;
@@ -203,7 +208,7 @@ export function ProjectKeywordsCard({
         returnFocus.current = "[data-kw-suggestions] button";
       else if (command.method === "POST") setLabel("");
       if (draft) closeDraft();
-      setNotice(message);
+      setNotice(message(false));
       // A rejected suggestion changes no keyword.
       if (result.keyword) latest.current.source.onKeywordsChanged?.();
       const refreshed = await readKeywords(scope);
@@ -223,6 +228,7 @@ export function ProjectKeywordsCard({
                 !sameKeywordDetails(persisted, saved))))
         )
           throw new Error("Could not verify the persisted keyword.");
+        setNotice(message(refreshed.counts.updating));
         if (
           saved &&
           persisted &&

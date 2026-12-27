@@ -5276,6 +5276,65 @@ describe("project local processing policy", () => {
     ).toEqual({ keywords: 1, aliases: 2, receipts: 1 });
   });
 
+  it.each([
+    ["a new phrase", "mul", []],
+    ["a saved phrase, edited", "mul", [{ language: "en", phrase: "water" }]],
+    [
+      "a name that was already a phrase",
+      "mul",
+      [{ language: "mul", phrase: "Sea" }],
+    ],
+  ] as const)(
+    "keeps the old name when one save renames a keyword and lists it as %s",
+    async (how, language, aliases) => {
+      const { catalog } = await authorityCatalog();
+      const owner = authorityActor("rename-owner");
+      await catalog.registerUser(owner, "Rename Owner", "rename_owner");
+      const project = await catalog.createProject(owner, { name: "Rename" });
+      const { keyword } = await catalog.createProjectKeyword(
+        owner,
+        project.id,
+        {
+          label: "Ocean",
+          aliases: aliases.map((alias) => ({ ...alias })),
+          idempotencyKey: "create-ocean",
+        },
+      );
+      const edits = how === "a saved phrase, edited";
+      const saved = await catalog.updateProjectKeywordDetails(
+        owner,
+        project.id,
+        keyword.id,
+        {
+          label: "Sea",
+          description: null,
+          expectedKeywordVersion: 1,
+          aliases: [
+            ...keyword.aliases.map((alias) => ({
+              id: alias.id,
+              expectedAliasVersion: alias.version,
+              ...(edits && alias.phrase === "water"
+                ? { language, phrase: "Ocean" }
+                : { language: alias.language, phrase: alias.phrase }),
+              enabled: true,
+            })),
+            ...(edits ? [] : [{ language, phrase: "Ocean", enabled: true }]),
+          ],
+          idempotencyKey: "rename-ocean",
+        },
+      );
+      expect(saved.keyword.label).toBe("Sea");
+      expect(
+        saved.keyword.aliases
+          .map((alias) => [alias.language, alias.phrase, alias.enabled])
+          .sort(),
+      ).toEqual([
+        ["mul", "Ocean", true],
+        ["mul", "Sea", true],
+      ]);
+    },
+  );
+
   it("refuses a suggested keyword whose name another keyword already matches", async () => {
     const { database, catalog } = await authorityCatalog();
     const owner = authorityActor("suggested-name-owner");

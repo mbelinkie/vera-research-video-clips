@@ -87,9 +87,9 @@ describe("mounted project keywords", () => {
           new window.Event("submit", { bubbles: true, cancelable: true }),
         );
     });
-    expect(panel.host.textContent).toContain(
-      "Added “Ocean”. Match counts are updating.",
-    );
+    expect(panel.host.textContent).toContain("Added “Ocean”.");
+    // Nothing is waiting to be counted, so nothing says it is.
+    expect(panel.host.textContent).not.toContain("are updating");
     expect(changed).toHaveBeenCalledTimes(1);
     expect(JSON.parse(fetch.mock.calls[1]![1].body)).toMatchObject({
       label: "Ocean",
@@ -104,7 +104,7 @@ describe("mounted project keywords", () => {
     await act(async () => panel!.click(panel!.button("Restore")));
     expect(panel.host.textContent).toContain("No matches");
     expect(panel.host.textContent).toContain(
-      "Restored “Ocean”. Research marks it again once counts update.",
+      "Restored “Ocean”. Research marks it again.",
     );
     expect(changed).toHaveBeenCalledTimes(3);
     expect(fetch.mock.calls.map((c) => [c[0], c[1].method ?? "GET"])).toEqual([
@@ -253,8 +253,13 @@ describe("mounted project keywords", () => {
     await act(async () => panel!.click(panel!.button("Retry save")));
     expect(fetch.mock.calls[1]![1].body).toBe(fetch.mock.calls[2]![1].body);
     expect(panel.host.textContent).toContain("Counting…");
+    expect(panel.host.textContent).toContain(
+      "Added “Ocean”. Match counts are updating.",
+    );
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(panel.host.textContent).toContain("No matches");
+    // r7 clears the message once counting ends.
+    expect(panel.host.querySelector("[data-kw-status]")).toBeNull();
     await panel.unmount();
     panel = undefined;
     await vi.advanceTimersByTimeAsync(9000);
@@ -349,9 +354,7 @@ describe("keyword details and filtering", () => {
       ],
     });
     expect(changed).toHaveBeenCalledOnce();
-    expect(panel.host.textContent).toContain(
-      "Saved “Sea” with 2 phrases. Match counts are updating.",
-    );
+    expect(panel.host.textContent).toContain("Saved “Sea” with 2 phrases.");
     await act(async () =>
       panel!.type(panel!.find('[aria-label="Find keywords"]'), "mar"),
     );
@@ -463,7 +466,7 @@ describe("Researcher keyword suggestions", () => {
     });
     expect(changed).toHaveBeenCalledTimes(1);
     expect(panel.host.textContent).toContain(
-      "Approved “riptide” for “Rip current”. Match counts are updating.",
+      "Approved “riptide” for “Rip current”.",
     );
     expect(
       panel.find("[data-kw-list]").querySelectorAll("[data-kw-row]"),

@@ -295,13 +295,24 @@ export function ResearchCatalog({
   const sources = tab === "sources";
   const keywordId = sources ? keywordSources?.id : undefined;
   const keywordFilterRef = useRef<HTMLButtonElement>(null);
-  const previousKeywordId = useRef<string | undefined>(undefined);
+  const [showHidden, setShowHidden] = useState(false);
+  const previousKeyword = useRef<typeof keywordSources>(undefined);
   useLayoutEffect(() => {
-    if (previousKeywordId.current === keywordId) return;
-    previousKeywordId.current = keywordId;
-    if (!sources) return;
-    setFilters((current) => (current.page ? { ...current, page: 0 } : current));
-  }, [keywordId, sources]);
+    if (!sources || previousKeyword.current === keywordSources) return;
+    previousKeyword.current = keywordSources;
+    if (keywordSources) {
+      // A count covers the whole project, so no earlier filter may hide its
+      // sources. Each click on a count is a new object, even for one keyword.
+      setQuery("");
+      setFilters(emptyFilters);
+      setShowHidden(false);
+    } else
+      setFilters((current) =>
+        current.page ? { ...current, page: 0 } : current,
+      );
+    // The setters only write this catalog's own fields.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keywordSources, sources]);
   useEffect(() => {
     if (keywordId && active && visible) keywordFilterRef.current?.focus();
   }, [keywordId, active, visible]);
@@ -389,7 +400,6 @@ export function ResearchCatalog({
     setFocusRow("");
     setShowArrival(undefined);
   }, [arrivalScope]);
-  const [showHidden, setShowHidden] = useState(false);
   // The design's note under the list (after Hide, Show in Sources or a
   // failure) and the source its Undo shows again.
   const [note, setNote] = useState("");

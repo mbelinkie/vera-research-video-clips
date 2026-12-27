@@ -11932,6 +11932,15 @@ export class SharedProjectCatalog {
           if (matching) {
             matching.phrase = command.label;
             matching.enabled = true;
+            // The old name keeps its own row, so listing it again adds nothing.
+            const repeated = final.findIndex(
+              (alias) =>
+                !alias.id &&
+                alias.language === "mul" &&
+                alias.normalizedPhrase === keyword.normalized_label,
+            );
+            if (oldPrimary && matching.id !== oldPrimary.id && repeated >= 0)
+              final.splice(repeated, 1);
           } else if (oldPrimary) {
             const primary = final.find(
               (alias) => alias.id === String(oldPrimary.id),
@@ -11957,6 +11966,13 @@ export class SharedProjectCatalog {
           throw new CatalogConflictError(
             "Keep at least one enabled keyword phrase.",
           );
+        const renamesPrimary =
+          !!oldPrimary &&
+          final.some(
+            (alias) =>
+              alias.id === String(oldPrimary.id) &&
+              alias.normalizedPhrase !== oldPrimary.normalized_phrase,
+          );
         const key = (language: unknown, phrase: unknown) =>
           JSON.stringify([language, phrase]);
         const keys = new Set<string>();
@@ -11974,8 +11990,13 @@ export class SharedProjectCatalog {
             );
           keys.add(aliasKey);
           // Refuse swaps before writing rather than releasing a phrase temporarily.
+          // Only the old name is free: the rename moves its row away first.
           const previousId = oldKeys.get(aliasKey);
-          if (previousId && previousId !== alias.id)
+          if (
+            previousId &&
+            previousId !== alias.id &&
+            !(renamesPrimary && previousId === String(oldPrimary!.id))
+          )
             throw new CatalogConflictError(
               "That phrase is already reserved by another saved alias.",
             );
@@ -12003,6 +12024,13 @@ export class SharedProjectCatalog {
             previous.enabled !== alias.enabled
           );
         });
+        // The renamed row goes first, so another can take the old name.
+        if (renamesPrimary)
+          changedAliases.sort(
+            (left, right) =>
+              Number(right.id === String(oldPrimary!.id)) -
+              Number(left.id === String(oldPrimary!.id)),
+          );
         if (
           !labelChanged &&
           command.description === (keyword.description ?? null) &&

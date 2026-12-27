@@ -489,6 +489,8 @@ export async function writeKeyword(
   return result;
 }
 
+const countsUpdating = " Match counts are updating.";
+
 export async function writeReview(scope: KeywordScope, command: KeywordReview) {
   if (!scope.writable()) throw new Error("Only Producers can manage keywords.");
   if (scope.projectId !== command.projectId)
@@ -514,10 +516,10 @@ export async function writeReview(scope: KeywordScope, command: KeywordReview) {
   return result;
 }
 
-export function reviewNotice({
-  suggestion,
-  keyword,
-}: Awaited<ReturnType<typeof writeReview>>) {
+export function reviewNotice(
+  { suggestion, keyword }: Awaited<ReturnType<typeof writeReview>>,
+  updating: boolean,
+) {
   if (!keyword)
     return `Rejected “${suggestion.phrase}”. Keywords are unchanged.`;
   return (
@@ -527,7 +529,7 @@ export function reviewNotice({
       ? ""
       : ` for “${keyword.label}”`) +
     (keyword.enabled
-      ? ". Match counts are updating."
+      ? `.${updating ? countsUpdating : ""}`
       : ", which is disabled. Restore it to mark it in Research.")
   );
 }
@@ -545,13 +547,15 @@ export function reviewConflict(
   return message;
 }
 
+/** `updating`: whether any source is still waiting to be counted. */
 export function keywordSaveNotice(
   command: KeywordCommand,
   keyword: ProjectKeyword,
+  updating = true,
 ) {
   if (command.method === "PATCH" && !("label" in command.body)) {
     return keyword.enabled
-      ? `Restored “${keyword.label}”. Research marks it again once counts update.`
+      ? `Restored “${keyword.label}”. Research marks it again${updating ? " once counts update" : ""}.`
       : `Disabled “${keyword.label}”. It stays in the list, and Research stops marking it.`;
   }
   const phraseCount =
@@ -564,7 +568,7 @@ export function keywordSaveNotice(
           a.normalizedPhrase === normalizeProjectKeywordPhrase(keyword.label)
         ),
     ).length;
-  return `${command.method === "POST" ? "Added" : "Saved"} “${keyword.label}”${phraseCount > 1 ? ` with ${phraseCount} phrases` : ""}. Match counts are updating.`;
+  return `${command.method === "POST" ? "Added" : "Saved"} “${keyword.label}”${phraseCount > 1 ? ` with ${phraseCount} phrases` : ""}.${updating ? countsUpdating : ""}`;
 }
 
 export function keywordCount(
