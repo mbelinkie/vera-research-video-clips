@@ -154,6 +154,12 @@ const bookmarkOutbox = new BookmarkOutboxService(
 );
 let exportSupervisor: LocalExportSupervisor | undefined;
 const desktopSetupRepository = new LocalDesktopSetupRepository(database);
+const artifactLocatorRepository = new LocalArtifactLocatorRepository(database);
+const artifactLocators = new LocalArtifactLocatorService(
+  artifactLocatorRepository,
+  new PlatformArtifactLauncher(),
+);
+const exportRootPlatform = process.platform === "win32" ? "windows" : "posix";
 let workingFilesRoot: WorkingFilesRoot | undefined;
 const desktopSetup = new LocalDesktopSetupService(desktopSetupRepository, {
   get workingFilesRoot() {
@@ -162,6 +168,11 @@ const desktopSetup = new LocalDesktopSetupService(desktopSetupRepository, {
   invalidateWorkingFiles: () => clearVerifiedTranscriptCache(database),
   measuredOperationBytes: (target) =>
     target === "output_root" ? measurePendingExportOutputBytes(exportQueue) : 0,
+  checkManagedExportRoot: (absolutePath) =>
+    artifactLocators.checkRootCompatibility({
+      platform: exportRootPlatform,
+      absolutePath,
+    }),
   exportWorkerStatus: () => {
     const snapshot = exportSupervisor?.snapshot();
     const available =
@@ -216,15 +227,10 @@ const ffprobePath =
 const ytDlpPath =
   trustedDesktopConfig.ytDlp ??
   (isDesktopRuntime ? unconfiguredTool("yt-dlp") : config.ytDlpPath);
-const artifactLocatorRepository = new LocalArtifactLocatorRepository(database);
-const artifactLocators = new LocalArtifactLocatorService(
-  artifactLocatorRepository,
-  new PlatformArtifactLauncher(),
-);
 const registerExportRoot = (absolutePath: string) =>
   artifactLocators.configureRoot({
     label: "Managed exports",
-    platform: process.platform === "win32" ? "windows" : "posix",
+    platform: exportRootPlatform,
     absolutePath,
   });
 const configuredOutputRoot = trustedDesktopConfig.outputRoot;

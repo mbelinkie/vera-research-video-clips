@@ -69,6 +69,8 @@ import {
 } from "./electron-auth-adapters.ts";
 import {
   completeSetupSelection,
+  createOutputRootPicker,
+  DesktopSetupActionError,
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
@@ -697,6 +699,7 @@ function installIpcHandlers(options: {
               : code === "runtime_operation_conflict"
                 ? "Local work is still active. Try again when it finishes."
                 : "Desktop setup action failed.";
+      if (response.status < 500) throw new DesktopSetupActionError(message);
       throw new Error(message);
     }
     return response.json();
@@ -789,6 +792,16 @@ function installIpcHandlers(options: {
     await supervisor.start("local-agent");
     await reconcileLocalWorkers();
   };
+  const chooseOutputRoot = createOutputRootPicker(
+    readSetup,
+    (path, selectionId) =>
+      requestSetup("/api/desktop-setup/native-selection", {
+        method: "POST",
+        native: true,
+        body: { target: "output_root", path, selectionId },
+      }),
+    restartConfiguredRuntime,
+  );
   const readReadiness = async () => {
     const localReport = await readLocalReadiness();
     const checkedAt = new Date().toISOString();
@@ -941,14 +954,16 @@ function installIpcHandlers(options: {
             : ["openFile", "noResolveAliases"],
       };
       const parent = options.getMainWindow();
-      const selected = parent
-        ? await dialog.showOpenDialog(parent, dialogOptions)
-        : await dialog.showOpenDialog(dialogOptions);
+      const open = () =>
+        parent
+          ? dialog.showOpenDialog(parent, dialogOptions)
+          : dialog.showOpenDialog(dialogOptions);
+      if (target === "output_root") return chooseOutputRoot(open);
       // The dialog result is intentionally sent only over the authenticated
       // main-to-local-agent native action boundary. It never crosses IPC back
       // to the renderer, including on validation failure.
       return completeSetupSelection(
-        selected,
+        await open(),
         readSetup,
         (path) => {
           const pin = options.getWhisperModelPin();

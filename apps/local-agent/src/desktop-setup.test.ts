@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  LocalArtifactLocatorRepository,
   LocalDesktopSetupRepository,
   clearVerifiedTranscriptCache,
   LocalTranscriptCacheAuthorizationRepository,
@@ -43,6 +44,7 @@ import {
   WorkingFilesUnavailableError,
 } from "./working-files.ts";
 import { createLocalAgent } from "./app.ts";
+import { LocalArtifactLocatorService } from "./artifact-locators.ts";
 import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 
 const directories = new Set<string>();
@@ -118,6 +120,48 @@ it("refuses an output folder change during export and drains only after an idle 
     expect(() => runtime.beginOperation("export")).toThrow(/draining/);
   } finally {
     await app.close();
+    database.close();
+  }
+});
+
+it("refuses a recreated managed export folder before saving and keeps the prior artifact root", async () => {
+  const { root, database, repository } = fixture();
+  try {
+    const previous = join(root, "previous");
+    const selected = join(root, "selected");
+    mkdirSync(previous);
+    mkdirSync(selected);
+    const managed = managedExportsFolder(selected);
+    mkdirSync(managed);
+    const artifactRepository = new LocalArtifactLocatorRepository(database);
+    const locators = new LocalArtifactLocatorService(artifactRepository);
+    const platform = process.platform === "win32" ? "windows" : "posix";
+    const artifactRoot = await locators.configureRoot({
+      label: "Managed exports",
+      absolutePath: managed,
+      platform,
+    });
+    const service = new LocalDesktopSetupService(repository, {
+      checkManagedExportRoot: (absolutePath) =>
+        locators.checkRootCompatibility({ platform, absolutePath }),
+    });
+    await service.selectRoot({ target: "output_root", absolutePath: previous });
+    const before = artifactRepository.getRoot(artifactRoot.id);
+    renameSync(managed, managed + " moved");
+    mkdirSync(managed);
+
+    const activate = vi.fn();
+    await expect(
+      service.selectRoot(
+        { target: "output_root", absolutePath: selected },
+        activate,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_root", statusCode: 400 });
+    expect(activate).not.toHaveBeenCalled();
+    expect(service.getTrustedRuntimeConfig().outputRoot).toBe(previous);
+    expect(artifactRepository.getRoot(artifactRoot.id)).toEqual(before);
+    expect(locators.listRoots()).toEqual([artifactRoot]);
+  } finally {
     database.close();
   }
 });

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   completeSetupSelection,
+  createOutputRootPicker,
+  DesktopSetupActionError,
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
@@ -68,6 +70,58 @@ describe("Desktop setup folder selection", () => {
     await expect(
       completeSetupSelection(selection, vi.fn(), apply, restart),
     ).rejects.toThrow("Local work is still active.");
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("replays the same committed selection when its reply is lost", async () => {
+    let committed: string | undefined;
+    const apply = vi.fn(async (_path: string, id: string) => {
+      if (id === committed) return snapshot;
+      committed = id;
+      throw new TypeError("fetch failed");
+    });
+    const restart = vi.fn(async () => {});
+    const choose = createOutputRootPicker(vi.fn(), apply, restart);
+    await expect(choose(async () => selection)).resolves.toEqual(snapshot);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(apply.mock.calls[0]).toEqual(apply.mock.calls[1]);
+    expect(restart).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an unresolved selection for the next attempt and waits for restart", async () => {
+    const apply = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(snapshot);
+    const restart = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Local work is still active."))
+      .mockResolvedValueOnce(undefined);
+    const open = vi.fn(async () => selection);
+    const choose = createOutputRootPicker(vi.fn(), apply, restart);
+    await expect(choose(open)).rejects.toThrow("Desktop setup action failed.");
+    expect(restart).not.toHaveBeenCalled();
+    await expect(choose(open)).rejects.toThrow("Local work is still active.");
+    await expect(choose(open)).resolves.toEqual(snapshot);
+    expect(open).toHaveBeenCalledOnce();
+    expect(apply.mock.calls).toEqual(Array(3).fill(apply.mock.calls[0]));
+  });
+
+  it("leaves restart alone after a definitive refusal and can open the picker again", async () => {
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce(selection)
+      .mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    const apply = vi
+      .fn()
+      .mockRejectedValue(new DesktopSetupActionError("Folder refused."));
+    const restart = vi.fn();
+    const choose = createOutputRootPicker(async () => snapshot, apply, restart);
+    await expect(choose(open)).rejects.toThrow("Folder refused.");
+    await expect(choose(open)).resolves.toEqual(snapshot);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledOnce();
     expect(restart).not.toHaveBeenCalled();
   });
 });

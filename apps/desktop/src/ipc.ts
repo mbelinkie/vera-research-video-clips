@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent, OpenDialogReturnValue } from "electron";
 import {
   LocalFileNativeSelectionPath,
@@ -18,6 +19,53 @@ export async function completeSetupSelection(
   );
   await restart();
   return snapshot;
+}
+
+export class DesktopSetupActionError extends Error {}
+
+export function createOutputRootPicker(
+  readSetup: () => Promise<SetupSnapshot>,
+  apply: (path: string, selectionId: string) => Promise<unknown>,
+  restart: () => Promise<void>,
+) {
+  let pending:
+    { path: string; id: string; snapshot?: SetupSnapshot } | undefined;
+  let inFlight: Promise<SetupSnapshot> | undefined;
+
+  const choose = async (open: () => Promise<OpenDialogReturnValue>) => {
+    if (!pending) {
+      const selected = await open();
+      if (selected.canceled || selected.filePaths.length !== 1)
+        return readSetup();
+      pending = { path: selected.filePaths[0]!, id: randomUUID() };
+    }
+    const selection = pending;
+    if (!selection.snapshot) {
+      const readSelection = async () =>
+        SetupSnapshotSchema.parse(await apply(selection.path, selection.id));
+      try {
+        selection.snapshot = await readSelection().catch((error) => {
+          if (error instanceof DesktopSetupActionError) throw error;
+          // The first request may have committed before its reply was lost.
+          return readSelection();
+        });
+      } catch (error) {
+        if (error instanceof DesktopSetupActionError) {
+          pending = undefined;
+          throw error;
+        }
+        throw new Error("Desktop setup action failed.");
+      }
+    }
+    await restart();
+    pending = undefined;
+    return selection.snapshot;
+  };
+
+  return (open: () => Promise<OpenDialogReturnValue>) =>
+    (inFlight ??= choose(open).finally(() => {
+      inFlight = undefined;
+    }));
 }
 
 const LocalFilePlayablePath =

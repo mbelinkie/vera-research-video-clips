@@ -191,6 +191,7 @@ export class LocalDesktopSetupService {
       invalidateWorkingFiles?: () => void;
       now?: () => Date;
       measuredOperationBytes?: (target: "output_root" | "cache_root") => number;
+      checkManagedExportRoot?(absolutePath: string): Promise<void>;
       recommendedRoots?: () => {
         outputRoot: string;
         cacheRoot: string;
@@ -218,8 +219,14 @@ export class LocalDesktopSetupService {
     activateForRestart?: (activate: () => SetupSnapshot) => SetupSnapshot,
   ): Promise<SetupSnapshot> {
     const identity = await validateDirectoryForWrite(input.absolutePath);
-    if (activateForRestart && input.target === "output_root")
-      await prepareManagedExportsFolder(input.absolutePath);
+    if (activateForRestart && input.target === "output_root") {
+      const managedRoot = await prepareManagedExportsFolder(input.absolutePath);
+      try {
+        await this.dependencies.checkManagedExportRoot?.(managedRoot);
+      } catch {
+        throw new DesktopSetupValidationError("invalid_root");
+      }
+    }
     const activate = () => {
       const candidate = this.repository.recordValidatedCandidate({
         target: input.target,

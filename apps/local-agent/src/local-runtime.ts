@@ -54,6 +54,7 @@ export class LocalRuntimeCoordinator {
   #draining = false;
   #clearingWorkingFiles = false;
   #drainCorrelationId: string | undefined;
+  #restartSelectionId: string | undefined;
 
   constructor(
     readEvidence: () => LocalRuntimeQuiescenceEvidence,
@@ -79,7 +80,13 @@ export class LocalRuntimeCoordinator {
     return this.#draining;
   }
 
-  activateForRestart<T>(activate: () => T): T {
+  hasCommittedRestartSelection(selectionId: string | undefined): boolean {
+    return (
+      selectionId !== undefined && this.#restartSelectionId === selectionId
+    );
+  }
+
+  activateForRestart<T>(activate: () => T, selectionId?: string): T {
     const status = this.getQuiescence();
     if (
       status.draining ||
@@ -92,6 +99,7 @@ export class LocalRuntimeCoordinator {
     // Persist and begin draining in the same turn, so a new export cannot
     // enter between the idle check and the drain. Failed writes leave it live.
     const result = activate();
+    this.#restartSelectionId = selectionId;
     this.#draining = true;
     return result;
   }

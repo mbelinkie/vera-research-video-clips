@@ -150,7 +150,14 @@ const DesktopModelPinSchema = z
 const DesktopNativeSelectionSchema = z.discriminatedUnion("target", [
   z
     .object({
-      target: z.enum(["output_root", "cache_root"]),
+      target: z.literal("output_root"),
+      path: z.string().min(1).max(4_096),
+      selectionId: z.uuid().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      target: z.literal("cache_root"),
       path: z.string().min(1).max(4_096),
     })
     .strict(),
@@ -275,6 +282,7 @@ export interface LocalAgentDependencies {
     | "isDraining"
     | "beginWorkingFilesClear"
     | "activateForRestart"
+    | "hasCommittedRestartSelection"
   >;
   authorizeRuntime?(authorization: string): Promise<void>;
   resolveClipLibrary?(input: {
@@ -1055,15 +1063,34 @@ export function createLocalAgent(
     app.post("/api/desktop-setup/native-selection", async (request, reply) => {
       requireDesktopNativeAction(request, dependencies);
       const body = DesktopNativeSelectionSchema.parse(request.body);
+      const setup = dependencies.desktopSetup!;
+      const runtime = dependencies.runtime;
+      if (body.target === "output_root" && runtime) {
+        const committed = () =>
+          runtime.hasCommittedRestartSelection(body.selectionId);
+        let snapshot = setup.getSnapshot();
+        if (!committed()) {
+          try {
+            snapshot = await setup.selectRoot(
+              { target: body.target, absolutePath: body.path },
+              (activate) =>
+                committed()
+                  ? setup.getSnapshot()
+                  : runtime.activateForRestart(activate, body.selectionId),
+            );
+          } catch (error) {
+            if (!committed()) throw error;
+            snapshot = setup.getSnapshot();
+          }
+        }
+        return reply.send(SetupSnapshotSchema.parse(snapshot));
+      }
       const snapshot =
         body.target === "output_root" || body.target === "cache_root"
-          ? await dependencies.desktopSetup!.selectRoot(
-              { target: body.target, absolutePath: body.path },
-              body.target === "output_root" && dependencies.runtime
-                ? (activate) =>
-                    dependencies.runtime!.activateForRestart(activate)
-                : undefined,
-            )
+          ? await setup.selectRoot({
+              target: body.target,
+              absolutePath: body.path,
+            })
           : body.target === "whisper_model"
             ? await dependencies.desktopSetup!.activateWhisperModel({
                 absolutePath: body.path,
