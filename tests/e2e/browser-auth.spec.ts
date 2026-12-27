@@ -270,6 +270,11 @@ test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
     await expect(
       settings.getByRole("button", { name: "Connect Discord" }),
     ).toBeEnabled();
+    for (const name of ["Connect Discord", "Close Your settings"]) {
+      const button = settings.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS("background-color", "rgb(28, 32, 40)");
+      await expect(button).toHaveCSS("color", "rgb(231, 228, 221)");
+    }
     await capture(ownerPage, "Discord-7");
     await settings.getByRole("button", { name: "Close Your settings" }).click();
 
