@@ -599,6 +599,7 @@ export function ResearchSettingsR7({
   producerNames = [],
   onClose,
   onEscape,
+  onProjectSaved,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
@@ -607,28 +608,10 @@ export function ResearchSettingsR7({
   onClose: () => void;
   /** Returns true when Escape closed something inside the panel instead. */
   onEscape?: (() => boolean) | undefined;
+  onProjectSaved: (summary: ProjectSummary) => void;
 }) {
   const [sectionId, setSection] = useState("members");
   const [sub, setSub] = useState<{ id: string }>();
-  const [savedSummary, setSavedSummary] = useState<ProjectSummary>();
-  // Name and description share a project version. Their save response is
-  // available before the refreshed project list reaches this panel.
-  const generalSource =
-    savedSummary?.id === source.projectId &&
-    savedSummary.version > (source.projectVersion ?? 0)
-      ? {
-          ...source,
-          projectName: savedSummary.name,
-          projectDescription: savedSummary.description,
-          projectVersion: savedSummary.version,
-        }
-      : source;
-  const rememberSummary = (summary: ProjectSummary) =>
-    setSavedSummary((previous) =>
-      previous?.id === summary.id && previous.version > summary.version
-        ? previous
-        : summary,
-    );
   const dialog = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const section =
@@ -818,16 +801,16 @@ export function ResearchSettingsR7({
                 ) : id === "name" ? (
                   <ProjectNameCard
                     key={source.projectId}
-                    source={generalSource}
+                    source={source}
                     role={role}
-                    onSaved={rememberSummary}
+                    onSaved={onProjectSaved}
                   />
                 ) : id === "desc" ? (
                   <ProjectDescriptionCard
                     key={JSON.stringify([source.projectId, source.selfUserId])}
-                    source={generalSource}
+                    source={source}
                     role={role}
-                    onSaved={rememberSummary}
+                    onSaved={onProjectSaved}
                   />
                 ) : (
                   <section

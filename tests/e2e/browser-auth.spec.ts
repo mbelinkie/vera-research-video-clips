@@ -8975,6 +8975,112 @@ test("735 a description opened before membership is confirmed still refreshes", 
   }
 });
 
+for (const generalFirst of [true, false]) {
+  test(`735 an Owner saves ${generalFirst ? "a name then Open to join" : "Open to join then a description"} while the project list refresh is held`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const refresh = deferred();
+    try {
+      const page = await signIn(context, "reload810owner");
+      const project = await json<{ id: string; version: number }>(
+        await api(context, accessListPath, "POST", {
+          name: `Settings ${randomUUID()}`,
+        }),
+      );
+      const path = `${accessListPath}/${project.id}`;
+      await page.goto("/");
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await page.route(`**${accessListPath}`, async (route) => {
+        if (route.request().method() === "GET") await refresh.promise;
+        await route.continue();
+      });
+
+      const setJoin = async () => {
+        await select735Section(panel, "members");
+        const join = panel.getByRole("checkbox", { name: "Open to join" });
+        await join.click();
+        const response = page.waitForResponse(`**${path}/governance`);
+        await panel
+          .getByRole("button", { name: "Turn on", exact: true })
+          .click();
+        expect((await response).status()).toBe(200);
+        await expect(join).toBeChecked();
+      };
+      const newName = `Renamed ${randomUUID()}`;
+      const newDescription = "A new outline";
+      const saveGeneral = async () => {
+        await select735Section(panel, "general");
+        const card = settings735Card(panel, generalFirst ? "name" : "desc");
+        await card
+          .getByRole("textbox")
+          .fill(generalFirst ? newName : newDescription);
+        const response = page.waitForResponse(
+          (answer) =>
+            answer
+              .url()
+              .endsWith(generalFirst ? path : `${path}/description`) &&
+            answer.request().method() === "PATCH",
+        );
+        await card
+          .getByRole("button", {
+            name: generalFirst ? "Save name" : "Save description",
+          })
+          .click();
+        expect((await response).status()).toBe(200);
+        await expect(card.getByRole("status")).toContainText("Saved");
+      };
+      if (generalFirst) {
+        await saveGeneral();
+        await setJoin();
+      } else {
+        await setJoin();
+        await saveGeneral();
+      }
+      const listed = await json<{ id: string }[]>(
+        await api(context, accessListPath),
+      );
+      expect(listed.find(({ id }) => id === project.id)).toMatchObject({
+        version: project.version + 2,
+        visibility: "open_to_join",
+        ...(generalFirst ? { name: newName } : { description: newDescription }),
+      });
+    } finally {
+      refresh.release();
+      await context.close();
+    }
+  });
+}
+
+test("735 Open to join explains why it is disabled for a personal project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", {
+        name: `Personal ${randomUUID()}`,
+        kind: "personal",
+      }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await expect(panel.locator(".ps-role")).toHaveText("You: Producer · Owner");
+    const join = panel.getByRole("checkbox", { name: "Open to join" });
+    await expect(join).toBeDisabled();
+    await expect(join).not.toBeChecked();
+    await expect(panel.locator("[data-otj]")).toContainText(
+      "Only shared projects can be open to join.",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 test("286 a Producer renames the project in Research, and the page and list follow", async ({
   browser,
 }) => {
@@ -11075,6 +11181,18 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await expect(
       card.getByText("Also matches: Mar (Spanish) · disabled"),
     ).toBeVisible();
+    await card.getByRole("button", { name: "Edit Sea" }).click();
+    await form.getByRole("button", { name: "Restore phrase Mar" }).click();
+    await form
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(card.getByText("Saved “Sea” with 2 phrases.")).toBeVisible();
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(
+      card.getByText("Also matches: Mar (Spanish)", { exact: true }),
+    ).toBeVisible();
   } finally {
     await context.close();
   }
@@ -12403,6 +12521,12 @@ const settings735Caption = (panel: Locator) =>
     name: "Prefer captions that come with the source",
   });
 
+async function expect735HeadingInView(heading: Locator) {
+  await expect(heading).toBeVisible();
+  await heading.scrollIntoViewIfNeeded();
+  await expect(heading).toBeInViewport();
+}
+
 async function inventory735(panel: Locator, producer: boolean) {
   await expect(panel.locator("[data-set-nav] .ps-nav-label")).toHaveText([
     "Members",
@@ -12415,6 +12539,13 @@ async function inventory735(panel: Locator, producer: boolean) {
   await expect(panel.locator("[data-set-nav], [data-set-sub]")).toHaveCount(
     SETTINGS_NAV.length,
   );
+  const members = panel.locator("[data-scroll]");
+  for (const title of ["Members", "Ownership", "Open to join"])
+    await expect735HeadingInView(members.getByText(title, { exact: true }));
+  if (producer)
+    await expect735HeadingInView(
+      members.getByText("Invite by email", { exact: true }),
+    );
   for (const [section, cards] of Object.entries(settings735Cards)) {
     await select735Section(panel, section);
     const body = panel.locator("[data-set-body]");
@@ -12422,9 +12553,9 @@ async function inventory735(panel: Locator, producer: boolean) {
     await expect(body.locator(".ps-card .ps-title")).toHaveText(
       cards.map(([, title]) => title),
     );
-    for (const [id, title] of cards) {
+    for (const [id] of cards) {
       const card = settings735Card(panel, id);
-      await expect(card.locator(".ps-title")).toHaveText(title);
+      await expect735HeadingInView(card.locator(".ps-title"));
       if (settings735Writable.has(id)) continue;
       await expect(card.locator(".ps-note").last()).toHaveText(/\S/);
       await expect(

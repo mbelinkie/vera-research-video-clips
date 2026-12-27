@@ -10,6 +10,7 @@
 import type {
   ProjectRole,
   ProjectInvitation,
+  ProjectKind,
   AssignableProjectRole,
 } from "@research-video/contracts";
 
@@ -92,6 +93,7 @@ export const SETTINGS_UI: ProjectSettingsUi = {
 
 export type ProjectSettingsInput = {
   projectName: string;
+  projectKind?: ProjectKind | undefined;
   selfUserId: string;
   members: readonly SettingsMember[];
   openToJoin: boolean;
@@ -141,6 +143,9 @@ export function projectSettingsValues(
   const myRole = me ? KEY[me.role] : undefined;
   const canManage = myRole === "P";
   const isOwner = Boolean(me && owner && me.userId === owner.userId);
+  const personal = input.projectKind === "personal";
+  const canChangeVisibility =
+    !personal && (isOwner || (canManage && input.openToJoin));
 
   const by: Record<Key, SettingsMember[]> = { P: [], E: [], R: [], V: [] };
   for (const m of members) by[KEY[m.role]].push(m);
@@ -426,10 +431,9 @@ export function projectSettingsValues(
     ownOk: accept,
     ownCancel: cancel,
     otjOn: input.openToJoin,
-    otjRO:
-      Boolean(input.busy) || (!isOwner && !(canManage && input.openToJoin)),
+    otjRO: Boolean(input.busy) || !canChangeVisibility,
     otjToggle: () => {
-      if (input.projectVersion && (isOwner || (canManage && input.openToJoin)))
+      if (input.projectVersion && canChangeVisibility)
         confirm(
           {
             kind: "visibility",
@@ -442,12 +446,16 @@ export function projectSettingsValues(
           input.openToJoin ? "Turn off" : "Turn on",
         );
     },
-    otjText: isOwner
-      ? input.openToJoin
-        ? "On. Anyone with a VERA account can join as a Researcher."
-        : "Off. When it’s on, anyone with a VERA account can join as a Researcher."
-      : (input.openToJoin ? "On" : "Off") + ". Only the owner can enable this.",
-    otjConfirmOn: canManage && ui.confirm?.command.kind === "visibility",
+    otjText: personal
+      ? "Only shared projects can be open to join."
+      : isOwner
+        ? input.openToJoin
+          ? "On. Anyone with a VERA account can join as a Researcher."
+          : "Off. When it’s on, anyone with a VERA account can join as a Researcher."
+        : (input.openToJoin ? "On" : "Off") +
+          ". Only the owner can enable this.",
+    otjConfirmOn:
+      canChangeVisibility && ui.confirm?.command.kind === "visibility",
     otjConfirmText: ui.confirm?.text,
     otjConfirmLabel: ui.confirm?.label,
     otjOk: accept,
