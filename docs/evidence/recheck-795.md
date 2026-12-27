@@ -4,8 +4,8 @@
 
 App commit `0b811c2779d0d5e5c897c1d85beb7db487ed6c40`. The synthetic catalog ran
 on Web and in the Desktop renderer with its test bridge. The window matrix
-used headless Chromium 151.0.7922.34 and the walkthroughs used 159.0.8154.112.
-The builder reviewed the full-window captures.
+and the updated walkthroughs used headless Chromium 151.0.7922.34. The
+builder reviewed the full-window captures.
 
 The image, typed book, typed article and failed page were opened at 1280×800,
 1024×768, 1600×900, 760×768 and 760×768 at 125% in each renderer and role.
@@ -26,28 +26,46 @@ control handoff.
 | Web      | [Windows](795/web-producer.jpg)     | [Windows](795/web-editor.jpg)     | [Windows](795/web-researcher.jpg)     | [Windows](795/web-viewer.jpg)     |
 | Desktop  | [Windows](795/desktop-producer.jpg) | [Windows](795/desktop-editor.jpg) | [Windows](795/desktop-researcher.jpg) | [Windows](795/desktop-viewer.jpg) |
 
-At 1280×800 the Editor and Researcher walkthroughs exercised both renderers.
+The Editor and Researcher walkthroughs exercised both renderers. The typed
+and failed-page saves ran at 1280×800. The crop saves ran at all five sizes.
 
-| Row                                        | Action and expectation                                                                                                                    | Observed                                                                                                                                                                                                                                                                                       |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| #805 image and typed citation              | Open each source on its picture or quotes, edit Citation, reload                                                                          | PASS. The image credit and publisher, book publisher and article publication were retained. The source continued to open on its content.                                                                                                                                                       |
-| #806 typed Page, Section, Paragraph, Other | Save one quote at each location, add the quoted person to the Page quote, reload, open it from Library, and copy with citation            | PASS. All four quotes remained visible. Page showed **p. 12** on the source, in Library and in the copied citation. The screen kept focus behavior for Escape on an empty Type a quote dialog. [Saved book and article](795/typed-library.jpg)                                                 |
-| Failed page                                | Save Why this?, close it with Escape, type a quote instead, reload and find it in Library                                                 | PASS. Focus returned to Why this? and both the reason and the quote persisted. [Saved quote](795/failed-library.jpg)                                                                                                                                                                           |
-| Image crop with coordinates                | Tab to Crop this still, open it, use Left/Top/Width/Height, then tab to Save and press Enter. Reload and open the saved crop from Library | PASS. The 600×400 result matched the selected center of the original pixel for pixel. Its manifest retained the exact coordinates and Open source selected the saved crop. [Saved crop](795/crop-library.jpg)                                                                                  |
-| Image crop with visual handles             | Tab from the opener to the crop controls and use an arrow key on each corner handle                                                       | FAIL. Tab skipped all four pointer handles and focused Left (x). No visual corner could be resized with the keyboard. [Focused coordinate field](795/crop-handles.jpg). Owner [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267) covers keyboard access on this screen. |
+| Row                                        | Action and expectation                                                                                                                     | Observed                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #805 image and typed citation              | Open each source on its picture or quotes, edit Citation, reload                                                                           | PASS. The reopened original still showed exactly **City survey** in its Credit metadata. The citation separately showed **City Survey Office**. The book publisher and article publication were also retained.                                                                                                                                                                |
+| #806 typed Page, Section, Paragraph, Other | Save one quote at each location, add the quoted person to the Page quote, reload, open it from Library, and copy with citation             | PASS. The reopened quote cards showed **p. 12**, **Section: 13**, **Paragraph: 14** and **Other: 15** on their respective quotes. Library and the copied citation also showed **p. 12**. The screen kept focus behavior for Escape on an empty Type a quote dialog. [Reopened book](795/reopened-typed-book-locations.jpg), [Library book and article](795/typed-library.jpg) |
+| Failed page                                | Save Why this?, close it with Escape, type a quote instead, reload and find it in Library                                                  | PASS. Focus returned to Why this? and both the reason and the quote persisted. [Saved quote](795/failed-library.jpg)                                                                                                                                                                                                                                                          |
+| Image crop with coordinates                | Tab to Crop this still, open it, use Left/Top/Width/Height, then tab to Save and press Enter. Reload and open the saved crop from Library  | PASS. The 600×400 result matched the selected center of the original pixel for pixel. Its manifest retained the exact coordinates and Open source selected the saved crop. [Saved crop](795/crop-library.jpg)                                                                                                                                                                 |
+| Image crop with visual handles             | Tab from the opener to the crop controls and press inward keys on both axes of each corner and check that the opposite edges stay anchored | FAIL. At all five sizes, Tab skipped the four handles and focused Left (x). No corner could be resized with the keyboard. [Desktop Researcher at 125%](795/crop-handles-desktop-researcher-125.jpg). Owner [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267) covers keyboard access on this screen.                                                   |
 
 ```sh
 npm run build:web
+node --test scripts/capture-crop-edges.test.mjs
 node --import tsx scripts/capture-other-sources.mjs --remainder look/
 for lane in web-editor web-researcher desktop-editor desktop-researcher; do
   node --import tsx scripts/capture-other-sources.mjs --remainder "save/$lane"
 done
 ```
 
+The keyboard coordinate save and Library reopen passed at each size. Library
+shows the source dimensions in its citation. The pixel check measures the
+decoded crop itself.
+
+| Renderer and role  | 1280×800 | 1024×768 | 1600×900 | 760×768 | 760×768 at 125% | Library windows                                     |
+| ------------------ | -------- | -------- | -------- | ------- | --------------- | --------------------------------------------------- |
+| Web Editor         | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-web-editor.jpg)         |
+| Web Researcher     | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-web-researcher.jpg)     |
+| Desktop Editor     | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-desktop-editor.jpg)     |
+| Desktop Researcher | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-desktop-researcher.jpg) |
+
+At narrow sizes the selected Library row stays in the DOM behind the item
+detail. The walkthrough reads that row's ID for the crop manifest. At
+760×768 and 125% zoom, the Desktop Researcher reached the saved crop before
+the earlier row lookup timed out.
+
 Each run writes its individual windows and replaces the report in
-`out/other-sources`. The crop handle failures are reported separately from the
-successful coordinate-based crop. The prior crop Escape reproduction remains
-with #267. PDF, audio and saved web page rechecks are deferred to the work in
+`out/other-sources`. The save commands exit 1 for the known #267 handle failures.
+The coordinate-based crop runs still report their own results. The prior crop
+Escape reproduction remains with #267. PDF, audio and saved web page rechecks are deferred to the work in
 #1068, #1075 and #1085. Native Electron, the packaged app and independent
 visual acceptance remain open.
 
