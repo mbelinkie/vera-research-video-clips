@@ -7161,141 +7161,158 @@ describe("project clips CSV", () => {
 });
 
 describe("clip comment authority and atomic first comment", () => {
-  it("projects email-free Discord names while keeping invitation, roster and comment history IDs", async () => {
-    const { catalog, database } = await authorityCatalog();
-    const owner = authorityActor("discord-projection-owner");
-    const outsider = authorityActor("discord-projection-outsider");
-    const discord = {
-      userId: randomUUID(),
-      externalSubject: "discord:123456789",
-    };
-    await catalog.registerUser(owner, "Owner");
-    await catalog.registerUser(outsider, "Outsider");
-    const initialHandle =
-      "user_" + discord.userId.replaceAll("-", "").slice(0, 20);
-    await database.query(
-      "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle,profile_pending) VALUES($1,$2,'Invited',$3,$3,true)",
-      [discord.userId, discord.externalSubject, initialHandle],
-    );
-    const before = "2026-12-26T12:00:00.000Z";
-    await database.query(
-      "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES('123456789',$1,'jordan.okafor',$2)",
-      [discord.userId, before],
-    );
-    const observe = (username: string, observedAt: string) =>
-      catalog.resolveDiscordIdentity(
-        { subject: "discord:123456789", username, observedAt },
-        0,
+  it.each(["jordan.okafor", "ab"])(
+    "projects email-free Discord names (%s) while keeping invitation, roster and comment history IDs",
+    async (username) => {
+      const { catalog, database } = await authorityCatalog();
+      const owner = authorityActor("discord-projection-owner");
+      const outsider = authorityActor("discord-projection-outsider");
+      const discord = {
+        userId: randomUUID(),
+        externalSubject: "discord:123456789",
+      };
+      await catalog.registerUser(owner, "Owner");
+      await catalog.registerUser(outsider, "Outsider");
+      const initialHandle =
+        "user_" + discord.userId.replaceAll("-", "").slice(0, 20);
+      await database.query(
+        "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle,profile_pending) VALUES($1,$2,'Invited',$3,$3,true)",
+        [discord.userId, discord.externalSubject, initialHandle],
       );
-    await observe("jordan.okafor", before);
-    const project = await catalog.createProject(owner, {
-      name: "Discord projections",
-    });
-    const invitation = await catalog.createProjectInvitation(
-      owner,
-      project.id,
-      {
-        handle: "jordan.okafor",
-        role: "researcher",
-        expiresInDays: 7,
-        idempotencyKey: "discord-invite",
-      },
-    );
-    expect(invitation.invitee).toEqual({
-      id: discord.userId,
-      handle: "jordan.okafor",
-    });
-    expect(await catalog.listProjectInvitations(owner, project.id)).toEqual([
-      invitation,
-    ]);
-    expect(
-      await catalog.listProjectInvitations(owner, project.id, true),
-    ).toEqual([invitation]);
-    expect(
-      await catalog.listProjectInvitations(owner, project.id, true, true),
-    ).toEqual([
-      {
-        ...invitation,
-        invitee: { ...invitation.invitee, displayName: "jordan.okafor" },
-      },
-    ]);
-    await expect(
-      catalog.listProjectInvitations(outsider, project.id, true, true),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    expect(
-      (await catalog.listMyProjectInvitations(discord, true))[0],
-    ).toMatchObject({ inviter: { id: owner.userId, displayName: "Owner" } });
-    await catalog.decideProjectInvitation(discord, invitation.id, {
-      decision: "accept",
-      expectedVersion: 1,
-      idempotencyKey: "discord-accept",
-    });
-    const clip = await catalog.createClipCandidate(
-      owner,
-      project.id,
-      clipCandidateFixtureInput("discord-projection"),
-    );
-    const oldComment = await catalog.createClipComment(
-      discord,
-      project.id,
-      clip.id,
-      { idempotencyKey: "discord-before", body: "Before rename" },
-    );
-    const oldMention = await catalog.createClipComment(
-      owner,
-      project.id,
-      clip.id,
-      { idempotencyKey: "mention-before", body: "Ask @jordan.okafor." },
-    );
-    const oldIdentity = {
-      id: discord.userId,
-      handle: "jordan.okafor",
-      displayName: "jordan.okafor",
-    };
-    expect(oldComment.author).toEqual(oldIdentity);
-    expect(oldMention.mentions).toEqual([oldIdentity]);
-    await observe("new.name", "2026-12-26T12:01:00.000Z");
-    const newIdentity = { ...oldIdentity, displayName: "new.name" };
-    expect(
-      (await catalog.listProjectInvitations(owner, project.id, true, true))[0],
-    ).toMatchObject({ id: invitation.id, invitee: newIdentity });
-    const roster = await catalog.listProjectMembers(owner, project.id);
-    expect(roster.find((row) => row.userId === discord.userId)).toMatchObject({
-      user: newIdentity,
-      displayName: "new.name",
-      verifiedEmail: null,
-    });
-    const ownRow = (await catalog.listProjectMembers(discord, project.id)).find(
-      (row) => row.userId === discord.userId,
-    );
-    expect(ownRow).toMatchObject({ user: newIdentity });
-    expect(ownRow).not.toHaveProperty("verifiedEmail");
-    expect(
-      await catalog.readClipComment(owner, project.id, clip.id, oldComment.id),
-    ).toEqual(oldComment);
-    expect(
-      await catalog.readClipComment(owner, project.id, clip.id, oldMention.id),
-    ).toEqual(oldMention);
-    expect(
-      (
-        await catalog.createClipComment(discord, project.id, clip.id, {
-          idempotencyKey: "discord-after",
-          body: "After rename",
-        })
-      ).author,
-    ).toEqual(newIdentity);
-    expect(
-      (
-        await catalog.createClipComment(owner, project.id, clip.id, {
-          idempotencyKey: "mention-after",
-          body: "Ask @jordan.okafor.",
-        })
-      ).mentions,
-    ).toEqual([newIdentity]);
-    expect(
-      (await database.query("SELECT * FROM verified_member_emails")).rows,
-    ).toEqual([]);
-  });
+      const before = "2026-12-26T12:00:00.000Z";
+      await database.query(
+        "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES('123456789',$1,$2,$3)",
+        [discord.userId, username, before],
+      );
+      const observe = (username: string, observedAt: string) =>
+        catalog.resolveDiscordIdentity(
+          { subject: "discord:123456789", username, observedAt },
+          0,
+        );
+      await observe(username, before);
+      const project = await catalog.createProject(owner, {
+        name: "Discord projections",
+      });
+      const invitation = await catalog.createProjectInvitation(
+        owner,
+        project.id,
+        {
+          handle: username,
+          role: "researcher",
+          expiresInDays: 7,
+          idempotencyKey: "discord-invite",
+        },
+      );
+      expect(invitation.invitee).toEqual({
+        id: discord.userId,
+        handle: username,
+      });
+      expect(await catalog.listProjectInvitations(owner, project.id)).toEqual([
+        invitation,
+      ]);
+      expect(
+        await catalog.listProjectInvitations(owner, project.id, true),
+      ).toEqual([invitation]);
+      expect(
+        await catalog.listProjectInvitations(owner, project.id, true, true),
+      ).toEqual([
+        {
+          ...invitation,
+          invitee: { ...invitation.invitee, displayName: username },
+        },
+      ]);
+      await expect(
+        catalog.listProjectInvitations(outsider, project.id, true, true),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        (await catalog.listMyProjectInvitations(discord, true))[0],
+      ).toMatchObject({ inviter: { id: owner.userId, displayName: "Owner" } });
+      await catalog.decideProjectInvitation(discord, invitation.id, {
+        decision: "accept",
+        expectedVersion: 1,
+        idempotencyKey: "discord-accept",
+      });
+      const clip = await catalog.createClipCandidate(
+        owner,
+        project.id,
+        clipCandidateFixtureInput("discord-projection"),
+      );
+      const oldComment = await catalog.createClipComment(
+        discord,
+        project.id,
+        clip.id,
+        { idempotencyKey: "discord-before", body: "Before rename" },
+      );
+      const oldMention = await catalog.createClipComment(
+        owner,
+        project.id,
+        clip.id,
+        { idempotencyKey: "mention-before", body: `Ask @${username}.` },
+      );
+      const oldIdentity = {
+        id: discord.userId,
+        handle: username,
+        displayName: username,
+      };
+      expect(oldComment.author).toEqual(oldIdentity);
+      expect(oldMention.mentions).toEqual([oldIdentity]);
+      await observe("new.name", "2026-12-26T12:01:00.000Z");
+      const newIdentity = { ...oldIdentity, displayName: "new.name" };
+      expect(
+        (
+          await catalog.listProjectInvitations(owner, project.id, true, true)
+        )[0],
+      ).toMatchObject({ id: invitation.id, invitee: newIdentity });
+      const roster = await catalog.listProjectMembers(owner, project.id);
+      expect(roster.find((row) => row.userId === discord.userId)).toMatchObject(
+        {
+          user: newIdentity,
+          displayName: "new.name",
+          verifiedEmail: null,
+        },
+      );
+      const ownRow = (
+        await catalog.listProjectMembers(discord, project.id)
+      ).find((row) => row.userId === discord.userId);
+      expect(ownRow).toMatchObject({ user: newIdentity });
+      expect(ownRow).not.toHaveProperty("verifiedEmail");
+      expect(
+        await catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          oldComment.id,
+        ),
+      ).toEqual(oldComment);
+      expect(
+        await catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          oldMention.id,
+        ),
+      ).toEqual(oldMention);
+      expect(
+        (
+          await catalog.createClipComment(discord, project.id, clip.id, {
+            idempotencyKey: "discord-after",
+            body: "After rename",
+          })
+        ).author,
+      ).toEqual(newIdentity);
+      expect(
+        (
+          await catalog.createClipComment(owner, project.id, clip.id, {
+            idempotencyKey: "mention-after",
+            body: `Ask @${username}.`,
+          })
+        ).mentions,
+      ).toEqual([newIdentity]);
+      expect(
+        (await database.query("SELECT * FROM verified_member_emails")).rows,
+      ).toEqual([]);
+    },
+  );
 
   it("preserves historical author and mention snapshots across a profile rename and handle reuse", async () => {
     const { catalog } = await authorityCatalog();
@@ -7561,7 +7578,7 @@ describe("clip comment authority and atomic first comment", () => {
     const bob = authorityActor("collaboration-bob");
     const outsider = authorityActor("collaboration-outsider");
     await Promise.all([
-      catalog.registerUser(owner, "Collaboration Owner", "jordan.okafor"),
+      catalog.registerUser(owner, "Collaboration Owner", "collab_owner"),
       catalog.registerUser(alice, "Alice", "collab_alice"),
       catalog.registerUser(bob, "Bob", "collab_bob"),
       catalog.registerUser(outsider, "Outsider", "collab_outsider"),
@@ -7620,12 +7637,12 @@ describe("clip comment authority and atomic first comment", () => {
       clip.id,
       {
         idempotencyKey: "member-mention",
-        body: "The policy transition matters, @jordan.okafor.",
+        body: "The policy transition matters, @collab_owner.",
         sourceTimeMs: 500,
       },
     );
     expect(promoted).toMatchObject({
-      mentions: [{ id: owner.userId, handle: "jordan.okafor" }],
+      mentions: [{ id: owner.userId, handle: "collab_owner" }],
     });
     const ownerNotices = await catalog.listClipCommentNotices(owner);
     expect(ownerNotices).toMatchObject({

@@ -3222,6 +3222,21 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     const invitationsBefore = await json<Array<{ id: string; state: string }>>(
       await api(ownerContext, invitationsPath),
     );
+    const namedInvitationsPath = invitationsPath + "?names=1&inviteeNames=1";
+    const namedInvitationsBefore = await json(
+      await api(ownerContext, namedInvitationsPath),
+    );
+    expect(namedInvitationsBefore).toHaveLength(2);
+    expect(namedInvitationsBefore).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          invitee: expect.objectContaining({ displayName: "bob" }),
+        }),
+        expect.objectContaining({
+          invitee: expect.objectContaining({ displayName: "carol" }),
+        }),
+      ]),
+    );
     expect(invitationsBefore).toHaveLength(2);
     expect(invitationsBefore.every(({ state }) => state === "accepted")).toBe(
       true,
@@ -3315,7 +3330,13 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       expect(refreshedMembers.ok()).toBeTruthy();
       expect(refreshedInvitations.ok()).toBeTruthy();
       expect(await refreshedMembers.json()).toEqual(members);
-      expect(await refreshedInvitations.json()).toEqual(invitationsBefore);
+      expect(new URL(refreshedInvitations.url()).search).toBe(
+        "?names=1&inviteeNames=1",
+      );
+      expect(await refreshedInvitations.json()).toEqual(namedInvitationsBefore);
+      expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+        invitationsBefore,
+      );
       await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(3);
       await expect(membersPanel.getByText("Invitation pending")).toHaveCount(0);
       await expect(bobRole).toHaveValue("E");
