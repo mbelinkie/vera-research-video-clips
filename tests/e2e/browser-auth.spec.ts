@@ -9814,6 +9814,44 @@ test("801 narrow Home keeps project names readable and draws no text over other 
   }
 });
 
+test("1060 Home keeps the project menu at the right of the Members line", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Narrow Home " + randomUUID();
+  const { id } = await json<{ id: string }>(
+    await api(context, accessListPath, "POST", { name }),
+  );
+  await page.reload();
+  const row = page.locator(`[data-prow="${id}"]`);
+  const menu = row.getByRole("button", { name: "More for " + name });
+  const members = row.locator("[data-mcellwrap]");
+  await expect(menu).toBeVisible();
+
+  // The browser's 125% zoom makes a 760px window 608 CSS px wide.
+  for (const viewport of [
+    { width: 760, height: 768 },
+    { width: 900, height: 768 },
+    { width: 608, height: 614 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const rowBox = (await row.boundingBox())!;
+    const menuBox = (await menu.boundingBox())!;
+    const membersBox = (await members.boundingBox())!;
+    expect(rowBox.x + rowBox.width - menuBox.x - menuBox.width).toBeCloseTo(
+      14,
+      0,
+    );
+    expect(menuBox.y + menuBox.height / 2).toBeCloseTo(
+      membersBox.y + membersBox.height / 2,
+      0,
+    );
+    expect(menuBox.x).toBeGreaterThanOrEqual(membersBox.x + membersBox.width);
+  }
+  await menu.click();
+  await expect(page.getByRole("menu", { name, exact: true })).toBeVisible();
+});
+
 test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
   context,
 }) => {
@@ -9868,6 +9906,52 @@ test("611 Home loading, definite list failure, real retry and offline session pr
   } finally {
     hold.release();
   }
+});
+
+test("1061 New project explains a failed Home list and works after retry", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  await page.route("**" + accessListPath, (route) =>
+    route.fulfill({ status: 500, json: { error: { code: "internal_error" } } }),
+  );
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  const retry = home.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  const trigger = page
+    .locator(".research-frame-header")
+    .getByRole("button", { name: "New project" });
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const reason = "Your projects didn’t load. Choose Try again.";
+  const tip = page.getByRole("tooltip").filter({ hasText: reason });
+
+  // Send a real pointer click even when aria-disabled blocks Playwright's action.
+  await trigger.click({ force: true });
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeDisabled();
+  await expect(trigger).toHaveAccessibleDescription(reason);
+  // Separate hover from focus so either trigger alone has to show the reason.
+  await retry.focus();
+  await retry.hover();
+  await trigger.hover();
+  await expect(tip).toBeVisible();
+  await retry.hover();
+  await expect(tip).toHaveCount(0);
+  await trigger.focus();
+  await expect(tip).toBeVisible();
+  await trigger.press("Enter");
+  await trigger.press("Space");
+  await expect(dialog).toHaveCount(0);
+
+  await page.unroute("**" + accessListPath);
+  await retry.click();
+  await expect(
+    home.locator("[data-prow], [data-home-empty]").first(),
+  ).toBeVisible();
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+  await expect(dialog.getByLabel("Name")).toBeFocused();
 });
 
 test("797 New project pressed while Home is loading opens once the list is there", async ({
