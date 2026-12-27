@@ -90,8 +90,6 @@ test("each switched-off settings card needs its own entry", () => {
 
 test("no entry can be dropped while its control is still off", () => {
   for (const { id } of manifest.unavailableControls) {
-    // One line of code covers both this and header.authoring.
-    if (id === "header.view-settings") continue;
     const fewer = structuredClone(manifest);
     fewer.unavailableControls = fewer.unavailableControls.filter(
       (entry) => entry.id !== id,

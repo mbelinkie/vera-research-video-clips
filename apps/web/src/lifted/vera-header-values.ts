@@ -98,8 +98,8 @@ export function headerControlReason(
   authoringGated = false,
 ): string | undefined {
   if (control === "authoring" && authoringGated) return "Not available yet";
-  if (control === "view" || (control === "authoring" && !mounted))
-    return "Coming later";
+  if (control === "view") return "Coming later";
+  if (control === "authoring") return mounted ? undefined : "Coming later";
   if (mounted) return undefined;
   return control === "gear"
     ? "Project settings are unavailable in this context."
