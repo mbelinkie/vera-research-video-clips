@@ -421,6 +421,9 @@ test("the keyboard and a screen reader reach the words", async ({
   await expect(text("السفينة")).toHaveCount(1);
   await expect(text("הספינה")).toHaveCount(1);
 
+  // A strip still on its way says so in a status of its own.
+  await expect(page.getByText("Loading picture…")).toHaveCount(0);
+
   // Tab from the controls, then type nothing but arrows.
   await page.getByLabel("Zoom").focus();
   await page.keyboard.press("Tab");

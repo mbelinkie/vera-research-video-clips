@@ -95,6 +95,9 @@ describe("saved web page Source view", () => {
           String(detailsOpen),
         );
         expect(panel.hasAttribute("hidden")).toBe(!detailsOpen);
+        const close = panel.querySelector("button")!;
+        expect(close.textContent).toBe("Close");
+        expect(close.getAttribute("aria-label")).toBe("Close source details");
         expect(
           panel.querySelector('[aria-label="Citation draft"]'),
         ).not.toBeNull();

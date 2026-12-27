@@ -125,10 +125,15 @@ export function WebPageSourceView({
           }
         }}
       >
-        <div className="section-heading">
+        <div className="web-page-source-details-head">
           <strong>Source details · same in Text and Page picture</strong>
-          <button type="button" ref={closeButton} onClick={close}>
-            Close source details
+          <button
+            type="button"
+            ref={closeButton}
+            aria-label="Close source details"
+            onClick={close}
+          >
+            Close
           </button>
         </div>
         {details}
