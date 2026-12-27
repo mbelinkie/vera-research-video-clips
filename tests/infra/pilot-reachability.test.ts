@@ -142,7 +142,12 @@ describe("reachability gates", () => {
       await publicSessionResponse("http://research.example.test", fake),
     ).toBe(false);
     expect(await publicSessionResponse(undefined, fake)).toBe(false);
+    // A fetch implementation that follows a redirect could otherwise hand
+    // back valid-looking anonymous JSON from a different endpoint.
+    const redirected = valid();
+    Object.defineProperty(redirected, "redirected", { value: true });
     for (const response of [
+      redirected,
       new Response("login", { status: 302 }),
       new Response("<html>login</html>", {
         headers: { "content-type": "text/html" },
