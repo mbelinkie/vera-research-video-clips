@@ -16,6 +16,7 @@ import type {
 import { invitedByLine, invitedName } from "../invitation-names.ts";
 import type { MemberCommand } from "../project-settings-command.ts";
 import { initials } from "./vera-header-values.ts";
+import type { LiftedVeraProjectMembersProps } from "./vera-project-members.generated.tsx";
 import type { LiftedVeraProjectSettingsProps } from "./vera-project-settings.generated.tsx";
 
 type Key = "P" | "E" | "R" | "V";
@@ -115,7 +116,8 @@ const NO_EMAIL = "Verified email unavailable";
 
 export function projectSettingsValues(
   input: ProjectSettingsInput,
-): LiftedVeraProjectSettingsProps {
+): LiftedVeraProjectSettingsProps &
+  Pick<LiftedVeraProjectMembersProps, "otjConfirmLabel"> {
   const { ui, members } = input;
   const action = (command: MemberCommand) => {
     if (!input.busy && canManage) input.onCommand?.(command);
