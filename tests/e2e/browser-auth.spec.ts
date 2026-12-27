@@ -20,6 +20,7 @@ import {
 import {
   confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
+  libraryPageSize,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
   type ProjectRightsBasis,
@@ -34,6 +35,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
@@ -1995,11 +1997,33 @@ test("850 signing out while the identity provider is unreachable ends the sessio
     });
   try {
     await provider(false);
+    const revoked = deferred();
+    const deliverLogout = deferred();
+    await context.route("**/cloud-api/api/projects", async (route) => {
+      await revoked.promise;
+      await route.continue();
+    });
     const page = await signIn(context, "signin850");
     const kept = await context.cookies();
     await provider(true);
+    const oldRead = page.waitForResponse("**/cloud-api/api/projects");
+    await page.route("**/cloud-api/auth/logout", async (route) => {
+      const response = await route.fetch();
+      revoked.release();
+      await deliverLogout.promise;
+      await route.fulfill({ response });
+    });
     const answer = page.waitForResponse("**/cloud-api/auth/logout");
     await signOut(page);
+    // Let the browser receive the old read's refusal before the logout reply.
+    expect((await oldRead).status()).toBe(401);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    deliverLogout.release();
     expect((await answer).status()).toBe(200);
     await expect(
       page.getByRole("button", { name: "Sign in", exact: true }),
@@ -5431,6 +5455,137 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
   }
 });
 
+type ResearchReadMeasurement = {
+  pending: number;
+  peak: number;
+  reads: { url: string; status?: number; place?: string | null }[];
+};
+
+for (const view of ["Sources", "Library"] as const) {
+  test(`1052 full ${view} stays below the shared Research read limit`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser, ["alice"]);
+    try {
+      const actor = p.actors[0]!;
+      const { page } = actor;
+      const items: SharedItem[] = [];
+      for (let i = 0; i < libraryPageSize; i++)
+        items.push(
+          accepted<SharedItem>(
+            await publishStill274(
+              actor,
+              p.root,
+              `Read load still ${i}`,
+              randomUUID(),
+            ),
+            201,
+          ),
+        );
+      expect(new Set(items.map((item) => item.sourceId)).size).toBe(
+        libraryPageSize,
+      );
+
+      const sources = view === "Sources";
+      if (!sources)
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="library"], button:text-is("Library")')
+          .click();
+
+      const region = page.getByRole("region", {
+        name: `Research ${view.toLowerCase()}`,
+      });
+      const rows = region.locator(sources ? "[data-srow]" : "[data-row]");
+      await expect(rows).toHaveCount(libraryPageSize);
+
+      // Start at fetch() so the peak includes reads the browser has queued
+      // behind its HTTP/1.1 connection limit. The new document records its own
+      // responses through the real maintenance lock.
+      await page.addInitScript(() => {
+        const measurement: ResearchReadMeasurement = {
+          pending: 0,
+          peak: 0,
+          reads: [],
+        };
+        Object.assign(window, { researchReadMeasurement: measurement });
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : input,
+            location.href,
+          );
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          if (
+            method !== "GET" ||
+            url.origin !== location.origin ||
+            !url.pathname.startsWith("/cloud-api/api/")
+          )
+            return fetch(input, init);
+          const read: ResearchReadMeasurement["reads"][number] = {
+            url: url.href,
+          };
+          measurement.reads.push(read);
+          measurement.pending++;
+          measurement.peak = Math.max(measurement.peak, measurement.pending);
+          try {
+            const response = await fetch(input, init);
+            read.status = response.status;
+            read.place = response.headers.get("x-fixture-research-place");
+            return response;
+          } finally {
+            measurement.pending--;
+          }
+        };
+      });
+
+      await page.reload();
+      await expect(rows).toHaveCount(libraryPageSize);
+      await page.waitForLoadState("networkidle");
+
+      const { pending, peak, reads } = await page.evaluate(
+        () =>
+          (
+            window as typeof window & {
+              researchReadMeasurement: ResearchReadMeasurement;
+            }
+          ).researchReadMeasurement,
+      );
+      const urls = reads.map(({ url }) => new URL(url));
+      const rowReads = new Set(
+        urls.flatMap(({ pathname, searchParams }) => {
+          if (sources && pathname === p.root + "/items")
+            return searchParams.get("sourceId") ?? [];
+          const prefix = p.root + "/sources/";
+          if (!sources && pathname.startsWith(prefix))
+            return pathname.slice(prefix.length);
+          return [];
+        }),
+      );
+      for (const { sourceId } of items) expect(rowReads).toContain(sourceId);
+
+      expect(pending).toBe(0);
+      const limit = usageLimits.writes.inFlight.perPerson;
+      const measurement = `Full ${view} peak: ${peak} concurrent reads (limit ${limit})`;
+      console.info(measurement);
+      await testInfo.attach(`${view} read peak`, {
+        body: measurement,
+        contentType: "text/plain",
+      });
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThan(limit);
+      for (const { url, status, place } of reads) {
+        expect(status, url).toBe(200);
+        expect(place, url).toBe("taken");
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}
+
 test("signed-in Sources owns typed source search, offline types and saved pictures", async ({
   browser,
 }) => {
@@ -5926,7 +6081,7 @@ test.describe("Research #274 native PostgreSQL", () => {
       expect(sources).toHaveLength(1);
       for (const actor of [a, b]) {
         await actor.page
-          .getByRole("button", { name: "Details & citation" })
+          .getByRole("button", { name: "Source details" })
           .click();
         await actor.page
           .locator(".research-citation")
@@ -11859,3 +12014,233 @@ test("RS-1008 revoked Producer write refreshes membership before retry", async (
     await Promise.all([owner.close(), admin.close()]);
   }
 });
+
+test("#1072 Sources reopens read-only after an Editor becomes a Viewer during a sign-in outage", async ({
+  browser,
+}) => {
+  const p = await sharedProject(browser, ["expiry622owner", "expiry622editor"]);
+  const listReady = deferred();
+  const listRequested = deferred();
+  try {
+    const [owner, editor] = p.actors as [Actor, Actor];
+    const { page } = editor;
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        owner.context,
+        `/__fixture/projects/${p.id}/transcript`,
+        "POST",
+      ),
+    );
+    await openCaptureSource(page, p.id, sourceId);
+    const sessionPath = "**/cloud-api/api/session";
+    await page.route(sessionPath, (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: { code: "signin_unavailable" } },
+      }),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const retry = page.locator("[data-sync-retry]");
+    await expect(retry).toBeVisible();
+
+    const member = (
+      await json<Member[]>(await api(owner.context, p.root + "/members"))
+    ).find(({ userId }) => userId === editor.id)!;
+    expect(
+      (
+        await api(owner.context, p.root + "/members/" + editor.id, "PATCH", {
+          role: "viewer",
+          expectedVersion: member.version,
+        })
+      ).status(),
+    ).toBe(204);
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      listRequested.release();
+      await listReady.promise;
+      await route.continue();
+    });
+    await page.unroute(sessionPath);
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(p.root + "/my-membership") && response.ok(),
+      ),
+      retry.click(),
+    ]);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await listRequested.promise;
+    const add = sources.getByRole("button", { name: "+ Add source" });
+    await expect(add).toBeDisabled();
+    listReady.release();
+    await expect(sources.locator(`[data-srow="${sourceId}"]`)).toBeVisible();
+    await expect(
+      page
+        .locator(".research-frame-header")
+        .getByRole("status", { name: "Your role: Viewer, read only" }),
+    ).toBeVisible();
+    await expect(add).toBeDisabled();
+  } finally {
+    listReady.release();
+    await p.close();
+  }
+});
+
+for (const scenario of [
+  "same image",
+  "different bytes",
+  "different person",
+  "different project",
+  "discarded draft",
+] as const) {
+  test(`#1072 retry an unconfirmed image save with ${scenario}`, async ({
+    browser,
+  }) => {
+    const p = await sharedProject(
+      browser,
+      scenario === "different person"
+        ? ["expiry772owner", "expiry772other"]
+        : ["expiry772owner"],
+    );
+    try {
+      const [actor, other] = p.actors as [Actor, Actor?];
+      const { page, context } = actor;
+      const nextProject =
+        scenario === "different project"
+          ? await json<{ id: string }>(
+              await api(context, accessListPath, "POST", {
+                name: "Second image project " + randomUUID(),
+              }),
+            )
+          : undefined;
+      const pictures = (
+        await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 8;
+          const context = canvas.getContext("2d")!;
+          return ["#aabbcc", "#aaccbb"].map((color) => {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 8, 8);
+            return Array.from(
+              atob(canvas.toDataURL("image/png").split(",")[1]!),
+              (c) => c.charCodeAt(0),
+            );
+          });
+        })
+      ).map((bytes) => ({
+        name: "fixture.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(bytes),
+      }));
+      const dialog = page.getByRole("dialog", { name: "Add a source" });
+      const upload = dialog.getByLabel("Image or audio file");
+      const title = dialog.getByRole("textbox", {
+        name: "Title · required",
+        exact: true,
+      });
+      const save = dialog.getByRole("button", {
+        name: "Add file",
+        exact: true,
+      });
+      const openUpload = async () => {
+        await page.getByRole("button", { name: "+ Add source" }).click();
+        await dialog.getByRole("tab", { name: "File", exact: true }).click();
+        await dialog
+          .getByRole("button", { name: "File copy or preview" })
+          .click();
+      };
+      const submit = async (picture = pictures[0]!) => {
+        await upload.setInputFiles(picture);
+        await title.fill("Synthetic still");
+        await save.click();
+      };
+      const attempts: { id: string; key: string }[] = [];
+      await page.route("**/stills/from-file", async (route) => {
+        const request = route.request();
+        const form = await new Response(
+          Uint8Array.from(request.postDataBuffer()!),
+          {
+            headers: { "content-type": request.headers()["content-type"]! },
+          },
+        ).formData();
+        const { idempotencyKey: key } = JSON.parse(
+          String(form.get("metadata")),
+        ) as { idempotencyKey: string };
+        const response = await route.fetch();
+        expect(response.status()).toBe(201);
+        attempts.push({ id: (await response.json()).id, key });
+        if (attempts.length === 1) {
+          await context.clearCookies();
+          if (scenario === "same image") await route.abort("failed");
+          else await route.fulfill(unauthorized);
+        } else await route.fulfill({ response });
+      });
+
+      await openUpload();
+      await submit();
+      if (scenario === "same image") {
+        await expect(
+          page.getByRole("heading", { name: "VERA is unavailable" }),
+        ).toBeVisible();
+        await page.getByRole("button", { name: "Try now" }).click();
+      }
+      await expect(
+        page.getByRole("alertdialog", { name: "Your session has ended" }),
+      ).toBeVisible();
+      await readmitExpiredProject(
+        context,
+        page,
+        other?.name ?? actor.name,
+        other?.id ?? actor.id,
+      );
+      if (other) {
+        await expect(dialog).toHaveCount(0);
+        await openProjectInUi(page, p.id);
+        await openUpload();
+      } else {
+        await expect(dialog).toBeVisible();
+        if (scenario === "discarded draft" || nextProject) {
+          await dialog
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+          await expect(dialog).toHaveCount(0);
+          if (nextProject) await openProjectInUi(page, nextProject.id);
+          await openUpload();
+        }
+      }
+      await submit(
+        scenario === "different bytes"
+          ? pictures[1]!
+          : { ...pictures[0]!, name: "renamed.png" },
+      );
+      await expect(dialog).toHaveCount(0);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]!.key).toBeTruthy();
+
+      if (scenario === "same image") {
+        expect(attempts[1]).toEqual(attempts[0]);
+        expect(await paged<SharedItem>(actor, p.root + "/items")).toHaveLength(
+          1,
+        );
+        // A new draft after the confirmed save can intentionally reuse the file.
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="sources"], button:text-is("Sources")')
+          .click();
+        await openUpload();
+        await submit();
+        await expect(dialog).toHaveCount(0);
+        expect(attempts).toHaveLength(3);
+        expect(attempts[2]!.key).not.toBe(attempts[0]!.key);
+      } else {
+        expect(attempts[1]!.key).not.toBe(attempts[0]!.key);
+        expect(attempts[1]!.id).not.toBe(attempts[0]!.id);
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}

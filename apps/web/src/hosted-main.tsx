@@ -932,7 +932,7 @@ function App() {
   }, [loadSession]);
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
-  const loseSession = useCallback(
+  const recoverAccount = useCallback(
     (reason: AccountFailure = "unavailable") => {
       if (!accountScope.current(generation)) return;
       const identity = sessionIdentity(previousSession.current);
@@ -951,6 +951,15 @@ function App() {
       void loadSession(false, true);
     },
     [accountScope, generation, failAccount, loadSession],
+  );
+  const loseSession = useCallback(
+    (reason?: AccountFailure) => {
+      // Revocation can reject an outstanding read before the logout reply
+      // arrives. Let the explicit logout settle the account first.
+      if (accountOperation.current && signOutUnconfirmed.current) return;
+      recoverAccount(reason);
+    },
+    [recoverAccount],
   );
   useEffect(() => {
     if (!browserMode) return;
@@ -1027,7 +1036,7 @@ function App() {
             { authorization, csrfToken, onUnavailable },
           ),
         isCurrent: active,
-        loseSession,
+        loseSession: recoverAccount,
         failAccount,
         discardDrafts,
         confirmed: (logoutUrl) => {
@@ -2879,6 +2888,24 @@ function App() {
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
   const requestAdmissionEpoch = activeAdmission?.admissionEpoch;
   const requestAdmissionRole = activeAdmission ? admission?.role : undefined;
+  const listedProjectRole = activeProject?.currentUserRole;
+  const roleMismatch = Boolean(
+    browserMode &&
+    requestAdmissionRole &&
+    listedProjectRole &&
+    requestAdmissionRole !== listedProjectRole,
+  );
+  useEffect(() => {
+    // The membership check can finish after the list was loaded. Read the
+    // list again so the two independent role checks can agree.
+    if (roleMismatch) void refreshAccountProjects();
+  }, [
+    roleMismatch,
+    projectId,
+    requestAdmissionRole,
+    listedProjectRole,
+    refreshAccountProjects,
+  ]);
   const projectDraftRegistry = useMemo(() => {
     if (!browserMode || !activeAdmission) return;
     const recovered = readmittedProjectExpiry.current;
@@ -2920,6 +2947,7 @@ function App() {
       activeAdmissionRef.current?.userId === sessionUserId &&
       activeAdmissionRef.current?.admissionEpoch === requestAdmissionEpoch &&
       admissionRef.current?.role === requestAdmissionRole &&
+      listedProjectRole === requestAdmissionRole &&
       latestProjects.current.find((project) => project.id === projectId)
         ?.currentUserRole === requestAdmissionRole,
     [
@@ -2929,6 +2957,7 @@ function App() {
       sessionUserId,
       requestAdmissionEpoch,
       requestAdmissionRole,
+      listedProjectRole,
     ],
   );
   async function refreshDescriptionSummary(project: (typeof projects)[number]) {
@@ -3285,6 +3314,7 @@ function App() {
           // While the sign-in is unconfirmed every read is refused, so ask
           // about that first. Neither path reloads, so a draft survives.
           if (signInPaused) void loadSession();
+          else if (roleMismatch) void refreshAccountProjects();
           else setReadAgain((value) => value + 1);
         }}
         onSignOut={() => void signOut()}

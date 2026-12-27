@@ -69,7 +69,9 @@ async function scenario(
     writes: Write[];
     notice(): string;
     accept(): void;
-    render(canWrite?: boolean): Promise<void>;
+    render(canWrite?: boolean, hidden?: boolean): Promise<void>;
+    rasterReads(): number;
+    isHidden(): boolean;
   }) => Promise<void>,
 ) {
   const { window, document } = parseHTML(
@@ -91,11 +93,14 @@ async function scenario(
   let current = receipt(1);
   let conflict = true;
   const writes: Write[] = [];
+  let rasterReads = 0;
   const request: ResearchRequest = async (path, init) => {
-    if (path.includes("/raster?"))
+    if (path.includes("/raster?")) {
+      rasterReads += 1;
       return new Response(new Blob(["raster"], { type: "image/png" }), {
         headers: { "content-type": "image/png" },
       });
+    }
     if (path.endsWith("/edits")) {
       const body = JSON.parse(String(init?.body)) as (typeof writes)[number];
       writes.push(body);
@@ -126,7 +131,7 @@ async function scenario(
   const root = createRoot(
     document.getElementById("root")! as unknown as HTMLElement,
   );
-  const render = async (canWrite = true) => {
+  const render = async (canWrite = true, hidden = false) => {
     await act(async () =>
       root.render(
         <PagePictureWorkspace
@@ -135,6 +140,7 @@ async function scenario(
           request={request}
           onBack={() => {}}
           canWrite={canWrite}
+          hidden={hidden}
           sourceVersion={1}
           refresh={0}
           onRefresh={() => {}}
@@ -153,6 +159,9 @@ async function scenario(
     expect(values.setBox).toBeDefined();
     await run({
       writes,
+      rasterReads: () => rasterReads,
+      isHidden: () =>
+        !!document.querySelector(".research-page-workspace[hidden]"),
       notice: () => document.querySelector('[role="alert"]')?.textContent ?? "",
       accept: () => {
         conflict = false;
@@ -291,5 +300,29 @@ it("does not retain an unsaved draft after write access is lost and restored", a
     expect(values.hasDraft).toBe(false);
     await render();
     expect(values.hasDraft).toBe(false);
+  });
+});
+
+it("retains the decoded picture, zoom and draft while hidden, but clears the draft on lost write access", async () => {
+  await scenario(async ({ render, rasterReads, isHidden, writes }) => {
+    await act(async () => values.setFull?.({} as never));
+    await draw();
+    expect(values.hasDraft).toBe(true);
+    const initialReads = rasterReads();
+    await render(true, true);
+    expect(isHidden()).toBe(true);
+    expect(values.hasPic).toBe(true);
+    expect(values.fullPressed).toBe(true);
+    expect(values.hasDraft).toBe(true);
+    await render();
+    expect(isHidden()).toBe(false);
+    expect(values.fullPressed).toBe(true);
+    expect(values.hasDraft).toBe(true);
+    expect(rasterReads()).toBe(initialReads);
+    await render(false, true);
+    expect(values.hasDraft).toBe(false);
+    await render();
+    expect(values.hasDraft).toBe(false);
+    expect(writes).toHaveLength(0);
   });
 });
