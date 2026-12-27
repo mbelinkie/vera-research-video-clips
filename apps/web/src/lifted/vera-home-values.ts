@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { releaseDate } from "../project-release.ts";
 import type {
+  HomeLastChange,
   OwnHomeState,
   ProjectSummary,
   ProjectRole,
@@ -42,6 +43,8 @@ type HomeInput = {
   userId?: string | undefined;
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
+  /** Tests only: the moment that "Today" is measured from. */
+  now?: Date;
   tooltip: string | null;
   renderMenu?(project: HomeProject): ReactNode;
   onOpen(id: string): void;
@@ -57,12 +60,46 @@ const ROLE: Record<ProjectRole, string> = {
   researcher: "Researcher",
   viewer: "Viewer",
 };
+/** "Today 09:42", "Yesterday 10:30" or "28 Nov 14:12", in the reader's own
+ * time. The design draws no other year, so one is named only when it differs. */
+export function changedWhen(at: string, now = new Date()) {
+  const then = new Date(at);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const time = then.toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const day = then.toDateString();
+  if (day === now.toDateString()) return "Today " + time;
+  if (day === yesterday.toDateString()) return "Yesterday " + time;
+  const month = then.toLocaleString("en-US", { month: "short" });
+  const year =
+    then.getFullYear() === now.getFullYear() ? "" : ` ${then.getFullYear()}`;
+  return `${then.getDate()} ${month}${year} ${time}`;
+}
+const WHO = { you: "You", former: "Former member", unknown: "Someone" };
+/** One Last update cell. `undefined` is not known; null is no change yet. */
+function lastUpdate(
+  change: HomeLastChange | null | undefined,
+  nothing: string,
+  now: Date,
+) {
+  if (!change) {
+    const who = change === null ? nothing : "Last update unavailable";
+    return { who, sep: "", when: "", line: who };
+  }
+  const who = change.who === "member" ? change.name : WHO[change.who];
+  const when = changedWhen(change.at, now);
+  return { who, sep: "\u00a0·\u00a0", when, line: `${who} · ${when}` };
+}
 const GROUPS = ["Producer", "Editor", "Researcher", "Viewer"] as const;
 
 export function veraHomeValues(
   input: HomeInput,
 ): Omit<LiftedVeraHomeProps, "firstProject" | "accessPanel" | "seenLegend"> {
   const ready = input.status === "ready";
+  const now = input.now ?? new Date();
   const query = input.query.trim().toLowerCase();
   const cols = input.compact
     ? "minmax(0,1.2fr) 118px minmax(0,1fr) minmax(0,1fr) 158px 28px"
@@ -131,9 +168,11 @@ export function veraHomeValues(
           const opensIn =
             !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
           const rNew = own?.researchUpdated === true;
-          const rLine = rNew
-            ? "New since you last opened it"
-            : "Last update unavailable";
+          const research = lastUpdate(
+            own?.researchLastChange,
+            "Nothing logged yet",
+            now,
+          );
           const aLine = gated ? "Not available yet" : "Coming later";
           return {
             id: p.id,
@@ -152,9 +191,8 @@ export function veraHomeValues(
               " in " +
               opensIn +
               ". Research: " +
-              (rNew
-                ? "new since you last opened it"
-                : "last update unavailable") +
+              research.line +
+              (rNew ? ", new" : "") +
               ". Authoring: " +
               aLine +
               ".",
@@ -164,10 +202,10 @@ export function veraHomeValues(
             },
             rNew,
             rSeen: !rNew,
-            rWho: rLine,
-            rLine,
-            rSep: "",
-            rWhen: "",
+            rWho: research.who,
+            rLine: research.line,
+            rSep: research.sep,
+            rWhen: research.when,
             // Nothing says yet who changed what in Authoring, or when. Reuse the
             // muted text slot, not a fabricated activity timestamp.
             aNA: gated,

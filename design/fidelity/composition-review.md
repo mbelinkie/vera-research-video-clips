@@ -237,7 +237,7 @@ takes their pictures by hand; the required Check does not run it.
 | Search projects, Clear search, Sort: Last update, Name             | Tested | BA "611 Home list, search, role"; shown from eight projects                                                             |
 | Row ⋯: Mark as released, Archive, Delete                           | Tested | `project-closure.spec.ts` (#980); on a line of its own at 900px and narrower, #1060                                     |
 | "New since you last opened it", for Research                       | Tested | BA "306 Home and the header"                                                                                            |
-| Last update and Authoring columns: who and when                    | Off    | "Last update unavailable" and "Coming later"; #1103                                                                     |
+| Authoring column: who and when                                     | Off    | "Coming later"; #1103. Last update works: BA "306", shell-home.test.ts "1103"                                           |
 | Projects didn't load: Try again                                    | Tested | BA "611 Home loading, definite list failure"                                                                            |
 | No access: Go to your projects                                     | Tested | BA "Not a member: Go to your projects leaves the link"                                                                  |
 | Access check failed: Retry, Go to your projects                    | Tested | BA "RS-DF-10 linked membership failure"; styled, BA "800 access check" (#800)                                           |

@@ -553,7 +553,7 @@
     {
       "id": "home.activity",
       "area": "home",
-      "control": "Last update and Authoring columns",
+      "control": "Authoring column",
       "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1103",
       "sites": [
         {

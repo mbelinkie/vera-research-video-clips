@@ -28,6 +28,7 @@ import { usageLimits, type WriteLimits } from "./usage-limits.ts";
 const PUBLIC = "https://vera.example";
 const secret = randomBytes(32).toString("base64url");
 const tunnel = { "cf-connecting-ip": "203.0.113.9" };
+const moment = expect.stringMatching(/^2026-12-26T12:.*Z$/u);
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
@@ -244,6 +245,7 @@ it("306 opens each project in each person's own last mode and keeps both modes' 
       lastMode: null,
       opensIn: "research",
       researchUpdated: true,
+      researchLastChange: { who: "member", name: "mira", at: moment },
       authoringUpdated: null,
     });
 
@@ -287,6 +289,67 @@ it("306 opens each project in each person's own last mode and keeps both modes' 
   await f.addSource(mira, shared.id);
   expect(f.row(await f.homeOf(jonah), shared.id).researchUpdated).toBe(true);
   expect(JSON.stringify(await f.homeOf(jonah))).not.toContain(second.id);
+});
+
+it("1103 names who last changed Research and when, new until the reader opens it", async () => {
+  const f = await setup();
+  const [alex, jonah, mira] = [
+    await f.person("alex"),
+    await f.person("jonah"),
+    await f.person("mira"),
+  ];
+  const { id } = await f.catalog.createProject(alex.actor, { name: "Harbor" });
+  for (const who of [jonah, mira])
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      alex.actor,
+      id,
+      who.actor.userId,
+      "editor",
+    );
+  const research = async (who: Person) => {
+    const { researchUpdated, researchLastChange } = f.row(
+      await f.homeOf(who),
+      id,
+    );
+    return [researchUpdated, researchLastChange];
+  };
+  const by = (name: string) => ({ who: "member", name, at: moment });
+  expect(await research(alex)).toEqual([false, null]);
+
+  await f.addSource(jonah, id);
+  expect(await research(alex)).toEqual([true, by("jonah")]);
+  expect(await research(jonah)).toEqual([false, { who: "you", at: moment }]);
+  // Their own later work, saved without opening Research, hides nothing new.
+  await f.addSource(alex, id);
+  expect(await research(alex)).toEqual([true, by("jonah")]);
+  expect(await research(jonah)).toEqual([true, by("alex")]);
+  expect((await f.open(alex, id)).statusCode).toBe(204);
+  expect(await research(alex)).toEqual([false, { who: "you", at: moment }]);
+
+  // Someone who left is called what every other screen calls them.
+  await f.addSource(mira, id);
+  const left = await f.catalog.getOwnMembership(mira.actor, id);
+  await f.catalog.removeMember(
+    alex.actor,
+    id,
+    mira.actor.userId,
+    left.version,
+  );
+  expect(await research(alex)).toEqual([true, { who: "former", at: moment }]);
+  expect(JSON.stringify(await f.homeOf(alex))).not.toMatch(
+    new RegExp(`mira|${mira.actor.userId}`, "u"),
+  );
+  // An old source can name nobody, and the time is the stored one.
+  await f.database.query(
+    `INSERT INTO library_sources(project_id,id,kind,bibliography,details,created_at)
+     VALUES ($1,$2,'web_page','{}','{}','2026-12-26T18:30:00.123Z')`,
+    [id, randomUUID()],
+  );
+  expect(await research(alex)).toEqual([
+    true,
+    { who: "unknown", at: "2026-12-26T18:30:00.123Z" },
+  ]);
 });
 
 it("306 accepts an opened project only from its member, for the current membership and for Research", async () => {

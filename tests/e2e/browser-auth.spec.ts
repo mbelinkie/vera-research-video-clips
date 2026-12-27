@@ -9587,10 +9587,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    await expect(row(bob).locator("[data-rnew]")).toContainText(
-      "New since you last opened it",
+    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    await expect(row(bob).locator("[data-rnew]")).toHaveText(
+      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
+    await expect(row(alice)).toContainText(
+      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+    );
 
     const opened = bob.waitForResponse((response) =>
       response.url().endsWith(`/api/projects/${project.id}/opened`),
@@ -9600,7 +9604,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.locator('[data-mode="authoring"]').hover();
     await expect(bob.getByRole("tooltip")).toHaveText("Not available yet");
     await bob.locator("[data-vera-home]").click();
-    await expect(row(bob)).toBeVisible();
+    await expect(row(bob)).toContainText(/shell306owner\s·\s/u);
     await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
 
     // Losing only these requests costs the markers, never the page.
@@ -9614,6 +9618,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.reload();
     await lost;
     await expect(row(bob)).toContainText("Opens in Research");
+    await expect(row(bob)).toContainText("Last update unavailable");
     const unreported = bob.waitForEvent("requestfailed", (request) =>
       request.url().endsWith("/opened"),
     );
@@ -10294,7 +10299,7 @@ for (const [width, height] of [
       ).toBe(200);
       await viewer.reload();
       await expect(viewerRow).toContainText("Viewer");
-      await expect(viewerRow).toContainText("Last update unavailable");
+      await expect(viewerRow).toContainText("Nothing logged yet");
       const members = viewerRow.getByRole("button", {
         name: /Members of .*1 can write, 1 more/,
       });

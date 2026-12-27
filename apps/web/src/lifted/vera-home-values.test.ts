@@ -1,3 +1,4 @@
+import type { OwnHomeState } from "@research-video/contracts";
 import { expect, test, vi } from "vitest";
 import {
   veraHomeValues,
@@ -172,18 +173,29 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
           ? ("research" as const)
           : ("authoring" as const),
         researchUpdated: true,
+        researchLastChange: {
+          who: "member" as const,
+          name: "Wren Okafor",
+          at: "2026-12-07T09:42:00",
+        },
         authoringUpdated: null,
       },
     ],
   });
   const rows = (gated: boolean) =>
-    veraHomeValues(input({ own: own(gated) })).rows;
+    veraHomeValues(
+      input({ own: own(gated), now: new Date("2026-12-07T10:24:00") }),
+    ).rows;
   // This one is new to the person, and the other has nothing to tell.
   const [other, free] = rows(false);
   expect(free).toMatchObject({
     href: "/p/own/authoring",
     opensLabel: "Opens in Authoring",
-    aria: "Open Alpha in Authoring. Research: new since you last opened it. Authoring: Coming later.",
+    aria: "Open Alpha in Authoring. Research: Wren Okafor · Today 09:42, new. Authoring: Coming later.",
+    rWho: "Wren Okafor",
+    rSep: "\u00a0·\u00a0",
+    rWhen: "Today 09:42",
+    rLine: "Wren Okafor · Today 09:42",
     rNew: true,
     rSeen: false,
     aNA: false,
@@ -193,6 +205,8 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
     opensLabel: "Opens in Research",
     rNew: false,
     rSeen: true,
+    rWho: "Last update unavailable",
+    rWhen: "",
   });
   for (const row of rows(true))
     expect(row).toMatchObject({
@@ -205,4 +219,48 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
       aNew: false,
       aSeen: false,
     });
+});
+
+test("1103 says who last changed Research and when, in the design's words", () => {
+  const cell = (
+    researchLastChange: OwnHomeState["projects"][number]["researchLastChange"],
+  ) => {
+    const { rWho, rSep, rWhen, rLine, rNew, aria } = veraHomeValues(
+      input({
+        now: new Date("2026-12-07T10:24:00"),
+        own: {
+          authoringGated: true,
+          ownProjectNames: [],
+          projects: [
+            {
+              projectId: "own",
+              lastMode: null,
+              opensIn: "research",
+              researchUpdated: false,
+              researchLastChange,
+              authoringUpdated: null,
+            },
+          ],
+        },
+      }),
+    ).rows.find((row) => row.id === "own")!;
+    expect(rLine).toBe(rWhen ? `${String(rWho)} · ${String(rWhen)}` : rWho);
+    expect(rSep).toBe(rWhen ? "\u00a0·\u00a0" : "");
+    expect(rNew).toBe(false);
+    expect(aria).toContain(`Research: ${rLine}. `);
+    return rLine;
+  };
+  expect(cell(null)).toBe("Nothing logged yet");
+  expect(cell({ who: "you", at: "2026-12-07T07:58:00" })).toBe(
+    "You · Today 07:58",
+  );
+  expect(cell({ who: "former", at: "2026-12-06T10:30:00" })).toBe(
+    "Former member · Yesterday 10:30",
+  );
+  expect(cell({ who: "unknown", at: "2026-11-28T14:12:00" })).toBe(
+    "Someone · 28 Nov 14:12",
+  );
+  expect(
+    cell({ who: "member", name: "Priya", at: "2025-12-07T00:05:00" }),
+  ).toBe("Priya · 7 Dec 2025 00:05");
 });

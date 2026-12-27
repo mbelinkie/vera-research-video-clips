@@ -4,6 +4,7 @@ import {
   PlannedDowntimeDismissalSchema,
   OwnHomeStateSchema,
   type ObservedShellMode,
+  type HomeLastChange,
   type OwnHomeState,
   type ProjectOpenedRequest,
   type OwnProjectShellState,
@@ -1201,22 +1202,27 @@ const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
 
-/** #306: when someone other than the reader ($1) last changed the Research of
- * project `p`: a source, a Library item, a clip or a comment. A revision is
- * that moment in milliseconds. */
+/** #306, #1103: each person's latest change to the Research of project `p`: a
+ * source, a Library item, a clip or a comment. An old source may name nobody. */
+const RESEARCH_CHANGES = `(
+  SELECT COALESCE(added_by, create_actor_id) AS actor, max(created_at) AS at
+    FROM library_sources WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+    FROM library_items WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+    FROM clip_candidates WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT author_id, max(updated_at)
+    FROM clip_comments WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT author_id, max(created_at)
+    FROM source_discussion_comments WHERE project_id=p.id GROUP BY 1
+)`;
+/** A revision is the moment of a change in milliseconds. */
+const revisionOf = (at: string) =>
+  `floor(extract(epoch FROM ${at}) * 1000)::bigint`;
+/** When someone other than the reader ($1) last changed that Research. */
 const RESEARCH_REVISION = `(
-  SELECT floor(extract(epoch FROM max(changed.at)) * 1000)::bigint FROM (
-    SELECT max(created_at) AS at FROM library_sources
-      WHERE project_id=p.id AND COALESCE(added_by, create_actor_id) IS DISTINCT FROM $1::uuid
-    UNION ALL SELECT max(updated_at) FROM library_items
-      WHERE project_id=p.id AND COALESCE(editorial_actor_id, created_by) <> $1::uuid
-    UNION ALL SELECT max(updated_at) FROM clip_candidates
-      WHERE project_id=p.id AND COALESCE(editorial_actor_id, created_by) <> $1::uuid
-    UNION ALL SELECT max(updated_at) FROM clip_comments
-      WHERE project_id=p.id AND author_id <> $1::uuid
-    UNION ALL SELECT max(created_at) FROM source_discussion_comments
-      WHERE project_id=p.id AND author_id <> $1::uuid
-  ) changed
+  SELECT ${revisionOf("max(changed.at)")} FROM ${RESEARCH_CHANGES} changed
+  WHERE changed.actor IS DISTINCT FROM $1::uuid
 )`;
 
 export class SharedProjectCatalog {
@@ -4131,25 +4137,47 @@ export class SharedProjectCatalog {
     });
   }
 
-  /** Last-used modes and what is new, for this person's open projects only.
-   * Authoring keeps its scripts where Research may not read them, so its
-   * updates stay unknown (null) until Authoring reports them. */
+  /** Last-used modes, and who last changed Research and whether that is new,
+   * for this person's open projects only. What is new to them is named before
+   * their own later work. Only current members are named, as on every other
+   * screen. Authoring keeps its scripts where Research may not read them, so
+   * its updates stay unknown (null) until Authoring reports them. */
   async getOwnHomeState(
     actor: AuthenticatedActor,
     authoringGated: boolean,
   ): Promise<OwnHomeState> {
     const ownProjectNames = await this.listOwnProjectNames(actor);
     const { rows } = await this.database.query<DbRow>(
-      `SELECT p.id, s.last_mode,
-              COALESCE(${RESEARCH_REVISION} > COALESCE(s.research_seen_revision, -1), false) AS research_updated
+      `SELECT p.id, s.last_mode, COALESCE(research.is_new, false) AS research_updated,
+              research.at AS research_at, research.actor AS research_actor,
+              COALESCE(NULLIF(BTRIM(changer.display_name), ''), 'Registered member') AS research_name,
+              changer.id IS NOT NULL AS research_member
        FROM projects p JOIN project_members m ON m.project_id=p.id
        JOIN users u ON u.id=m.user_id
        LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
+       LEFT JOIN LATERAL (
+         SELECT changed.actor, changed.at,
+                changed.actor IS DISTINCT FROM $1::uuid
+                  AND ${revisionOf("changed.at")} > COALESCE(s.research_seen_revision, -1) AS is_new
+         FROM ${RESEARCH_CHANGES} changed
+         ORDER BY is_new DESC, changed.at DESC, changed.actor LIMIT 1
+       ) research ON true
+       LEFT JOIN project_members changer_member
+         ON changer_member.project_id=p.id AND changer_member.user_id=research.actor
+       LEFT JOIN users changer ON changer.id=changer_member.user_id
        WHERE m.user_id=$1 AND u.external_subject=$2
          AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
        ORDER BY p.id`,
       [actor.userId, actor.externalSubject],
     );
+    const lastChange = (row: DbRow): HomeLastChange | null => {
+      if (!row.research_at) return null;
+      const at = iso(row.research_at);
+      if (row.research_actor === actor.userId) return { at, who: "you" };
+      if (row.research_member)
+        return { at, who: "member", name: String(row.research_name) };
+      return { at, who: row.research_actor ? "former" : "unknown" };
+    };
     return OwnHomeStateSchema.parse({
       authoringGated,
       ownProjectNames,
@@ -4161,6 +4189,7 @@ export class SharedProjectCatalog {
             ? "authoring"
             : "research",
         researchUpdated: row.research_updated,
+        researchLastChange: lastChange(row),
         authoringUpdated: null,
       })),
     });
