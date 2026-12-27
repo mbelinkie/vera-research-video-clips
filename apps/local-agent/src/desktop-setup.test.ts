@@ -30,6 +30,7 @@ import type { MediaCommandRunner } from "@research-video/media";
 import {
   DesktopSetupValidationError,
   LocalDesktopSetupService,
+  managedExportsFolder,
   recommendedToolCandidates,
   type DesktopSetupStatfs,
   type RecommendedToolCandidate,
@@ -46,6 +47,80 @@ import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 
 const directories = new Set<string>();
 const now = () => new Date("2026-08-23T12:00:00.000Z");
+
+it("refuses an output folder change during export and drains only after an idle activation", async () => {
+  const { root, database, repository, service } = fixture();
+  const runtime = new LocalRuntimeCoordinator(() => ({
+    pendingAcceptance: 0,
+    accepted: 0,
+    executing: 0,
+    complete: 0,
+    failed: 0,
+    canceled: 0,
+    needsAttention: 0,
+    recoveryRequired: 0,
+    activeSourceLifecycleCount: 0,
+  }));
+  const previous = join(root, "previous");
+  const next = join(root, "next");
+  mkdirSync(previous);
+  mkdirSync(next);
+  await service.selectRoot({ target: "output_root", absolutePath: previous });
+  const secret = "s".repeat(64);
+  const native = "n".repeat(64);
+  const app = createLocalAgent({
+    desktopSession: { secret, origin: "rvc://app" },
+    desktopNativeActionSecret: native,
+    desktopSetup: service,
+    runtime,
+  });
+  const choose = (path: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/desktop-setup/native-selection",
+      headers: {
+        origin: "rvc://app",
+        "x-research-video-session": secret,
+        "x-research-video-native-action": native,
+      },
+      payload: { target: "output_root", path },
+    });
+  try {
+    const exportWork = runtime.beginOperation("export");
+    const refused = await choose(next);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({
+      error: { code: "runtime_operation_conflict" },
+    });
+    expect(runtime.isDraining()).toBe(false);
+    expect(
+      repository.getTrustedActiveComponentReference("output_root")
+        ?.absolutePath,
+    ).toBe(previous);
+    exportWork.finish();
+
+    const missing = await choose(join(root, "missing"));
+    expect(missing.statusCode).toBe(400);
+    expect(runtime.isDraining()).toBe(false);
+
+    const selected = await choose(next);
+    expect(selected.statusCode).toBe(200);
+    expect(selected.body).not.toContain(root);
+    expect(
+      repository.getTrustedActiveComponentReference("output_root")
+        ?.absolutePath,
+    ).toBe(next);
+    expect(statSync(managedExportsFolder(next)).isDirectory()).toBe(true);
+    expect(runtime.getQuiescence()).toMatchObject({
+      draining: true,
+      safeToStop: true,
+    });
+    expect(() => runtime.beginOperation("export")).toThrow(/draining/);
+  } finally {
+    await app.close();
+    database.close();
+  }
+});
 
 afterEach(() => {
   for (const directory of directories)

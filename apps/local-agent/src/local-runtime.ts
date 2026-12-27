@@ -79,6 +79,23 @@ export class LocalRuntimeCoordinator {
     return this.#draining;
   }
 
+  activateForRestart<T>(activate: () => T): T {
+    const status = this.getQuiescence();
+    if (
+      status.draining ||
+      status.activeOperationCount ||
+      status.activeChildProcessCount ||
+      status.activeSourceLifecycleCount
+    ) {
+      throw new LocalRuntimeOperationConflictError();
+    }
+    // Persist and begin draining in the same turn, so a new export cannot
+    // enter between the idle check and the drain. Failed writes leave it live.
+    const result = activate();
+    this.#draining = true;
+    return result;
+  }
+
   getQuiescence(): LocalRuntimeQuiescence {
     const evidence = this.#readEvidence();
     const activeOperations = {

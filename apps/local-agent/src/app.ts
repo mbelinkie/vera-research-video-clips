@@ -131,6 +131,7 @@ import {
   type LocalExportSupervisor,
 } from "./export-supervisor.ts";
 import type { LocalRuntimeCoordinator } from "./local-runtime.ts";
+import type { LocalDesktopSetupService } from "./desktop-setup.ts";
 
 const DesktopModelPinSchema = z
   .object({
@@ -238,11 +239,7 @@ export interface LocalAgentDependencies {
       displayName: string;
       byteSize: number;
     }): Promise<RecommendedSetupPlan>;
-    selectRoot(input: {
-      target: "output_root" | "cache_root";
-      absolutePath: string;
-      displayName?: string;
-    }): Promise<SetupSnapshot>;
+    selectRoot: LocalDesktopSetupService["selectRoot"];
     selectTool(input: {
       target: "ffmpeg" | "ffprobe" | "yt_dlp" | "whisper_cli";
       absolutePath: string;
@@ -274,6 +271,7 @@ export interface LocalAgentDependencies {
     | "beginOperation"
     | "isDraining"
     | "beginWorkingFilesClear"
+    | "activateForRestart"
   >;
   authorizeRuntime?(authorization: string): Promise<void>;
   resolveClipLibrary?(input: {
@@ -992,10 +990,13 @@ export function createLocalAgent(
       const body = DesktopNativeSelectionSchema.parse(request.body);
       const snapshot =
         body.target === "output_root" || body.target === "cache_root"
-          ? await dependencies.desktopSetup!.selectRoot({
-              target: body.target,
-              absolutePath: body.path,
-            })
+          ? await dependencies.desktopSetup!.selectRoot(
+              { target: body.target, absolutePath: body.path },
+              body.target === "output_root" && dependencies.runtime
+                ? (activate) =>
+                    dependencies.runtime!.activateForRestart(activate)
+                : undefined,
+            )
           : body.target === "whisper_model"
             ? await dependencies.desktopSetup!.activateWhisperModel({
                 absolutePath: body.path,

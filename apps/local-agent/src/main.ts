@@ -95,7 +95,10 @@ import {
 } from "./export-run-once.ts";
 import { LocalLoggedExportSourceGroupCoordinator } from "./shared-source-group.ts";
 import { LocalRuntimeCoordinator } from "./local-runtime.ts";
-import { LocalDesktopSetupService } from "./desktop-setup.ts";
+import {
+  LocalDesktopSetupService,
+  managedExportsFolder,
+} from "./desktop-setup.ts";
 import {
   captureWorkingFilesRoot,
   type WorkingFilesRoot,
@@ -213,7 +216,7 @@ const ytDlpPath =
   trustedDesktopConfig.ytDlp ??
   (isDesktopRuntime ? unconfiguredTool("yt-dlp") : config.ytDlpPath);
 const managedExportRoot = trustedDesktopConfig.outputRoot
-  ? join(trustedDesktopConfig.outputRoot, "Research Video Clips Exports")
+  ? managedExportsFolder(trustedDesktopConfig.outputRoot)
   : join(config.dataDir, "exports");
 let transcriptCacheRoot = trustedDesktopConfig.cacheRoot
   ? join(trustedDesktopConfig.cacheRoot, "Research Video Clips Cache")
@@ -339,8 +342,13 @@ async function preferredLocalTranslationResolver(authorization: string) {
     cloudClient: new CloudDerivedTranslationClient(cloudApiUrl, authorization),
   });
 }
-const exportStorageCapacity =
-  createFileSystemStorageCapacityProvider(managedExportRoot);
+const exportStorageCapacity = createFileSystemStorageCapacityProvider(
+  isDesktopRuntime && !trustedDesktopConfig.outputRoot
+    ? undefined
+    : managedExportRoot,
+  undefined,
+  isDesktopRuntime,
+);
 const exportStorageGuard = createPostAcquisitionExportStorageGuard(
   exportStorageCapacity,
 );
@@ -473,10 +481,15 @@ if (desktopSessionSecret) {
       ),
     nextExportOnlyRequestId: () => exportQueue.getNextRunnableExportOnly()?.id,
     processExportOnly: async (requestId) => {
-      await executeLocalExport({
-        requestId,
-        authorizationConfirmed: true,
-      });
+      const operation = runtime.beginOperation("export");
+      try {
+        await executeLocalExport({
+          requestId,
+          authorizationConfirmed: true,
+        });
+      } finally {
+        operation.finish();
+      }
     },
   });
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  completeSetupSelection,
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
@@ -11,6 +12,64 @@ import {
   requireTrustedRenderer,
   openYouTubeVideo,
 } from "./ipc.ts";
+
+describe("Desktop setup folder selection", () => {
+  const path = "/private/selected/folder";
+  const selection = { canceled: false, filePaths: [path] };
+  const snapshot = { activeComponents: [] };
+
+  it("waits for restart and returns only the setup snapshot", async () => {
+    const readSetup = vi.fn(async () => snapshot);
+    const apply = vi.fn(async () => snapshot);
+    let finishRestart!: () => void;
+    const restart = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRestart = resolve;
+        }),
+    );
+    const returned = vi.fn();
+    const pending = completeSetupSelection(
+      selection,
+      readSetup,
+      apply,
+      restart,
+    ).then(returned);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+    expect(apply).toHaveBeenCalledExactlyOnceWith(path);
+    expect(returned).not.toHaveBeenCalled();
+    finishRestart();
+    await pending;
+    expect(readSetup).not.toHaveBeenCalled();
+    expect(returned).toHaveBeenCalledExactlyOnceWith(snapshot);
+  });
+
+  it("returns current setup after cancellation without activating or restarting", async () => {
+    const apply = vi.fn();
+    const restart = vi.fn();
+    await expect(
+      completeSetupSelection(
+        { canceled: true, filePaths: [] },
+        async () => snapshot,
+        apply,
+        restart,
+      ),
+    ).resolves.toEqual(snapshot);
+    expect(apply).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("never restarts after a native selection refusal", async () => {
+    const apply = vi
+      .fn()
+      .mockRejectedValue(new Error("Local work is still active."));
+    const restart = vi.fn();
+    await expect(
+      completeSetupSelection(selection, vi.fn(), apply, restart),
+    ).rejects.toThrow("Local work is still active.");
+    expect(restart).not.toHaveBeenCalled();
+  });
+});
 
 describe("desktop IPC sender policy", () => {
   it("accepts only a top-level trusted renderer frame", () => {

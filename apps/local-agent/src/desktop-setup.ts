@@ -209,21 +209,34 @@ export class LocalDesktopSetupService {
     } = {},
   ) {}
 
-  async selectRoot(input: {
-    target: "output_root" | "cache_root";
-    absolutePath: string;
-    displayName?: string;
-  }): Promise<SetupSnapshot> {
+  async selectRoot(
+    input: {
+      target: "output_root" | "cache_root";
+      absolutePath: string;
+      displayName?: string;
+    },
+    activateForRestart?: (activate: () => SetupSnapshot) => SetupSnapshot,
+  ): Promise<SetupSnapshot> {
     const identity = await validateDirectoryForWrite(input.absolutePath);
-    const candidate = this.repository.recordValidatedCandidate({
-      target: input.target,
-      displayName: input.displayName ?? safeDisplayName(input.absolutePath),
-      absolutePath: input.absolutePath,
-      filesystemIdentity: identity,
-      validationEvidence: { kind: "directory", identity },
-    });
-    this.repository.activateValidatedCandidate(candidate.id);
-    return this.repository.getSetupSnapshot();
+    if (activateForRestart && input.target === "output_root") {
+      const output = managedExportsFolder(input.absolutePath);
+      await mkdir(output, { recursive: true }).catch(() => {
+        throw new DesktopSetupValidationError("invalid_root");
+      });
+      await validateDirectoryForWrite(output);
+    }
+    const activate = () => {
+      const candidate = this.repository.recordValidatedCandidate({
+        target: input.target,
+        displayName: input.displayName ?? safeDisplayName(input.absolutePath),
+        absolutePath: input.absolutePath,
+        filesystemIdentity: identity,
+        validationEvidence: { kind: "directory", identity },
+      });
+      this.repository.activateValidatedCandidate(candidate.id);
+      return this.repository.getSetupSnapshot();
+    };
+    return activateForRestart ? activateForRestart(activate) : activate();
   }
 
   async selectTool(input: {
@@ -1326,7 +1339,10 @@ function translationProviderHealth(input: {
   };
 }
 
-async function validateDirectoryForWrite(path: string): Promise<string> {
+export const managedExportsFolder = (root: string) =>
+  join(root, "Research Video Clips Exports");
+
+export async function validateDirectoryForWrite(path: string): Promise<string> {
   await assertExactAbsolutePath(path);
   const before = await exactDirectory(path);
   const probeName = `.research-video-clips-write-probe-${randomUUID()}`;

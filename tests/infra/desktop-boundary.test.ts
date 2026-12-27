@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -37,7 +37,7 @@ const playerAppId = playerIdentification.match(
 )?.[1];
 
 describe("local Intel desktop package boundary", () => {
-  it("starts the bundled local agent without the repository's node_modules", async () => {
+  it("starts and restarts the bundled local agent with the selected output folder", async () => {
     const packageRoot = await mkdtemp(join(tmpdir(), "vera-84-desktop-smoke-"));
     try {
       await execFileAsync(
@@ -45,42 +45,76 @@ describe("local Intel desktop package boundary", () => {
         ["--import", "tsx", "scripts/build-desktop.ts", packageRoot],
         { cwd: root, env: { PATH: process.env.PATH }, timeout: 20_000 },
       );
-      const { stdout } = await execFileAsync(
-        process.execPath,
-        [
-          "--input-type=module",
-          "--eval",
-          `
+      const output = join(await realpath(packageRoot), "output");
+      await mkdir(output);
+      const launch = async (check: string) => {
+        const { stdout } = await execFileAsync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "--eval",
+            `
             let ready;
             process.parentPort = { postMessage: (message) => { ready = message; } };
             await import("./dist/desktop/services/local-agent.mjs");
             if (ready?.type !== "local-agent-ready") {
               throw new Error("No local agent readiness message");
             }
-            const response = await fetch("http://127.0.0.1:" + ready.port + "/health");
+            const origin = "http://127.0.0.1:" + ready.port;
+            const response = await fetch(origin + "/health");
             if (!response.ok) throw new Error("Local agent health check failed");
-            process.stdout.write(JSON.stringify(await response.json()) + "\\n",
+            const health = await response.json();
+            const headers = {
+              origin: "rvc://app",
+              "x-research-video-session": process.env.DESKTOP_SESSION_SECRET,
+              "x-research-video-native-action": process.env.DESKTOP_NATIVE_ACTION_SECRET,
+            };
+            const output = process.argv[1];
+            ${check}
+            process.stdout.write(JSON.stringify(health) + "\\n",
               () => process.exit(0));
           `,
-        ],
-        {
-          cwd: packageRoot,
-          env: {
-            NODE_ENV: "production",
-            APP_RUNTIME_ROLE: "desktop-local",
-            LOCAL_AGENT_PORT: "0",
-            DATA_DIR: join(packageRoot, "data"),
-            PUBLIC_API_ORIGIN: "https://invalid.local",
-            DESKTOP_SESSION_SECRET: "s".repeat(43),
-            DESKTOP_NATIVE_ACTION_SECRET: "n".repeat(43),
+            output,
+          ],
+          {
+            cwd: packageRoot,
+            env: {
+              NODE_ENV: "production",
+              APP_RUNTIME_ROLE: "desktop-local",
+              LOCAL_AGENT_PORT: "0",
+              DATA_DIR: join(packageRoot, "data"),
+              PUBLIC_API_ORIGIN: "https://invalid.local",
+              DESKTOP_SESSION_SECRET: "s".repeat(43),
+              DESKTOP_NATIVE_ACTION_SECRET: "n".repeat(43),
+            },
+            timeout: 10_000,
           },
-          timeout: 10_000,
-        },
-      );
-      expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({
-        service: "local-agent",
-        status: "ok",
-      });
+        );
+        expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({
+          service: "local-agent",
+          status: "ok",
+        });
+      };
+      await launch(`
+        const selection = await fetch(origin + "/api/desktop-setup/native-selection", {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ target: "output_root", path: output }),
+        });
+        if (!selection.ok || (await selection.text()).includes(output)) {
+          throw new Error("Native output selection failed or exposed a path");
+        }
+        const quiescence = await fetch(origin + "/api/runtime/quiescence", {
+          headers: { ...headers, authorization: "Bearer " + process.env.DESKTOP_SESSION_SECRET },
+        });
+        if (!(await quiescence.json()).safeToStop) throw new Error("Agent is unsafe to stop");
+      `);
+      await launch(`
+        const config = await fetch(origin + "/api/desktop-setup/runtime-config", { headers });
+        if ((await config.json()).outputRoot !== output) {
+          throw new Error("Restart did not pick up the selected folder");
+        }
+      `);
     } finally {
       await rm(packageRoot, { recursive: true, force: true });
     }

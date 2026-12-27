@@ -27,6 +27,7 @@ import {
 } from "@research-video/contracts";
 import { sha256Fingerprint } from "@research-video/export-settings";
 
+import { validateDirectoryForWrite } from "./desktop-setup.ts";
 import type { LocalClipOriginalResult } from "./local-files.ts";
 
 const OutputEstimatePolicyVersion = 1;
@@ -546,12 +547,15 @@ export class ClipLibraryExportOperationService {
 }
 
 export function createFileSystemStorageCapacityProvider(
-  dataRoot: string,
+  dataRoot: string | undefined,
   activeCheckpointReserveBytes: () => Promise<number> = async () => 0,
+  requireWritableDirectory = false,
 ): ExportStorageCapacityProvider {
   return {
     async availableBytes() {
       try {
+        if (!dataRoot) throw new Error("No export folder is configured.");
+        if (requireWritableDirectory) await validateDirectoryForWrite(dataRoot);
         const storage = await statfs(dataRoot, { bigint: true });
         return safeBytes(storage.bavail * storage.bsize);
       } catch {

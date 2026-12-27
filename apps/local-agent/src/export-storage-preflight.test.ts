@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -18,11 +21,33 @@ import { createLocalAgent } from "./app.ts";
 import {
   ClipLibraryExportOperationError,
   ClipLibraryExportOperationService,
+  createFileSystemStorageCapacityProvider,
   createPostAcquisitionExportStorageGuard,
   estimateOutputPackageBytes,
 } from "./export-storage-preflight.ts";
 
 describe("Clip Library export storage preflight", () => {
+  it("requires a writable Desktop export directory and hides unavailable paths", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "export-capacity-"));
+    try {
+      const blocked = join(directory, "blocked");
+      await writeFile(blocked, "");
+      const capacity = (path?: string) =>
+        createFileSystemStorageCapacityProvider(path, undefined, true);
+      expect(await capacity(directory).availableBytes()).toBeGreaterThanOrEqual(
+        0,
+      );
+      for (const path of [undefined, join(directory, "missing"), blocked]) {
+        await expect(capacity(path).availableBytes()).rejects.toMatchObject({
+          code: "export_storage_capacity_unavailable",
+          message: "Local storage capacity is unavailable.",
+        });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("counts three clips from two sources, every output, active reserve, and the exact 2 GiB margin", async () => {
     const projectId = randomUUID();
     const clips = [

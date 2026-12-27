@@ -1,8 +1,24 @@
-import type { IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent, OpenDialogReturnValue } from "electron";
 import {
   LocalFileNativeSelectionPath,
   LocalFileOriginalPath,
+  SetupSnapshotSchema,
+  type SetupSnapshot,
 } from "@research-video/contracts";
+
+export async function completeSetupSelection(
+  selected: OpenDialogReturnValue,
+  readSetup: () => Promise<SetupSnapshot>,
+  apply: (path: string) => Promise<unknown>,
+  restart: () => Promise<void>,
+): Promise<SetupSnapshot> {
+  if (selected.canceled || selected.filePaths.length !== 1) return readSetup();
+  const snapshot = SetupSnapshotSchema.parse(
+    await apply(selected.filePaths[0]!),
+  );
+  await restart();
+  return snapshot;
+}
 
 const LocalFilePlayablePath =
   /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/playable$/iu;
