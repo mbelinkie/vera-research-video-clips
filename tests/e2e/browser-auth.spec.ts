@@ -367,7 +367,9 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
     await guestPage.getByRole("menuitem", { name: "Your settings" }).click();
     const sole = guestPage.getByRole("dialog", { name: "Your settings" });
     await expect(
-      sole.getByText("renamed.discord", { exact: true }),
+      sole
+        .getByRole("region", { name: "How you sign in" })
+        .getByText("renamed.discord", { exact: true }),
     ).toBeVisible();
     await expect(
       sole.getByText("Email and password", { exact: true }),
