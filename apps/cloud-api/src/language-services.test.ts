@@ -328,6 +328,7 @@ describe("provider-neutral language-service API", () => {
     };
     const exportPath = `clips/${clip.json().id}/exports`;
     const speech = {
+      inputs: ["M7lc1UVf-VE"],
       transcriptionExecutionPolicy: {
         schemaVersion: 1,
         execution: "cloud",
@@ -342,22 +343,27 @@ describe("provider-neutral language-service API", () => {
       },
     };
     const translation = {
+      inputs: ["French00001"],
       translationConsent: {
         provider: "third-translate",
         disclosureVersion: 1,
         transcriptTextTransferAccepted: true,
       },
     };
-    const inputs = { inputs: ["M7lc1UVf-VE"], sourcePolicy: "force-generate" };
+    const options = { sourcePolicy: "force-generate" };
     const refused = [
-      ["videos/preflight", { ...inputs, ...speech }],
-      ["videos/preflight", { ...inputs, ...translation }],
+      ["videos/preflight", { ...options, ...speech }],
+      ["videos/preflight", { ...options, ...translation }],
       [
         "transcription-batches",
         // The 90 seconds of audio at the fixture price (#334).
-        { ...inputs, ...speech, name: "Speech", acceptedEstimateMicros: 90 },
+        { ...options, ...speech, name: "Speech", acceptedEstimateMicros: 90 },
       ],
-      ["transcription-batches", { ...inputs, ...translation, name: "Text" }],
+      [
+        "transcription-batches",
+        // The 1.001 seconds of audio round up to 26 estimated characters.
+        { ...options, ...translation, name: "Text", acceptedEstimateMicros: 26 },
+      ],
       [exportPath, exportCommand],
       [exportPath, { ...exportCommand, requestOrigin: "authoring_build" }],
       [
