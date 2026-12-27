@@ -18,6 +18,7 @@ import type {
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createCloudApi } from "./app.ts";
 
 // Project settings, not an account approval, decide who may start paid work.
@@ -166,6 +167,7 @@ beforeAll(async () => {
     await catalog.registerUser(actors[name], name, `fixture_${name}`);
   projectId = (await catalog.createProject(actors.owner, { name: "Harbor" }))
     .id;
+  await confirmRightsBasis(catalog, actors.owner, projectId);
   for (const role of [
     "administrator",
     "editor",
@@ -477,6 +479,8 @@ describe.each(services)("project authority for paid %s", (service) => {
     const elsewhere = await catalog.createProject(actors.researcher, {
       name: "Elsewhere " + randomUUID(),
     });
+    // Otherwise ready for paid work, so only the job's authority can refuse it.
+    await confirmRightsBasis(catalog, actors.researcher, elsewhere.id);
     await db.query(
       "INSERT INTO project_paid_service_policies(project_id,service,policy,version) VALUES ($1,$2,'everyone_except_viewers',1)",
       [elsewhere.id, service],
@@ -521,6 +525,7 @@ describe.each(services)("project authority for paid %s", (service) => {
     });
     projectId = project.id;
     try {
+      await confirmRightsBasis(catalog, actors.owner, projectId);
       await setPolicy(service, "producers");
       const { job_id, grant_id } = await startJob("owner");
       const begin = () =>

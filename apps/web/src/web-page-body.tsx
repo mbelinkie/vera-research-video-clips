@@ -117,6 +117,7 @@ const NOT_WIRED = 'label:has(> [data-f="showimgs"])';
 
 export function WebPageBody({
   textRoot,
+  hidden = false,
   keyboardSelection,
   draft,
   onSelectWords,
@@ -128,6 +129,7 @@ export function WebPageBody({
   ...data
 }: {
   source: LibrarySource;
+  hidden?: boolean;
   text: string;
   words: ArticleWords;
   quotes: readonly WebPageQuote[];
@@ -182,10 +184,13 @@ export function WebPageBody({
   // words) as the browser's selection again.
   useLayoutEffect(() => {
     const element = textRoot.current;
-    if (released && element && draft && !keyboardSelection)
+    if (!hidden && released && element && draft && !keyboardSelection)
       selectSpan(element, draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [released]);
+  useLayoutEffect(() => {
+    if (hidden) pressCleanup.current?.();
+  }, [hidden]);
   useEffect(
     () => () => {
       pressCleanup.current?.();

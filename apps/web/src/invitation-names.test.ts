@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectInvitation } from "@research-video/contracts";
 
-import { invitedByLine } from "./invitation-names.ts";
+import { invitedByLine, invitedName, inviterName } from "./invitation-names.ts";
 
 const invitation = (createdAt: string): ProjectInvitation => ({
   id: "inv",
@@ -27,5 +27,34 @@ describe("invitedByLine (#918)", () => {
     expect(line(local(4, 10, 24))).toBe("Invited by Mira Chen · Today 10:24");
     expect(line(local(4, 0, 5))).toBe("Invited by Mira Chen · Today 00:05");
     expect(line(local(3, 23, 59))).toBe("Invited by Mira Chen · 3 Dec");
+  });
+});
+
+describe("email-free invitation names", () => {
+  it("prefers the typed address, then the opt-in current name, then the old fallback", () => {
+    const old = invitation("2026-12-04T12:00:00.000Z");
+    expect(invitedName(old)).toBe("@theo");
+    const internal = {
+      ...old,
+      invitee: { id: "theo", handle: "user_" + "a".repeat(20) },
+    };
+    expect(invitedName(internal)).toBe("Email unavailable");
+    const named = {
+      ...internal,
+      invitee: { ...internal.invitee, displayName: "jordan.okafor" },
+    };
+    expect(invitedName(named)).toBe("jordan.okafor");
+    expect(invitedName({ ...named, invitedEmail: "typed@example.test" })).toBe(
+      "typed@example.test",
+    );
+    expect(
+      invitedName({
+        ...named,
+        invitee: { ...named.invitee, displayName: "new.name" },
+      }),
+    ).toBe("new.name");
+    expect(
+      inviterName({ ...old, inviter: { ...old.inviter, displayName: "ab" } }),
+    ).toBe("ab");
   });
 });

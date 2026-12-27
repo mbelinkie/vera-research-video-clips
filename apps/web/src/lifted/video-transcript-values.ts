@@ -14,6 +14,7 @@ import type {
   TranscriptSelection,
   NormalizedTranscript,
   PublishedClipEvidenceTracks,
+  TranscriptToken,
 } from "@research-video/contracts";
 import {
   allowsOverlappingCueTiming,
@@ -225,16 +226,8 @@ export function transcriptText(
       .slice()
       .sort((a, b) => a.ordinal - b.ordinal);
     const first = W.length;
-    // Auto-caption tracks can have exact persisted starts with derived ends.
-    // Keep the track's estimated precision; only use token boundaries for
-    // complete cues with explicit timing provenance.
-    const exactCaptionStarts =
-      transcript.track.timingPrecision === "estimated" &&
-      transcript.track.source === "youtube-auto" &&
-      timed.every((token) => token.endTiming === "derived") &&
-      timed.flatMap((token) => design.toks(token.text)).join(" ") ===
-        design.toks(segment.text).join(" ");
-    const lineTimed =
+    const wordTrack =
+      transcript.track.timingPrecision === "word" &&
       timed.length > 0 &&
       timed.every(
         (token) =>
@@ -242,18 +235,29 @@ export function transcriptText(
           token.endMs !== undefined &&
           token.alignmentStatus !== "unaligned",
       );
-    const wordTrack = transcript.track.timingPrecision === "word";
-    // Alignment that missed some words still measured the others, as long as
-    // its words are the line's own.
-    const partlyMeasured =
-      timed.some((token) => token.alignmentStatus === "acoustic") &&
+    const isMeasured = (token: TranscriptToken) =>
+      wordTrack || token.alignmentStatus === "acoustic";
+    // Automatic captions report where some words start; only the end is
+    // derived. That start is for seeking: the track stays estimated, or cue
+    // timed once alignment has missed the word, and it is never "measured".
+    const hasCaptionStart = (token: TranscriptToken) =>
+      token.endTiming === "derived" &&
+      token.startMs !== undefined &&
+      token.endMs !== undefined &&
+      transcript.track.source === "youtube-auto" &&
+      (transcript.track.timingPrecision === "estimated" ||
+        transcript.track.alignment !== undefined);
+    // Some words of a line can have their own time without the others, as long
+    // as they are the line's own words.
+    const partlyTimed =
+      timed.some((token) => isMeasured(token) || hasCaptionStart(token)) &&
       timed.flatMap((token) => design.toks(token.text)).join(" ") ===
         design.toks(segment.text).join(" ");
-    if ((lineTimed && (wordTrack || exactCaptionStarts)) || partlyMeasured) {
+    if (wordTrack || partlyTimed) {
       for (const token of timed) {
-        const own = lineTimed || token.alignmentStatus === "acoustic";
-        const measured = own && !exactCaptionStarts;
-        if (!own) wordTimed = false;
+        const measured = isMeasured(token);
+        const own = measured || hasCaptionStart(token);
+        if (!measured) wordTimed = false;
         for (const { t, n } of split(token.text))
           W.push({
             t,

@@ -44,6 +44,11 @@ export const AppConfigSchema = z
     cognitoDomain: z.url().optional(),
     cognitoClientId: z.string().trim().min(1).optional(),
     cognitoClientSecret: z.string().min(1).optional(),
+    // #1047: server-only, opt-in; no deployment or route changes here.
+    discordSignInEnabled: z.boolean().default(false),
+    discordClientId: z.string().optional(),
+    discordClientSecret: z.string().optional(),
+    discordCallbackUrl: z.string().optional(),
     trustedProxyPeers: z.array(LoopbackHostSchema),
     cloudflareAccessTeamDomain: z.string().optional(),
     cloudflareAccessAud: z.string().optional(),
@@ -237,6 +242,38 @@ export const AppConfigSchema = z
         reject(
           "browserSessionIdleMs",
           "Idle timeout cannot exceed absolute timeout",
+        );
+    }
+    if (config.discordSignInEnabled) {
+      if (
+        config.cloudAuthMode !== "browser" ||
+        config.runtimeRole !== "cloud-api"
+      )
+        reject(
+          "discordSignInEnabled",
+          "DISCORD_SIGN_IN_ENABLED requires browser cloud API mode",
+        );
+      if (
+        !config.discordClientId ||
+        !/^[A-Za-z0-9_-]+$/u.test(config.discordClientId)
+      )
+        reject("discordClientId", "DISCORD_CLIENT_ID required (server only)");
+      if (
+        !config.discordClientSecret ||
+        !/^[A-Za-z0-9_-]+$/u.test(config.discordClientSecret)
+      )
+        reject(
+          "discordClientSecret",
+          "DISCORD_CLIENT_SECRET required (server only)",
+        );
+      if (
+        !config.browserPublicOrigin ||
+        config.discordCallbackUrl !==
+          `${config.browserPublicOrigin}/cloud-api/auth/discord/callback`
+      )
+        reject(
+          "discordCallbackUrl",
+          "Discord callback must match the exact browser HTTPS origin",
         );
     }
     if (
@@ -656,6 +693,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cognitoDomain: env.COGNITO_DOMAIN,
     cognitoClientId: env.COGNITO_CLIENT_ID,
     cognitoClientSecret: env.COGNITO_CLIENT_SECRET,
+    discordSignInEnabled: env.DISCORD_SIGN_IN_ENABLED === "true",
+    discordClientId:
+      env.DISCORD_SIGN_IN_ENABLED === "true"
+        ? env.DISCORD_CLIENT_ID
+        : undefined,
+    discordClientSecret:
+      env.DISCORD_SIGN_IN_ENABLED === "true"
+        ? env.DISCORD_CLIENT_SECRET
+        : undefined,
+    // No independent environment override for the callback or provider host.
+    discordCallbackUrl:
+      env.DISCORD_SIGN_IN_ENABLED === "true" && env.BROWSER_PUBLIC_ORIGIN
+        ? `${env.BROWSER_PUBLIC_ORIGIN}/cloud-api/auth/discord/callback`
+        : undefined,
     trustedProxyPeers: (env.TRUSTED_PROXY_PEERS ?? "127.0.0.1,::1")
       .split(",")
       .map((value) => value.trim()),

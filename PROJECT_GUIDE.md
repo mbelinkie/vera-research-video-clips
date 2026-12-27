@@ -130,6 +130,18 @@ Allow a user to submit many videos to one project before review. Deduplicate the
 
 Only process media the user is authorized to use. “Any YouTube video” means any accessible, supported video for which playback and authorized processing are available; private, deleted, age/region-restricted, live, members-only, or protected media can fail. The official YouTube Data API cannot download arbitrary public caption tracks: its caption download method requires permission to edit the video. Caption acquisition therefore needs an adapter with a generated-transcript fallback, and failures must be understandable rather than hidden.
 
+Each project has one rights basis: fair use, licensed or public domain, or
+permission on file. A Producer (Owner or Administrator) confirms it, and it is
+never inferred, so a project starts not confirmed. Until then new exports, new
+cuts of clips that were never exported, and any send, restart or paid start of
+online transcription or translation are refused. Cloud refusals happen inside
+the transaction that would write the work; the local cutter asks the cloud
+first. Reading, logging, commenting and free local processing keep working.
+Changing the basis adds a version; each export and its retries keep the version
+they were requested under. The per-video confirmation on an export and the
+per-computer acknowledgement remain separate checks. `Export only` has no
+project, so this gate cannot apply to it.
+
 ### 3.11 Foreign-language clips always carry both subtitle versions
 
 For a foreign-language source, separate original-language and English-translation SRT sidecars are required artifacts of every successful clip export, including `Export + log`, `Export only`, later exports of logged candidates, and batch exports. Both must be derived from the exact transcript versions in the export snapshot, restricted to the exported media bounds, and shifted to clip-relative time. Embedded or burned-in subtitles may be selected in addition, but never replace either required sidecar.
@@ -381,6 +393,8 @@ Avoid overriding browser/operating-system shortcuts and provide a shortcut refer
 
 A project is a named, access-controlled research collection, not merely a tag. Let the user create a project with a required name and optional description, members/roles, output directory override, and optional external catalog bindings.
 
+On a hosted VERA, starting a project needs an account permission, "Can start projects" (#944). It is off by default and is not a project role. The one configured VERA Administrator (`PILOT_PEOPLE_PRODUCER_SUBJECT`; in code never `administrator`, which is the Producer role) always has it, gives and takes it, and takes over the projects of anyone removed from VERA. Local, desktop and managed-local installs are unrestricted.
+
 - Show the current target project in the workspace toolbar and again in the selection action bar.
 - Permit browsing a video without choosing a project.
 - Require a project before `Queue / log only` or `Export + log` can complete.
@@ -612,7 +626,7 @@ in the cache for debugging/reprocessing, but do not make UI code depend on them.
 - Never use estimated word bounds for a supposedly frame-accurate export without allowing preview/adjustment.
 - A foreign video with no translator that runs by itself keeps its original transcript (`kept_original_transcripts`) and its job waits for a person; it does not fail. Translating to English starts only when someone asks, on the same job. whisper.cpp translates from the audio, so the English track has its own cue times and links to the original by `sourceTrackId` and source-video time. A published transcript version still always includes English.
 - A foreign video with uploaded English subtitles publishes both: its own captions as the original and the uploaded English beside them, each on its own cue times, linked by `sourceTrackId` and sharing a schema version. YouTube's automatic captions say what is spoken; if its other signals disagree, a person is asked. Nothing is translated on this path. If the English can't be read, the original is kept and English offered as above.
-- English transcripts are published as soon as their text is ready. The opt-in local worker then measures word times as a separate `word_timing` job, in its own lane, and the catalog applies them to its own copy of the text as the next immutable version of the same lineage. That job never changes text or cue bounds, never delays or fails the readable transcript, and leaves the active version alone if it has changed or a translation was made from it. A supported foreign source is still aligned before publication because its translation is built from it. The alignment artifact fingerprint is kept. Unaligned words are marked and a selection with an unaligned endpoint keeps its picked words with cue bounds. A clip logged before the word times arrive is tightened to them when they publish, as an ordinary range revision; a clip whose range someone set, that has been sent for export, or that has an unaligned endpoint is left alone and shown as approximate. Translated text retains cue timing.
+- English transcripts are published as soon as their text is ready. The opt-in local worker then measures word times as a separate `word_timing` job, in its own lane, and the catalog applies them to its own copy of the text as the next immutable version of the same lineage. That job never changes text or cue bounds, never delays or fails the readable transcript, and leaves the active version alone if it has changed or a translation was made from it. A supported foreign source is still aligned before publication because its translation is built from it. The alignment artifact fingerprint is kept. A missed word keeps the start its automatic captions reported, for seeking only and marked as caption timing; one without such a start is marked unaligned. A selection with a missed endpoint keeps its picked words with cue bounds. A clip logged before the word times arrive is tightened to them when they publish, as an ordinary range revision; a clip whose range someone set, that has been sent for export, or that has a missed endpoint is left alone and shown as approximate. Translated text retains cue timing.
 - Keep segment sizes readable; re-segment long cues without pretending the new text chunks have independent timing unless alignment supports it.
 
 ### 6.5 Cache identity
@@ -1242,7 +1256,7 @@ The authenticated still routes share the base `/api/projects/:projectId/stills`:
 - POST `/from-url` accepts JSON with the public image URL, a title and an idempotency key. The server downloads anonymously through the same public URL guard as web-page imports.
 - POST `/from-file` and `/from-page-picture` accept multipart with one `metadata` JSON field and one `image` file. A page picture also supplies the web-page `sourceId` and a crop measured from 0 to 1 on the oriented image.
 - POST `/from-capture-picture` accepts JSON metadata, `sourceId`, `captureId`, `role` (top or passage), the exact `revisionId` and a normalized crop. The service reads the verified pinned capture PNG and publishes a new kept still on the original page source, recording the saved page URL, capture lineage and input checksum. It never alters the capture or quote.
-- POST `/:itemId/crop` crops the saved image into a new item. Each creation uses the project, actor, request and submitted bytes to detect mismatched replays.
+- POST `/:itemId/crop` crops the saved image into a new item. File and crop creation use the project, actor, request and submitted bytes to detect mismatched replays. Ordinary PDF and still URL imports instead replay the committed result for the original submitted link and metadata under the same project, actor and key, without contacting the origin again. A different request under that key conflicts; a new key downloads and validates a new copy. Current write permission is required for either path.
 - GET `/:itemId/assets` returns version IDs, checksums, sizes, dimensions, MIME types and provenance. GET `/:itemId/assets/:role` returns the verified bytes for `original`, `display` or `thumbnail`. Build consumers should use `original` and the matching checksum. The original keeps exact source bytes for direct imports and the full cropped raster for crops. The display derivative applies orientation and strips metadata. The thumbnail fits within 320 × 320 pixels.
 
 Image ingress is limited to 20 MiB and 25 megapixels. Storage uses the existing private, versioned object store. Publication makes the image and thumbnail reachable only after each asset verifies. A missing or corrupt kept object is unavailable even if the source URL still works. Older still items remain readable and report that they have no kept copy.

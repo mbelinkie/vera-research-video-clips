@@ -22,6 +22,7 @@ import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { DatabaseAwsTranscribeOperationStore } from "@research-video/providers/speech-aws-transcribe";
 import { normalizeGeneratedTranscript } from "@research-video/transcript";
 
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createCloudSpeechToTextResolver } from "../../worker/src/cloud-speech.ts";
 import {
   createTranscriptPipelineExecutor,
@@ -298,6 +299,7 @@ beforeAll(async () => {
   await runCloudMigrations(db);
   await catalog.registerUser(owner, "Owner", "fixture_owner");
   projectId = (await catalog.createProject(owner, { name: "Harbor" })).id;
+  await confirmRightsBasis(catalog, owner, projectId);
   await control.synchronizeDeployedProviders(
     services.map((service) => ({
       id: `fixture-${service}`,
