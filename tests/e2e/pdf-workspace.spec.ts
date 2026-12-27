@@ -635,7 +635,12 @@ async function pdfWorkspaceScenario(
                 [...after!.data.slice(0, 3)],
               ],
               words: words.map(([from, to]) => {
-                const word = { lighter: 0, darker: 0, first: 0 };
+                const word = {
+                  lighter: 0,
+                  darker: 0,
+                  first: 0,
+                  firstLighter: 0,
+                };
                 for (let i = 0; i < before!.data.length; i += 4) {
                   const x = (i / 4) % before!.width;
                   if (x < from || x > to) continue;
@@ -643,7 +648,10 @@ async function pdfWorkspaceScenario(
                   if (change > 0) word.lighter++;
                   if (change < 0) word.darker++;
                   // The first letter alone, about a third of the line's height.
-                  if (x < from + before!.height / 3) word.first += change;
+                  if (x < from + before!.height / 3) {
+                    word.first += change;
+                    if (change > 0) word.firstLighter++;
+                  }
                 }
                 return word;
               }),
@@ -668,7 +676,14 @@ async function pdfWorkspaceScenario(
         for (const word of found.words) {
           expect(word.lighter).toBe(0);
           expect(word.darker).toBeGreaterThan(50);
-          expect(word.first).toBeLessThan(-100);
+        }
+        expect(found.words[0]!.first).toBeLessThan(-100);
+        if (phrase === "Infrastructure policy") {
+          // Where the gray stops, "p" is left as the PDF drew it: no pixel of
+          // it is ever lighter.
+          expect(found.words[1]!.firstLighter).toBe(0);
+        } else {
+          expect(found.words[1]!.first).toBeLessThan(-100);
         }
       }
 

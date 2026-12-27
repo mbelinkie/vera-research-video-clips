@@ -205,6 +205,25 @@ it("adds bold only where there are letters, whatever is behind them", () => {
   const none = pdfBoldInk(row(edge), row(edge), 1);
   expect(none.lighten).toBeUndefined();
 });
+it("adds no bold in the slice of a line where the background changes", () => {
+  // Eight rows, so slices are two pixels wide. Gray stops inside the third.
+  const raster = (levels: number[]) => ({
+    data: new Uint8ClampedArray(
+      Array.from({ length: 8 }, () =>
+        levels.flatMap((v) => [v, v, v, 255]),
+      ).flat(),
+    ),
+    width: levels.length,
+    height: 8,
+  });
+  const paper = [115, 115, 115, 115, 115, 255, 255, 255, 255, 255];
+  const page = [115, 0, 115, 115, 0, 255, 255, 0, 255, 255];
+  const { darken, lighten } = pdfBoldInk(raster(page), raster(paper), 1);
+  expect(lighten).toBeUndefined();
+  expect(page.map((_, x) => Boolean(darken?.[x * 4 + 3]))).toEqual(
+    page.map((_, x) => x === 2 || x === 8),
+  );
+});
 it("bolds a scan's letters from its picture, and never thins dark ones", () => {
   const row = (levels: number[]) => ({
     data: new Uint8ClampedArray(levels.flatMap((v) => [v, v, v, 255])),

@@ -109,10 +109,36 @@ export function pdfInkClip(rects: readonly PageRect[]) {
 
 type Raster = { data: Uint8ClampedArray; width: number; height: number };
 
+/** Which slices of a line, each a quarter of its height, have a background
+ * that changes along the line, such as where a highlight stops. */
+function changingSlices({ data, width, height }: Raster) {
+  const vertical = height > width;
+  const [along, across] = vertical ? [height, width] : [width, height];
+  const size = Math.max(1, Math.round(across / 4));
+  const changing = new Set<number>();
+  for (let i = 0; i < along; i++) {
+    const slice = Math.floor(i / size);
+    const start = slice * size;
+    for (let j = 0; j < across && !changing.has(slice); j++) {
+      const [at, first] = (
+        vertical
+          ? [i * width + j, start * width + j]
+          : [j * width + i, j * width + start]
+      ).map((pixel) => pixel * 4) as [number, number];
+      for (let channel = 0; channel < 3; channel++)
+        if (Math.abs(data[at + channel]! - data[first + channel]!) >= 8)
+          changing.add(slice);
+    }
+  }
+  return (x: number, y: number) =>
+    changing.has(Math.floor((vertical ? y : x) / size));
+}
+
 /** The extra ink that makes the letters in one part of a page bold: the
  * page's own letters again, `shift` pixels to the right. `paper` is the same
  * part drawn without its text, so every pixel's letters are known exactly and
- * nothing behind them can change. `darken` is for a multiply layer and
+ * nothing behind them can change. Where the background itself changes, the
+ * letters stay just as the PDF drew them. `darken` is for a multiply layer and
  * `lighten` for a screen layer; pixels without extra ink stay transparent.
  *
  * In a scan the letters belong to the picture and the two rasters are equal.
@@ -131,11 +157,13 @@ export function pdfBoldInk(page: Raster, paper: Raster, shift: number) {
     const green = page.data.filter((_, i) => i % 4 === 1).sort();
     nearlyBlack = green[green.length >> 1]! < 64;
   }
+  const leaveAlone = letters ? changingSlices(paper) : () => false;
   const whole = Math.floor(shift);
   const part = shift - whole;
   let [anyDark, anyLight] = [false, false];
   for (let y = 0; y < height; y++)
     for (let x = whole + 1; x < width; x++) {
+      if (leaveAlone(x, y)) continue;
       const at = (y * width + x) * 4;
       const near = at - whole * 4;
       const moved = ({ data }: Raster, channel: number) =>
