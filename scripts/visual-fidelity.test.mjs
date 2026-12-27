@@ -2202,7 +2202,7 @@ test("a select step needs the option value", () => {
   );
 });
 
-test("the source-audio opener waits for the interview's audio card", async () => {
+test("the source-audio opener waits for the interview's live Sound form", async () => {
   const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
   const page = recordingPage();
   await APP_STATE_OPENERS["source-audio"](page, {
@@ -2210,18 +2210,19 @@ test("the source-audio opener waits for the interview's audio card", async () =>
   });
   assert.equal(
     page.waited.at(-1),
-    'role=region {"name":"Audio workspace"} >> #card-audio',
+    'role=region {"name":"Audio workspace"} >> .audio-form',
   );
 });
 
-test("the audio card is measured in the app's source-audio state", () => {
+test("the historical pending audio card reference maps to the live Sound form", () => {
   const region = inputs.regions.regions.find(
     (entry) => entry.id === "research.source.audio.selection",
   );
   assert.ok(region);
   assert.equal(region.design.selector, "#card-audio");
   assert.equal(region.app?.state, "source-audio");
-  assert.equal(region.app.selector, "#card-audio");
+  assert.equal(region.app.selector, ".audio-form");
+  assert.equal(region.status, "pending");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });
 

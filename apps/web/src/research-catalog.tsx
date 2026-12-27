@@ -8,6 +8,8 @@ import {
   type ClipNotificationTarget,
 } from "./notification-navigation.ts";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -55,7 +57,6 @@ import {
   type TranscriptionBatchItem,
   type ProjectMemberSummary,
 } from "@research-video/contracts";
-import { AudioPlayer } from "./audio-player.tsx";
 import { LibraryClipTimes } from "./approximate-times.tsx";
 import {
   YouTubePlayer,
@@ -75,6 +76,7 @@ import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
 import {
   readLibraryClipSourceTarget,
   readLocalClipTarget,
+  readAudioSelectionTarget,
 } from "./library-clip-metadata.ts";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
@@ -160,6 +162,12 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+
+const AudioPlayer = lazy(() =>
+  import("./audio-player.tsx").then(({ AudioPlayer }) => ({
+    default: AudioPlayer,
+  })),
+);
 
 export const sourceKinds: Record<SourceKind, string> = {
   youtube: "YouTube",
@@ -2572,10 +2580,11 @@ function LibraryDetail({
   async function openSource() {
     if (
       !clipTargets ||
-      item.kind !== "clip" ||
-      (source &&
-        source.kind !== "youtube" &&
-        !(source.kind === "local_video" && registeredFile(source)))
+      (item.kind !== "audio" &&
+        (item.kind !== "clip" ||
+          (source &&
+            source.kind !== "youtube" &&
+            !(source.kind === "local_video" && registeredFile(source)))))
     ) {
       onOpenSource();
       return;
@@ -2593,13 +2602,17 @@ function LibraryDetail({
         source.kind === "local_video"
           ? readLocalClipTarget
           : readLibraryClipSourceTarget;
-      const target = await readTarget(
-        request,
-        item,
-        source,
-        crypto.randomUUID(),
-        controller.signal,
-      );
+      const intent = crypto.randomUUID();
+      const target =
+        item.kind === "audio"
+          ? await readAudioSelectionTarget(
+              request,
+              item,
+              source,
+              intent,
+              controller.signal,
+            )
+          : await readTarget(request, item, source, intent, controller.signal);
       if (!controller.signal.aborted && openAttempt.current === controller)
         onOpenSource(target);
     } catch (error) {
@@ -2990,7 +3003,7 @@ function LibraryDetail({
           )
         }
         platformActions={
-          item.kind === "clip" && (
+          item.kind === "clip" ? (
             <>
               {videoId && (
                 <LibraryClipTimes
@@ -3026,6 +3039,9 @@ function LibraryDetail({
                 topicSuggestions={topicSuggestions}
               />
             </>
+          ) : (
+            item.kind === "audio" &&
+            openNotice && <p role="status">{openNotice}</p>
           )
         }
         comments={null}
@@ -3123,17 +3139,19 @@ function AudioItemPlayer({
     );
   if (!data) return <p role="status">Loading waveform…</p>;
   return (
-    <AudioPlayer
-      request={request}
-      path={path}
-      manifest={data}
-      file={file}
-      originalUrl={originalUrl}
-      onOriginalError={onOriginalError}
-      originalChecks={originalChecks}
-      player={player}
-      range={item.content}
-    />
+    <Suspense fallback={<p role="status">Loading waveform…</p>}>
+      <AudioPlayer
+        request={request}
+        path={path}
+        manifest={data}
+        file={file}
+        originalUrl={originalUrl}
+        onOriginalError={onOriginalError}
+        originalChecks={originalChecks}
+        player={player}
+        range={item.content}
+      />
+    </Suspense>
   );
 }
 

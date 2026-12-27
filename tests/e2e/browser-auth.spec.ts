@@ -5088,8 +5088,8 @@ async function createSource274(
     201,
   );
 }
-/** Publish a bounded synthetic PCM preview via the real file import route. */
-async function createAudio274(actor: Actor, root: string, title: string) {
+/** Shared exact-byte fixture for publication and checksum-verified relinking. */
+function audio274Bytes() {
   const durationMs = 1000;
   const size = durationMs * 16;
   const bytes = Buffer.alloc(44 + size);
@@ -5106,6 +5106,12 @@ async function createAudio274(actor: Actor, root: string, title: string) {
   bytes.write("data", 36);
   bytes.writeUInt32LE(size, 40);
   bytes.writeInt16LE(100, 44);
+  return bytes;
+}
+/** Publish a bounded synthetic PCM preview via the real file import route. */
+async function createAudio274(actor: Actor, root: string, title: string) {
+  const durationMs = 1000;
+  const bytes = audio274Bytes();
   const input = {
     title,
     role: "ambience",
@@ -8969,6 +8975,156 @@ test("286 a Producer renames the project in Research, and the page and list foll
   }
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`1034 a refreshed name draft cannot overwrite another Producer (${viewport.width})`, async ({
+    browser,
+  }) => {
+    const owner = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const member = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const guest = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const requested = deferred();
+    const release = deferred();
+    try {
+      const page = await signIn(owner, "reload810owner");
+      const other = await signIn(member, "reload810member");
+      await (await signIn(guest, "reload810other")).close();
+      const before = `Before ${randomUUID()}`;
+      const theirs = `Theirs ${randomUUID()}`;
+      const mine = `Mine ${randomUUID()}`;
+      const project = await json<{ id: string }>(
+        await api(owner, accessListPath, "POST", { name: before }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      const invitation = await json<{ id: string; version: number }>(
+        await api(owner, `${base}/members/by-email`, "POST", {
+          email: "reload810member@example.test",
+          role: "administrator",
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            member,
+            `/cloud-api/api/project-invitations/${invitation.id}`,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      await page.goto("/");
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-row]")).toHaveCount(2);
+      // A real membership command refreshes the account list. Hold only that
+      // read until both editors have started from the prior project name.
+      await page.route(`**${accessListPath}`, async (route) => {
+        if (route.request().method() === "GET") {
+          requested.release();
+          await release.promise;
+        }
+        await route.continue();
+      });
+      // A missing email is not a successful write; invite a registered third
+      // account instead. Its pending invitation does not confer membership.
+      await panel
+        .getByLabel("Email address to invite")
+        .fill("reload810other@example.test");
+      await panel.getByLabel("Role for the invitation").selectOption("V");
+      await panel.getByRole("button", { name: "Invite", exact: true }).click();
+      await requested.promise;
+      await panel.locator('[data-set-nav="general"]').click();
+      const card = panel.locator('[data-sub="name"]');
+      const input = card.getByLabel("Project name");
+      await expect(input).toHaveValue(before);
+      await input.fill(mine);
+      await other.goto("/");
+      await openProjectInUi(other, project.id);
+      await openDescriptionInGear(other);
+      const otherCard = other.locator('#tl-settings [data-sub="name"]');
+      await otherCard.getByLabel("Project name").fill(theirs);
+      await otherCard.getByRole("button", { name: "Save name" }).click();
+      await expect(otherCard.locator(".ps-saved")).toHaveText(
+        `Saved · “${theirs}”`,
+      );
+      release.release();
+      await expect(panel).toHaveAccessibleName(`Project settings · ${theirs}`);
+      await expect(input).toHaveValue(mine);
+      await input.fill(`${mine} again`);
+      const [refusal] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === base &&
+            response.request().method() === "PATCH",
+        ),
+        card.getByRole("button", { name: "Save name" }).click(),
+      ]);
+      expect(refusal.status()).toBe(409);
+      const alert = card.getByRole("alert");
+      await expect(alert).toContainText(
+        `Current: “${theirs}”. Your change: “${mine} again”.`,
+      );
+      await alert.scrollIntoViewIfNeeded();
+      await expect(alert).toBeInViewport({ ratio: 1 });
+      await expect(
+        alert.getByRole("button", { name: "Keep current" }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(
+        alert.getByRole("button", { name: "Apply again" }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(card.locator(".ps-saved")).toHaveCount(0);
+      const list = async () =>
+        (
+          await json<{ id: string; name: string; version: number }[]>(
+            await api(owner, accessListPath),
+          )
+        ).find((p) => p.id === project.id)!;
+      const retained = await list();
+      expect(retained.name).toBe(theirs);
+      const [accepted] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === base &&
+            response.request().method() === "PATCH",
+        ),
+        alert.getByRole("button", { name: "Apply again" }).click(),
+      ]);
+      expect(accepted.status()).toBe(200);
+      expect(accepted.request().postDataJSON()).toMatchObject({
+        expectedVersion: retained.version,
+      });
+      expect(accepted.request().postDataJSON().idempotencyKey).not.toBe(
+        refusal.request().postDataJSON().idempotencyKey,
+      );
+      await expect(card.locator(".ps-saved")).toHaveText(
+        `Saved · “${mine} again”`,
+      );
+      expect((await list()).name).toBe(`${mine} again`);
+    } finally {
+      release.release();
+      await owner.close();
+      await member.close();
+      await guest.close();
+    }
+  });
+}
+
 test("810 a different person signing in never gets the last person's project", async ({
   browser,
 }) => {
@@ -10006,13 +10162,26 @@ test.describe("Research #276 live arrivals", () => {
       const saved = workspace.getByRole("region", {
         name: "Saved audio selections",
       });
-      await expect(saved.getByText("No selections yet.")).toBeVisible();
-      const name = workspace.getByLabel("Selection name");
+      await expect(saved.getByRole("heading")).toHaveText(
+        "Logged from this sound · 0",
+      );
+      // A file-backed preview alone cannot create a new clip in the approved Sound screen.
+      await expect(
+        workspace.getByText(
+          "Find the file first, so the clip is cut from the full-quality sound.",
+        ),
+      ).toBeVisible();
+      await workspace.locator('input[type="file"]').setInputFiles({
+        name: "live-pcm.wav",
+        mimeType: "audio/wav",
+        buffer: audio274Bytes(),
+      });
+      const name = workspace.getByLabel("Name", { exact: true });
       await name.fill("Unsaved audio");
-      const from = workspace.getByLabel("In (seconds)");
-      const to = workspace.getByLabel("Out (seconds)");
-      await from.fill("0.2");
-      await to.fill("0.8");
+      const from = workspace.getByLabel("In", { exact: true });
+      const to = workspace.getByLabel("Out", { exact: true });
+      await from.fill("0:00.2");
+      await to.fill("0:00.8");
       const item = accepted<SharedItem>(
         await browserWrite(
           b,
@@ -10024,7 +10193,10 @@ test.describe("Research #276 live arrivals", () => {
       );
       expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
       const savedAt = Date.now();
-      const arrived = saved.getByRole("button", { name: "New audio from Bob" });
+      const arrived = saved.getByRole("button", {
+        name: "New audio from Bob",
+        exact: true,
+      });
       await expect(arrived).toBeVisible({ timeout: 10_000 });
       await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
         timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
@@ -10032,8 +10204,8 @@ test.describe("Research #276 live arrivals", () => {
       const arrivalMs = Date.now() - savedAt;
       expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(name).toHaveValue("Unsaved audio");
-      await expect(from).toHaveValue("0.2");
-      await expect(to).toHaveValue("0.8");
+      await expect(from).toHaveValue("0:00.2");
+      await expect(to).toHaveValue("0:00.8");
       await expect(to).toBeFocused();
       await test.info().attach("live-arrivals", {
         body: JSON.stringify({

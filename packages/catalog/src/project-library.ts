@@ -43,8 +43,14 @@ import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError, requirePermission } from "@research-video/auth";
 import {
   AudioAssetManifestSchema,
+  AudioWaveformDetailSchema,
   AudioSpeechTranscriptSchema,
-  type AudioSpeechTranscript,
+  AudioTranscriptClaimRequestSchema,
+  AudioTranscriptLeaseSchema,
+  AudioTranscriptCompletionSchema,
+  type AudioTranscriptIdentity,
+  type AudioTranscriptLease,
+  type AudioTranscriptCompletion,
   CreateItemRequestSchema,
   PdfQuoteRequestSchema,
   PdfPageNumberSchema,
@@ -101,6 +107,12 @@ import {
   readStillObject,
   type StillImages,
 } from "./library-still-assets.ts";
+import {
+  claimAudioTranscriptJob,
+  renewAudioTranscriptJob,
+  completeAudioTranscriptJob,
+  readAudioTranscriptStatus,
+} from "./library-audio-transcript-jobs.ts";
 import {
   audioDigest,
   insertAudioReference,
@@ -1217,12 +1229,20 @@ export class ProjectLibrary {
     actor: Actor,
     projectId: string,
     work: (tx: Session, role: ProjectRole) => Promise<T>,
+    lockProjectFirst = false,
   ) {
     return catalogTransaction(this.db, async (tx) => {
+      // Audio claims and publication serialize with policy and membership
+      // changes using the membership writer's project-before-member order.
+      if (lockProjectFirst)
+        await tx.query(
+          "SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE",
+          [projectId],
+        );
       const member = await tx.query<{ role: ProjectRole }>(
         `SELECT m.role FROM project_members m
         JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
-        FOR SHARE OF m`,
+        ${lockProjectFirst ? "AND NOT u.admission_disabled AND NOT u.profile_pending FOR SHARE OF m, u" : "FOR SHARE OF m"}`,
         [projectId, actor.userId, actor.externalSubject],
       );
       const role = member.rows[0]?.role;
@@ -2064,6 +2084,7 @@ export class ProjectLibrary {
     input: CreateSourceRequest,
     analysis: Omit<AudioAssetManifest, "playbackSha256">,
     bytes: Uint8Array,
+    waveformDetail?: string,
   ) {
     if (input.kind !== "audio" || !input.idempotencyKey)
       throw new CatalogConflictError(
@@ -2114,6 +2135,7 @@ export class ProjectLibrary {
       id,
       manifest,
       bytes,
+      AudioWaveformDetailSchema.optional().parse(waveformDetail),
     );
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
@@ -2143,6 +2165,20 @@ export class ProjectLibrary {
     const ref = await readAudioReference(this.db, projectId, sourceId);
     if (!ref) throw new CatalogNotFoundError("This source has no kept audio.");
     return ref.manifest;
+  }
+
+  /** Null for a sound saved before fine waveform detail was kept. */
+  async getAudioWaveform(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    const {
+      rows: [row],
+    } = await this.db.query<{ detail: string | null }>(
+      `SELECT waveform_detail AS detail FROM library_audio_assets
+       WHERE project_id=$1 AND source_id=$2`,
+      [projectId, sourceId],
+    );
+    if (!row) throw new CatalogNotFoundError("This source has no kept audio.");
+    return { detail: row.detail };
   }
 
   async publishLocalVisual(
@@ -2334,54 +2370,67 @@ export class ProjectLibrary {
       : AudioSpeechTranscriptSchema.parse(row.transcript);
   }
 
-  async publishAudioTranscript(
+  async getAudioTranscriptStatus(
     actor: Actor,
     projectId: string,
     sourceId: string,
-    input: AudioSpeechTranscript,
-    origin: "file" | "url",
   ) {
-    const transcript = AudioSpeechTranscriptSchema.parse(input);
-    return this.write(actor, projectId, async (tx) => {
-      const ref = await readAudioReference(tx, projectId, sourceId);
-      if (!ref)
-        throw new CatalogNotFoundError("This source has no kept audio.");
-      const source = await readLibrarySource(tx, projectId, sourceId);
-      if (
-        source.kind !== "audio" ||
-        !("role" in source.details) ||
-        source.details.role !== "speech"
-      )
-        throw new CatalogConflictError(
-          "Set the source role to Speech before transcribing.",
-        );
-      const { manifest } = ref;
-      const expected =
-        manifest.origin.kind === "file"
-          ? manifest.origin.originalSha256
-          : manifest.playbackSha256;
-      if (
-        manifest.origin.kind !== origin ||
-        transcript.audioSha256 !== expected ||
-        transcript.segments.some(
-          (segment) => segment.endMs > manifest.durationMs,
-        )
-      )
-        throw new CatalogConflictError(
-          "The transcript does not match this audio source.",
-        );
-      // Repeated or concurrent requests adopt the first complete transcript.
-      const {
-        rows: [row],
-      } = await tx.query<{ transcript: unknown }>(
-        `UPDATE library_audio_assets SET speech_transcript=COALESCE(speech_transcript, $3::jsonb)
-         WHERE project_id=$1 AND source_id=$2 RETURNING speech_transcript AS transcript`,
-        [projectId, sourceId, JSON.stringify(transcript)],
-      );
-      if (!row)
-        throw new CatalogNotFoundError("This source has no kept audio.");
-      return AudioSpeechTranscriptSchema.parse(row.transcript);
-    });
+    await this.authorizeRead(actor, projectId);
+    return readAudioTranscriptStatus(this.db, projectId, sourceId);
+  }
+
+  async claimAudioTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: AudioTranscriptIdentity & { retry?: boolean },
+  ) {
+    const claim = AudioTranscriptClaimRequestSchema.parse(input);
+    return this.write(
+      actor,
+      projectId,
+      (tx) =>
+        claimAudioTranscriptJob(tx, projectId, sourceId, actor.userId, claim),
+      true,
+    );
+  }
+
+  async renewAudioTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: AudioTranscriptLease,
+  ) {
+    const lease = AudioTranscriptLeaseSchema.parse(input);
+    return this.write(
+      actor,
+      projectId,
+      (tx) =>
+        renewAudioTranscriptJob(tx, projectId, sourceId, actor.userId, lease),
+      true,
+    );
+  }
+
+  async completeAudioTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: AudioTranscriptCompletion,
+  ) {
+    const completion = AudioTranscriptCompletionSchema.parse(input);
+    return this.write(
+      actor,
+      projectId,
+      (tx) =>
+        completeAudioTranscriptJob(
+          tx,
+          projectId,
+          sourceId,
+          actor.userId,
+          completion,
+        ),
+      true,
+    );
   }
 
   private async replayStillUrlInTransaction(
