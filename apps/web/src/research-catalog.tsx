@@ -292,6 +292,12 @@ export function ResearchCatalog({
   const [focusId, setFocusId] = useState("");
   const [peekId, setPeekId] = useExpiryField(`catalog:${tab}:peek`, "");
   const selectedId = useRef("");
+  // The row-focus ref below only follows selections present on the list page.
+  // Hide acknowledgements must also see exact off-page notification details.
+  const liveSelectedItemId = useRef(selectedItemId);
+  useLayoutEffect(() => {
+    liveSelectedItemId.current = selectedItemId;
+  }, [selectedItemId]);
   const sources = tab === "sources";
   const keywordId = sources ? keywordSources?.id : undefined;
   const keywordFilterRef = useRef<HTMLButtonElement>(null);
@@ -1141,8 +1147,9 @@ export function ResearchCatalog({
       hide && hideId ? { id: item.id, projectId, hideId } : undefined;
     setUndoItem(receipt);
     const closes = hide !== libHidden;
-    const stillSelected = selectedId.current === item.id;
+    const stillSelected = liveSelectedItemId.current === item.id;
     if (closes && stillSelected) {
+      onNotificationHandled?.();
       selectedId.current = "";
       setSelectedItemId("");
     }
