@@ -293,7 +293,7 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
-    Partial<Pick<BrowserAuth, "verifiedSubject">>;
+    Partial<Pick<BrowserAuth, "verifiedSubject" | "admitPublicLogin">>;
   /** Only the configured public VERA tunnel listener may set this. */
   publicClientKey?: PublicClientKey | undefined;
   /** Absent, no Authoring address exists (#287). */
@@ -475,6 +475,11 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  const browserBoundary = dependencies?.browserAuth;
+  if (browserBoundary?.admitPublicLogin)
+    app.addHook("onRequest", (request, reply) =>
+      browserBoundary.admitPublicLogin!(request, reply),
+    );
   trackRequestWork(
     app,
     usage,

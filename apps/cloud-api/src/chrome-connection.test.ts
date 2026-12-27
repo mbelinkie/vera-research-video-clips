@@ -664,6 +664,7 @@ it("bounds public pair creation even after consumption, with a global cap and sh
   const listener = createCloudApi({
     catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
     authenticate: authenticateDevBearer,
+    browserAuth: { routes() {}, register: (() => undefined) as never },
     publicClientKey: publicClientKey(["127.0.0.1"]),
   });
   const now = Date.now();

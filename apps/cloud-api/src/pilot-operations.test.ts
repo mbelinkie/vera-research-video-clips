@@ -272,7 +272,11 @@ describe("VERA public browser boundary without Access", () => {
       provider: { authorizeUrl } as unknown as IdentityProvider,
       now: () => now,
     });
+    const enter = vi.fn(async () => ({ complete: async () => {} }));
     const app = createCloudApi({
+      sharedAdmission: { enter } as unknown as NonNullable<
+        NonNullable<Parameters<typeof createCloudApi>[0]>["sharedAdmission"]
+      >,
       catalog,
       browserAuth: auth,
       authenticate: auth.authenticate,
@@ -305,6 +309,7 @@ describe("VERA public browser boundary without Access", () => {
       expect((await login("192.0.2.200")).statusCode).toBe(429);
       expect(pilotAdmissionClock).toHaveBeenCalledTimes(120);
       expect(authorizeUrl).toHaveBeenCalledTimes(120);
+      expect(enter).toHaveBeenCalledTimes(120);
       now += 300_000;
       expect((await login("203.0.113.9")).statusCode).toBe(303);
     } finally {

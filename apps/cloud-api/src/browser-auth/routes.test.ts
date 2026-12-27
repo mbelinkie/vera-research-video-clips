@@ -1675,12 +1675,34 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   expect(
     entry.videoComments.map((comment: { id: string }) => comment.id),
   ).toEqual(comments.map((comment: { id: string }) => comment.id));
+  const quote = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/story",
+    metadata: { title: "Synthetic story" },
+    quote: { text: "A synthetic quote from the paired extension." },
+  };
+  const savedQuote = await post(path, client, quote);
+  expect(savedQuote.statusCode, savedQuote.body).toBe(201);
+  expect(savedQuote.json()).toMatchObject({
+    captureId: quote.requestId,
+    kind: "quote",
+  });
+  expect(await read(base + "/items/" + savedQuote.json().itemId)).toMatchObject(
+    {
+      content: { text: quote.quote.text },
+    },
+  );
   await db.query(
     "UPDATE project_members SET role='viewer' WHERE project_id=$1",
     [project.id],
   );
   expect((await post(projects, client)).json()).toEqual([]);
   expect((await post(path, client, video)).statusCode).toBe(403);
+  expect(
+    (await post(path, client, { ...quote, requestId: randomUUID() }))
+      .statusCode,
+  ).toBe(403);
   expect((await post("/extension/v1/disconnect", client)).statusCode).toBe(200);
   expect((await post(projects, client)).statusCode).toBe(401);
 }, 60_000);

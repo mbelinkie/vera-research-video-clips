@@ -88,6 +88,8 @@ export interface BrowserAuth {
   register(request: FastifyRequest, displayName: string): Promise<User>;
   /** Live admitted account, including before profile registration. */
   verifiedSubject(request: FastifyRequest): Promise<string | undefined>;
+  /** Public login admission, before a shared durable request lease. */
+  admitPublicLogin(request: FastifyRequest, reply: FastifyReply): Promise<void>;
 }
 export type BrowserAuthOptions = {
   publicOrigin: string;
@@ -193,6 +195,24 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     usageLimits.signIn.windowMs,
     now,
   );
+  const publicAdmitted = new WeakSet<FastifyRequest>();
+  function refuseLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    waitMs: number,
+  ) {
+    const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
+    reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
+    // The early public hook can refuse before the ordinary route hooks.
+    reply.header("cache-control", "no-store");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("x-content-type-options", "nosniff");
+    return request.headers.accept?.includes("text/html")
+      ? reply.type("text/plain; charset=utf-8").send(message)
+      : reply.send({
+          error: { code: "signin_limited", message, retryable: false },
+        });
+  }
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
@@ -340,6 +360,22 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         }
       }
     },
+    async admitPublicLogin(request, reply) {
+      if (
+        !options.publicClientKey ||
+        request.routeOptions.url !== "/auth/login" ||
+        !["GET", "HEAD"].includes(request.method)
+      )
+        return;
+      // Preserve Host, proxy and bearer refusals before counting an attempt.
+      await this.onRequest(request);
+      const wait = publicSignIns.take(options.publicClientKey(request));
+      if (wait) {
+        refuseLogin(request, reply, wait);
+        return;
+      }
+      publicAdmitted.add(request);
+    },
     async verifiedSubject(request) {
       return (await admittedSession(request))?.subject;
     },
@@ -374,24 +410,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         return payload;
       });
       app.get("/auth/login", async (request, reply) => {
-        // Pending sign-ins share one capacity, so each verified person gets a
-        // bounded part of it. Refuse before any database or sign-in work.
+        // Public sign-ins share one capacity, with a bounded network share.
+        // Refuse before any database or sign-in work.
         const identity = accessIdentity(request);
         const waitMs = options.publicClientKey
-          ? publicSignIns.take(options.publicClientKey(request))
+          ? publicAdmitted.has(request)
+            ? 0
+            : publicSignIns.take(options.publicClientKey(request))
           : identity
             ? signIns.take(identity)
             : 0;
-        if (waitMs > 0) {
-          const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
-          reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
-          // This route is opened as a page, so a person reads the refusal.
-          return request.headers.accept?.includes("text/html")
-            ? reply.type("text/plain; charset=utf-8").send(message)
-            : reply.send({
-                error: { code: "signin_limited", message, retryable: false },
-              });
-        }
+        if (waitMs > 0) return refuseLogin(request, reply, waitMs);
         const query = z
           .object({ returnTo: z.string().optional() })
           .passthrough()
