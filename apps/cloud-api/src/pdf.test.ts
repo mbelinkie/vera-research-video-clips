@@ -597,6 +597,22 @@ it("replays a saved PDF URL after the origin disappears and rejects mismatched r
     expect(retained.rawPayload).toEqual(pdf);
     expect((await pins()).rows).toEqual(original);
     expect(await store.list(objectPrefix)).toEqual(objects);
+    // The receipt is not permission to return an unavailable retained document.
+    const get = store.getBounded.bind(store);
+    const corrupt = vi
+      .spyOn(store, "getBounded")
+      .mockImplementation(async (...args) => {
+        const object = await get(...args);
+        return object
+          ? { ...object, bytes: new Uint8Array(object.bytes.length) }
+          : object;
+      });
+    try {
+      expect((await add(owner)).statusCode).toBe(503);
+      expect(publicPdfReader).toHaveBeenCalledTimes(1);
+    } finally {
+      corrupt.mockRestore();
+    }
     expect(
       (
         await cloud.inject({ url: base + "/sources", headers: auth(owner) })
@@ -743,6 +759,30 @@ it("scopes PDF URL receipts to actor and project and ignores editable bibliograp
     ids.add(result.json<{ id: string }>().id);
   }
   expect(ids.size).toBe(3);
+  const projectId = base.split("/").pop()!;
+  const member = await database.query<{ version: number }>(
+    "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [projectId, peer],
+  );
+  const demoted = await cloud.inject({
+    method: "PATCH",
+    url: base + "/members/" + peer,
+    headers: auth(owner),
+    payload: { role: "viewer", expectedVersion: member.rows[0]!.version },
+  });
+  expect(demoted.statusCode, demoted.body).toBe(204);
+  expect((await add(base, peer)).statusCode).toBe(403);
+  // Bypass the HTTP hook to prove that the catalog independently checks
+  // the current membership before touching a known receipt.
+  const direct = new SharedProjectCatalog(database, store).library;
+  await expect(
+    direct.replayPdfUrlImport(
+      { userId: peer, externalSubject: "fixture:" + peer },
+      projectId,
+      payload.url,
+      payload.idempotencyKey,
+    ),
+  ).rejects.toMatchObject({ statusCode: 403 });
   const ordinary = await cloud.inject({
     method: "POST",
     url: base + "/sources",

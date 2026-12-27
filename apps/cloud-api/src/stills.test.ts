@@ -353,6 +353,23 @@ describe("retained Library still HTTP API", () => {
       if (role === "original") expect(retained.rawPayload).toEqual(PNG);
     }
     expect(reader).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([{ id: item.id }]);
+    const missing = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/stills/from-url`,
+      headers: auth(owner),
+      payload: { ...metadata("fresh-offline"), url: SOURCE_URL },
+    });
+    expect(missing.statusCode, missing.body).toBe(422);
+    expect(reader).toHaveBeenCalledTimes(2);
+    resetReader();
   });
 
   it("supports a page screenshot and a normalized crop with explicit lineage", async () => {
@@ -706,6 +723,24 @@ describe("retained Library still HTTP API", () => {
     expect(
       (await postFile(projectId, owner, metadata("retry-url"))).statusCode,
     ).toBe(409);
+    const fresh = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/stills/from-url`,
+      headers: auth(owner),
+      payload: { ...metadata("fresh-url"), url: SOURCE_URL },
+    });
+    expect(fresh.statusCode, fresh.body).toBe(201);
+    expect(fresh.json<{ id: string }>().id).not.toBe(
+      urlFirst.json<{ id: string }>().id,
+    );
+    expect(reader).toHaveBeenCalledTimes(2);
+    const freshOriginal = await cloud.inject({
+      url: `/api/projects/${projectId}/stills/${fresh.json<{ id: string }>().id}/assets/original`,
+      headers: auth(owner),
+    });
+    expect(freshOriginal.statusCode, freshOriginal.body).toBe(200);
+    expect(freshOriginal.rawPayload).toEqual(makePng(WIDTH + 2, HEIGHT));
+    resetReader();
   });
 
   it("returns the committed URL winner across a final publication race", async () => {
@@ -836,6 +871,31 @@ describe("retained Library still HTTP API", () => {
       ids.add(result.json<{ id: string }>().id);
     }
     expect(ids.size).toBe(3);
+    const member = await database.query<{ version: number }>(
+      "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [projectId, peer],
+    );
+    const demoted = await cloud.inject({
+      method: "PATCH",
+      url: `/api/projects/${projectId}/members/${peer}`,
+      headers: auth(owner),
+      payload: { role: "viewer", expectedVersion: member.rows[0]!.version },
+    });
+    expect(demoted.statusCode, demoted.body).toBe(204);
+    expect((await add(projectId, peer)).statusCode).toBe(403);
+    const { url, ...parsed } = StillUrlImportSchema.parse({
+      ...metadata("shared-key"),
+      url: SOURCE_URL,
+    });
+    const direct = new SharedProjectCatalog(database, store).library;
+    await expect(
+      direct.replayStillUrl(
+        { userId: peer, externalSubject: "fixture:" + peer },
+        projectId,
+        parsed,
+        url,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
     const sourceId = await createWebPageSource(projectId, owner);
     const quote = await cloud.inject({
       method: "POST",
