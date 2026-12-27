@@ -13611,6 +13611,28 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(bar).toHaveCount(0);
     });
 
+    test("Find and its match reach the caption while word timing is pending", async ({
+      page,
+    }) => {
+      const { column, text } = await openCaptions(page);
+      const strip = column.locator('[data-f="word-timing"]');
+      await expect(strip).toHaveText("Word timing is waiting to start");
+      const find = column.getByRole("textbox", { name: "Search transcript" });
+      await find.fill("line number45 canopy");
+      await expect(column.getByText("1 of 1", { exact: true })).toBeVisible();
+      const match = text.getByText(/number45/).first();
+      await expect(match).not.toBeInViewport();
+      expect(await seeks(page)).toEqual([]);
+      await find.press("Enter");
+      // Caption 45 starts at 180 s.
+      await expect.poll(() => seeks(page)).toEqual([180]);
+      await expect(match).toBeInViewport();
+      await expect(find).toHaveValue("line number45 canopy");
+      // None of it waited for the timing job, which is still held.
+      await expect(strip).toHaveText("Word timing is waiting to start");
+      await expect(highlighted(page)).toHaveCount(0);
+    });
+
     test("words begin to highlight without moving the reader or losing the draft", async ({
       page,
     }) => {
