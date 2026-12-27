@@ -32,7 +32,7 @@ export function HelpButton({
 
 function Button({ header }: { header: RefObject<HTMLElement | null> }) {
   const { open } = useHelp();
-  const [tip, setTip] = useState(false);
+  const [tipDismissed, setTipDismissed] = useState(false);
   const [slot] = useState(() => {
     const span = document.createElement("span");
     span.className = "help-slot";
@@ -55,28 +55,24 @@ function Button({ header }: { header: RefObject<HTMLElement | null> }) {
             aria-expanded={open}
             aria-controls="vera-help"
             onClick={() => {
-              setTip(false);
+              setTipDismissed(true);
               if (open) help.close();
               else help.open();
             }}
-            onPointerEnter={() => setTip(true)}
-            onPointerLeave={() => setTip(false)}
-            onFocus={(event) =>
-              setTip(event.currentTarget.matches(":focus-visible"))
-            }
-            onBlur={() => setTip(false)}
+            onPointerEnter={() => setTipDismissed(false)}
+            onFocus={() => setTipDismissed(false)}
             onKeyDown={(event) => {
               if (event.key !== "Escape") return;
               if (open) {
                 event.preventDefault();
                 help.close();
               }
-              setTip(false);
+              setTipDismissed(true);
             }}
           >
             <span aria-hidden="true">?</span>
           </button>
-          {tip && (
+          {!tipDismissed && (
             <span role="tooltip" className="help-tip">
               Help
             </span>

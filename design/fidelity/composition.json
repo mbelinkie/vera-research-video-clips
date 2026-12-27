@@ -663,18 +663,6 @@
       ]
     },
     {
-      "id": "settings.rights",
-      "area": "settings",
-      "control": "Project settings: Rights basis",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/335",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"rights\", \"Rights basis\""
-        }
-      ]
-    },
-    {
       "id": "settings.svc-asr",
       "area": "settings",
       "control": "Project settings: Online transcription",
