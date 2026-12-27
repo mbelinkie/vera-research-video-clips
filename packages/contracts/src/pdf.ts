@@ -124,4 +124,6 @@ export const PdfRemoveRequestSchema = z.strictObject({
 export const PdfQuotePageSummarySchema = z.strictObject({
   documentSha256: PdfSha256Schema,
   pages: z.array(PdfPageNumberSchema).max(MaxPdfPages),
+  /** The pages among them where the person asking logged one. */
+  ownPages: z.array(PdfPageNumberSchema).max(MaxPdfPages),
 });

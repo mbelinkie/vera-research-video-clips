@@ -1791,6 +1791,33 @@ it("does not attach a PDF representation retroactively to a legacy page picture"
   ).toEqual([]);
 }, 30_000);
 
+it("cites a selected quote's page as it is printed (#1005)", async () => {
+  const owner = await user("PDF label owner");
+  const base = await project(owner);
+  const bytes = pdfFixture(
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  const uploaded = await upload(base, owner, "labelled-report", bytes);
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json<{ id: string }>().id;
+  while (await catalog.library.runPdfPreparationOnce(preparePdfPage));
+  const payload = quoteRequest("labelled");
+  const result = await capture(`${base}/pdfs/${sourceId}`, owner, {
+    ...payload,
+    documentSha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  expect(result.statusCode, result.body).toBe(201);
+  expect(result.json()).toMatchObject({
+    version: 1,
+    content: { location: "p. iv (PDF page 1)" },
+  });
+}, 30_000);
+
 it("retains typed quote evidence without fabricated highlights, replays, and qualifies later selected text", async () => {
   const owner = await user("Typed PDF owner");
   const viewer = await user("Typed PDF viewer");
@@ -1911,7 +1938,11 @@ it("retains typed quote evidence without fabricated highlights, replays, and qua
   for (const actor of [owner, viewer]) {
     const result = await summary(actor);
     expect(result.statusCode, result.body).toBe(200);
-    expect(result.json()).toEqual({ documentSha256: sha, pages: [1, 2] });
+    expect(result.json()).toEqual({
+      documentSha256: sha,
+      pages: [1, 2],
+      ownPages: actor === owner ? [1, 2] : [],
+    });
   }
   const outsider = await user("PDF strip outsider");
   expect((await summary(outsider)).statusCode).toBe(403);

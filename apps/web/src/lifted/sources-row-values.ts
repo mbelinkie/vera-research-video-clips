@@ -108,7 +108,9 @@ export function liftedSourceRowValues(
     why: "",
     hasMoments: false,
     momLabel: "",
-    statusStyle: design.stStyle(row.status.tone),
+    statusStyle:
+      design.stStyle(row.status.tone) +
+      (row.kindLabel === "PDF" ? ";white-space:normal" : ""),
     status: row.status.text,
     date,
     hasDate: Boolean(date),

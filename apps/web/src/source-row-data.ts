@@ -221,6 +221,10 @@ function sub(
 }
 
 function length(source: LibrarySource) {
+  if (source.kind === "pdf") {
+    const pages = "pageCount" in source.details ? source.details.pageCount : 0;
+    return pages ? `${pages} pp.` : "";
+  }
   const durationMs =
     "durationMs" in source.details ? source.details.durationMs : undefined;
   if (typeof durationMs !== "number") return "";

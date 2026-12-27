@@ -1644,17 +1644,19 @@ export class ProjectLibrary {
   ) {
     await this.authorizeRead(actor, projectId);
     const document = await readPdfDocumentRow(this.db, projectId, sourceId);
-    const { rows } = await this.db.query<{ page: number }>(
-      `SELECT DISTINCT COALESCE(pdf_page_number, pdf_typed_page_number) AS page
+    const { rows } = await this.db.query<{ page: number; own: boolean }>(
+      `SELECT COALESCE(pdf_page_number, pdf_typed_page_number) AS page,
+         bool_or(created_by=$4) AS own
        FROM library_items
        WHERE project_id=$1 AND source_id=$2 AND kind='quote'
          AND COALESCE(pdf_page_number, pdf_typed_page_number) BETWEEN 1 AND $3
-       ORDER BY page`,
-      [projectId, sourceId, document.pageCount],
+       GROUP BY 1 ORDER BY 1`,
+      [projectId, sourceId, document.pageCount, actor.userId],
     );
     return PdfQuotePageSummarySchema.parse({
       documentSha256: document.sha256,
       pages: rows.map((row) => row.page),
+      ownPages: rows.filter((row) => row.own).map((row) => row.page),
     });
   }
 
@@ -2010,31 +2012,30 @@ export class ProjectLibrary {
           "Could not save this PDF quote. Try again.",
         );
       }
+      // A citation names the page as printed, for selected and typed words.
+      const { rows } = await tx.query<{ printed_label: string | null }>(
+        `SELECT printed_label FROM library_pdf_preparation
+         WHERE project_id=$1 AND source_id=$2 AND page_number=$3 AND document_sha256=$4`,
+        [projectId, sourceId, page, locked.sha256],
+      );
+      const label = rows[0]?.printed_label?.trim() || null;
+      const location =
+        label && label !== String(page)
+          ? `p. ${label} (PDF page ${page})`
+          : `p. ${page}`;
       if ("page" in quote) {
-        const { rows } = await tx.query<{ printed_label: string | null }>(
-          `SELECT printed_label FROM library_pdf_preparation
-           WHERE project_id=$1 AND source_id=$2 AND page_number=$3 AND document_sha256=$4`,
-          [projectId, sourceId, page, locked.sha256],
-        );
-        const label = rows[0]?.printed_label ?? null;
         await tx.query(
           `UPDATE library_items SET pdf_typed_page_number=$3,
              content=jsonb_set(jsonb_set(content,'{pdfTypedPage}',$4::jsonb),'{location}',to_jsonb($5::text))
              WHERE project_id=$1 AND id=$2`,
-          [
-            projectId,
-            id,
-            page,
-            JSON.stringify({ page, label }),
-            label && label !== String(page)
-              ? `p. ${label} (PDF page ${page})`
-              : `p. ${page}`,
-          ],
+          [projectId, id, page, JSON.stringify({ page, label }), location],
         );
       } else {
         await tx.query(
-          `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
-          [projectId, id, page],
+          `UPDATE library_items SET pdf_page_number=$3,
+             content=jsonb_set(content,'{location}',to_jsonb($4::text))
+           WHERE project_id=$1 AND id=$2`,
+          [projectId, id, page, quote.content.location ?? location],
         );
         await publishPdfQuoteRevision(
           tx,

@@ -19,6 +19,7 @@ import {
   matchesTypedPdfReceipt,
   nudgePdfBox,
   pdfBoxBetween,
+  pdfBoxEdge,
   pdfPoint,
   type PdfBox,
   type PdfPoint,
@@ -47,6 +48,18 @@ export function PdfBoxOverlay({
   const anchor = useRef<PdfPoint | undefined>(undefined);
   const start = useRef<PdfPoint | undefined>(undefined);
   const [preview, setPreview] = useState<PdfBox>();
+  // The corner the last key moved. It is kept in view, so a box can be taken
+  // anywhere on a page larger than the window.
+  const edge = useRef<HTMLSpanElement>(null);
+  const [moved, setMoved] = useState<{ x: number; y: number }>();
+  useLayoutEffect(() => {
+    if (moved)
+      edge.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [moved]);
+  const place = (next: PdfBox, key: string) => {
+    onBox(next);
+    setMoved(pdfBoxEdge(next, key));
+  };
   useEffect(() => {
     element.current?.focus({ preventScroll: true });
   }, []);
@@ -117,11 +130,28 @@ export function PdfBoxOverlay({
           if (e.key === "Escape") onCancel();
           else if (e.key === "Enter") {
             if (box) onConfirm();
-            else onBox(initialPdfBox);
-          } else onBox(nudgePdfBox(box ?? initialPdfBox, e.key, e.shiftKey));
+            else place(initialPdfBox, "ArrowUp");
+          } else
+            place(nudgePdfBox(box ?? initialPdfBox, e.key, e.shiftKey), e.key);
+        } else if (e.key === "PageUp" || e.key === "PageDown") {
+          // The page being boxed stays; only the view of it moves.
+          e.preventDefault();
+          e.stopPropagation();
+          const reader =
+            e.currentTarget.closest<HTMLElement>(".pdf-reader-window");
+          reader?.scrollBy({
+            top: reader.clientHeight * (e.key === "PageUp" ? -0.8 : 0.8),
+          });
         }
       }}
     >
+      {moved && (
+        <span
+          ref={edge}
+          className="pdf-box-edge"
+          style={{ left: `${moved.x * 100}%`, top: `${moved.y * 100}%` }}
+        />
+      )}
       {shown && (
         <span
           className="pdf-box-outline"
@@ -162,6 +192,7 @@ export function PdfCaptureForm({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [more, setMore] = useState(false);
   const write = useRef<AbortController | undefined>(undefined);
   const attempt = useRef<{ body: string; key: string } | undefined>(undefined);
   useLayoutEffect(
@@ -298,16 +329,29 @@ export function PdfCaptureForm({
               Who is quoted
               <input name="speaker" />
             </label>
-            <label>
-              Note
-              <textarea name="notes" />
-            </label>
           </>
         )}
-        <label>
-          Topics
-          <input name="topics" />
-        </label>
+        {!more && (
+          <button
+            type="button"
+            className="pdf-capture-more"
+            onClick={() => setMore(true)}
+          >
+            {mode === "typed" ? "Add topics or note" : "Add topics"}
+          </button>
+        )}
+        {more && (
+          <label>
+            Topics
+            <input name="topics" autoFocus />
+          </label>
+        )}
+        {more && mode === "typed" && (
+          <label>
+            Note
+            <textarea name="notes" />
+          </label>
+        )}
         <div className="research-toolbar">
           <button type="submit" disabled={mode === "box" && !box}>
             {busy ? "Saving…" : mode === "box" ? "Save still" : "Log quote"}

@@ -355,6 +355,9 @@
 .pdf-reader-pane .pdf-saved-page {
   margin: 8px auto;
 }
+.pdf-reader-pane .pdf-saved-page .pdf-highlight {
+  scroll-margin: 24px;
+}
 .pdf-quote-rail {
   min-width: 0;
   border-inline-start: 1px solid #262b33;
@@ -652,6 +655,9 @@
 }
 .pdf-strip-quote {
   left: 1px;
+  background: #8b929e;
+}
+.pdf-strip-quote.own {
   background: #c49b50;
 }
 .pdf-strip-match {
@@ -663,18 +669,78 @@
   background: #ff961e;
 }
 
-.pdf-reader-tools {
+.pdf-page-tool {
   display: flex;
-  align-items: center;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+}
+.pdf-reader-controls .pdf-page-tool button {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  white-space: nowrap;
+}
+.pdf-reader-controls .pdf-page-tool button[aria-pressed="true"] {
+  background: #3a2f1a;
+  color: #f4e1b9;
+}
+.pdf-reader-controls .pdf-page-tool button:focus-visible {
+  outline-offset: -2px;
+}
+.pdf-scan-banner {
+  display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 0;
+  align-items: center;
+  gap: 8px 10px;
+  margin-block: 6px;
+  padding: 9px 12px;
+  border-block: 1px solid #6b5a33;
+  background: #262117;
+  color: #f4e1b9;
+  font-size: 12.5px;
+}
+.pdf-scan-banner > span {
+  flex: 1 1 300px;
+}
+.pdf-scan-banner button[aria-disabled="true"] {
+  border-color: #4a4433;
+  background: transparent;
+  color: #8f8a7c;
+  cursor: not-allowed;
+}
+.pdf-scan-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid #6b5a33;
+  background: #262117;
+  color: #f4e1b9;
   font-size: 12px;
+}
+.pdf-scan-note > p {
+  margin: 0;
 }
 .pdf-scan-actions {
   display: inline-flex;
   gap: 8px;
-  margin-bottom: 8px;
+}
+.pdf-scan-note button {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.pdf-capture-form button[type="submit"]:not(:disabled) {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
 }
 .pdf-box-overlay {
   position: absolute;
@@ -688,10 +754,14 @@
   outline: 2px solid #d7ab55;
   outline-offset: -2px;
 }
+.pdf-box-edge {
+  position: absolute;
+  scroll-margin: 24px;
+}
 .pdf-box-outline {
   position: absolute;
-  border: 2px dashed #d7ab55;
-  background: rgb(215 171 85 / 12%);
+  border: 2px solid #2b5fb3;
+  background: rgb(43 95 179 / 10%);
   pointer-events: none;
   z-index: 5;
   box-sizing: border-box;
@@ -729,8 +799,9 @@
   margin-inline: auto;
 }
 .library-pdf-larger {
-  width: min(90vw, 900px);
-  max-height: 90vh;
+  width: min(96vw, calc((100vh - 110px) * 16 / 9));
+  max-width: none;
+  max-height: 96vh;
   padding: 12px;
   color: inherit;
   background: #131519;

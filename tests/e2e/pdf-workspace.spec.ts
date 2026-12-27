@@ -881,12 +881,35 @@ async function pdfWorkspaceScenario(
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await expect(larger).toBeFocused();
+      await page.setViewportSize({ width: 1024, height: 768 });
       await library
         .getByRole("button", { name: "Open source at p. 2" })
         .click();
       await expect(
         workspace.getByRole("img", { name: "Saved picture of PDF page 2" }),
       ).toBeVisible();
+      // The words are at the foot of the page, below the window's edge.
+      await expect(
+        workspace.locator(".pdf-saved-page .pdf-highlight").first(),
+      ).toBeInViewport({ ratio: 1 });
+      // The quote is kept, and opens at its words after a reload too.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(research);
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .getByRole("button", { name: /^Library/ })
+        .click();
+      await library.getByRole("option").filter({ hasText: "Storm" }).click();
+      await library
+        .getByRole("button", { name: "Open source at p. 2" })
+        .click();
+      await expect(
+        workspace.locator(".pdf-saved-page .pdf-highlight").first(),
+      ).toBeInViewport({ ratio: 1 });
       return;
     }
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
@@ -1273,7 +1296,8 @@ async function pdfWorkspaceScenario(
       ).toBeVisible();
       expect(await sources()).toHaveLength(2);
       await workspace
-        .getByRole("button", { name: "Box a still", exact: true })
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
         .click();
       const overlay = workspace.getByRole("group", {
         name: "Draw a PDF still box",
@@ -1295,7 +1319,8 @@ async function pdfWorkspaceScenario(
       await workspace.getByRole("button", { name: "Save still" }).click();
       await expect(workspace.getByText("Still saved.")).toBeVisible();
       await workspace
-        .getByRole("button", { name: "Box a still", exact: true })
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
         .click();
       await overlay.click({ position: { x: 20, y: 20 } });
       await overlay.click({ position: { x: 80, y: 80 } });
@@ -1319,6 +1344,69 @@ async function pdfWorkspaceScenario(
       await expect(
         workspace.locator(".pdf-saved-page .pdf-highlight"),
       ).toHaveCount(0);
+
+      // At 150% the page is far taller than the window. The box can still be
+      // taken to its foot, and Page Up and Page Down look around without
+      // moving it.
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      await page
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("1.5");
+      await expect(page1).toBeVisible();
+      await workspace
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
+        .click();
+      await overlay.press("Enter");
+      const reader = workspace.getByLabel("PDF page reader");
+      const outline = overlay.locator(".pdf-box-outline");
+      const footInView = () =>
+        outline.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const pane = element
+            .closest(".pdf-reader-window")!
+            .getBoundingClientRect();
+          return (
+            box.bottom > pane.top &&
+            box.bottom <= Math.min(pane.bottom, window.innerHeight) + 1
+          );
+        });
+      for (let i = 0; i < 26; i++) await overlay.press("ArrowDown");
+      await expect(outline).toHaveAttribute("style", /top: 50%/);
+      await expect.poll(footInView).toBe(true);
+      const placed = await outline.getAttribute("style");
+      const before = await reader.evaluate((element) => element.scrollTop);
+      expect(before).toBeGreaterThan(0);
+      await overlay.press("PageUp");
+      await expect
+        .poll(() => reader.evaluate((element) => element.scrollTop))
+        .toBeLessThan(before);
+      expect(await outline.getAttribute("style")).toBe(placed);
+      await overlay.press("Escape");
+
+      // The still and the typed quote are kept, and each opens from Library.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(research);
+      const library = page.getByRole("region", { name: "Research library" });
+      for (const words of ["A scan crop", "Words typed from the scan."]) {
+        await page
+          .getByRole("navigation", { name: "Research", exact: true })
+          .getByRole("button", { name: /^Library/ })
+          .click();
+        await library.getByRole("option").filter({ hasText: words }).click();
+        await library.getByRole("button", { name: /^Open source/ }).click();
+        await expect(
+          words === "A scan crop"
+            ? page1
+            : workspace.getByRole("img", {
+                name: "Saved picture of PDF page 1",
+              }),
+        ).toBeVisible();
+      }
       return;
     }
     if (followup) {

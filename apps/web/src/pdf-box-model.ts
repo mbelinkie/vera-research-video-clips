@@ -56,6 +56,23 @@ export function nudgePdfBox(box: PdfBox, key: string, resize: boolean): PdfBox {
         y: clamp(box.y + dy, 0, 1 - box.height),
       };
 }
+/** The middle of the side a key moved, which the view should follow. */
+export function pdfBoxEdge(box: PdfBox, key: string): PdfPoint {
+  return {
+    x:
+      key === "ArrowLeft"
+        ? box.x
+        : key === "ArrowRight"
+          ? box.x + box.width
+          : box.x + box.width / 2,
+    y:
+      key === "ArrowUp"
+        ? box.y
+        : key === "ArrowDown"
+          ? box.y + box.height
+          : box.y + box.height / 2,
+  };
+}
 export function matchesTypedPdfReceipt(
   item: LibraryItem,
   page: number,

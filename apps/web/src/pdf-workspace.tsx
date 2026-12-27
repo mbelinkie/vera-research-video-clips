@@ -36,7 +36,8 @@ import { isDesktopRuntime } from "./api-client.ts";
 import { PdfPicture, usePdfPagePicture } from "./pdf-page-picture.tsx";
 import {
   PdfReaderControls,
-  PdfCaptureControls,
+  PdfPageTool,
+  PdfScanBanner,
   PdfPageStrip,
   pdfFitZoom,
   PdfKeywordRow,
@@ -670,8 +671,14 @@ export function PdfWorkspace({
     pdf && previewPage && previewPage <= pdf.numPages
       ? previewPage
       : (visible[0] ?? page);
-  const scanPage =
-    preparation?.pages[controlPage - 1]?.state === "ready-no-text";
+  const allScanned = Boolean(
+    preparation?.pages.length &&
+    preparation.pages.every((p) => p.state === "ready-no-text"),
+  );
+  const mayCapture = (mode: "box" | "typed") =>
+    !pending &&
+    !activeCapture &&
+    pdfCaptureAllowed(canWrite, sha256, preparation, controlPage, mode);
   function beginCapture(mode: "box" | "typed", targetPage = controlPage) {
     if (
       !canWrite ||
@@ -1245,6 +1252,18 @@ export function PdfWorkspace({
         {pdf && !view?.error && (
           <>
             <PdfReaderControls
+              tools={
+                canWrite && (
+                  <PdfPageTool
+                    boxing={activeCapture?.mode === "box"}
+                    noText={allScanned}
+                    canBox={mayCapture("box")}
+                    buttonRef={captureButton}
+                    onText={cancelCapture}
+                    onBox={() => beginCapture("box")}
+                  />
+                )
+              }
               page={controlPage}
               total={pdf.numPages}
               printed={printed}
@@ -1336,39 +1355,14 @@ export function PdfWorkspace({
                 );
               }}
             />
-            <PdfCaptureControls
-              canWrite={canWrite}
-              scan={scanPage}
-              allScanned={Boolean(
-                preparation?.pages.length &&
-                preparation.pages.every((p) => p.state === "ready-no-text"),
-              )}
-              canBox={
-                !pending &&
-                !activeCapture &&
-                pdfCaptureAllowed(
-                  canWrite,
-                  sha256,
-                  preparation,
-                  controlPage,
-                  "box",
-                )
-              }
-              canType={
-                !pending &&
-                !activeCapture &&
-                pdfCaptureAllowed(
-                  canWrite,
-                  sha256,
-                  preparation,
-                  controlPage,
-                  "typed",
-                )
-              }
-              buttonRef={captureButton}
-              onBox={() => beginCapture("box")}
-              onType={() => beginCapture("typed")}
-            />
+            {allScanned && (
+              <PdfScanBanner
+                canWrite={canWrite}
+                canCapture={mayCapture("typed")}
+                onBox={() => beginCapture("box")}
+                onType={() => beginCapture("typed")}
+              />
+            )}
             {query.trim() &&
               index &&
               (index.noTextPages.length > 0 ||
@@ -1629,6 +1623,7 @@ export function PdfWorkspace({
                     ? quotePages.data.pages
                     : []
                 }
+                ownQuotes={quotePages.data?.ownPages ?? []}
                 matches={
                   searchMode === "keyword"
                     ? currentJump?.mode === "keyword"
@@ -2011,6 +2006,23 @@ function SavedPdfPage({
       element.removeEventListener("load", measure);
     };
   }, [url, pdf, page, onFitZoom]);
+  // Opening a quote shows its words, wherever on the page they are. Once: a
+  // later refresh leaves the page where the reader put it.
+  useLayoutEffect(() => {
+    const element = image.current;
+    if (!element) return;
+    const reveal = () => {
+      const passage =
+        element.parentElement?.querySelector<HTMLElement>(".pdf-highlight");
+      if (!element.naturalHeight || !passage) return;
+      const { top, bottom } = passage.getBoundingClientRect();
+      if (top < 0 || bottom > window.innerHeight)
+        passage.scrollIntoView({ block: "center", inline: "nearest" });
+    };
+    if (element.complete) reveal();
+    else element.addEventListener("load", reveal, { once: true });
+    return () => element.removeEventListener("load", reveal);
+  }, [url]);
   if (missing)
     return <p role="alert">The saved page could not be displayed.</p>;
   if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;

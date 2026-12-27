@@ -108,7 +108,9 @@ export function PdfReaderControls({
   onZoom,
   onQuery,
   onFind,
+  tools,
 }: {
+  tools?: React.ReactNode;
   page: number;
   total: number;
   printed: string | undefined;
@@ -142,6 +144,7 @@ export function PdfReaderControls({
       role="group"
       aria-label="PDF page controls"
     >
+      {tools}
       <div className="pdf-reader-control-group pdf-find-controls">
         <div className="pdf-find-box">
           <input
@@ -592,6 +595,7 @@ export function PdfPageStrip({
   total,
   page,
   quotes,
+  ownQuotes,
   matches,
   unavailable,
   imageOnly,
@@ -603,6 +607,8 @@ export function PdfPageStrip({
   total: number;
   page: number;
   quotes: readonly number[];
+  /** Pages with a quote this person logged: gold, where others' are grey. */
+  ownQuotes: readonly number[];
   matches: readonly PdfMatch[];
   unavailable: readonly number[];
   imageOnly: readonly number[];
@@ -663,7 +669,11 @@ export function PdfPageStrip({
           }}
           title={`Page ${mark.page}${mark.quote ? " · quotes" : ""}${mark.match ? " · matches" : ""}${mark.unavailable ? " · unavailable" : mark.imageOnly ? " · image-only" : ""}`}
         >
-          {mark.quote && <i className="pdf-strip-quote" />}
+          {mark.quote && (
+            <i
+              className={`pdf-strip-quote${ownQuotes.includes(mark.page) ? " own" : ""}`}
+            />
+          )}
           {mark.match && (
             <i
               className={`pdf-strip-match${activePage === mark.page ? " active" : ""}`}
@@ -675,65 +685,82 @@ export function PdfPageStrip({
   );
 }
 
-/** Capture controls describe image-only pages without implying OCR support. */
-export function PdfCaptureControls({
-  canWrite,
-  scan,
-  allScanned,
+/** What dragging on a page does: select words, or box a still. */
+export function PdfPageTool({
+  boxing,
+  noText,
   canBox,
-  canType,
   buttonRef,
+  onText,
+  onBox,
+}: {
+  boxing: boolean;
+  noText: boolean;
+  canBox: boolean;
+  buttonRef: React.Ref<HTMLButtonElement>;
+  onText(): void;
+  onBox(): void;
+}) {
+  return (
+    <div className="pdf-page-tool" role="group" aria-label="Page tool">
+      <button
+        type="button"
+        aria-pressed={!boxing && !noText}
+        disabled={noText}
+        title={noText ? "This PDF has no text layer" : undefined}
+        onClick={() => boxing && onText()}
+      >
+        Select text
+      </button>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-pressed={boxing}
+        disabled={!boxing && !canBox}
+        onClick={() => !boxing && onBox()}
+      >
+        Box a still
+      </button>
+    </div>
+  );
+}
+
+/** A PDF with no text at all says so once, and what still works. */
+export function PdfScanBanner({
+  canWrite,
+  canCapture,
   onBox,
   onType,
 }: {
   canWrite: boolean;
-  scan: boolean;
-  allScanned: boolean;
-  canBox: boolean;
-  canType: boolean;
-  buttonRef: React.Ref<HTMLButtonElement>;
+  canCapture: boolean;
   onBox(): void;
   onType(): void;
 }) {
   return (
-    <div
-      className="pdf-reader-tools"
-      role="group"
-      aria-label="PDF capture tools"
-    >
-      {allScanned && (
-        <span>
-          <b>Scanned PDF.</b> These pages are pictures with no text layer, so
-          text can’t be selected or found.
-        </span>
-      )}
+    <div className="pdf-scan-banner" role="note" aria-label="Scanned PDF">
+      <span>
+        <b>Scanned PDF.</b> These pages are pictures with no text layer, so text
+        can’t be selected or found.
+      </span>
       {canWrite && (
         <>
-          <button
-            ref={buttonRef}
-            type="button"
-            disabled={!canBox}
-            onClick={onBox}
-          >
+          <button type="button" disabled={!canCapture} onClick={onBox}>
             Box a still
           </button>
-          {scan && (
-            <button type="button" disabled={!canType} onClick={onType}>
-              Type a quote
-            </button>
-          )}
+          <button type="button" disabled={!canCapture} onClick={onType}>
+            Type a quote
+          </button>
         </>
       )}
-      {scan && (
-        <button
-          type="button"
-          aria-disabled="true"
-          title="Not available yet"
-          aria-description="Not available yet"
-        >
-          Recognize text
-        </button>
-      )}
+      <button
+        type="button"
+        aria-disabled="true"
+        title="Not available yet"
+        aria-description="Not available yet"
+      >
+        Recognize text
+      </button>
     </div>
   );
 }
