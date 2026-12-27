@@ -936,6 +936,12 @@ export function WebPageWorkspace({
   const visibleReasonHead = detailsOpen
     ? { ...reasonHead, state: { ...reasonHead.state, open: false } }
     : reasonHead;
+  const changeDetails = (open: boolean) => {
+    setDetailsOpen(open);
+    // A note read or saved in the panel doesn't open again in the header.
+    // Escape keeps an unsaved draft, which the header then shows.
+    if (!open && reasonHead.state.open) reasonHead.controller.escape();
+  };
   // r5 places the shared source controls above either reader. The remaining
   // records and quote actions keep their existing callbacks.
   return (
@@ -966,13 +972,10 @@ export function WebPageWorkspace({
           setView(next);
         }}
         detailsOpen={detailsOpen}
-        onDetails={(open) => {
-          setDetailsOpen(open);
-          // A note read or saved here doesn't open again in the header.
-          // Escape keeps an unsaved draft, which the header then shows.
-          if (!open && reasonHead.state.open) reasonHead.controller.escape();
-        }}
-        comments={comments?.(() => setDetailsOpen(false))}
+        onDetails={changeDetails}
+        comments={comments?.(() => {
+          if (detailsOpen) changeDetails(false);
+        })}
         details={
           <>
             <CitationEditor
