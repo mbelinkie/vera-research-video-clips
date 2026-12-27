@@ -124,10 +124,7 @@ export async function scanProjectKeywords(
         const timedTokens = matched.map((term) => term.token).filter(Boolean);
         const hasTimedTokenBounds =
           timedTokens.length === matched.length &&
-          timedTokens.every(
-            (token) =>
-              token?.startMs !== undefined && token.endMs !== undefined,
-          );
+          timedTokens.every((token) => hasEvidenceBounds(track.track, token));
         const startMs = hasTimedTokenBounds
           ? timedTokens[0]!.startMs!
           : Math.min(...segments.map((segment) => segment.startMs));
@@ -539,6 +536,22 @@ export type AcousticAlignmentToken =
       endMs: null;
     };
 
+/** Whether a word's own bounds are evidence for a selection or a match. After
+ * alignment only measured words are: a missed word may keep its caption start
+ * (#1087), which is for seeking, and its passage keeps the cue's bounds. */
+function hasEvidenceBounds(
+  track: TranscriptTrack,
+  token: TranscriptToken | undefined,
+): token is TranscriptToken & { startMs: number; endMs: number } {
+  return (
+    token?.startMs !== undefined &&
+    token.endMs !== undefined &&
+    (track.alignment
+      ? token.alignmentStatus === "acoustic"
+      : token.alignmentStatus !== "unaligned")
+  );
+}
+
 export async function applyAcousticAlignment(
   transcript: NormalizedTranscript,
   alignment: {
@@ -612,7 +625,7 @@ export async function applyAcousticAlignment(
     const {
       startMs: _startMs,
       endMs: _endMs,
-      endTiming: _endTiming,
+      endTiming,
       timingConfidence: _timingConfidence,
       alignmentStatus: _alignmentStatus,
       ...identity
@@ -626,6 +639,15 @@ export async function applyAcousticAlignment(
         alignmentStatus: "acoustic" as const,
       };
     }
+    // A derived end is how captions mark a start they reported themselves.
+    // Without an alignment status it stays caption timing, never acoustic.
+    if (endTiming === "derived")
+      return {
+        ...identity,
+        startMs: token.startMs,
+        endMs: token.endMs,
+        endTiming,
+      };
     return { ...identity, alignmentStatus: "unaligned" as const };
   });
   const sourceContentSha256 =
@@ -641,7 +663,7 @@ export async function applyAcousticAlignment(
         ...audio,
         tokens: tokens.map((token) => ({
           tokenId: token.id,
-          status: token.alignmentStatus,
+          status: token.alignmentStatus ?? "caption",
           startMs: token.startMs ?? null,
           endMs: token.endMs ?? null,
         })),
@@ -1392,12 +1414,8 @@ export function deriveTranscriptSelection(input: {
   const lastToken =
     last.tokenIndex === undefined ? undefined : orderedTokens[last.tokenIndex];
   const tokenBounds =
-    firstToken?.alignmentStatus !== "unaligned" &&
-    lastToken?.alignmentStatus !== "unaligned" &&
-    firstToken?.startMs !== undefined &&
-    firstToken.endMs !== undefined &&
-    lastToken?.startMs !== undefined &&
-    lastToken.endMs !== undefined
+    hasEvidenceBounds(transcript.track, firstToken) &&
+    hasEvidenceBounds(transcript.track, lastToken)
       ? { startMs: firstToken.startMs, endMs: lastToken.endMs }
       : undefined;
   const hasDerivedEnd =
@@ -1512,8 +1530,7 @@ export function derivePlayerRangeTranscriptAttachment(input: {
     .filter(
       (token) =>
         segmentIds.has(token.segmentId) &&
-        token.startMs !== undefined &&
-        token.endMs !== undefined &&
+        hasEvidenceBounds(transcript.track, token) &&
         token.endMs > sourceStartMs &&
         token.startMs < sourceEndMs,
     )
@@ -1814,13 +1831,18 @@ export function validateClipRelativeSrtCues(
   }
 }
 
+/** The words playback can follow. Once some are measured, only those are: a
+ * kept caption start can overlap its measured neighbours. */
 export function timedTranscriptTokens(
   tokens: readonly TranscriptToken[],
 ): Array<TranscriptToken & { startMs: number; endMs: number }> {
+  const aligned = tokens.some((token) => token.alignmentStatus === "acoustic");
   return tokens
     .filter(
       (token): token is TranscriptToken & { startMs: number; endMs: number } =>
-        token.startMs !== undefined && token.endMs !== undefined,
+        token.startMs !== undefined &&
+        token.endMs !== undefined &&
+        (!aligned || token.alignmentStatus === "acoustic"),
     )
     .toSorted((left, right) => left.startMs - right.startMs);
 }
