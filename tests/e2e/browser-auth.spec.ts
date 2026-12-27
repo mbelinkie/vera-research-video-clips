@@ -1782,8 +1782,8 @@ test("850 signing out while the identity provider is unreachable ends the sessio
     });
   try {
     await provider(false);
-    const revoked = Promise.withResolvers<void>();
-    const deliverLogout = Promise.withResolvers<void>();
+    const revoked = deferred();
+    const deliverLogout = deferred();
     await context.route("**/cloud-api/api/projects", async (route) => {
       await revoked.promise;
       await route.continue();
@@ -1794,7 +1794,7 @@ test("850 signing out while the identity provider is unreachable ends the sessio
     const oldRead = page.waitForResponse("**/cloud-api/api/projects");
     await page.route("**/cloud-api/auth/logout", async (route) => {
       const response = await route.fetch();
-      revoked.resolve();
+      revoked.release();
       await deliverLogout.promise;
       await route.fulfill({ response });
     });
@@ -1808,7 +1808,7 @@ test("850 signing out while the identity provider is unreachable ends the sessio
           requestAnimationFrame(() => requestAnimationFrame(resolve)),
         ),
     );
-    deliverLogout.resolve();
+    deliverLogout.release();
     expect((await answer).status()).toBe(200);
     await expect(
       page.getByRole("button", { name: "Sign in", exact: true }),
