@@ -160,6 +160,9 @@ import {
 } from "./saved-pages.ts";
 import {
   CatalogConflictError,
+  CatalogItemExportedError,
+  CatalogItemInUseError,
+  CatalogItemUseUnknownError,
   CatalogNotFoundError,
   editorialConflict,
 } from "./catalog-errors.ts";
@@ -3511,33 +3514,64 @@ export class ProjectLibrary {
   }
 
   // #290: remove records only; published object versions are retained forever.
-  async deleteQuote(
+  /** `isUsed` asks Authoring whether any script uses the item; undefined means
+   * it could not say (#1058). It runs last, while the item is locked. */
+  async deleteItem(
     actor: Actor,
     projectId: string,
     id: string,
     expectedVersion: number,
+    isUsed?: (id: string) => Promise<boolean | undefined>,
   ) {
     await this.write(actor, projectId, async (tx) => {
-      const { item } = await readLibraryItemRow(tx, projectId, id);
-      if (item.kind !== "quote")
-        throw new CatalogNotFoundError("Quote not found.");
+      const { item, legacy } = await readLibraryItemRow(tx, projectId, id);
+      const table = legacy ? "clip_candidates" : "library_items";
       const { rows } = await tx.query(
-        `DELETE FROM library_items WHERE project_id=$1 AND id=$2 AND version=$3 AND kind='quote'
-         RETURNING id`,
+        `SELECT id FROM ${table} WHERE project_id=$1 AND id=$2 AND version=$3 FOR UPDATE`,
         [projectId, id, expectedVersion],
       );
       if (!rows.length)
         throw await editorialConflict(
           tx,
-          "library_items",
+          table,
           projectId,
           id,
-          "Reload the updated quote before deleting it.",
+          `Reload the updated ${item.kind} before deleting it.`,
         );
+      if (legacy) {
+        const exported = await tx.query(
+          `SELECT 1 FROM export_requests WHERE clip_id=$1
+           UNION ALL SELECT 1 FROM logged_export_batch_items WHERE clip_id=$1 LIMIT 1`,
+          [id],
+        );
+        if (exported.rows.length) throw new CatalogItemExportedError();
+      }
+      // Where Authoring is not connected, a quote deletes as it always has.
+      const unchecked = item.kind === "quote" ? false : undefined;
+      const used = isUsed ? await isUsed(id) : unchecked;
+      if (used === undefined) throw new CatalogItemUseUnknownError();
+      if (used) throw new CatalogItemInUseError();
+      await tx.query(`DELETE FROM ${table} WHERE project_id=$1 AND id=$2`, [
+        projectId,
+        id,
+      ]);
       await tx.query(
         "DELETE FROM library_item_hides WHERE project_id=$1 AND item_id=$2",
         [projectId, id],
       );
+      // Authoring's clip list pages by these events.
+      if (legacy)
+        await tx.query(
+          `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
+           VALUES($1,'clip_candidate.deleted',$2,$3,$4,$5)`,
+          [
+            projectId,
+            id,
+            expectedVersion + 1,
+            JSON.stringify({ clipId: id }),
+            this.now().toISOString(),
+          ],
+        );
     });
   }
 }

@@ -11279,13 +11279,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await page.keyboard.press("ArrowDown");
   const remove = menu.getByRole("menuitem", { name: /^Delete/ });
   await expect(remove).toBeFocused();
-  // Non-quote deletion remains unavailable: the hint, and a click does nothing.
-  await expect(library.getByRole("tooltip")).toHaveText(
-    "Deleting this item type is not supported.",
-  );
-  await expect(remove).toHaveAttribute("aria-disabled", "true");
-  await remove.press("Enter");
-  await expect(menu).toBeVisible();
+  // Every kind can be deleted (#1058).
+  await expect(remove).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(more).toBeFocused();
@@ -11463,6 +11458,101 @@ test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and
     ).toBeVisible();
   }
   expect(writes).toEqual([{ expectedVersion: 7 }, { expectedVersion: 7 }]);
+});
+
+test("Delete asks first for every kind, and offers Hide when an item is kept (#1058)", async ({
+  page,
+}) => {
+  const { items } = await research(page);
+  const base = { ...items[0]!, sourceId: articleId, version: 3 };
+  const added = [
+    { kind: "clip", content: { startMs: 0, endMs: 1_000, title: "Used clip" } },
+    { kind: "still", content: { title: "Unused still" } },
+    {
+      kind: "audio",
+      content: { startMs: 0, endMs: 1_000, title: "Unchecked audio" },
+    },
+  ].map((item, index) =>
+    LibraryItemSchema.parse({ ...base, ...item, id: id(6141 + index) }),
+  );
+  items.push(...added);
+  const kept = [
+    { code: "library_item_in_use", status: 409 },
+    undefined,
+    { code: "library_item_use_unknown", status: 503 },
+  ];
+  const writes: unknown[] = [];
+  for (const [index, item] of added.entries())
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/${item.id}`,
+      async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        writes.push([item.kind, route.request().postDataJSON()]);
+        const refusal = kept[index];
+        if (refusal)
+          return route.fulfill({
+            status: refusal.status,
+            json: {
+              error: { code: refusal.code, message: "Kept", retryable: false },
+            },
+          });
+        items.splice(items.indexOf(item), 1);
+        return route.fulfill({ status: 204 });
+      },
+    );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = (index: number) =>
+    library.locator(`[data-row="${added[index]!.id}"]`);
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const note = library.locator('[data-f="libnote"]');
+  const asked: string[] = [];
+  let answers: boolean[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    return answers.shift() ? dialog.accept() : dialog.dismiss();
+  });
+  async function clickDelete(index: number, ...next: boolean[]) {
+    answers = next;
+    await row(index).click();
+    await detail.locator('[data-f="item-menu"]').click();
+    await detail.getByRole("menuitem", { name: /^Delete/ }).click();
+    await expect.poll(() => answers.length).toBe(0);
+  }
+
+  // Unused: asked once, then gone, also after a reload of the list.
+  await clickDelete(1, true);
+  await expect(note).toContainText("Still deleted from Library.");
+  await expect(row(1)).toHaveCount(0);
+  await expect(row(0)).toBeVisible();
+  // Not checked: kept, and Hide may be declined.
+  await clickDelete(2, true, false);
+  await expect(note).toContainText("VERA couldn’t check whether a script uses");
+  await expect(row(2)).toBeVisible();
+  // Used: kept, and the offered Hide works.
+  await clickDelete(0, true, true);
+  await expect(note).toContainText(
+    "Clip hidden from Library and Authoring pickers.",
+  );
+  await expect(row(0)).toHaveCount(0);
+  await expect(
+    library.getByRole("button", { name: "Show hidden (1)" }),
+  ).toBeVisible();
+  expect(asked.map((text) => text.split(/[?.]/u)[0])).toEqual([
+    "Delete this still",
+    "Delete this audio item",
+    "VERA couldn’t check whether a script uses this audio item, so it wasn’t deleted",
+    "Delete this clip",
+    "A script uses this clip, so it can’t be deleted",
+  ]);
+  expect(writes).toEqual([
+    ["still", { expectedVersion: 3 }],
+    ["audio", { expectedVersion: 3 }],
+    ["clip", { expectedVersion: 3 }],
+  ]);
 });
 
 test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
