@@ -47,6 +47,7 @@ export async function gateway(origin, path, body, key) {
         throw new Error(message);
     }
     const pdf = path.endsWith("/pdf");
+    const audio = body?.kind === "audio";
     const messages = {
       401: "Connect the extension to VERA in Settings.",
       403: "You do not have permission for this action.",
@@ -56,7 +57,9 @@ export async function gateway(origin, path, body, key) {
         : "This capture exceeds the upload size limit.",
       422: pdf
         ? "VERA couldn't open this PDF. Download it, then add the file in Research."
-        : "The video details are unavailable. Try again later.",
+        : audio
+          ? "VERA couldn’t import this public audio. Try again or remove its topics to save just the link."
+          : "The video details are unavailable. Try again later.",
       ...(pdf && {
         400: "VERA couldn't open this PDF. Download it, then add the file in Research.",
         504: "VERA couldn't open this PDF. Download it, then add the file in Research.",

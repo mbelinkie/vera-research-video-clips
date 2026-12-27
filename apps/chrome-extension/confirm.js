@@ -202,15 +202,15 @@ function renderTopics() {
   fill("topic-buttons", [...recentTopics, ...selected]);
   fill("topic-results", searchTopics);
   const value = byId("topic-search").value.trim();
-  const existing = [...recentTopics, ...searchTopics].some(
+  const existing = [...recentTopics, ...searchTopics, ...selected].find(
     (name) => topicKey(name) === topicKey(value),
   );
+  byId("add-topic").textContent = existing ? "Use " + existing : "Add topic";
   byId("add-topic").disabled =
     !value ||
-    existing ||
     value.length > 80 ||
     /[\u0000-\u001f\u007f]/u.test(value) ||
-    selected.length >= 50;
+    (!existing && selected.length >= 50);
 }
 async function lookupTopics(search = "") {
   const generation = ++topicGeneration;
@@ -218,7 +218,7 @@ async function lookupTopics(search = "") {
   const connectionAtStart = paired;
   if (
     !draft ||
-    !["quote", "still"].includes(draft.kind) ||
+    !["quote", "still", "audio"].includes(draft.kind) ||
     !projectId ||
     !paired
   )
@@ -259,7 +259,7 @@ function resetTopicSearch() {
   byId("topic-search").value = "";
   byId("topic-search-panel").hidden = true;
   byId("topic-status").textContent = "";
-  if (draft && ["quote", "still"].includes(draft.kind)) renderTopics();
+  if (draft && ["quote", "still", "audio"].includes(draft.kind)) renderTopics();
   void lookupTopics();
 }
 byId("more-topics").onclick = () => {
@@ -274,7 +274,11 @@ byId("topic-search").oninput = () => {
 };
 byId("add-topic").onclick = () => {
   if (byId("add-topic").disabled) return;
-  chooseTopic(byId("topic-search").value.trim());
+  const value = byId("topic-search").value.trim();
+  const existing = [...recentTopics, ...searchTopics, ...selectedTopics()].find(
+    (name) => topicKey(name) === topicKey(value),
+  );
+  chooseTopic(existing || value);
   byId("topic-search").value = "";
   searchTopics = [];
   renderTopics();
@@ -556,7 +560,12 @@ async function load() {
       byId("heading").textContent = byId("submit").textContent =
         names[draft.kind];
       byId("source").textContent =
-        (draft.metadata?.title || draft.title || "") +
+        (draft.metadata?.title ||
+          draft.title ||
+          (draft.kind === "audio"
+            ? new URL(draft.url).pathname.split("/").pop()
+            : "") ||
+          "") +
         " · " +
         new URL(draft.url).hostname;
       if (draft.kind === "youtube") {
@@ -571,7 +580,7 @@ async function load() {
           void probeYouTubeTime();
         }
       }
-      if (["quote", "still"].includes(draft.kind))
+      if (["quote", "still", "audio"].includes(draft.kind))
         byId("topic-fields").hidden = false;
       if (draft.kind === "quote") {
         byId("quote-fields").hidden = false;
@@ -805,6 +814,8 @@ byId("save").onsubmit = async (event) => {
         notes: byId("notes").value,
       };
     }
+    if (draft.kind === "audio" && selectedTopics().length)
+      body = { ...draft, topics: selectedTopics() };
     if (draft.kind === "still") {
       body = {
         ...draft,

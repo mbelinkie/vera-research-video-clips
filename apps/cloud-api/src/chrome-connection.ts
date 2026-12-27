@@ -17,6 +17,7 @@ import { mediaSlots } from "./usage-control.ts";
 import { usageLimits } from "./usage-limits.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture } from "./extension-capture.ts";
+import { extensionAudioLoader } from "./audio-import.ts";
 import { saveChromePage } from "./saved-pages.ts";
 import type { PdfImporter } from "./pdf-import.ts";
 
@@ -48,6 +49,7 @@ export function registerChromeConnection(
   pdfImporter: PdfImporter,
 ) {
   const { catalog } = deps;
+  const loadAudio = extensionAudioLoader(deps);
   const pending = new Map<
     string,
     {
@@ -407,7 +409,15 @@ export function registerChromeConnection(
           }
           return reply
             .code(201)
-            .send(await ingestChromeCapture(catalog, actor, projectId, draft));
+            .send(
+              await ingestChromeCapture(
+                catalog,
+                actor,
+                projectId,
+                draft,
+                loadAudio,
+              ),
+            );
         },
       );
     },

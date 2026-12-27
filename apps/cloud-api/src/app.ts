@@ -249,6 +249,7 @@ import type { LibraryAudioTranscriber } from "@research-video/providers/library-
 
 import {
   registerAudioRoutes,
+  createPublicAudioReader,
   type PublicAudioReader,
   type PublicAudioPreparation,
 } from "./audio-import.ts";
@@ -456,7 +457,11 @@ export function createCloudApi(
 ): FastifyInstance {
   const usage =
     options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
-  const dependencies = options && { ...options, ...(usage && { usage }) };
+  const dependencies = options && {
+    ...options,
+    ...(usage && { usage }),
+    publicAudioReader: options.publicAudioReader ?? createPublicAudioReader(),
+  };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({

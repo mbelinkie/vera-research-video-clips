@@ -925,6 +925,7 @@ const AudioCapture = z.strictObject({
   ...captureAction,
   pageUrl: CaptureUrl,
   title: TitleSchema.optional(),
+  topics: TopicsSchema.optional(),
 });
 export const ExtensionCaptureRequestSchema = z.discriminatedUnion("kind", [
   PageCapture,

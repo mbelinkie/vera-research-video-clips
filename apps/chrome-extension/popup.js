@@ -149,6 +149,8 @@ void (async () => {
       }
     }
   } catch (error) {
+    if (error.status === 401)
+      document.querySelector("#connect-link").hidden = false;
     show(
       error instanceof Error
         ? error.message
@@ -226,8 +228,8 @@ for (const button of buttons) {
           ? error.message
           : "The capture could not be prepared",
       );
-      for (const candidate of document.querySelectorAll("button"))
-        candidate.disabled = candidate.hidden;
+      renderActions();
+      document.querySelector("#retry-capture").disabled = false;
     }
   });
 }

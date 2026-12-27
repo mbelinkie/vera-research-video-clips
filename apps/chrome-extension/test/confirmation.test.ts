@@ -817,8 +817,9 @@ it("selects a matching existing topic rather than creating a differently cased d
   await vi.waitFor(() =>
     expect(fixture.byId("topic-results").children.length).toBe(5),
   );
-  expect(fixture.byId("add-topic").disabled).toBe(true);
-  fixture.byId("topic-results").children[0].onclick!();
+  expect(fixture.byId("add-topic").disabled).toBe(false);
+  expect(fixture.byId("add-topic").textContent).toBe("Use News");
+  fixture.byId("add-topic").onclick!();
   expect(
     fixture.byId("topic-buttons").children[0].attributes["aria-pressed"],
   ).toBe("true");
@@ -862,4 +863,24 @@ it("repairs the acknowledged capture in its original project without entering a 
     type: "vera.capture.discard",
     requestId,
   });
+});
+
+it("keeps audio link-only unless topics are selected, and sends chosen topics only on Save", async () => {
+  const draft = {
+    kind: "audio",
+    requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+    url: "https://example.test/pier-interview.mp3",
+    pageUrl: "https://example.test/story",
+  };
+  const fixture = await runConfirmation({ draft, topics: ["News"] });
+  await vi.waitFor(() =>
+    expect(fixture.byId("topic-buttons").children).toHaveLength(1),
+  );
+  expect(fixture.captures).toHaveLength(0);
+  fixture.byId("topic-buttons").children[0].onclick!();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({ ...draft, topics: ["News"] });
+  const linkOnly = await runConfirmation({ draft });
+  await linkOnly.byId("save").onsubmit!({ preventDefault() {} });
+  expect(linkOnly.captures[0]).toEqual(draft);
 });
