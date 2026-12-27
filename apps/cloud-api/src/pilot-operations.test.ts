@@ -257,6 +257,86 @@ describe("Cloudflare Access verification at the laptop", () => {
   });
 });
 
+describe("VERA public browser boundary without Access", () => {
+  it("allows anonymous session and sign-in but refuses data, private paths and a wrong Host", async () => {
+    const pilotAdmissionClock = vi.fn(async () => 0);
+    const listProjects = vi.fn(async () => []);
+    const catalog = {
+      pilotAdmissionClock,
+      listProjects,
+    } as unknown as SharedProjectCatalog;
+    const auth = createBrowserAuth({
+      publicOrigin: "https://research.example",
+      trustedProxyPeers: ["127.0.0.1"],
+      catalog,
+      provider: {
+        authorizeUrl: () => "https://idp.example/authorize",
+      } as unknown as IdentityProvider,
+    });
+    const app = createCloudApi({
+      catalog,
+      browserAuth: auth,
+      authenticate: (request) => auth.authenticate(request),
+    });
+    const headers = {
+      host: "research.example",
+      "cf-connecting-ip": "203.0.113.9",
+    };
+    try {
+      const session = await app.inject({
+        url: "/cloud-api/api/session",
+        headers,
+      });
+      expect(session.statusCode).toBe(200);
+      expect(session.json()).toMatchObject({
+        authenticated: false,
+        registered: false,
+      });
+      expect(session.headers["cache-control"]).toBe("no-store");
+      const login = await app.inject({ url: "/cloud-api/auth/login", headers });
+      expect(login.statusCode).toBe(303);
+      expect(pilotAdmissionClock).toHaveBeenCalledTimes(1);
+      for (const extra of [
+        {},
+        { "cf-access-jwt-assertion": accessToken({}) },
+      ]) {
+        const data = await app.inject({
+          url: "/cloud-api/api/projects",
+          headers: { ...headers, ...extra },
+        });
+        expect(data.statusCode).toBe(401);
+      }
+      expect(listProjects).not.toHaveBeenCalled();
+      for (const url of [
+        "/__operator/diagnostics",
+        "/cloud-api/__operator/diagnostics",
+        "/__maintenance/status",
+        "/cloud-api/__maintenance/status",
+      ]) {
+        expect((await app.inject({ url, headers })).statusCode).toBe(404);
+      }
+      expect(
+        (
+          await app.inject({
+            url: "/cloud-api/api/session",
+            headers: { ...headers, host: "wrong.example" },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            url: "/cloud-api/api/session",
+            headers: { ...headers, authorization: "Bearer fake" },
+          })
+        ).statusCode,
+      ).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe("loopback operator listener", () => {
   it("keeps an uncommitted release closed to browser requests until promotion", async () => {
     const marker = join(await newRoot(), ".pilot-pending");
@@ -283,6 +363,7 @@ describe("loopback operator listener", () => {
       port: 43114,
       counters: new OperatorCounters(),
       release,
+      pilotPublicAuthMode: "vera",
       checkDatabase: async () => {
         if (!reachable) throw new Error("private connection details");
       },
@@ -300,7 +381,10 @@ describe("loopback operator listener", () => {
         url: "/__operator/diagnostics",
         headers,
       });
-      expect(diagnostics.json().release).toBe(release);
+      expect(diagnostics.json()).toMatchObject({
+        release,
+        pilotPublicAuthMode: "vera",
+      });
     } finally {
       await app.close();
     }

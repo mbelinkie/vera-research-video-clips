@@ -66,7 +66,7 @@ describe("reachability gates", () => {
         43114,
         publicOrigin,
         publicPort,
-        reply({ publicOrigin, publicPort }),
+        reply({ publicOrigin, publicPort, pilotPublicAuthMode: "vera" }),
       ),
     ).toBe(true);
     expect(
@@ -74,7 +74,11 @@ describe("reachability gates", () => {
         43114,
         publicOrigin,
         publicPort,
-        reply({ publicOrigin: "https://other.example.test", publicPort }),
+        reply({
+          publicOrigin: "https://other.example.test",
+          publicPort,
+          pilotPublicAuthMode: "vera",
+        }),
       ),
     ).toBe(false);
     expect(
@@ -82,9 +86,19 @@ describe("reachability gates", () => {
         43114,
         publicOrigin,
         publicPort,
-        reply({ publicOrigin, publicPort: 43111 }),
+        reply({ publicOrigin, publicPort: 43111, pilotPublicAuthMode: "vera" }),
       ),
     ).toBe(false);
+    for (const mode of [undefined, null, "access", "VERA"]) {
+      expect(
+        await pilotApiIsOrigin(
+          43114,
+          publicOrigin,
+          publicPort,
+          reply({ publicOrigin, publicPort, pilotPublicAuthMode: mode }),
+        ),
+      ).toBe(false);
+    }
     expect(
       await pilotApiIsOrigin(
         43114,

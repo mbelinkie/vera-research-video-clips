@@ -277,6 +277,7 @@ describe("configuration", () => {
 describe("browser BFF configuration boundary", () => {
   const valid = {
     NODE_ENV: "production",
+    CLOUD_API_PORT: "43211",
     // A production browser BFF also needs the durable, loopback Mac-pilot
     // foundation; neither PR's safety prerequisites can be optional.
     VERA_RUNTIME_MODE: "mac-pilot",
@@ -296,8 +297,7 @@ describe("browser BFF configuration boundary", () => {
     COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
     COGNITO_CLIENT_ID: "test-client",
     COGNITO_CLIENT_SECRET: "test-only-not-real",
-    CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a".repeat(64),
+    PILOT_PUBLIC_AUTH_MODE: "vera",
   };
   it("serves no Authoring address unless both settings are given, and never by default through the tunnel", () => {
     const on = {
@@ -338,28 +338,39 @@ describe("browser BFF configuration boundary", () => {
       }),
     ).toThrow("browser sign-in");
   });
-  it("requires Cloudflare Access verification for a friend-facing pilot", () => {
-    const withoutAccess: Record<string, string> = { ...valid };
-    delete withoutAccess.CF_ACCESS_TEAM_DOMAIN;
-    delete withoutAccess.CF_ACCESS_AUD;
-    expect(() => loadConfig(withoutAccess)).toThrow(
-      "requires CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
-    );
-    for (const team of [
-      "http://vera-test.cloudflareaccess.com",
-      "https://vera-test.cloudflareaccess.com/",
-      "https://*.cloudflareaccess.com",
-      "https://evil.example",
-      "https://vera-test.cloudflareaccess.com.evil.example",
+  it("requires explicit VERA mode and rejects stale Access configuration", () => {
+    expect(loadConfig(valid).pilotPublicAuthMode).toBe("vera");
+    expect(() =>
+      loadConfig({ ...valid, PILOT_PUBLIC_AUTH_MODE: undefined }),
+    ).toThrow("PILOT_PUBLIC_AUTH_MODE=vera");
+    expect(() =>
+      loadConfig({ ...valid, PILOT_PUBLIC_AUTH_MODE: "access" }),
+    ).toThrow();
+    for (const old of [
+      { CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com" },
+      { CF_ACCESS_AUD: "a".repeat(64) },
+      {
+        CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
+        CF_ACCESS_AUD: "a".repeat(64),
+      },
     ])
-      expect(() =>
-        loadConfig({ ...valid, CF_ACCESS_TEAM_DOMAIN: team }),
-      ).toThrow("CF_ACCESS_TEAM_DOMAIN");
-    expect(() => loadConfig({ ...valid, CF_ACCESS_AUD: "short" })).toThrow(
-      "CF_ACCESS_AUD",
+      expect(() => loadConfig({ ...valid, ...old })).toThrow(
+        "Remove CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
+      );
+    expect(() => loadConfig({ ...valid, CLOUD_API_PORT: "43111" })).toThrow(
+      "dedicated unprivileged pilot port",
     );
-    expect(() => loadConfig({ ...valid, OPERATOR_PORT: "43111" })).toThrow(
+    expect(() => loadConfig({ ...valid, CLOUD_API_PORT: "443" })).toThrow(
+      "dedicated unprivileged pilot port",
+    );
+    expect(() => loadConfig({ ...valid, CLOUD_API_HOST: "::1" })).toThrow(
+      "CLOUD_API_HOST=127.0.0.1",
+    );
+    expect(() => loadConfig({ ...valid, OPERATOR_PORT: "43211" })).toThrow(
       "OPERATOR_PORT must differ",
+    );
+    expect(() => loadConfig({ PILOT_PUBLIC_AUTH_MODE: "vera" })).toThrow(
+      "production browser Mac pilot",
     );
     expect(loadConfig(valid).operatorPort).toBe(43_114);
     expect(loadConfig(valid).diskPauseBelowMb).toBe(2_048);

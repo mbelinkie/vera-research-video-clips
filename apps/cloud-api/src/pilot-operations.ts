@@ -273,6 +273,7 @@ export function createOperatorApi(options: {
   publicOrigin?: string;
   /** The tunnel-facing port this process serves, so the tunnel can verify it. */
   publicPort?: number;
+  pilotPublicAuthMode?: "vera" | undefined;
   release?: string;
   /** #287: a signed question to Authoring, made with the secret in use here. */
   checkAuthoring?: () => Promise<AuthoringAnswer>;
@@ -476,6 +477,7 @@ export function createOperatorApi(options: {
     pid: process.pid,
     node: process.version,
     publicOrigin: options.publicOrigin ?? null,
+    pilotPublicAuthMode: options.pilotPublicAuthMode ?? null,
     publicPort: options.publicPort ?? null,
     release: options.release ?? null,
     ...(options.checkAuthoring

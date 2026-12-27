@@ -1230,6 +1230,7 @@ export async function collectStatus(
         release?: string | null;
         publicOrigin?: string | null;
         publicPort?: number | null;
+        pilotPublicAuthMode?: string | null;
         maintenance: { writesBlocked: boolean; diskPaused: boolean } | null;
       }
     | undefined;
@@ -1425,6 +1426,7 @@ export async function collectStatus(
       access.intent.tunnel &&
       diagnostics?.publicOrigin === s.publicOrigin &&
       diagnostics?.publicPort === s.publicPort &&
+      diagnostics?.pilotPublicAuthMode === "vera" &&
       database &&
       jobs.tunnel.running &&
       tunnelReady,

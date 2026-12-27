@@ -156,17 +156,17 @@ type SharedLoaded = Loaded & { shared: SharedSettings };
 const isShared = (loaded: Loaded): loaded is SharedLoaded =>
   loaded.shared !== undefined;
 
-/** The friend-facing API must be production, Mac pilot, browser auth and Access. */
+/** The friend-facing API must be production, Mac pilot, explicit VERA browser auth. */
 export function assertFriendFacing(env: Record<string, string>) {
   const config = loadConfig(env);
   if (
     config.nodeEnv !== "production" ||
     config.runtimeMode !== "mac-pilot" ||
     config.cloudAuthMode !== "browser" ||
-    !config.cloudflareAccessAud
+    config.pilotPublicAuthMode !== "vera"
   )
     throw new Error(
-      "The pilot env file must select NODE_ENV=production, VERA_RUNTIME_MODE=mac-pilot, CLOUD_AUTH_MODE=browser and Cloudflare Access",
+      "The pilot env file must select NODE_ENV=production, VERA_RUNTIME_MODE=mac-pilot, CLOUD_AUTH_MODE=browser and PILOT_PUBLIC_AUTH_MODE=vera",
     );
   // The development API defaults to 43111 and trusts bearer identities. The
   // tunnel must point at a port a development server never uses.
@@ -1143,10 +1143,6 @@ async function writeTunnelConfig(
     originPort: config.cloudApiPort,
     operatorPort: config.operatorPort,
     metricsPort: settings.metricsPort,
-    accessTeamName: new URL(config.cloudflareAccessTeamDomain!).hostname.split(
-      ".",
-    )[0]!,
-    accessAud: config.cloudflareAccessAud!,
   });
   const path = join(settings.home, "cloudflared.yml");
   const temp = `${path}.${process.pid}.tmp`;
@@ -1189,7 +1185,7 @@ async function check() {
     : await activeRelease(settings.home);
   const results: Array<[string, () => Promise<unknown>]> = [
     [
-      "Pilot settings are valid (production, Mac pilot, browser sign-in, Access)",
+      "Pilot settings are valid (production, Mac pilot, VERA browser sign-in)",
       async () => assertFriendFacing({ PATH: process.env.PATH ?? "", ...env }),
     ],
     [

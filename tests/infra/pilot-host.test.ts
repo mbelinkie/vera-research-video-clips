@@ -309,8 +309,7 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
     COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
     COGNITO_CLIENT_ID: "test-client",
     COGNITO_CLIENT_SECRET: "test-only-not-real",
-    CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a".repeat(64),
+    PILOT_PUBLIC_AUTH_MODE: "vera",
     PILOT_CLOUDFLARED: "/usr/bin/false",
   };
   await writeFile(
@@ -655,8 +654,6 @@ describe("tunnel configuration", () => {
     originPort: 43_211,
     operatorPort: 43_114,
     metricsPort: 43_113,
-    accessTeamName: "vera-test",
-    accessAud: "d".repeat(64),
   };
   it("forwards one exact hostname to loopback, blocks operator paths and ends in 404", () => {
     const text = renderTunnelConfig(settings);
@@ -665,7 +662,7 @@ describe("tunnel configuration", () => {
     expect(text).toContain(
       "path: ^/(cloud-api/)?__(maintenance|operator)(/|$)",
     );
-    expect(text).toContain("required: true");
+    expect(text).not.toMatch(/access:|audTag:|teamName:|required: true/u);
     expect(text.trimEnd().endsWith("- service: http_status:404")).toBe(true);
     expect(text).toContain("metrics: 127.0.0.1:43113");
     expect(text).not.toMatch(/0\.0\.0\.0|\*/u);
@@ -680,7 +677,7 @@ describe("tunnel configuration", () => {
       { credentialsFile: "relative.json" },
       { operatorPort: 43_211 },
       { originPort: 80 },
-      { accessAud: "short" },
+      { originPort: 43_111 },
     ])
       expect(() => renderTunnelConfig({ ...settings, ...bad })).toThrow(
         "Invalid tunnel settings",
@@ -949,6 +946,7 @@ describe("status report", () => {
             process: { startedAt: now.toISOString(), counts: {} },
             publicOrigin,
             publicPort,
+            pilotPublicAuthMode: "vera",
             maintenance: null,
           }),
         );

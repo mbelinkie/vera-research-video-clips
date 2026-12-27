@@ -55,9 +55,14 @@ export async function pilotApiIsOrigin(
     const body = (await response.json()) as {
       publicOrigin?: unknown;
       publicPort?: unknown;
+      pilotPublicAuthMode?: unknown;
     };
     // Same origin AND the same port the tunnel config points at.
-    return body.publicOrigin === publicOrigin && body.publicPort === publicPort;
+    return (
+      body.publicOrigin === publicOrigin &&
+      body.publicPort === publicPort &&
+      body.pilotPublicAuthMode === "vera"
+    );
   } catch {
     return false;
   }

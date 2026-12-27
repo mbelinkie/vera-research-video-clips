@@ -384,7 +384,7 @@ async function startCloudApiRuntime(
   // One person or project has one allowance across the public and owner sites.
   const usage = browserAuth ? new UsageControl() : undefined;
   const ingressGuard =
-    config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
+    !pilot && config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
       ? createCloudflareAccessGuard(
           cloudflareAccessVerifier({
             teamDomain: config.cloudflareAccessTeamDomain,
@@ -729,6 +729,8 @@ async function startCloudApiRuntime(
   const peopleTokenFile = pilot
     ? process.env.PILOT_PEOPLE_TOKEN_FILE
     : undefined;
+  // Phase 3 replaces the legacy audience-bound People protocol. Until then,
+  // explicit VERA public mode cannot activate that private protocol.
   const people =
     peopleTokenFile &&
     peopleProducerSubject &&
@@ -760,7 +762,7 @@ async function startCloudApiRuntime(
       !pilotHome ||
       !peopleProducerSubject ||
       !config.cognitoIssuer ||
-      !config.cloudflareAccessAud ||
+      config.pilotPublicAuthMode !== "vera" ||
       !apiDependencies.localArtifacts
     )
       throw new Error(
@@ -843,6 +845,7 @@ async function startCloudApiRuntime(
         ...(people ? { people } : {}),
         counters,
         publicPort: config.cloudApiPort,
+        pilotPublicAuthMode: config.pilotPublicAuthMode,
         checkDatabase: () => database.query("SELECT 1"),
         ...(authoring
           ? {
