@@ -437,7 +437,7 @@ export function projectSettingsValues(
           input.openToJoin
             ? "Close this project to new members?"
             : `Turn on Open to join? Anyone with a VERA account will be able to join ${input.projectName} as a Researcher. Researchers can read and write Research items.`,
-          "Confirm",
+          input.openToJoin ? "Turn off" : "Turn on",
         );
     },
     otjText: isOwner
@@ -447,6 +447,7 @@ export function projectSettingsValues(
       : (input.openToJoin ? "On" : "Off") + ". Only the owner can enable this.",
     otjConfirmOn: canManage && ui.confirm?.command.kind === "visibility",
     otjConfirmText: ui.confirm?.text,
+    otjConfirmLabel: ui.confirm?.label,
     otjOk: accept,
     otjCancel: cancel,
     setAria: "Project settings · " + input.projectName,
