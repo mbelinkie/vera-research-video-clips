@@ -1,4 +1,18 @@
-export const WORDS: Record<string, [string, string]>;
+export const WORDS: Record<
+  | "saving"
+  | "sending"
+  | "ready"
+  | "saved"
+  | "switched"
+  | "changed"
+  | "again"
+  | "zoomed"
+  | "mismatch"
+  | "failed"
+  | "unsent"
+  | "refused",
+  [string, string]
+>;
 export const PARTS: [string, string, string][];
 export type Target = {
   tabId: number;
@@ -30,4 +44,6 @@ export class WholePage {
     captureId?: string;
   }): void;
   whenSaved(close: () => void): void;
+  report(words: [string, string]): boolean;
+  stopKeepingQuick(): Promise<void>;
 }

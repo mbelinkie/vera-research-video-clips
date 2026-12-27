@@ -878,7 +878,7 @@ it("selects a matching existing topic rather than creating a differently cased d
   expect(fixture.byId("add-topic").textContent).toBe("Use News");
   fixture.byId("add-topic").onclick!();
   expect(
-    fixture.byId("topic-buttons").children[0].attributes["aria-pressed"],
+    fixture.byId("topic-buttons").children[0]?.attributes["aria-pressed"],
   ).toBe("true");
   fixture.byId("still-credit").value = "Photographer";
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
@@ -944,7 +944,7 @@ it("keeps audio link-only unless topics are selected, and sends chosen topics on
     expect(fixture.byId("topic-buttons").children).toHaveLength(1),
   );
   expect(fixture.captures).toHaveLength(0);
-  fixture.byId("topic-buttons").children[0].onclick!();
+  fixture.byId("topic-buttons").children[0]!.onclick!();
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.captures[0]).toMatchObject({ ...draft, topics: ["News"] });
   const linkOnly = await runConfirmation({ draft });
