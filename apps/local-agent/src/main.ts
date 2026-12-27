@@ -216,13 +216,27 @@ const ffprobePath =
 const ytDlpPath =
   trustedDesktopConfig.ytDlp ??
   (isDesktopRuntime ? unconfiguredTool("yt-dlp") : config.ytDlpPath);
+const artifactLocatorRepository = new LocalArtifactLocatorRepository(database);
+const artifactLocators = new LocalArtifactLocatorService(
+  artifactLocatorRepository,
+  new PlatformArtifactLauncher(),
+);
+const registerExportRoot = (absolutePath: string) =>
+  artifactLocators.configureRoot({
+    label: "Managed exports",
+    platform: process.platform === "win32" ? "windows" : "posix",
+    absolutePath,
+  });
 const configuredOutputRoot = trustedDesktopConfig.outputRoot;
 // Keep Desktop available so the user can choose a working folder.
 const desktopExportRoot =
   isDesktopRuntime && configuredOutputRoot
-    ? await prepareManagedExportsFolder(configuredOutputRoot).catch(
-        () => undefined,
-      )
+    ? await prepareManagedExportsFolder(configuredOutputRoot)
+        .then(async (path) => {
+          await registerExportRoot(path);
+          return path;
+        })
+        .catch(() => undefined)
     : undefined;
 const managedExportRoot =
   desktopExportRoot ??
@@ -232,7 +246,10 @@ const managedExportRoot =
 let transcriptCacheRoot = trustedDesktopConfig.cacheRoot
   ? join(trustedDesktopConfig.cacheRoot, "Research Video Clips Cache")
   : join(config.dataDir, "transcript-cache");
-await mkdir(managedExportRoot, { recursive: true });
+if (!desktopExportRoot) {
+  await mkdir(managedExportRoot, { recursive: true });
+  await registerExportRoot(managedExportRoot);
+}
 await mkdir(transcriptCacheRoot, { recursive: true });
 try {
   workingFilesRoot = captureWorkingFilesRoot(transcriptCacheRoot);
@@ -245,20 +262,10 @@ const runtime = new LocalRuntimeCoordinator(() =>
   exportQueue.getRuntimeQuiescenceEvidence(),
 );
 const mediaRunner = runtime.createTrackingMediaCommandRunner();
-const artifactLocatorRepository = new LocalArtifactLocatorRepository(database);
-const artifactLocators = new LocalArtifactLocatorService(
-  artifactLocatorRepository,
-  new PlatformArtifactLauncher(),
-);
 const clipLibrary = new LocalClipLibraryService(
   new LocalClipLibraryCacheRepository(database),
   artifactLocatorRepository,
 );
-await artifactLocators.configureRoot({
-  label: "Managed exports",
-  platform: process.platform === "win32" ? "windows" : "posix",
-  absolutePath: managedExportRoot,
-});
 await runLocalSourceScratchSweep(
   { recoverOrphanedGroups: true },
   { queue: exportQueue, dataRoot: managedExportRoot },

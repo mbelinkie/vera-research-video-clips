@@ -922,7 +922,7 @@ test("desktop Library Export keeps both confirmation labels aligned and keyboard
   expect(pageErrors).toEqual([]);
 });
 
-test("desktop Library Export rechecks storage after dismissing the native destination picker", async ({
+test("desktop Library Export recovers from an invalid folder after changing the destination", async ({
   page,
 }) => {
   const { requests, setupTargets, pageErrors } = await mount(
@@ -931,15 +931,15 @@ test("desktop Library Export rechecks storage after dismissing the native destin
       setupTargets.length
         ? readyPreflight()
         : error(
-            503,
-            "export_storage_capacity_unavailable",
-            "Local storage capacity is unavailable.",
+            400,
+            "invalid_root",
+            "The selected folder is not a canonical writable folder.",
           ),
     true,
   );
   await page.locator('[data-f="export"]').click();
   await expect(
-    page.getByText("Local storage capacity is unavailable."),
+    page.getByText("The selected folder is not a canonical writable folder."),
   ).toBeVisible();
   const start = page.getByRole("button", { name: "Start export" });
   await expect(start).toBeDisabled();

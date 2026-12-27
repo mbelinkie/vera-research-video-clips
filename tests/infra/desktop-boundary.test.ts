@@ -1,7 +1,14 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -116,7 +123,7 @@ describe("local Intel desktop package boundary", () => {
         }
       `);
       const managed = join(output, "Research Video Clips Exports");
-      await rm(managed, { recursive: true });
+      await rename(managed, managed + " moved");
       await writeFile(managed, "blocked export directory");
       await launch(`
         const selection = await fetch(origin + "/api/desktop-setup/native-selection", {
@@ -127,6 +134,20 @@ describe("local Intel desktop package boundary", () => {
         if (selection.status !== 400 || (await selection.json()).error.code !== "invalid_root") {
           throw new Error("Invalid export folder was not refused after restart");
         }
+      `);
+      await rm(managed);
+      await launch(`
+        // Startup must stay available even when the old artifact root's
+        // filesystem identity no longer matches the recreated directory.
+        const next = output + "-new";
+        const { mkdir } = await import("node:fs/promises");
+        await mkdir(next);
+        const selection = await fetch(origin + "/api/desktop-setup/native-selection", {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ target: "output_root", path: next }),
+        });
+        if (!selection.ok) throw new Error("Could not select a replacement export folder");
       `);
     } finally {
       await rm(packageRoot, { recursive: true, force: true });
