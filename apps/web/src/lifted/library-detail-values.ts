@@ -171,9 +171,8 @@ export function liftedLibraryDetailValues(
   const quote = item.kind === "quote" ? item.content : undefined;
   const location = shownLocation(quote?.location);
   const speaker = quote?.speaker ?? timed?.speaker;
-  const who = speaker
-    ? speaker + (quote?.speakerTitle ? `, ${quote.speakerTitle}` : "")
-    : "";
+  // A role can be recorded without a name.
+  const who = [speaker, quote?.speakerTitle].filter(Boolean).join(", ");
   const textShown = libraryRowText(item);
   const row = source ? sourceRowData(source, state.sourceTitle, []) : undefined;
   // Without a publication or author, the design's "youtube.com" line.
@@ -331,8 +330,8 @@ export function liftedLibraryDetailValues(
       isQuote: !!quote,
       qpReading: true,
       qpText: who || "None recorded",
-      qpStyle: code.qpStyle({ who: speaker }),
-      qpEditLabel: speaker ? "Edit" : "Add quoted person",
+      qpStyle: code.qpStyle({ who }),
+      qpEditLabel: who ? "Edit" : "Add quoted person",
       qpEdit: () => {
         if (quote) state.onEditPerson?.();
       },

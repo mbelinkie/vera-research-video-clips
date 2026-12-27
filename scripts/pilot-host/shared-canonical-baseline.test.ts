@@ -14,6 +14,7 @@ import {
   assertCanonicalBaseline,
   type CanonicalAuthority,
 } from "./shared-canonical-baseline.ts";
+import type { ExactAuthorityAction } from "./authority-receipts.ts";
 import type { AdmissionFence } from "./shared-admission-fence.ts";
 
 function separateDevice() {
@@ -190,10 +191,121 @@ it.skipIf(!separateDevice())(
       expect(() =>
         assertCanonicalBaseline(baseline, snapshot, latest, later),
       ).not.toThrow();
+      // That new project is then handed over, and its first owner removed: no
+      // untouched member row is left to show that it is new (#944).
+      const append = async (
+        actions: ExactAuthorityAction[],
+        generations: number[],
+      ) => {
+        const op = randomUUID();
+        const intent = await journal.append({
+          kind: "intent",
+          op,
+          denial: { kind: "exact-actions", epoch: 2, actions },
+        });
+        await journal.append({
+          kind: "receipt-committed",
+          op,
+          proof: {
+            op,
+            deployment,
+            epoch: 2,
+            sequence: intent.sequence,
+            hash: intent.head,
+            writerXid: "101",
+            receipts: actions.map((action, index) => ({
+              index,
+              action,
+              generation: generations[index]!,
+            })),
+          },
+        });
+        return journal.verify();
+      };
+      const handedOver = (
+        members: CanonicalAuthority["members"],
+        tombstones: CanonicalAuthority["tombstones"],
+      ) => ({
+        ...later,
+        members: [...later.members.slice(0, -1), ...members],
+        tombstones: [...later.tombstones, ...tombstones],
+      });
+      const moved = await append(
+        [
+          {
+            kind: "member-role",
+            project: another,
+            user: newcomer,
+            generation: 5,
+            priorRole: "owner",
+            nextRole: "administrator",
+          },
+          {
+            kind: "member-role",
+            project: another,
+            user: owner,
+            generation: 6,
+            priorRole: "administrator",
+            nextRole: "owner",
+          },
+        ],
+        [7, 8],
+      );
+      const taken = {
+        project: another,
+        user: owner,
+        role: "owner",
+        version: 8,
+      } as const;
+      const left = {
+        project: another,
+        user: newcomer,
+        role: "administrator",
+        version: 7,
+      } as const;
+      expect(() =>
+        assertCanonicalBaseline(
+          baseline,
+          snapshot,
+          moved,
+          handedOver([taken, left], []),
+        ),
+      ).not.toThrow();
+      const cleared = await append(
+        [
+          {
+            kind: "member-remove",
+            project: another,
+            user: newcomer,
+            generation: 7,
+            priorRole: "administrator",
+          },
+        ],
+        [9],
+      );
+      const gone = [{ project: another, user: newcomer, version: 9 }];
+      expect(() =>
+        assertCanonicalBaseline(
+          baseline,
+          snapshot,
+          cleared,
+          handedOver([taken], gone),
+        ),
+      ).not.toThrow();
+      // A row the journal removed is still a contradiction.
+      expect(() =>
+        assertCanonicalBaseline(
+          baseline,
+          snapshot,
+          cleared,
+          handedOver([taken, left], []),
+        ),
+      ).toThrow();
+
       const stage: MaintenanceStage = {
         format: 1,
         fence,
-        checkpoint: checkpoint(latest),
+        checkpoint: checkpoint(cleared),
         manifestDigest: digest,
         kind: "restore",
         stage: "prepared",

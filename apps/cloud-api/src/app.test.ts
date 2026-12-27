@@ -4223,6 +4223,27 @@ describe("cloud API", () => {
       expect(invalid.statusCode).toBe(400);
       expect(invalid.json()).not.toHaveProperty("clips");
     }
+    const opted = await app.inject({
+      method: "GET",
+      url: compactPath + "?includeLibraryClips=true",
+      headers: { authorization },
+    });
+    expect(opted.statusCode).toBe(200);
+    expect(opted.json().clips).toEqual(compact.json().clips);
+    const libraryClipPath = `/api/authoring/projects/${projectId}/library-clips/${commentClipId}`;
+    for (const [query, headers, statusCode] of [
+      ["?version=1", { authorization }, 404],
+      ["", { authorization }, 400],
+      ["?version=1", {}, 401],
+    ] as const) {
+      const read = await app.inject({
+        method: "GET",
+        url: libraryClipPath + query,
+        headers,
+      });
+      expect(read.statusCode).toBe(statusCode);
+      expect(read.headers["cache-control"]).toBe("private, no-store");
+    }
     const denied = await app.inject({ method: "GET", url: compactPath });
     expect(denied.statusCode).toBe(401);
     expect(denied.json()).not.toHaveProperty("clips");

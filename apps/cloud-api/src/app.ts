@@ -115,6 +115,7 @@ import {
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
   AuthoringClipCatalogQuerySchema,
+  AuthoringLibraryClipQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -262,6 +263,7 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
+import { askLastChanges } from "./front-door/last-changes.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
@@ -811,11 +813,13 @@ export function createCloudApi(
   app.post("/api/session/register", async (request) => {
     const body = RegisterUserRequestSchema.parse(request.body);
     if (browserAuth) return browserAuth.register(request, body.displayName);
-    return catalog.registerUser(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const user = await catalog.registerUser(
+      actor,
       body.displayName,
       body.handle,
     );
+    return { ...user, canStartProjects: await catalog.canStartProjects(actor) };
   });
 
   const languageServices = dependencies.languageServices;
@@ -1479,6 +1483,7 @@ export function createCloudApi(
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
       ...publicSessionProfile(await catalog.getCurrentUser(actor)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1499,6 +1504,7 @@ export function createCloudApi(
       ...publicSessionProfile(
         await catalog.updateSessionProfile(actor, parsed.data),
       ),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1571,7 +1577,16 @@ export function createCloudApi(
   app.get("/api/home", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const actor = await authenticate(request);
-    return catalog.getOwnHomeState(actor, authoringGated(request));
+    const gated = authoringGated(request);
+    const { authoring } = dependencies;
+    return catalog.getOwnHomeState(
+      actor,
+      gated,
+      // Nobody asks Authoring anything for a person it is closed to.
+      gated || !authoring
+        ? undefined
+        : await askLastChanges(authoring, actor.userId),
+    );
   });
 
   app.post("/api/projects/:projectId/opened", async (request, reply) => {
@@ -3402,6 +3417,22 @@ export function createCloudApi(
         await authenticate(request),
         projectId,
         AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
+
+  app.get(
+    "/api/authoring/projects/:projectId/library-clips/:clipId",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.getAuthoringLibraryClip(
+        await authenticate(request),
+        projectId,
+        clipId,
+        AuthoringLibraryClipQuerySchema.parse(request.query),
       );
     },
   );

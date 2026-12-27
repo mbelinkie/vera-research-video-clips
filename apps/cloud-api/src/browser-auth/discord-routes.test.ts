@@ -76,6 +76,7 @@ function fixture(enabled = true) {
     findUserByVerifiedSubject: vi.fn(async (subject: string) =>
       subject === actor.externalSubject ? user : undefined,
     ),
+    canStartProjects: async () => false,
     registerVerifiedSubject: vi.fn(async () => user),
     revokeBrowserSession: async (key: string) => {
       revoked.add(key);

@@ -66,9 +66,10 @@ const role = (
   user: string,
   priorRole: "owner" | "administrator",
   nextRole: "owner" | "administrator",
+  project = shared,
 ): ExactAuthorityAction => ({
   kind: "member-role",
-  project: shared,
+  project,
   user,
   generation: 5,
   priorRole,
@@ -89,6 +90,22 @@ describe("who may be named Owner after a lost catalog", () => {
     expect(problems(report(), { ...plain, [personal]: ann })).toEqual([
       expect.stringContaining("is private"),
     ]);
+  });
+
+  it("gives a private project to the person the journal says it was handed to (#944)", () => {
+    const handed = report(
+      role(ben, "owner", "administrator", personal),
+      role(cat, "administrator", "owner", personal),
+    );
+    expect(problems(handed, { ...plain, [personal]: cat })).toEqual([]);
+    expect(problems(handed, plain)).not.toEqual([]);
+    expect(problems(handed, { ...plain, [personal]: ann })).not.toEqual([]);
+    // If they can no longer own it, only its earlier Owner can.
+    const gone = { shutOut: [cat] };
+    expect(problems(handed, plain, gone)).toEqual([]);
+    expect(problems(handed, { ...plain, [personal]: ann }, gone)).not.toEqual(
+      [],
+    );
   });
 
   it("refuses a stranger and anyone shut out before, since or now", () => {
