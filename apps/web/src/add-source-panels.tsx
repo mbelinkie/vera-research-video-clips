@@ -398,7 +398,7 @@ export function AddPdfPanel({
         {ready
           ? "Ready to save."
           : mode === "file"
-            ? "Choose a PDF up to 20 MiB to save."
+            ? "Choose a PDF up to 20 MB and 1,000 pages to save."
             : "Add the link to save."}
       </Needs>
     </div>

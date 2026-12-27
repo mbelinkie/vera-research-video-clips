@@ -57,6 +57,9 @@ import {
   type AudioSpeechTranscript,
   CreateItemRequestSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfRemoveRequestSchema,
+  type PdfTypedQuoteRequest,
   PdfPageNumberSchema,
   type PdfQuoteRequest,
   CreateSourceRequestSchema,
@@ -289,6 +292,7 @@ function stillCreateRetry(
     sourceUrl,
     capturePicture,
     pageUrl,
+    pdfPage,
   } = provenance;
   return {
     key: metadata.idempotencyKey,
@@ -303,6 +307,7 @@ function stillCreateRetry(
           url: kind === "url" ? sourceUrl : undefined,
           sourceId,
           ...(capturePicture ? { capturePicture, pageUrl } : {}),
+          ...(pdfPage ? { pdfPage } : {}),
         }),
       )
       .digest("hex"),
@@ -1618,6 +1623,77 @@ export class ProjectLibrary {
     );
   }
 
+  // Only the unchanged, newly added, unused PDF may be removed. Lock its
+  // source row before examining dependents: concurrent FK inserts cannot
+  // sneak in after the check. Object versions are never deleted here.
+  async removeUnusedPdf(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    body: unknown,
+  ) {
+    const input = PdfRemoveRequestSchema.parse(body);
+    return this.write(actor, projectId, async (tx, role) => {
+      await lockSourceIdentity(tx, projectId);
+      const {
+        rows: [source],
+      } = await tx.query<{
+        kind: string;
+        version: number;
+        added_by: string | null;
+      }>(
+        `SELECT kind,version,added_by FROM library_sources
+         WHERE project_id=$1 AND id=$2 FOR UPDATE`,
+        [projectId, sourceId],
+      );
+      if (
+        !source ||
+        source.kind !== "pdf" ||
+        source.version !== 1 ||
+        input.expectedVersion !== source.version
+      )
+        throw new CatalogConflictError(
+          "This PDF has changed. Keep it or ask a Producer to hide it.",
+        );
+      if (
+        source.added_by !== actor.userId &&
+        role !== "owner" &&
+        role !== "administrator"
+      )
+        throw new AuthorizationError(
+          "Only the person who added this PDF, an Owner or a Producer can remove it.",
+        );
+      const doc = await readPdfDocumentRow(tx, projectId, sourceId, true);
+      const status = await readPdfPreparationStatus(tx, projectId, sourceId);
+      if (doc.sha256 !== input.documentSha256 || !status.stalled || status.open)
+        throw new CatalogConflictError(
+          "This PDF is no longer stalled. Reopen it before making changes.",
+        );
+      const {
+        rows: [used],
+      } = await tx.query<{ used: boolean }>(
+        `SELECT EXISTS(SELECT 1 FROM library_items WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_pdf_pages WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM source_discussion_comments WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_source_reuse_receipts WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM extension_captures WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_reference_pictures WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_pdf_documents WHERE published_project_id=$1 AND published_owner_id=$2)
+          AS used`,
+        [projectId, sourceId],
+      );
+      if (used?.used || doc.published_project_id)
+        throw new CatalogConflictError(
+          "This PDF has saved or shared evidence. Keep it or ask a Producer to hide it.",
+        );
+      await tx.query(
+        "DELETE FROM library_sources WHERE project_id=$1 AND id=$2",
+        [projectId, sourceId],
+      );
+      return { sourceId };
+    });
+  }
+
   async runPdfPreparationOnce(
     prepare: (bytes: Uint8Array, page: number) => Promise<PdfPreparationResult>,
   ) {
@@ -1669,19 +1745,100 @@ export class ProjectLibrary {
     return readPdfAsset(this.store, projectId, sourceId, ref, page);
   }
 
-  async capturePdfQuote(
+  /** A PDF still uses the same canonical, qualification-safe page picture as a quote.
+   * No browser-supplied bytes or page identity can become its provenance. */
+  async keepPdfCropPage(
     actor: Actor,
     projectId: string,
     sourceId: string,
-    quote: PdfQuoteRequest,
+    page: number,
+    documentSha256: string,
     render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
     inspect?: (
       bytes: Uint8Array,
       page: number,
     ) => Promise<QualifiedPdfPageGeometry | null>,
   ) {
-    quote = PdfQuoteRequestSchema.parse(quote);
-    const { page } = quote.content.highlight;
+    PdfPageNumberSchema.parse(page);
+    const conflict = () =>
+      new CatalogConflictError(
+        "The PDF changed. Reopen it before saving the still.",
+      );
+    const prepared = await this.write(actor, projectId, async (tx) => {
+      const ref = await readPdfDocumentRow(tx, projectId, sourceId);
+      if (ref.sha256 !== documentSha256 || page > ref.pageCount)
+        throw conflict();
+      return {
+        ref,
+        picture: await readPdfPageRow(tx, projectId, sourceId, page),
+      };
+    });
+    const original = await readPdfAsset(
+      this.store,
+      projectId,
+      sourceId,
+      prepared.ref,
+    );
+    const picture = prepared.picture
+      ? undefined
+      : await render(original.bytes, page);
+    if (picture) assertPdfPagePicture(picture);
+    const geometry =
+      picture &&
+      inspect &&
+      original.bytes.byteLength <= 16 * 1024 * 1024 &&
+      prepared.ref.pageCount <= 100
+        ? await inspect(original.bytes, page).catch(() => null)
+        : null;
+    return this.write(actor, projectId, async (tx) => {
+      const locked = await readPdfDocumentRow(tx, projectId, sourceId, true);
+      if (
+        locked.key !== original.key ||
+        locked.versionId !== original.versionId ||
+        locked.sha256 !== original.sha256 ||
+        locked.byteSize !== original.bytes.byteLength ||
+        locked.pageCount !== prepared.ref.pageCount
+      )
+        throw conflict();
+      let ref = await readPdfPageRow(tx, projectId, sourceId, page);
+      if (!ref) {
+        if (!picture) throw conflict();
+        await insertPdfAsset(tx, this.store, projectId, sourceId, picture, {
+          page,
+        });
+        if (geometry)
+          await retainQualifiedPdfObservation(
+            tx,
+            projectId,
+            sourceId,
+            page,
+            locked,
+            picture,
+            geometry,
+          );
+        ref = await readPdfPageRow(tx, projectId, sourceId, page);
+      }
+      if (!ref) throw conflict();
+      return readPdfAsset(this.store, projectId, sourceId, ref, page);
+    });
+  }
+
+  async capturePdfQuote(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    quote: PdfQuoteRequest | PdfTypedQuoteRequest,
+    render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
+    inspect?: (
+      bytes: Uint8Array,
+      page: number,
+    ) => Promise<QualifiedPdfPageGeometry | null>,
+  ) {
+    quote =
+      "page" in quote
+        ? PdfTypedQuoteRequestSchema.parse(quote)
+        : PdfQuoteRequestSchema.parse(quote);
+    const page = "page" in quote ? quote.page : quote.content.highlight.page;
     const input = CreateItemRequestSchema.parse({
       idempotencyKey: quote.idempotencyKey,
       notes: quote.notes,
@@ -1692,7 +1849,9 @@ export class ProjectLibrary {
     });
     const retry = createRetry(
       input,
-      `pdf:captured-quote:${quote.documentSha256}`,
+      "page" in quote
+        ? `pdf:typed-quote:${quote.documentSha256}:${page}`
+        : `pdf:captured-quote:${quote.documentSha256}`,
     );
     const replay = async (tx: Session) => {
       const id = await readCreateReplay(
@@ -1811,19 +1970,42 @@ export class ProjectLibrary {
           "Could not save this PDF quote. Try again.",
         );
       }
-      await tx.query(
-        `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
-        [projectId, id, page],
-      );
-      await publishPdfQuoteRevision(
-        tx,
-        projectId,
-        sourceId,
-        id,
-        quote,
-        locked,
-        this.now().toISOString(),
-      );
+      if ("page" in quote) {
+        const { rows } = await tx.query<{ printed_label: string | null }>(
+          `SELECT printed_label FROM library_pdf_preparation
+           WHERE project_id=$1 AND source_id=$2 AND page_number=$3 AND document_sha256=$4`,
+          [projectId, sourceId, page, locked.sha256],
+        );
+        const label = rows[0]?.printed_label ?? null;
+        await tx.query(
+          `UPDATE library_items SET pdf_typed_page_number=$3,
+             content=jsonb_set(jsonb_set(content,'{pdfTypedPage}',$4::jsonb),'{location}',to_jsonb($5::text))
+             WHERE project_id=$1 AND id=$2`,
+          [
+            projectId,
+            id,
+            page,
+            JSON.stringify({ page, label }),
+            label && label !== String(page)
+              ? `p. ${label} (PDF page ${page})`
+              : `p. ${page}`,
+          ],
+        );
+      } else {
+        await tx.query(
+          `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
+          [projectId, id, page],
+        );
+        await publishPdfQuoteRevision(
+          tx,
+          projectId,
+          sourceId,
+          id,
+          quote,
+          locked,
+          this.now().toISOString(),
+        );
+      }
       return (await readLibraryItemRow(tx, projectId, id)).item;
     });
   }
@@ -2508,10 +2690,48 @@ export class ProjectLibrary {
       sourceUrl,
       capturePicture,
       pageUrl,
+      pdfPage,
     } = input.provenance;
     // Capture lineage is server-derived; independently bind it to the exact
     // immutable receipt inside both replay and final publication transactions.
     const validateCapture = async (tx: Session) => {
+      if (kind === "pdf_page_crop" || pdfPage) {
+        const conflict = () =>
+          new CatalogConflictError(
+            "The retained PDF page changed. Reopen it before cropping.",
+          );
+        if (
+          kind !== "pdf_page_crop" ||
+          !pdfPage ||
+          !crop ||
+          parentItemId ||
+          capturePicture ||
+          sourceUrl ||
+          pageUrl ||
+          input.provenance.resolvedUrl ||
+          !("id" in input.source)
+        )
+          throw conflict();
+        const source = await readLibrarySource(tx, projectId, input.source.id);
+        if (source.kind !== "pdf") throw conflict();
+        const doc = await readPdfDocumentRow(tx, projectId, source.id, true);
+        const ref = await readPdfPageRow(
+          tx,
+          projectId,
+          source.id,
+          pdfPage.page,
+        );
+        if (
+          doc.sha256 !== pdfPage.documentSha256 ||
+          !ref ||
+          ref.sha256 !== inputSha256 ||
+          pdfPage.page > doc.pageCount
+        )
+          throw conflict();
+        await readPdfAsset(this.store, projectId, source.id, doc);
+        await readPdfAsset(this.store, projectId, source.id, ref, pdfPage.page);
+        return;
+      }
       if (!capturePicture) return;
       const conflict = () =>
         new CatalogConflictError(
@@ -3340,6 +3560,14 @@ export class ProjectLibrary {
           `SELECT pdf_page_number FROM library_items WHERE project_id=$1 AND id=$2 AND pdf_page_number IS NOT NULL`,
           [projectId, id],
         );
+        if (item.content.pdfTypedPage) {
+          if (updated.content.highlight)
+            throw new CatalogConflictError(
+              "A typed PDF quote cannot have a selected-text highlight.",
+            );
+          updated.content.pdfTypedPage = item.content.pdfTypedPage;
+          updated.content.location = item.content.location;
+        }
         if (rows.length) {
           if (updated.content.text !== item.content.text)
             throw new CatalogConflictError(

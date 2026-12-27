@@ -6,6 +6,7 @@ import {
   TitleSchema,
   TopicsSchema,
   WebUrlSchema,
+  StillCropRequestSchema,
 } from "./library.js";
 
 // Retain the bounded limits from the existing #85 implementation.
@@ -47,6 +48,21 @@ export const PdfQuoteRequestSchema = z.strictObject({
   topics: TopicsSchema.default([]),
 });
 export type PdfQuoteRequest = z.infer<typeof PdfQuoteRequestSchema>;
+
+// Typed words are not selected text and never carry a highlight.
+export const PdfTypedQuoteRequestSchema = PdfQuoteRequestSchema.omit({
+  content: true,
+}).extend({
+  page: PdfPageNumberSchema,
+  content: PdfQuoteContentSchema.omit({ highlight: true, location: true }),
+});
+export type PdfTypedQuoteRequest = z.infer<typeof PdfTypedQuoteRequestSchema>;
+
+export const PdfCropRequestSchema = StillCropRequestSchema.extend({
+  page: PdfPageNumberSchema,
+  documentSha256: PdfSha256Schema,
+});
+export type PdfCropRequest = z.infer<typeof PdfCropRequestSchema>;
 
 // Public metadata only. Object keys and pinned storage versions stay private.
 const PdfAssetMetadataSchema = z.strictObject({
@@ -97,3 +113,9 @@ export type PdfPreparationAction = z.infer<typeof PdfPreparationActionSchema>;
 export type PdfPreparationState = z.infer<typeof PdfPreparationStateSchema>;
 export const MaxPdfThumbnailBytes = 256 * 1024;
 export const MaxPdfThumbnailEdge = 192;
+
+export const PdfRemoveRequestSchema = z.strictObject({
+  documentSha256: PdfSha256Schema,
+  expectedVersion: z.number().int().positive(),
+  confirmed: z.literal(true),
+});

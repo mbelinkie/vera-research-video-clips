@@ -22,6 +22,7 @@ import {
   jsonWrite,
   projectPath,
   readResearch,
+  ResearchRequestError,
   verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -155,6 +156,29 @@ export async function addWebPage(
   return { id: source.id, note, reusedUrl: reused ? url : undefined };
 }
 
+/** Translate only known bounded importer refusals, not arbitrary parser output. */
+export function pdfImportRefusal(error: unknown): string | undefined {
+  if (!(error instanceof ResearchRequestError)) return undefined;
+  if (error.status === 413)
+    return "This PDF is over 20 MB. Choose a smaller PDF file.";
+  if (error.code === "invalid_pdf") {
+    switch (error.message) {
+      case "Password-protected PDFs cannot be imported.":
+        return "This PDF is password-protected. Remove the password from your copy, then add it again.";
+      case "Choose a PDF with 1 to 1,000 pages.":
+        return "This PDF is over 1,000 pages or has no pages. Choose a PDF with 1 to 1,000 pages.";
+      case "This PDF is damaged or could not be read.":
+        return "This PDF is damaged or could not be read. Choose another file or download a fresh copy.";
+    }
+  }
+  if (
+    error.code === "pdf_request_failed" &&
+    error.message === "Choose a valid PDF file."
+  )
+    return "This is not a PDF. Choose a PDF file or edit the link.";
+  return undefined;
+}
+
 export async function addPdf(
   { request, projectId, key, signal }: AddWrite,
   pdf: File | string,
@@ -169,7 +193,7 @@ export async function addPdf(
     init = jsonWrite("POST", body.data);
   } else {
     if (pdf.size > MaxPdfBytes)
-      throw new Error("Choose a PDF file up to 20 MiB.");
+      throw new Error("This PDF is over 20 MB. Choose a smaller PDF file.");
     const metadata = PdfFileImportSchema.safeParse({
       title: pdf.name,
       idempotencyKey: key,
@@ -181,16 +205,22 @@ export async function addPdf(
     body.append("pdf", pdf);
     init = { method: "POST", body };
   }
-  const source = verifySource(
-    await readResearch(
-      request,
-      `${projectPath(projectId)}/pdfs/from-${typeof pdf === "string" ? "url" : "file"}`,
-      LibrarySourceSchema,
-      { ...init, signal },
-    ),
-    projectId,
-  );
-  return { id: source.id };
+  try {
+    const source = verifySource(
+      await readResearch(
+        request,
+        `${projectPath(projectId)}/pdfs/from-${typeof pdf === "string" ? "url" : "file"}`,
+        LibrarySourceSchema,
+        { ...init, signal },
+      ),
+      projectId,
+    );
+    return { id: source.id };
+  } catch (error) {
+    const refusal = pdfImportRefusal(error);
+    if (refusal) throw new Error(refusal);
+    throw error;
+  }
 }
 
 function previewBase64(blob: Blob): Promise<string> {

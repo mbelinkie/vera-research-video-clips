@@ -1712,6 +1712,65 @@ export function AddSourceDialog({
                     onEnter={enter}
                   />
                 )}
+                {error.startsWith("This is not a PDF.") &&
+                  (kind === "pdf" || kind === "link") && (
+                    <div className="research-add-actions">
+                      {(kind === "link" || pdfMode === "url") && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy || !canWrite}
+                            onClick={() => {
+                              const link =
+                                kind === "link" ? url.trim() : pdfUrl.trim();
+                              void runAdd(
+                                ["web", link],
+                                undefined,
+                                "The page could not be added.",
+                                (write) =>
+                                  addWebPage(
+                                    write,
+                                    link,
+                                    kind === "link" ? why.trim() : "",
+                                    localImport,
+                                  ),
+                              );
+                            }}
+                          >
+                            Add as web page
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setError("");
+                              root.current
+                                ?.querySelector<HTMLElement>(
+                                  kind === "pdf"
+                                    ? '[name="addpdf-link"], [data-f="addpdf-link"]'
+                                    : '[data-f="add-link"]',
+                                )
+                                ?.focus();
+                            }}
+                          >
+                            Edit the link
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setKind("pdf");
+                          setPdfMode("file");
+                          setPdfFile(undefined);
+                          setError("");
+                        }}
+                      >
+                        Choose a file
+                      </button>
+                    </div>
+                  )}
                 {kind === "file" && copyOpen && (
                   <>
                     <AddCopyFile busy={busy} onFile={chooseCopy} />

@@ -23,6 +23,8 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   PdfQuoteRequestSchema,
+  PdfPreparationStatusSchema,
+  type PdfPreparationStatus,
   PdfSha256Schema,
   type LibraryItem,
   type LibrarySource,
@@ -67,12 +69,18 @@ import {
   readResearch,
   researchPageSize,
   ResearchRequestError,
+  ResearchScopeError,
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { useMemberNames } from "./video-rail-records.ts";
 import { addedDay } from "./source-row-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+import { z } from "zod";
+import {
+  PdfPreparationPanel,
+  pdfPreparationPoll,
+} from "./pdf-preparation-panel.tsx";
 import "./pdf-reader.css";
 
 const assetPaths = import.meta.glob<string>(
@@ -148,6 +156,7 @@ export function PdfWorkspace({
   onLibrary,
   refresh,
   recentQuote,
+  onRemoved,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
@@ -155,11 +164,116 @@ export function PdfWorkspace({
   refresh: number;
   recentQuote: Quote | undefined;
   onLogged(): void;
+  onRemoved?(): void;
   onEdit(quote: Quote): void;
   onLibrary(quote: Quote): void;
 }) {
   const { projectId, id: sourceId } = source;
   const base = `${projectPath(projectId)}/pdfs/${sourceId}`;
+  const [prepRefresh, setPrepRefresh] = useState(0);
+  const loadPrep = useCallback(
+    async (signal: AbortSignal) => {
+      try {
+        return await readResearch(
+          request,
+          base + "/preparation",
+          PdfPreparationStatusSchema,
+          { signal },
+        );
+      } catch (error) {
+        if (
+          error instanceof ResearchRequestError &&
+          error.status === 404 &&
+          error.code === "pdf_not_retained"
+        )
+          return null;
+        throw error;
+      }
+    },
+    [request, base],
+  );
+  const prep = useResearchRead(loadPrep, true, prepRefresh, pdfPreparationPoll);
+  const preparation = prep.data;
+  const mayOpen = preparation === null || preparation?.open === true;
+  const prepDigest = preparation?.documentSha256;
+  const prepAction = useResearchMutation();
+  const [prepBusy, setPrepBusy] = useState(false);
+  const [prepError, setPrepError] = useState<string>();
+  const [waitingForProgress, setWaitingForProgress] = useState<number>();
+  async function prepareAction(page: number, action: "retry" | "skip") {
+    if (!canWrite || !preparation || prepAction.current) return;
+    const controller = new AbortController();
+    prepAction.current = controller;
+    setPrepBusy(true);
+    setPrepError(undefined);
+    try {
+      const receipt = await readResearch(
+        request,
+        base + "/pages/" + page + "/preparation",
+        PdfPreparationStatusSchema,
+        {
+          ...jsonWrite("POST", {
+            documentSha256: preparation.documentSha256,
+            action,
+          }),
+          signal: controller.signal,
+        },
+      );
+      if (receipt.documentSha256 !== preparation.documentSha256)
+        throw new ResearchScopeError("Preparation changed. Reopen this PDF.");
+      if (!controller.signal.aborted) setPrepRefresh((n) => n + 1);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setPrepError(researchError(error, "The page could not be updated."));
+    } finally {
+      if (prepAction.current === controller) {
+        prepAction.current = null;
+        if (!controller.signal.aborted) setPrepBusy(false);
+      }
+    }
+  }
+  async function removePdf() {
+    if (
+      !canWrite ||
+      !preparation?.stalled ||
+      !onRemoved ||
+      prepAction.current ||
+      !window.confirm(
+        "Remove this unused PDF from the project? This cannot be undone.",
+      )
+    )
+      return;
+    const controller = new AbortController();
+    prepAction.current = controller;
+    setPrepBusy(true);
+    setPrepError(undefined);
+    try {
+      const receipt = await readResearch(
+        request,
+        base + "/remove-unused",
+        z.strictObject({ sourceId: z.uuid() }),
+        {
+          ...jsonWrite("POST", {
+            confirmed: true,
+            documentSha256: preparation.documentSha256,
+            expectedVersion: source.version,
+          }),
+          signal: controller.signal,
+        },
+      );
+      if (receipt.sourceId !== sourceId)
+        throw new ResearchScopeError("Unexpected removal receipt.");
+      if (!controller.signal.aborted) onRemoved();
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setPrepError(researchError(error, "Could not remove the PDF."));
+    } finally {
+      if (prepAction.current === controller) {
+        prepAction.current = null;
+        if (!controller.signal.aborted) setPrepBusy(false);
+      }
+    }
+  }
   const [view, setView] = useState<{
     pdf?: PDFDocumentProxy;
     sha256?: string;
@@ -252,6 +366,7 @@ export function PdfWorkspace({
     }
     clearTransientSelection();
     setView(undefined);
+    if (!mayOpen) return;
     async function load() {
       const response = await readAsset(
         request,
@@ -271,6 +386,8 @@ export function PdfWorkspace({
             ).join("")
           : header?.match(/^"([a-f0-9]{64})"$/)?.[1],
       );
+      if (prepDigest && sha256 !== prepDigest)
+        throw new ResearchScopeError("The prepared PDF changed. Reopen it.");
       if (controller.signal.aborted) return;
       // Pass a dedicated worker directly so PDF.js does not wrap the custom
       // desktop scheme's same-origin script in a blob URL.
@@ -334,7 +451,7 @@ export function PdfWorkspace({
           .finally(releaseWorker);
       else releaseWorker();
     };
-  }, [base, request, retry, clearTransientSelection]);
+  }, [base, request, retry, clearTransientSelection, mayOpen, prepDigest]);
 
   const loadQuotes = useCallback(
     (signal: AbortSignal) =>
@@ -358,8 +475,9 @@ export function PdfWorkspace({
     Boolean(view?.pdf),
     refresh,
   );
-  const previewPage = saved?.content.highlight?.page;
-  const pdf = view?.pdf;
+  const previewPage =
+    saved?.content.highlight?.page ?? saved?.content.pdfTypedPage?.page;
+  const pdf = mayOpen ? view?.pdf : undefined;
   const sha256 = view?.sha256;
   const pending =
     canWrite && draft?.digest === sha256 && draft?.scope === pdfKey
@@ -661,7 +779,40 @@ export function PdfWorkspace({
           )}
         </p>
       )}
-      {!view && <p role="status">Opening PDF…</p>}
+      {prep.error && (
+        <p role="alert">
+          {prep.error}{" "}
+          <button type="button" onClick={() => setPrepRefresh((n) => n + 1)}>
+            Retry status
+          </button>
+        </p>
+      )}
+      {preparation && !preparation.open && (
+        <PdfPreparationPanel
+          status={preparation}
+          canWrite={canWrite}
+          busy={prepBusy}
+          error={prepError}
+          showStalled={
+            preparation.stalled && waitingForProgress !== preparation.ready
+          }
+          onAction={prepareAction}
+          onKeepWaiting={() => {
+            setWaitingForProgress(preparation.ready);
+            setPrepRefresh((n) => n + 1);
+          }}
+          onRemove={onRemoved && source.version === 1 ? removePdf : undefined}
+        />
+      )}
+      {!view && !prep.error && (
+        <p role="status">
+          {mayOpen
+            ? "Opening PDF…"
+            : preparation
+              ? ""
+              : "Checking PDF preparation…"}
+        </p>
+      )}
       <div className="pdf-reader-pane">
         {pdf && !view?.error && (
           <>
@@ -791,7 +942,22 @@ export function PdfWorkspace({
             onFitZoom={reportFit}
           />
         ) : (
-          pdf && (
+          pdf &&
+          (preparation?.pages[page - 1]?.state === "skipped" ? (
+            <div className="pdf-reader-scroll" role="status">
+              <p>Page {page} is unavailable.</p>
+              {canWrite && (
+                <button
+                  type="button"
+                  disabled={prepBusy}
+                  onClick={() => void prepareAction(page, "retry")}
+                >
+                  Try again
+                </button>
+              )}
+              {prepError && <p role="alert">{prepError}</p>}
+            </div>
+          ) : (
             <>
               <PdfPage
                 pdf={pdf}
@@ -810,7 +976,7 @@ export function PdfWorkspace({
                 {...(!pending ? { onSelection: reportSelection } : {})}
               />
             </>
-          )
+          ))
         )}
       </div>
       {!view?.refused && (
@@ -1068,7 +1234,8 @@ function SavedPdfPage({
   }, [path, request]);
   useLayoutEffect(() => {
     const element = image.current;
-    const page = quote.content.highlight?.page;
+    const page =
+      quote.content.highlight?.page ?? quote.content.pdfTypedPage?.page;
     if (!element || !pdf || !page) return;
     const measure = () => {
       if (element.naturalWidth && element.naturalHeight && element.clientWidth)
@@ -1090,7 +1257,13 @@ function SavedPdfPage({
       observer.disconnect();
       element.removeEventListener("load", measure);
     };
-  }, [url, pdf, quote.content.highlight?.page, onFitZoom]);
+  }, [
+    url,
+    pdf,
+    quote.content.highlight?.page,
+    quote.content.pdfTypedPage?.page,
+    onFitZoom,
+  ]);
   if (error) return <p role="alert">{error}</p>;
   if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
 
@@ -1099,7 +1272,7 @@ function SavedPdfPage({
       <img
         ref={image}
         src={url}
-        alt={`Saved picture of PDF page ${quote.content.highlight?.page}`}
+        alt={`Saved picture of PDF page ${quote.content.highlight?.page ?? quote.content.pdfTypedPage?.page}`}
       />
       <PdfHighlights highlight={quote.content.highlight} />
     </div>

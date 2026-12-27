@@ -3162,7 +3162,8 @@ export function VisibleSourceRow(props: VisibleSourceRowProps) {
   // component stable for image/audio rows whose saved evidence can change.
   const { kind } = props.source;
   if (kind === "youtube") return <SourceRowWithPoster {...props} />;
-  if (kind !== "image" && kind !== "audio") return renderSourceRow(props);
+  if (kind !== "image" && kind !== "audio" && kind !== "pdf")
+    return renderSourceRow(props);
   return <SourceRowWithMedia {...props} />;
 }
 
@@ -3197,6 +3198,13 @@ function SourceRowWithPoster(props: VisibleSourceRowProps) {
   );
 }
 
+const pdfRowPolling = {
+  intervalMs: 4_000,
+  while: (data: SourceRowMedia) =>
+    !!data.pdfPreparation &&
+    (!data.pdfPreparation.open || data.pdfPreparation.skipped > 0),
+};
+
 function SourceRowWithMedia(props: VisibleSourceRowProps) {
   const { request, projectId, source, userId, refresh, enabled } = props;
   // Stable even when a catalog poll reconstructs the same saved record.
@@ -3221,7 +3229,12 @@ function SourceRowWithMedia(props: VisibleSourceRowProps) {
         : Promise.resolve({}),
     [request, target, mediaScope],
   );
-  const media = useResearchRead(loadMedia, enabled && !!target);
+  const media = useResearchRead(
+    loadMedia,
+    enabled && !!target,
+    refresh,
+    target?.kind === "pdf" ? pdfRowPolling : false,
+  );
   const data = enabled && !media.error ? media.data : undefined;
   const picture = useResearchImage(
     request,
@@ -3261,6 +3274,7 @@ function renderSourceRow(
       transcriptReady:
         enabled && (transcriptReady || data?.transcriptReady === true),
       imageReady: source.kind === "image" && !!url,
+      pdfPreparation: enabled ? data?.pdfPreparation : undefined,
     },
   );
   if (item && enabled) row.status = processingStatus(item);
@@ -3273,7 +3287,10 @@ function renderSourceRow(
         onOpen,
         onToggleHidden,
         ...(url && {
-          pictures: source.kind === "image" ? { img: url } : { poster: url },
+          pictures:
+            source.kind === "image" || source.kind === "pdf"
+              ? { img: url }
+              : { poster: url },
         }),
         ...(item && enabled
           ? {

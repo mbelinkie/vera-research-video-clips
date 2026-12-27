@@ -8,6 +8,9 @@ import {
   PdfPreparationActionSchema,
   PdfPreparationStatusSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfCropRequestSchema,
+  PdfRemoveRequestSchema,
   PdfUrlImportSchema,
 } from "./index.ts";
 import { CreateItemRequestSchema } from "./library.ts";
@@ -144,5 +147,53 @@ it("accepts only scoped preparation actions and bounded public status", () => {
   expect(
     PdfPreparationStatusSchema.safeParse({ ...status, objectKey: "private" })
       .success,
+  ).toBe(false);
+});
+
+it("separates typed PDF quotes and crop inputs from selected quote and generic bindings", () => {
+  const typed = {
+    idempotencyKey: "typed",
+    documentSha256: sha256,
+    page: 2,
+    content: { text: "Entered text" },
+  };
+  expect(PdfTypedQuoteRequestSchema.parse(typed)).toMatchObject(typed);
+  expect(
+    PdfTypedQuoteRequestSchema.safeParse({ ...typed, content }).success,
+  ).toBe(false);
+  expect(
+    PdfTypedQuoteRequestSchema.safeParse({ ...typed, page: 1001 }).success,
+  ).toBe(false);
+  expect(PdfQuoteRequestSchema.safeParse(typed).success).toBe(false);
+  expect(
+    CreateItemRequestSchema.safeParse({
+      kind: "quote",
+      sourceId: "019fbb95-cd76-7920-93fa-e23ba755ee77",
+      content: { text: "Entered text", pdfTypedPage: { page: 2, label: null } },
+    }).success,
+  ).toBe(false);
+  const crop = {
+    idempotencyKey: "crop",
+    title: "Caption",
+    documentSha256: sha256,
+    page: 2,
+    crop: rectangle,
+  };
+  expect(PdfCropRequestSchema.safeParse(crop).success).toBe(true);
+  expect(
+    PdfCropRequestSchema.safeParse({ ...crop, picture: "forged" }).success,
+  ).toBe(false);
+  expect(
+    PdfCropRequestSchema.safeParse({
+      ...crop,
+      crop: { ...rectangle, width: 1 },
+    }).success,
+  ).toBe(false);
+  expect(
+    PdfRemoveRequestSchema.safeParse({
+      documentSha256: sha256,
+      expectedVersion: 1,
+      confirmed: false,
+    }).success,
   ).toBe(false);
 });

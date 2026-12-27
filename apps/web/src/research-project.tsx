@@ -1450,6 +1450,10 @@ export function ResearchProject({
                     : undefined
                 }
                 onLogged={bump}
+                onRemoved={() => {
+                  bump();
+                  onCloseSource();
+                }}
                 onEdit={(quote) =>
                   openManualQuote({ sourceId: source.id, quote })
                 }

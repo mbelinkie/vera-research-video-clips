@@ -1790,3 +1790,180 @@ it("does not attach a PDF representation retroactively to a legacy page picture"
     ).rows,
   ).toEqual([]);
 }, 30_000);
+
+it("retains typed quote evidence without fabricated highlights, replays, and qualifies later selected text", async () => {
+  const owner = await user("Typed PDF owner");
+  const viewer = await user("Typed PDF viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const bytes = pdfFixture(undefined, false, undefined, undefined, "qualified");
+  const uploaded = await upload(base, owner, "typed-report", bytes);
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json().id;
+  const path = base + "/pdfs/" + sourceId;
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const payload = {
+    idempotencyKey: "typed",
+    documentSha256: sha,
+    page: 1,
+    content: { text: "Transcribed from the page" },
+  };
+  const submit = (actor = owner, body: unknown = payload) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/typed-quotes",
+      headers: auth(actor),
+      payload: body as object,
+    });
+  expect((await submit(viewer)).statusCode).toBe(403);
+  expect(
+    (await submit(owner, { ...payload, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await submit(owner, {
+        ...payload,
+        content: { ...payload.content, highlight: { page: 1, rectangles } },
+      })
+    ).statusCode,
+  ).toBe(400);
+  await database.exec(`
+    CREATE FUNCTION reject_typed_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic typed quote failure'; END $$;
+    CREATE TRIGGER reject_typed_binding BEFORE UPDATE OF pdf_typed_page_number ON library_items
+    FOR EACH ROW EXECUTE FUNCTION reject_typed_binding();
+  `);
+  try {
+    expect((await submit()).statusCode).toBe(500);
+    expect(await pageRows(sourceId)).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await database.exec(
+      "DROP TRIGGER reject_typed_binding ON library_items; DROP FUNCTION reject_typed_binding()",
+    );
+  }
+  const saved = await submit();
+  expect(saved.statusCode, saved.body).toBe(201);
+  const item = saved.json();
+  expect(item.content).toMatchObject({
+    ...payload.content,
+    pdfTypedPage: { page: 1, label: null },
+  });
+  expect(item.content.highlight).toBeUndefined();
+  expect((await submit()).json().id).toBe(item.id);
+  expect(
+    (await submit(owner, { ...payload, content: { text: "Different text" } }))
+      .statusCode,
+  ).toBe(409);
+  expect((await picture(path, viewer)).statusCode).toBe(200);
+  expect(
+    (
+      await cloud.inject({
+        url: path + "/quotes/" + item.id + "/pdf-representation",
+        headers: auth(owner),
+      })
+    ).statusCode,
+  ).toBe(404);
+  const edit = await cloud.inject({
+    method: "PATCH",
+    url: base + "/items/" + item.id,
+    headers: auth(owner),
+    payload: {
+      expectedVersion: item.version,
+      content: { text: "Corrected transcription" },
+    },
+  });
+  expect(edit.statusCode, edit.body).toBe(200);
+  expect(edit.json().content).toMatchObject({
+    text: "Corrected transcription",
+    pdfTypedPage: { page: 1, label: null },
+  });
+  const selected = await capture(path, owner, {
+    ...quoteRequest("selected-after-typed"),
+    documentSha256: sha,
+  });
+  expect(selected.statusCode, selected.body).toBe(201);
+  expect(
+    (
+      await cloud.inject({
+        url: path + "/quotes/" + selected.json().id + "/pdf-representation",
+        headers: auth(owner),
+      })
+    ).statusCode,
+  ).toBe(200);
+}, 30_000);
+
+it("publishes scoped PDF stills from canonical page bytes and rejects tampered or mismatched requests", async () => {
+  const owner = await user("PDF still owner");
+  const viewer = await user("PDF still viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const uploaded = await upload(base, owner, "still-report");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json().id;
+  const path = base + "/pdfs/" + sourceId;
+  const payload = {
+    idempotencyKey: "pdf-still",
+    documentSha256,
+    page: 1,
+    title: "Caption",
+    credit: "Credit",
+    crop: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+  };
+  const submit = (actor = owner, body: unknown = payload) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/stills",
+      headers: auth(actor),
+      payload: body as object,
+    });
+  expect((await submit(viewer)).statusCode).toBe(403);
+  expect(
+    (await submit(owner, { ...payload, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  expect((await submit(owner, { ...payload, page: 4 })).statusCode).toBe(409);
+  expect(
+    (await submit(owner, { ...payload, bytes: "forged" })).statusCode,
+  ).toBe(400);
+  const saved = await submit();
+  expect(saved.statusCode, saved.body).toBe(201);
+  const item = saved.json();
+  expect(item).toMatchObject({
+    sourceId,
+    kind: "still",
+    content: { title: "Caption", credit: "Credit" },
+  });
+  expect((await submit()).json().id).toBe(item.id);
+  expect((await submit(owner, { ...payload, page: 2 })).statusCode).toBe(409);
+  const manifest = await cloud.inject({
+    url: base + "/stills/" + item.id + "/assets",
+    headers: auth(viewer),
+  });
+  expect(manifest.statusCode, manifest.body).toBe(200);
+  const page = (await pageRows(sourceId))[0]!;
+  expect(manifest.json().provenance).toMatchObject({
+    kind: "pdf_page_crop",
+    pdfPage: { page: 1, documentSha256 },
+    inputSha256: page.sha256,
+    crop: payload.crop,
+  });
+}, 30_000);

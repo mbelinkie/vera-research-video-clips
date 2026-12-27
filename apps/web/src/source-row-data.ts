@@ -9,6 +9,7 @@ import type {
   LibrarySource,
   ProjectMemberSummary,
   SourceKind,
+  PdfPreparationStatus,
 } from "@research-video/contracts";
 
 /** The design's thumbnail families (its `thumb(fam, …)`). */
@@ -23,6 +24,7 @@ export type SourceRowStatus = {
 export type SourceRowEvidence = {
   transcriptReady?: boolean;
   imageReady?: boolean;
+  pdfPreparation?: PdfPreparationStatus | undefined;
 };
 
 export type SourceRowData = {
@@ -255,6 +257,24 @@ function sourceStatus(
   source: LibrarySource,
   evidence: SourceRowEvidence,
 ): SourceRowStatus {
+  if (source.kind === "pdf" && evidence.pdfPreparation) {
+    const p = evidence.pdfPreparation;
+    if (p.failed)
+      return {
+        text: `${p.failed} page${p.failed === 1 ? "" : "s"} failed`,
+        tone: "err",
+      };
+    if (!p.open)
+      return {
+        text: `Preparing pages… ${p.ready} of ${p.pages.length}`,
+        tone: "pend",
+      };
+    if (p.skipped)
+      return { text: `Ready · ${p.skipped} unavailable`, tone: "warn" };
+    if (p.pages.every((page) => page.state === "ready-no-text"))
+      return { text: "Scanned · no text", tone: "warn" };
+    return { text: "Ready", tone: "ok" };
+  }
   if (source.kind === "web_page") {
     const extraction =
       "extraction" in source.details ? source.details.extraction : undefined;

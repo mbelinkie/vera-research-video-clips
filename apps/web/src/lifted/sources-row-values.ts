@@ -92,7 +92,10 @@ export function liftedSourceRowValues(
     // lifted title clamp and the nonshrinking Hide action.
     style:
       design.rowStyle({ fresh: options.fresh }) + ";overflow-wrap:anywhere",
-    t: design.thumb(row.family, row.kindLabel, options.pictures ?? {}),
+    t:
+      row.kindLabel === "PDF" && options.pictures?.img
+        ? design.thumb("img", row.kindLabel, options.pictures)
+        : design.thumb(row.family, row.kindLabel, options.pictures ?? {}),
     title: row.title,
     open: options.onOpen,
     len: row.length,
