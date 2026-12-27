@@ -10,7 +10,7 @@ import {
 } from "react";
 import {
   BatchInputListSchema,
-  BatchOptionsSchema,
+  type BatchSourcePolicy,
   type BatchPreflightItem,
   type BatchPreflightResponse,
   type SourceSearchCandidate,
@@ -20,6 +20,7 @@ import {
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
+import { BatchSourcePolicyField } from "./batch-source-policy.tsx";
 import {
   extractCsvInputs,
   MAX_CSV_BYTES,
@@ -28,6 +29,7 @@ import {
 } from "./csv-import.ts";
 import {
   bulkInputs,
+  BatchRequestOptionsSchema,
   bulkAdmissionAction,
   createBulkSources,
   isDefiniteBulkRefusal,
@@ -52,14 +54,13 @@ export type BulkIntakePolicy = {
 export type SearchReviewDraft = {
   /** Unset until renamed, so the name follows the latest search. */
   name?: string;
-  sourcePolicy: string;
+  sourcePolicy?: BatchSourcePolicy;
   worker: string;
   priority: string;
   showOptions: boolean;
 };
 
 export const defaultSearchReviewDraft: SearchReviewDraft = {
-  sourcePolicy: "prefer-existing",
   worker: "local",
   priority: "normal",
   showOptions: false,
@@ -144,7 +145,7 @@ export function SourceBulkIntakePanel({
     inputs: string[];
   }>();
   const inputs = useMemo(() => bulkInputs(text), [text]);
-  const options = BatchOptionsSchema.parse({
+  const options = BatchRequestOptionsSchema.parse({
     sourcePolicy,
     executionLocation: worker,
     priority,
@@ -556,21 +557,12 @@ export function SourceBulkIntakePanel({
           {(!searchOrigin || showOptions) && (
             <>
               <div className="option-grid">
-                <label>
-                  Source policy
-                  <select
-                    value={sourcePolicy}
-                    onChange={(event) =>
-                      edit({ sourcePolicy: event.target.value })
-                    }
-                  >
-                    <option value="prefer-existing">Prefer existing</option>
-                    <option value="captions-then-generate">
-                      Captions, then generate
-                    </option>
-                    <option value="force-generate">Force generation</option>
-                  </select>
-                </label>
+                <BatchSourcePolicyField
+                  projectId={projectId}
+                  request={request}
+                  value={sourcePolicy}
+                  onChange={(sourcePolicy) => edit({ sourcePolicy })}
+                />
                 <label>
                   Worker
                   <select

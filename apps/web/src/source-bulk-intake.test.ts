@@ -5,6 +5,7 @@ import {
 } from "@research-video/contracts";
 import {
   bulkInputs,
+  BatchRequestOptionsSchema,
   searchReviewStatus,
   searchReviewAddable,
   searchReviewName,
@@ -948,7 +949,7 @@ describe("canonical bulk intake", () => {
 
 describe("ordinary single-link admission", () => {
   const url = "https://www.youtube.com/watch?v=abcdefghijk";
-  const directOptions = BatchOptionsSchema.parse({
+  const directOptions = BatchRequestOptionsSchema.parse({
     transcriptionExecutionPolicy: {
       schemaVersion: 1,
       execution: "local",
@@ -968,30 +969,36 @@ describe("ordinary single-link admission", () => {
       },
     ],
   };
-  it("posts exactly once without client preflight or review ID", async () => {
-    const request = vi
-      .fn<ResearchRequest>()
-      .mockResolvedValue(Response.json(directReceipt));
-    await expect(
-      submitOrdinaryYouTube(
-        request,
-        projectId,
-        "abcdefghijk",
-        directOptions,
-        signal(),
-      ),
-    ).resolves.toMatchObject({ batch: { id: batchId } });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]?.[0]).toBe(
-      `/api/projects/${projectId}/transcription-batches`,
-    );
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
-      ...directOptions,
-      name: "Immediate review",
-      inputs: [url],
-      directAdd: true,
-    });
-  });
+  it.each(["prefer-existing", "force-generate"] as const)(
+    "posts exactly once without a policy or preflight and accepts %s",
+    async (sourcePolicy) => {
+      const request = vi.fn<ResearchRequest>().mockResolvedValue(
+        Response.json({
+          ...directReceipt,
+          batch: { ...directReceipt.batch, sourcePolicy },
+        }),
+      );
+      await expect(
+        submitOrdinaryYouTube(
+          request,
+          projectId,
+          "abcdefghijk",
+          directOptions,
+          signal(),
+        ),
+      ).resolves.toMatchObject({ batch: { id: batchId, sourcePolicy } });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toBe(
+        `/api/projects/${projectId}/transcription-batches`,
+      );
+      expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+        ...directOptions,
+        name: "Immediate review",
+        inputs: [url],
+        directAdd: true,
+      });
+    },
+  );
   it.each([
     [422, "direct_youtube_metadata_unavailable", true],
     [422, "metadata_lookup_failed", false],

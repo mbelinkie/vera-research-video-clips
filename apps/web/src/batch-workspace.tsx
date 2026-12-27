@@ -30,6 +30,7 @@ import {
   ReviewInboxResponseSchema,
   TranscriptionBatchListResponseSchema,
   languagesEquivalent,
+  type BatchSourcePolicy,
   type BatchPreflightResponse,
   type CloudTranslationConsent,
   type ProjectProviderConsent,
@@ -58,6 +59,8 @@ import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ProjectMembersPanel } from "./project-members-panel.tsx";
+import { BatchSourcePolicyField } from "./batch-source-policy.tsx";
+import { researchRequest } from "./research-library-data.ts";
 import {
   normalizeSpokenLanguageChoice,
   spokenLanguageChoiceLabel,
@@ -143,7 +146,16 @@ export function BatchWorkspace({
   }, [allowLegacyBatchUI, inputsText, onDraftChange]);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const createBatchInFlight = useRef(false);
-  const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
+  const [sourcePolicy, setSourcePolicy] = useState<BatchSourcePolicy>();
+  const settingsRequest = useMemo(
+    () =>
+      researchRequest({
+        authorization,
+        csrfToken,
+        onUnavailable: onAuthUnavailable,
+      }),
+    [authorization, csrfToken, onAuthUnavailable],
+  );
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
   const [preflightResult, setPreflight] = useState<{
@@ -189,6 +201,7 @@ export function BatchWorkspace({
 
   useEffect(() => {
     // Never keep another project's preflight or batch/review rows visible.
+    setSourcePolicy(undefined);
     setPreflight(undefined);
     setMessage((current) =>
       current === preflightCompleteMessage
@@ -967,22 +980,15 @@ export function BatchWorkspace({
                     ) : null}
                   </div>
                   <div className="option-grid">
-                    <label>
-                      Source policy
-                      <select
-                        value={sourcePolicy}
-                        onChange={(event) => {
-                          setSourcePolicy(event.target.value);
-                          setPreflight(undefined);
-                        }}
-                      >
-                        <option value="prefer-existing">Prefer existing</option>
-                        <option value="captions-then-generate">
-                          Captions, then generate
-                        </option>
-                        <option value="force-generate">Force generation</option>
-                      </select>
-                    </label>
+                    <BatchSourcePolicyField
+                      projectId={projectId}
+                      request={settingsRequest}
+                      value={sourcePolicy}
+                      onChange={(value) => {
+                        setSourcePolicy(value);
+                        setPreflight(undefined);
+                      }}
+                    />
                     {batchProviderSelector ? (
                       batchProviderSelector
                     ) : (

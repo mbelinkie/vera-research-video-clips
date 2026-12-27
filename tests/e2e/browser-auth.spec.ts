@@ -37,6 +37,7 @@ import { requestPeopleCatalog } from "../../scripts/producer-controls/people-pro
 import { startControls } from "../../scripts/producer-controls/server.ts";
 import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
+import { immediateBatchRequest } from "../../apps/web/src/immediate-transcript.ts";
 
 type FakeCode =
   | "alice"
@@ -12283,5 +12284,118 @@ for (const scenario of [
     } finally {
       await p.close();
     }
+  });
+}
+
+for (const [state, preferred] of [
+  ["never set", undefined],
+  ["on", true],
+  ["off", false],
+] as const) {
+  test(`1119 applies the project captions preference (${state}) to new requests`, async ({
+    context,
+  }) => {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Captions preference " + state,
+      }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const settings = base + "/settings/source-captions";
+    const batchPath = base + "/transcription-batches";
+    if (preferred !== undefined) {
+      expect(
+        (
+          await api(context, settings, "PATCH", {
+            preferred,
+            expectedVersion: 1,
+            idempotencyKey: randomUUID(),
+          })
+        ).ok(),
+      ).toBe(true);
+    }
+    const policy = preferred === false ? "force-generate" : "prefer-existing";
+    const responseFor = (path: string, method: string) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === path &&
+          response.request().method() === method,
+      );
+    const openAdd = () =>
+      page.getByRole("button", { name: "+ Add source", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await openAdd();
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/VERA275fake");
+    const direct = responseFor(batchPath, "POST");
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const added = await direct;
+    expect(added.status()).toBe(201);
+    expect(added.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+    expect(await added.json()).toMatchObject({
+      batch: { sourcePolicy: policy },
+    });
+
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const addList = async (inputs: string, override?: "prefer-existing") => {
+      await openAdd();
+      const settingRead = responseFor(settings, "GET");
+      await add.getByRole("button", { name: "Bulk add", exact: true }).click();
+      expect(await (await settingRead).json()).toMatchObject({
+        preferred: preferred ?? true,
+        version: preferred === undefined ? 1 : 2,
+      });
+      const field = bulk.getByLabel("Source policy");
+      await expect(field).toHaveValue(policy);
+      if (override) await field.selectOption(override);
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill(inputs);
+      const create = bulk.getByRole("button", {
+        name: "Create batch",
+        exact: true,
+      });
+      await expect(create).toBeDisabled();
+      const preflight = responseFor(base + "/videos/preflight", "POST");
+      await bulk
+        .getByRole("button", { name: "Preflight 2", exact: true })
+        .click();
+      const checked = await preflight;
+      expect(checked.ok()).toBe(true);
+      expect(checked.request().postDataJSON().sourcePolicy).toBe(override);
+      expect(await checked.json()).toMatchObject({
+        options: { sourcePolicy: override ?? policy },
+      });
+      const creation = responseFor(batchPath, "POST");
+      await create.click();
+      const created = await creation;
+      expect(created.status()).toBe(201);
+      expect(created.request().postDataJSON().sourcePolicy).toBe(override);
+      expect(await created.json()).toMatchObject({
+        batch: { sourcePolicy: override ?? policy },
+      });
+      await expect(bulk).toHaveCount(0);
+    };
+    await addList("Captions001\nCaptions002");
+    if (preferred === false)
+      await addList("Captions003\nCaptions004", "prefer-existing");
+
+    const immediate = immediateBatchRequest("https://youtu.be/Captions005");
+    expect(immediate).not.toHaveProperty("sourcePolicy");
+    expect(
+      await json(await api(context, batchPath, "POST", immediate)),
+    ).toMatchObject({
+      batch: { sourcePolicy: policy, priority: "high" },
+    });
   });
 }

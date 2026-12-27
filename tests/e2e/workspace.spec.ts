@@ -2249,7 +2249,7 @@ for (const refusal of [
           expect(body.inputs).toEqual([url]);
           expect(body.reviewId).toBeUndefined();
           expect(body.executionLocation).toBe("local");
-          expect(body.sourcePolicy).toBe("prefer-existing");
+          expect(body).not.toHaveProperty("sourcePolicy");
           await new Promise((resolve) => setTimeout(resolve, 600));
           rows.push(source);
           const receipt = fakeBatch(

@@ -57,6 +57,7 @@ import {
   languagesEquivalent,
   isTranscriptionItemCancelable,
   type BatchPreflightResponse,
+  type BatchSourcePolicy,
   type CreateTranscriptionBatchResponse,
   type ClipSelection,
   type ClipCommentNoticePage,
@@ -109,6 +110,7 @@ import {
 } from "./spoken-language-choice.ts";
 import { selectTranscriptionBatchId } from "./transcription-action-batch.ts";
 import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
+import { BatchSourcePolicyField } from "./batch-source-policy.tsx";
 import {
   cancelBatchItem as cancelBatchItemRequest,
   payloadIdempotencyKey,
@@ -218,7 +220,7 @@ export function BatchWorkspace({
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
   const [inputsText, setInputsText] = useState("");
-  const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
+  const [sourcePolicy, setSourcePolicy] = useState<BatchSourcePolicy>();
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
   const [preflightResult, setPreflight] = useState<{
@@ -328,6 +330,7 @@ export function BatchWorkspace({
   }
 
   function clearProjectState() {
+    setSourcePolicy(undefined);
     setBatchList(undefined);
     setSelectedBatch(undefined);
     selectBatchId("");
@@ -456,6 +459,12 @@ export function BatchWorkspace({
         .map((value) => value.trim())
         .filter(Boolean),
     [inputsText],
+  );
+
+  const settingsRequest = useCallback(
+    (path: string, init?: RequestInit) =>
+      apiFetch("cloud", path, init, authorization),
+    [authorization],
   );
 
   const request = useCallback(
@@ -2731,22 +2740,15 @@ export function BatchWorkspace({
                   ) : null}
                 </div>
                 <div className="option-grid">
-                  <label>
-                    Source policy
-                    <select
-                      value={sourcePolicy}
-                      onChange={(event) => {
-                        setSourcePolicy(event.target.value);
-                        setPreflight(undefined);
-                      }}
-                    >
-                      <option value="prefer-existing">Prefer existing</option>
-                      <option value="captions-then-generate">
-                        Captions, then generate
-                      </option>
-                      <option value="force-generate">Force generation</option>
-                    </select>
-                  </label>
+                  <BatchSourcePolicyField
+                    projectId={projectId}
+                    request={settingsRequest}
+                    value={sourcePolicy}
+                    onChange={(value) => {
+                      setSourcePolicy(value);
+                      setPreflight(undefined);
+                    }}
+                  />
                   <label>
                     Worker
                     <select
