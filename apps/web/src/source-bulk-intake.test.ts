@@ -16,6 +16,7 @@ import {
   preflightSearchPicks,
   ordinaryYouTubeOptions,
   submitOrdinaryYouTube,
+  VideoNotFoundError,
   singleAdmissionAction,
 } from "./source-bulk-intake.ts";
 import {
@@ -649,8 +650,38 @@ describe("ordinary single-link admission", () => {
       ...directOptions,
       name: "Immediate review",
       inputs: [url],
+      directAdd: true,
     });
   });
+  it.each([
+    [422, "direct_youtube_metadata_unavailable", true],
+    [422, "metadata_lookup_failed", false],
+    [503, "direct_youtube_metadata_unavailable", false],
+    [422, undefined, false],
+  ] as const)(
+    "recognizes only the typed atomic refusal (%s, %s)",
+    async (status, code, definite) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValue(
+          Response.json(
+            { error: { code, message: "Video unavailable", retryable: false } },
+            { status },
+          ),
+        );
+      const attempt = submitOrdinaryYouTube(
+        request,
+        projectId,
+        url,
+        directOptions,
+        signal(),
+      );
+      await expect(attempt).rejects.toBeInstanceOf(
+        definite ? VideoNotFoundError : ResearchRequestError,
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
   it("requires explicit review for cloud execution or translation consent", async () => {
     const cloud = {
       schemaVersion: 1 as const,
