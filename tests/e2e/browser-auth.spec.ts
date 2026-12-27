@@ -5225,6 +5225,12 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
   }
 });
 
+type ResearchReadMeasurement = {
+  pending: number;
+  peak: number;
+  reads: { url: string; status?: number; place?: string | null }[];
+};
+
 for (const view of ["Sources", "Library"] as const) {
   test(`1052 full ${view} stays below the shared Research read limit`, async ({
     browser,
@@ -5265,10 +5271,15 @@ for (const view of ["Sources", "Library"] as const) {
       await expect(rows).toHaveCount(libraryPageSize);
 
       // Start at fetch() so the peak includes reads the browser has queued
-      // behind its HTTP/1.1 connection limit. Keep the real responses and lock.
+      // behind its HTTP/1.1 connection limit. The new document records its own
+      // responses through the real maintenance lock.
       await page.addInitScript(() => {
-        const counts = { pending: 0, peak: 0 };
-        Object.assign(window, { researchReadCounts: counts });
+        const measurement: ResearchReadMeasurement = {
+          pending: 0,
+          peak: 0,
+          reads: [],
+        };
+        Object.assign(window, { researchReadMeasurement: measurement });
         const fetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const url = new URL(
@@ -5283,34 +5294,36 @@ for (const view of ["Sources", "Library"] as const) {
             !url.pathname.startsWith("/cloud-api/api/")
           )
             return fetch(input, init);
-          counts.pending++;
-          counts.peak = Math.max(counts.peak, counts.pending);
+          const read: ResearchReadMeasurement["reads"][number] = {
+            url: url.href,
+          };
+          measurement.reads.push(read);
+          measurement.pending++;
+          measurement.peak = Math.max(measurement.peak, measurement.pending);
           try {
-            return await fetch(input, init);
+            const response = await fetch(input, init);
+            read.status = response.status;
+            read.place = response.headers.get("x-fixture-research-place");
+            return response;
           } finally {
-            counts.pending--;
+            measurement.pending--;
           }
         };
       });
-
-      const observed = new Set<Request>();
-      const responses = new Map<Request, Response>();
-      page.on("request", (request) => {
-        if (
-          request.method() === "GET" &&
-          new URL(request.url()).pathname.startsWith("/cloud-api/api/")
-        )
-          observed.add(request);
-      });
-      page.on("response", (response) =>
-        responses.set(response.request(), response),
-      );
 
       await page.reload();
       await expect(rows).toHaveCount(libraryPageSize);
       await page.waitForLoadState("networkidle");
 
-      const urls = [...observed].map((request) => new URL(request.url()));
+      const { pending, peak, reads } = await page.evaluate(
+        () =>
+          (
+            window as typeof window & {
+              researchReadMeasurement: ResearchReadMeasurement;
+            }
+          ).researchReadMeasurement,
+      );
+      const urls = reads.map(({ url }) => new URL(url));
       const rowReads = new Set(
         urls.flatMap(({ pathname, searchParams }) => {
           if (sources && pathname === p.root + "/items")
@@ -5323,14 +5336,6 @@ for (const view of ["Sources", "Library"] as const) {
       );
       for (const { sourceId } of items) expect(rowReads).toContain(sourceId);
 
-      const { pending, peak } = await page.evaluate(
-        () =>
-          (
-            window as typeof window & {
-              researchReadCounts: { pending: number; peak: number };
-            }
-          ).researchReadCounts,
-      );
       expect(pending).toBe(0);
       const limit = usageLimits.writes.inFlight.perPerson;
       const measurement = `Full ${view} peak: ${peak} concurrent reads (limit ${limit})`;
@@ -5341,13 +5346,9 @@ for (const view of ["Sources", "Library"] as const) {
       });
       expect(peak).toBeGreaterThan(0);
       expect(peak).toBeLessThan(limit);
-      for (const request of observed) {
-        const response = responses.get(request);
-        expect(response?.status(), request.url()).toBe(200);
-        expect(
-          response?.headers()["x-fixture-research-place"],
-          request.url(),
-        ).toBe("taken");
+      for (const { url, status, place } of reads) {
+        expect(status, url).toBe(200);
+        expect(place, url).toBe("taken");
       }
     } finally {
       await p.close();
