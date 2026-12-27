@@ -209,6 +209,132 @@ test("Research access distinguishes configured Administrator from actual members
   }
 });
 
+test("Administrator governance uses the real owner and inviter without adding a membership", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const local = new SharedProjectCatalog(database, store);
+  const hosted = new SharedProjectCatalog(
+    database,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    hostedProjectCreationPolicy(browser, subject),
+  );
+  const administrator = { userId: randomUUID(), externalSubject: subject };
+  const owner = { userId: randomUUID(), externalSubject: subject + "-owner" };
+  const producer = {
+    userId: randomUUID(),
+    externalSubject: subject + "-producer",
+  };
+  const outsider = {
+    userId: randomUUID(),
+    externalSubject: subject + "-outsider",
+  };
+  try {
+    for (const [actor, name] of [
+      [administrator, "Administrator"],
+      [owner, "Owner"],
+      [producer, "Producer"],
+      [outsider, "Outsider"],
+    ] as const)
+      await local.registerUser(actor, name);
+    for (const actualRole of [null, "viewer"] as const) {
+      const project = await local.createProject(owner, {
+        name: `Governance fixture ${actualRole}`,
+      });
+      const id = project.id;
+      if (actualRole)
+        await inviteAndAcceptFixtureMember(
+          local,
+          owner,
+          id,
+          administrator.userId,
+          actualRole,
+        );
+      // The inviter's real account is locked and their current configured
+      // authority, not an imaginary member row, permits the acceptance.
+      await inviteAndAcceptFixtureMember(
+        hosted,
+        administrator,
+        id,
+        producer.userId,
+        "administrator",
+      );
+      const initial = await hosted.getProjectSummary(administrator, id);
+      expect(initial.administratorAccess?.membershipRole).toBe(actualRole);
+      const rename = {
+        name: `Renamed fixture ${actualRole}`,
+        expectedVersion: initial.version,
+        idempotencyKey: randomUUID(),
+      };
+      await expect(
+        hosted.renameProject(outsider, id, rename),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        local.renameProject(administrator, id, rename),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        await hosted.renameProject(administrator, id, rename),
+      ).toMatchObject({ name: rename.name });
+      const stateCommand = async (command: "archive" | "restore" | "delete") =>
+        hosted.changeProjectState(administrator, id, command, {
+          expectedVersion: (await hosted.getProjectSummary(administrator, id))
+            .version,
+          idempotencyKey: randomUUID(),
+        });
+      expect(await stateCommand("archive")).toMatchObject({
+        state: "archived",
+      });
+      expect(await stateCommand("restore")).not.toHaveProperty("state");
+      if (actualRole === null) {
+        const ownerMember = await hosted.getOwnMembership(owner, id);
+        const producerMember = await hosted.getOwnMembership(producer, id);
+        await hosted.transferOwnership(
+          administrator,
+          id,
+          producer.userId,
+          ownerMember.version,
+          producerMember.version,
+        );
+      } else {
+        await hosted.updateProjectGovernance(administrator, id, {
+          expectedVersion: (await hosted.getProjectSummary(administrator, id))
+            .version,
+          idempotencyKey: randomUUID(),
+          action: { type: "transfer_ownership", userId: producer.userId },
+        });
+      }
+      const roster = await hosted.listProjectMembers(administrator, id);
+      expect(
+        roster.filter((row) => row.role === "owner").map((row) => row.userId),
+      ).toEqual([producer.userId]);
+      expect(roster.find((row) => row.userId === owner.userId)?.role).toBe(
+        "administrator",
+      );
+      expect(
+        roster.find((row) => row.userId === administrator.userId)?.role ?? null,
+      ).toBe(actualRole);
+      expect(await hosted.listGovernanceEvents(producer, id)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            eventType: "ownership_transferred",
+            actorId: administrator.userId,
+            targetUserId: producer.userId,
+          }),
+        ]),
+      );
+      expect(await stateCommand("delete")).toMatchObject({ state: "closed" });
+      await expect(
+        hosted.getResearchProjectAccess(administrator, id),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+  } finally {
+    await database.close();
+  }
+});
+
 test("POST /api/projects refuses without the permission, writes nothing, and follows it at once", async () => {
   const database = await createMigratedCloudTestDatabase();
   const administrator = { userId: randomUUID(), externalSubject: subject };

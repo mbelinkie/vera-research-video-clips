@@ -603,6 +603,7 @@ import {
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import {
+  effectiveProjectRole,
   isVeraAdministrator,
   readResearchProjectAccess,
 } from "./project-authority.ts";
@@ -9487,11 +9488,30 @@ export class SharedProjectCatalog {
         const state = input.decision === "accept" ? "accepted" : "rejected";
         if (state === "accepted") {
           requireActiveState(project);
-          const inviter = await tx.query<{ role: ProjectRole }>(
-            `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
-           WHERE pm.project_id = $1 AND pm.user_id = $2 AND NOT u.admission_disabled`,
+          const inviter = await tx.query<{
+            role: ProjectRole | null;
+            external_subject: string;
+            id: string;
+          }>(
+            `SELECT pm.role, u.external_subject, u.id FROM users u
+           LEFT JOIN project_members pm ON pm.project_id = $1 AND pm.user_id = u.id
+           WHERE u.id = $2 AND NOT u.admission_disabled AND NOT u.profile_pending`,
             [projectId, row.inviter_user_id],
           );
+          const inviterAccount = inviter.rows[0];
+          const inviterRole = inviterAccount
+            ? effectiveProjectRole(
+                inviterAccount.role ?? undefined,
+                await isVeraAdministrator(
+                  tx,
+                  {
+                    userId: inviterAccount.id,
+                    externalSubject: inviterAccount.external_subject,
+                  },
+                  this.hostedProjectCreation,
+                ),
+              )
+            : undefined;
           if (actorRole !== undefined)
             throw new CatalogConflictError(
               "This account is already a project member; the invitation was not changed.",
@@ -9501,7 +9521,7 @@ export class SharedProjectCatalog {
             actorRole,
             targetRole: actorRole,
             proposedRole: row.role as ProjectRole,
-            inviterRole: inviter.rows[0]?.role,
+            inviterRole,
             boundInvitee: true,
             eligible: project.kind === "shared",
             pending: true,
@@ -9568,6 +9588,8 @@ export class SharedProjectCatalog {
           throw new CatalogNotFoundError("Invitation not found.");
         return [row.rows[0].inviter_user_id];
       },
+      undefined,
+      true,
     );
   }
 
@@ -9744,6 +9766,9 @@ export class SharedProjectCatalog {
         );
         return summary;
       },
+      [],
+      undefined,
+      true,
     );
   }
 
@@ -9848,7 +9873,7 @@ export class SharedProjectCatalog {
           await this.swapOwnership(
             tx,
             projectId,
-            actor.userId,
+            _targets[1]!,
             actorRole,
             targetId,
             now,
@@ -9863,6 +9888,10 @@ export class SharedProjectCatalog {
               projectId,
               false,
             );
+          // The Administrator is still admitted even after removing their
+          // actual membership; return the new summary instead of a former row.
+          if (selfRemovalReceipt?.administratorAccess)
+            selfRemovalReceipt = undefined;
           if (action.type === "remove_member") {
             await this.mutateMember(
               tx,
@@ -9919,7 +9948,17 @@ export class SharedProjectCatalog {
         );
         return summary;
       },
-      "userId" in input.action ? [input.action.userId] : [],
+      async (tx, role) => {
+        const action = input.action;
+        if (action.type === "transfer_ownership") {
+          if (role !== "owner") throw new AuthorizationError();
+          return [
+            action.userId,
+            await this.realOwnerUnderProjectLock(tx, projectId),
+          ];
+        }
+        return "userId" in action ? [action.userId] : [];
+      },
     );
   }
 
@@ -10744,7 +10783,7 @@ export class SharedProjectCatalog {
         await this.swapOwnership(
           tx,
           projectId,
-          actor.userId,
+          _targets[1]!,
           actorRole,
           targetUserId,
           now,
@@ -10761,14 +10800,32 @@ export class SharedProjectCatalog {
           now,
         );
       },
-      [targetUserId],
+      async (tx, role) => {
+        if (role !== "owner") throw new AuthorizationError();
+        return [
+          targetUserId,
+          await this.realOwnerUnderProjectLock(tx, projectId),
+        ];
+      },
     );
+  }
+
+  /** The caller already holds the project lock. Discover the real owner before
+   * memberWrite takes the sorted user and membership lock set. */
+  private async realOwnerUnderProjectLock(tx: CatalogQuery, projectId: string) {
+    const { rows } = await tx.query<{ user_id: string }>(
+      "SELECT user_id FROM project_members WHERE project_id = $1 AND role = 'owner'",
+      [projectId],
+    );
+    if (rows.length !== 1)
+      throw new CatalogConflictError("Project owner has changed.");
+    return rows[0]!.user_id;
   }
 
   private async swapOwnership(
     tx: CatalogQuery,
     projectId: string,
-    actorId: string,
+    ownerId: string,
     actorRole: ProjectRole | undefined,
     targetId: string,
     now: string,
@@ -10783,18 +10840,22 @@ export class SharedProjectCatalog {
     );
     if (!targetAccount.rows.length)
       throw new CatalogNotFoundError("Member not found.");
-    const owner = await this.readMember(tx, projectId, actorId);
+    const owner = await this.readMember(tx, projectId, ownerId);
     const target = await this.readMember(tx, projectId, targetId);
     if (!target) throw new CatalogNotFoundError("Member not found.");
     requireProjectDecision({
       operation: "transfer",
       actorRole,
       targetRole: target.role,
-      selfTarget: actorId.toLowerCase() === targetId.toLowerCase(),
+      selfTarget: ownerId.toLowerCase() === targetId.toLowerCase(),
     });
     const ownerVersion = expectedOwnerVersion ?? Number(owner?.version);
     const targetVersion = expectedTargetVersion ?? Number(target.version);
-    if (!owner || Number(owner.version) !== ownerVersion)
+    if (
+      !owner ||
+      owner.role !== "owner" ||
+      Number(owner.version) !== ownerVersion
+    )
       throw new CatalogConflictError("Owner version has changed.");
     if (Number(target.version) !== targetVersion)
       throw new CatalogConflictError("Target version has changed.");
@@ -10802,7 +10863,7 @@ export class SharedProjectCatalog {
       {
         kind: "member-role",
         project: projectId.toLowerCase(),
-        user: actorId.toLowerCase(),
+        user: ownerId.toLowerCase(),
         generation: ownerVersion,
         priorRole: owner.role,
         nextRole: "administrator",
@@ -10819,7 +10880,7 @@ export class SharedProjectCatalog {
     const demoted = await tx.query(
       `UPDATE project_members SET role = 'administrator', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'owner' RETURNING user_id`,
-      [now, projectId, actorId, ownerVersion],
+      [now, projectId, ownerId, ownerVersion],
     );
     if (!demoted.rows.length)
       throw new CatalogConflictError("Owner version has changed.");
@@ -25543,6 +25604,7 @@ export class SharedProjectCatalog {
           actorRole: ProjectRole | undefined,
         ) => Promise<readonly string[]>) = [],
     lockTimeoutMs?: number,
+    membershipOnly = false,
   ): Promise<Result> {
     return withAuthorityWriter(
       this.database,
@@ -25565,7 +25627,7 @@ export class SharedProjectCatalog {
         }
         const registered = async () => {
           const result = await tx.query(
-            "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+            "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
             [actor.userId, actor.externalSubject],
           );
           if (!result.rows[0]) {
@@ -25576,9 +25638,16 @@ export class SharedProjectCatalog {
         };
         await registered();
         const before = await this.readMember(tx, projectId, actor.userId);
+        const administrator = async () =>
+          !membershipOnly &&
+          project.state !== "closed" &&
+          (await isVeraAdministrator(tx, actor, this.hostedProjectCreation));
         const targets =
           typeof discoverTargets === "function"
-            ? await discoverTargets(tx, before?.role)
+            ? await discoverTargets(
+                tx,
+                effectiveProjectRole(before?.role, await administrator()),
+              )
             : discoverTargets;
         const ids = [
           ...new Set([actor.userId, ...targets].map((id) => id.toLowerCase())),
@@ -25630,7 +25699,13 @@ export class SharedProjectCatalog {
             );
         }
         const membership = snapshots.get(actor.userId.toLowerCase());
-        return action(tx, membership?.role, project, targets, prepare);
+        return action(
+          tx,
+          effectiveProjectRole(membership?.role, await administrator()),
+          project,
+          targets,
+          prepare,
+        );
       },
     );
   }
