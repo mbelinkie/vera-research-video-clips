@@ -20,6 +20,7 @@ import {
 import {
   confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
+  libraryPageSize,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
   type ProjectRightsBasis,
@@ -34,6 +35,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
@@ -122,6 +124,215 @@ async function signIn(
   await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
 }
+
+const discordFixtureEnabled = process.env.VERA1047_BROWSER_DISCORD === "1";
+
+async function beginFakeDiscord(context: BrowserContext, link = false) {
+  const response = link
+    ? await api(context, "/cloud-api/auth/discord/link", "POST")
+    : await context.request.get("/cloud-api/auth/discord/login", {
+        maxRedirects: 0,
+      });
+  expect(response.status()).toBe(link ? 200 : 303);
+  const url = new URL(
+    link ? (await response.json()).authorizeUrl : response.headers().location!,
+  );
+  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.searchParams.get("scope")).toBe("identify");
+  expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+  expect(url.searchParams.get("state")?.length).toBe(43);
+  return (
+    "/cloud-api/auth/discord/callback?state=" +
+    encodeURIComponent(url.searchParams.get("state")!)
+  );
+}
+
+test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
+  browser,
+}) => {
+  test.skip(
+    discordFixtureEnabled,
+    "Run with the default-off synthetic fixture",
+  );
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    for (const prefix of ["", "/cloud-api"]) {
+      for (const [method, route] of [
+        ["GET", "login"],
+        ["GET", "callback"],
+        ["POST", "link"],
+        ["HEAD", "login"],
+      ] as const) {
+        const response = await context.request.fetch(
+          prefix + "/auth/discord/" + route,
+          { method, maxRedirects: 0 },
+        );
+        expect(response.status()).toBe(404);
+      }
+    }
+    await signIn(context, "alice");
+  } finally {
+    await context.close();
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+  browser,
+}) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
+  const linked = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    // Never navigate to either synthetic IdP; the callback is a real HTTPS
+    // navigation using the browser's actual binding and session cookies.
+    const rejected = await unknown.request.get(
+      (await beginFakeDiscord(unknown)) + "&code=unknown",
+      { maxRedirects: 0, headers: { accept: "application/json" } },
+    );
+    expect(rejected.status()).toBe(403);
+    expect((await rejected.json()).error.code).toBe("discord_not_approved");
+    expect(await session(unknown)).toMatchObject({
+      authenticated: false,
+      registered: false,
+    });
+    expect(
+      (await unknown.request.get("/cloud-api/api/projects")).status(),
+    ).toBe(401);
+    expect(
+      (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
+    ).toBe(401);
+
+    await signIn(owner, "alice");
+    const ownerId = (await session(owner)).user!.id;
+    const projects = await json<
+      Array<{ id: string; name: string; currentUserRole: string }>
+    >(await api(owner, "/cloud-api/api/projects"));
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    )!;
+    const privateProject = projects.find(
+      (project) => project.name === "RS1047 private",
+    )!;
+    expect(shared).toBeDefined();
+    expect(privateProject).toBeDefined();
+
+    const guestPage = await guest.newPage();
+    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const identity = await session(guest);
+    expect(identity).toMatchObject({
+      authenticated: true,
+      registered: true,
+      user: { displayName: "approved.discord" },
+    });
+    const guestId = identity.user!.id;
+    expect(JSON.stringify(identity)).not.toContain("9007199254741001");
+    expect(JSON.stringify(identity)).not.toContain("synthetic-discord-access");
+    expect(JSON.stringify(identity)).not.toContain("synthetic-discord-refresh");
+    expect(
+      (await guest.cookies()).find(
+        (cookie) => cookie.name === "__Host-vera_session",
+      ),
+    ).toMatchObject({
+      secure: true,
+      httpOnly: true,
+      sameSite: "Lax",
+      path: "/",
+    });
+    expect(await json(await api(guest, "/cloud-api/api/projects"))).toEqual([
+      expect.objectContaining({ id: shared.id, currentUserRole: "viewer" }),
+    ]);
+    expect(
+      (
+        await api(
+          guest,
+          "/cloud-api/api/projects/" + privateProject.id + "/clips",
+        )
+      ).status(),
+    ).toBe(403);
+    const membersPath = "/cloud-api/api/projects/" + shared.id + "/members";
+    const roster = await json<Member[]>(await api(owner, membersPath));
+    expect(roster.find((member) => member.userId === guestId)).toMatchObject({
+      displayName: "approved.discord",
+      verifiedEmail: null,
+      role: "viewer",
+    });
+    const before = await json<{ handle: string }>(
+      await api(guest, "/cloud-api/api/session/profile"),
+    );
+    expect((await api(guest, "/cloud-api/auth/logout", "POST")).ok()).toBe(
+      true,
+    );
+    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=renamed");
+    await expect(signedInAs(guestPage, "renamed.discord")).toBeVisible();
+    expect((await session(guest)).user).toEqual({
+      id: guestId,
+      displayName: "renamed.discord",
+    });
+    expect(
+      await json(await api(guest, "/cloud-api/api/session/profile")),
+    ).toMatchObject({ handle: before.handle });
+    expect(
+      (await json<Member[]>(await api(owner, membersPath))).find(
+        (member) => member.userId === guestId,
+      ),
+    ).toMatchObject({
+      displayName: "renamed.discord",
+      verifiedEmail: null,
+      role: "viewer",
+    });
+
+    const link = await beginFakeDiscord(owner, true);
+    const result = await owner.request.get(link + "&code=linked", {
+      maxRedirects: 0,
+    });
+    expect(result.status()).toBe(303);
+    expect(result.headers().location).toBe("/?signin=discord_linked");
+    expect((await session(owner)).user!.id).toBe(ownerId);
+    expect(
+      (
+        await owner.request.get(link + "&code=linked", { maxRedirects: 0 })
+      ).status(),
+    ).toBe(400);
+    const linkedPage = await linked.newPage();
+    await linkedPage.goto((await beginFakeDiscord(linked)) + "&code=linked");
+    await expect(signedInAs(linkedPage, "alice")).toBeVisible();
+    expect((await session(linked)).user).toEqual({
+      id: ownerId,
+      displayName: "alice",
+    });
+    expect(await json(await api(linked, "/cloud-api/api/projects"))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: shared.id, currentUserRole: "owner" }),
+        expect.objectContaining({
+          id: privateProject.id,
+          currentUserRole: "owner",
+        }),
+      ]),
+    );
+    expect(
+      (await json<Member[]>(await api(linked, membersPath))).find(
+        (member) => member.userId === ownerId,
+      ),
+    ).toMatchObject({
+      displayName: "alice",
+      verifiedEmail: "alice@example.test",
+    });
+  } finally {
+    await Promise.all([
+      owner.close(),
+      guest.close(),
+      unknown.close(),
+      linked.close(),
+    ]);
+  }
+});
 
 for (const { width, height, code } of [
   { width: 1280, height: 800, code: "onboarding573wide" },
@@ -1786,11 +1997,33 @@ test("850 signing out while the identity provider is unreachable ends the sessio
     });
   try {
     await provider(false);
+    const revoked = deferred();
+    const deliverLogout = deferred();
+    await context.route("**/cloud-api/api/projects", async (route) => {
+      await revoked.promise;
+      await route.continue();
+    });
     const page = await signIn(context, "signin850");
     const kept = await context.cookies();
     await provider(true);
+    const oldRead = page.waitForResponse("**/cloud-api/api/projects");
+    await page.route("**/cloud-api/auth/logout", async (route) => {
+      const response = await route.fetch();
+      revoked.release();
+      await deliverLogout.promise;
+      await route.fulfill({ response });
+    });
     const answer = page.waitForResponse("**/cloud-api/auth/logout");
     await signOut(page);
+    // Let the browser receive the old read's refusal before the logout reply.
+    expect((await oldRead).status()).toBe(401);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    deliverLogout.release();
     expect((await answer).status()).toBe(200);
     await expect(
       page.getByRole("button", { name: "Sign in", exact: true }),
@@ -3235,6 +3468,21 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     const invitationsBefore = await json<Array<{ id: string; state: string }>>(
       await api(ownerContext, invitationsPath),
     );
+    const namedInvitationsPath = invitationsPath + "?names=1&inviteeNames=1";
+    const namedInvitationsBefore = await json(
+      await api(ownerContext, namedInvitationsPath),
+    );
+    expect(namedInvitationsBefore).toHaveLength(2);
+    expect(namedInvitationsBefore).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          invitee: expect.objectContaining({ displayName: "bob" }),
+        }),
+        expect.objectContaining({
+          invitee: expect.objectContaining({ displayName: "carol" }),
+        }),
+      ]),
+    );
     expect(invitationsBefore).toHaveLength(2);
     expect(invitationsBefore.every(({ state }) => state === "accepted")).toBe(
       true,
@@ -3328,7 +3576,13 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       expect(refreshedMembers.ok()).toBeTruthy();
       expect(refreshedInvitations.ok()).toBeTruthy();
       expect(await refreshedMembers.json()).toEqual(members);
-      expect(await refreshedInvitations.json()).toEqual(invitationsBefore);
+      expect(new URL(refreshedInvitations.url()).search).toBe(
+        "?names=1&inviteeNames=1",
+      );
+      expect(await refreshedInvitations.json()).toEqual(namedInvitationsBefore);
+      expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+        invitationsBefore,
+      );
       await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(3);
       await expect(membersPanel.getByText("Invitation pending")).toHaveCount(0);
       await expect(bobRole).toHaveValue("E");
@@ -5200,6 +5454,137 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
     await p.close();
   }
 });
+
+type ResearchReadMeasurement = {
+  pending: number;
+  peak: number;
+  reads: { url: string; status?: number; place?: string | null }[];
+};
+
+for (const view of ["Sources", "Library"] as const) {
+  test(`1052 full ${view} stays below the shared Research read limit`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser, ["alice"]);
+    try {
+      const actor = p.actors[0]!;
+      const { page } = actor;
+      const items: SharedItem[] = [];
+      for (let i = 0; i < libraryPageSize; i++)
+        items.push(
+          accepted<SharedItem>(
+            await publishStill274(
+              actor,
+              p.root,
+              `Read load still ${i}`,
+              randomUUID(),
+            ),
+            201,
+          ),
+        );
+      expect(new Set(items.map((item) => item.sourceId)).size).toBe(
+        libraryPageSize,
+      );
+
+      const sources = view === "Sources";
+      if (!sources)
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="library"], button:text-is("Library")')
+          .click();
+
+      const region = page.getByRole("region", {
+        name: `Research ${view.toLowerCase()}`,
+      });
+      const rows = region.locator(sources ? "[data-srow]" : "[data-row]");
+      await expect(rows).toHaveCount(libraryPageSize);
+
+      // Start at fetch() so the peak includes reads the browser has queued
+      // behind its HTTP/1.1 connection limit. The new document records its own
+      // responses through the real maintenance lock.
+      await page.addInitScript(() => {
+        const measurement: ResearchReadMeasurement = {
+          pending: 0,
+          peak: 0,
+          reads: [],
+        };
+        Object.assign(window, { researchReadMeasurement: measurement });
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : input,
+            location.href,
+          );
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          if (
+            method !== "GET" ||
+            url.origin !== location.origin ||
+            !url.pathname.startsWith("/cloud-api/api/")
+          )
+            return fetch(input, init);
+          const read: ResearchReadMeasurement["reads"][number] = {
+            url: url.href,
+          };
+          measurement.reads.push(read);
+          measurement.pending++;
+          measurement.peak = Math.max(measurement.peak, measurement.pending);
+          try {
+            const response = await fetch(input, init);
+            read.status = response.status;
+            read.place = response.headers.get("x-fixture-research-place");
+            return response;
+          } finally {
+            measurement.pending--;
+          }
+        };
+      });
+
+      await page.reload();
+      await expect(rows).toHaveCount(libraryPageSize);
+      await page.waitForLoadState("networkidle");
+
+      const { pending, peak, reads } = await page.evaluate(
+        () =>
+          (
+            window as typeof window & {
+              researchReadMeasurement: ResearchReadMeasurement;
+            }
+          ).researchReadMeasurement,
+      );
+      const urls = reads.map(({ url }) => new URL(url));
+      const rowReads = new Set(
+        urls.flatMap(({ pathname, searchParams }) => {
+          if (sources && pathname === p.root + "/items")
+            return searchParams.get("sourceId") ?? [];
+          const prefix = p.root + "/sources/";
+          if (!sources && pathname.startsWith(prefix))
+            return pathname.slice(prefix.length);
+          return [];
+        }),
+      );
+      for (const { sourceId } of items) expect(rowReads).toContain(sourceId);
+
+      expect(pending).toBe(0);
+      const limit = usageLimits.writes.inFlight.perPerson;
+      const measurement = `Full ${view} peak: ${peak} concurrent reads (limit ${limit})`;
+      console.info(measurement);
+      await testInfo.attach(`${view} read peak`, {
+        body: measurement,
+        contentType: "text/plain",
+      });
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThan(limit);
+      for (const { url, status, place } of reads) {
+        expect(status, url).toBe(200);
+        expect(place, url).toBe("taken");
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}
 
 test("signed-in Sources owns typed source search, offline types and saved pictures", async ({
   browser,

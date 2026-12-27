@@ -8,6 +8,7 @@ import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { isResearchPageFile } from "./front-door/web-app.ts";
 import { installSharedHttpAdmission } from "./shared-http-admission.ts";
 import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
@@ -264,7 +265,8 @@ import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
-  isAuthoringRead,
+  isSharedSignOut,
+  sharedSignOut,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
@@ -292,11 +294,12 @@ export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
-  browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
+    Partial<Pick<BrowserAuth, "frontDoor">>;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
-    "catalog" | "writesPaused" | "usage" | "opened"
+    "catalog" | "writesPaused" | "usage" | "opened" | "sharedSignOut"
   >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
@@ -472,22 +475,38 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
-  trackRequestWork(
-    app,
-    usage,
-    dependencies?.authoring ? isAuthoringRead : undefined,
-  );
+  const researchSessions = dependencies?.browserAuth?.frontDoor;
+  const authoringSessions = dependencies?.authoring?.sessions;
+  const frontDoor = authoringSessions ?? researchSessions;
+  const signOut =
+    dependencies?.sharedAdmission && frontDoor
+      ? sharedSignOut(
+          app,
+          dependencies.sharedAdmission,
+          researchSessions,
+          authoringSessions,
+        )
+      : undefined;
+  const places =
+    usage &&
+    dependencies?.browserAuth &&
+    (dependencies.authoring || dependencies.sharedAdmission)
+      ? authoringPlaces(usage, frontDoor, {
+          authoring: Boolean(dependencies.authoring),
+          shared: Boolean(dependencies.sharedAdmission),
+        })
+      : undefined;
+  trackRequestWork(app, usage, places?.tracks);
   // Nor may one person's queue for that lease be everybody's queue (#890).
-  if (usage && dependencies?.authoring)
-    app.addHook(
-      "onRequest",
-      authoringPlaces(usage, dependencies.authoring.sessions),
-    );
+  if (places) app.addHook("onRequest", places.enter);
   if (dependencies?.sharedAdmission)
     installSharedHttpAdmission(
       app,
       dependencies.sharedAdmission,
-      dependencies.authoring ? isAuthoringPageFile : undefined,
+      (request) =>
+        isResearchPageFile(request) ||
+        isSharedSignOut(request) ||
+        (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
     );
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -578,7 +597,12 @@ export function createCloudApi(
   }
   const authoringGated = (request: FastifyRequest) =>
     isAuthoringGated(dependencies?.authoring, request);
-  browserAuth?.routes(app, dependencies?.plannedDowntime, authoringGated);
+  browserAuth?.routes(
+    app,
+    dependencies.plannedDowntime,
+    authoringGated,
+    researchSessions && signOut,
+  );
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;
@@ -754,6 +778,7 @@ export function createCloudApi(
   if (browserAuth && dependencies.authoring)
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
+      ...(signOut && { sharedSignOut: signOut }),
       catalog,
       opened: (actor, { projectId, admissionEpoch }) =>
         catalog.recordOwnObservedShellMode(actor, projectId, {
@@ -1441,10 +1466,20 @@ export function createCloudApi(
     },
   );
 
+  // The authenticated actor always keeps the real canonical subject on the
+  // server. The historical profile wire field is not an authentication proof;
+  // do not expose a standalone Discord snowflake to the browser.
+  const publicSessionProfile = (
+    user: Awaited<ReturnType<typeof catalog.getCurrentUser>>,
+  ) =>
+    user.externalSubject.startsWith("discord:")
+      ? { ...user, externalSubject: `account:${user.id}` }
+      : user;
+
   app.get("/api/session/profile", async (request) => {
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
-      ...(await catalog.getCurrentUser(actor)),
+      ...publicSessionProfile(await catalog.getCurrentUser(actor)),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1462,7 +1497,9 @@ export function createCloudApi(
       throw parsed.error;
     }
     return SessionProfileSchema.parse({
-      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      ...publicSessionProfile(
+        await catalog.updateSessionProfile(actor, parsed.data),
+      ),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1899,10 +1936,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/invitations", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const { names, inviteeNames } = ProjectInvitationListQuerySchema.parse(
+      request.query,
+    );
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
-      ...askedForNames(request.query),
+      ...(inviteeNames
+        ? ([names === "1", true] as const)
+        : askedForNames(request.query)),
     );
   });
 
@@ -3711,7 +3753,9 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const options = await resolveBatchOptions(actor, projectId, body);
+        const { directAdd, ...batchBody } = body;
+        if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const options = await resolveBatchOptions(actor, projectId, batchBody);
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
@@ -3741,6 +3785,18 @@ export function createCloudApi(
             preflight.paidEstimate.estimateMicros,
             body.acceptedEstimateMicros,
           );
+        if (
+          directAdd &&
+          preflight.items.length === 1 &&
+          preflight.items[0]?.status === "metadata-failed"
+        ) {
+          // This specific refusal precedes any catalog admission, so a
+          // direct Link caller can safely retry after metadata recovers.
+          throw Object.assign(new Error("Video details are unavailable."), {
+            statusCode: 422,
+            code: "direct_youtube_metadata_unavailable",
+          });
+        }
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,

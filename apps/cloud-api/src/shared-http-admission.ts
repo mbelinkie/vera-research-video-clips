@@ -23,10 +23,21 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as PromiseLike<unknown> | null | undefined)?.then ===
   "function";
 
+export async function enterSharedHttp(lifetime: SharedProcessAdmission) {
+  try {
+    return await lifetime.enter("http");
+  } catch {
+    throw Object.assign(new Error("Shared maintenance admission refused."), {
+      statusCode: 503,
+      code: "shared_maintenance",
+    });
+  }
+}
+
 export function installSharedHttpAdmission(
   app: FastifyInstance,
   lifetime: SharedProcessAdmission,
-  /** Only for requests that can never touch shared data, such as page files. */
+  /** Only for page files or handlers that acquire their own lease. */
   exempt: (request: FastifyRequest) => boolean = () => false,
 ): void {
   const requests = new WeakMap<FastifyRequest, RequestState>();
@@ -68,14 +79,7 @@ export function installSharedHttpAdmission(
       if (reply.raw.writableEnded) state.workEnded = true;
       void finish(state).catch(() => undefined);
     });
-    try {
-      state.lease = await lifetime.enter("http");
-    } catch {
-      throw Object.assign(new Error("Shared maintenance admission refused."), {
-        statusCode: 503,
-        code: "shared_maintenance",
-      });
-    }
+    state.lease = await enterSharedHttp(lifetime);
   });
   // Every onRequest hook has ended here. Fastify would wait forever for the body
   // of a client that has already left, so refuse the request instead. This must

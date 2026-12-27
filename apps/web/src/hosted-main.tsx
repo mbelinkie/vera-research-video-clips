@@ -932,7 +932,7 @@ function App() {
   }, [loadSession]);
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
-  const loseSession = useCallback(
+  const recoverAccount = useCallback(
     (reason: AccountFailure = "unavailable") => {
       if (!accountScope.current(generation)) return;
       const identity = sessionIdentity(previousSession.current);
@@ -951,6 +951,15 @@ function App() {
       void loadSession(false, true);
     },
     [accountScope, generation, failAccount, loadSession],
+  );
+  const loseSession = useCallback(
+    (reason?: AccountFailure) => {
+      // Revocation can reject an outstanding read before the logout reply
+      // arrives. Let the explicit logout settle the account first.
+      if (accountOperation.current && signOutUnconfirmed.current) return;
+      recoverAccount(reason);
+    },
+    [recoverAccount],
   );
   useEffect(() => {
     if (!browserMode) return;
@@ -1027,7 +1036,7 @@ function App() {
             { authorization, csrfToken, onUnavailable },
           ),
         isCurrent: active,
-        loseSession,
+        loseSession: recoverAccount,
         failAccount,
         discardDrafts,
         confirmed: (logoutUrl) => {
