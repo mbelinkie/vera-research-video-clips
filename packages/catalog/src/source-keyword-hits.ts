@@ -13,12 +13,13 @@ import {
   sourceListPredicates,
   sourceLoggedCountsSql,
 } from "./library-queries.ts";
+import { SourceTextMatcherVersion } from "./source-keyword-text-cache.ts";
 import { normalizeTagName } from "./topics.ts";
 
 /** Only the exact active identity contributes counts. In particular the
  * historical fallback used by the legacy keyword settings/list must never
- * make an actionable current hit. The complete non-video projection plugs
- * into identities/counts below in the next slice. */
+ * make an actionable current hit. Retained non-video text has the same
+ * exact-current policy through the versioned derived cache. */
 export async function readSourceKeywordHits(
   db: Pick<SqlDatabase, "query">,
   projectId: string,
@@ -29,7 +30,7 @@ export async function readSourceKeywordHits(
   const direction = query.direction === "asc" ? "ASC" : "DESC";
   const orderBy =
     query.sort === "hits"
-      ? `COALESCE(h.selected_total, -1) ${direction}`
+      ? `h.selected_total ${direction} NULLS LAST`
       : query.sort === "title"
         ? `lower(s.bibliography #>> '{title,value}') ${direction} NULLS LAST`
         : `record.recent_sort_at ${direction} NULLS LAST`;
@@ -44,7 +45,8 @@ export async function readSourceKeywordHits(
      ), identities AS (
        SELECT record.project_id, record.id AS source_id, record.hidden_at,
               pv.active_transcript_version_id AS transcript_id,
-              exact.id AS scan_id, exact.keyword_counts,
+              exact.id AS scan_id, COALESCE(exact.keyword_counts, cached.keyword_counts) AS keyword_counts,
+              t.text_kind,t.content_key,cached.matcher_version,
               CASE
                 WHEN record.legacy_video_id IS NOT NULL THEN
                   CASE WHEN pv.active_transcript_version_id IS NULL THEN 'no_text'
@@ -52,7 +54,7 @@ export async function readSourceKeywordHits(
                        ELSE 'pending' END
                 WHEN record.kind='audio' AND record.details->>'role' IN
                   ('sound_effect','ambience','music') THEN 'no_speech'
-                WHEN record.kind IN ('web_page','pdf','audio','local_video') THEN 'pending'
+                WHEN t.content_key IS NOT NULL THEN COALESCE(cached.state,'pending')
                 ELSE 'no_text'
               END AS state
        FROM library_sources record
@@ -65,6 +67,10 @@ export async function readSourceKeywordHits(
          AND exact.keyword_set_version=p.keyword_set_version
          AND exact.scanner_schema_version=$6
          AND exact.state='completed'
+       LEFT JOIN current_source_keyword_text t ON (t.project_id,t.source_id)=(record.project_id,record.id)
+       LEFT JOIN source_keyword_text_hits cached ON (cached.project_id,cached.source_id)=(t.project_id,t.source_id)
+         AND cached.content_key=t.content_key AND cached.keyword_set_version=p.keyword_set_version
+         AND cached.matcher_version=$11
        WHERE record.project_id=$1
      ), counts AS (
        SELECT i.project_id, i.source_id, k.id AS keyword_id,
@@ -111,7 +117,7 @@ export async function readSourceKeywordHits(
      ), page AS (
        SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
               record.hidden_at IS NOT NULL AS hidden, m.pos,
-              h.state, h.selected_total, h.selected_counts, h.transcript_id, h.scan_id
+              h.state, h.selected_total, h.selected_counts, h.transcript_id, h.scan_id, h.text_kind, h.content_key, h.matcher_version
        FROM (SELECT * FROM matched ORDER BY pos LIMIT $9 OFFSET $10) m
        JOIN project_library_sources s ON (s.project_id,s.id)=(m.project_id,m.id)
        JOIN library_sources record ON (record.project_id,record.id)=(s.project_id,s.id)
@@ -139,6 +145,7 @@ export async function readSourceKeywordHits(
       query.subtype ?? null,
       query.limit,
       query.offset,
+      SourceTextMatcherVersion,
     ],
   );
   if (!result)
@@ -158,11 +165,17 @@ export async function readSourceKeywordHits(
         counts: row.selected_counts,
         identity:
           row.state === "complete"
-            ? {
-                kind: "video",
-                transcriptVersionId: row.transcript_id,
-                scanId: row.scan_id,
-              }
+            ? row.scan_id
+              ? {
+                  kind: "video",
+                  transcriptVersionId: row.transcript_id,
+                  scanId: row.scan_id,
+                }
+              : {
+                  kind: row.text_kind,
+                  contentKey: row.content_key,
+                  matcherVersion: row.matcher_version,
+                }
             : null,
       },
     })),

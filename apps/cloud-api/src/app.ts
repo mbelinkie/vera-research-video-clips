@@ -2,7 +2,10 @@ import {
   budgetedYouTubeSearch,
   type SearchBudget,
 } from "./youtube-search-budget.ts";
-import type { PdfProcessor } from "@research-video/media/pdf-documents";
+import {
+  extractPdfText,
+  type PdfProcessor,
+} from "@research-video/media/pdf-documents";
 import { registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
@@ -2801,7 +2804,15 @@ export function createCloudApi(
       const actor = await authenticate(request);
       const query = SourceKeywordHitsQuerySchema.parse(request.body);
       reply.header("cache-control", "private, no-store");
-      return catalog.listSourceKeywordHits(actor, projectId, query);
+      const page = await catalog.listSourceKeywordHits(actor, projectId, query);
+      // The response is a coherent snapshot; derive missing text counts off
+      // the request path. A later authorized refresh sees the new revision.
+      void catalog
+        .refreshSourceKeywordText(actor, projectId, extractPdfText)
+        .catch(() => {
+          request.log.warn("Source keyword text refresh failed");
+        });
+      return page;
     },
   );
 

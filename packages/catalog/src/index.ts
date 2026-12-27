@@ -1,3 +1,10 @@
+import {
+  discoverSourceTextInputs,
+  sourceTextAliases,
+  countSourceText,
+  publishSourceTextHits,
+  type PdfTextReader,
+} from "./source-keyword-text-cache.ts";
 import { readSourceKeywordHits } from "./source-keyword-hits.ts";
 import {
   ObservedShellModeSchema,
@@ -10173,6 +10180,56 @@ export class SharedProjectCatalog {
       );
       return response;
     });
+  }
+
+  private sourceTextRefresh: Promise<void> | undefined;
+
+  /** Bounded read-through lane: no paid work, and no request waits for PDF
+   * parsing. Missing exact cache rows survive restart and are rediscovered
+   * on the next authorized Sources read. */
+  refreshSourceKeywordText(
+    actor: AuthenticatedActor,
+    projectId: string,
+    readPdf: PdfTextReader,
+  ): Promise<void> {
+    if (this.sourceTextRefresh) return this.sourceTextRefresh;
+    const refresh = async () => {
+      const snapshot = await this.transaction(
+        async () => {
+          await this.authorize(actor, projectId, "read");
+          const inputs = await discoverSourceTextInputs(this.sql, projectId);
+          const aliases = inputs.length
+            ? await sourceTextAliases(this.sql, projectId)
+            : [];
+          return { inputs, aliases };
+        },
+        { repeatableRead: true },
+      );
+      for (const input of snapshot.inputs) {
+        let result:
+          | Awaited<ReturnType<typeof countSourceText>>
+          | { state: "error"; counts: [] };
+        try {
+          result = await countSourceText(
+            this.sql,
+            this.store,
+            input,
+            snapshot.aliases,
+            readPdf,
+          );
+        } catch {
+          result = { state: "error", counts: [] };
+        }
+        await this.transaction(async () => {
+          await this.authorize(actor, projectId, "read");
+          await publishSourceTextHits(this.sql, input, result);
+        });
+      }
+    };
+    this.sourceTextRefresh = refresh().finally(() => {
+      this.sourceTextRefresh = undefined;
+    });
+    return this.sourceTextRefresh;
   }
 
   /** Authorization, enabled vocabulary and current hit projection share one

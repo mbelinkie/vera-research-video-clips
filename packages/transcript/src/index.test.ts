@@ -2391,3 +2391,37 @@ describe("provider-acquired SRT normalization", () => {
     ]);
   });
 });
+
+it("counts retained text with exact language, NFKC, overlapping aliases and repeated phrases", async () => {
+  const { scanKeywordText } = await import("./index.ts");
+  const keywordId = "keyword";
+  const aliases = [
+    { keywordId, aliasId: "a", language: "mul", phrase: "climate" },
+    { keywordId, aliasId: "b", language: "mul", phrase: "climate change" },
+    { keywordId, aliasId: "c", language: "en", phrase: "warming" },
+  ];
+  expect(
+    scanKeywordText(
+      "ＣＬＩＭＡＴＥ change, climate; warming climatechange",
+      undefined,
+      aliases,
+    ).map((h) => h.firstTerm),
+  ).toEqual([0, 2]);
+  expect(
+    scanKeywordText("climate change, climate; warming", "en", aliases),
+  ).toHaveLength(3);
+  expect(scanKeywordText("warming", "en-US", aliases)).toEqual([]);
+  expect(
+    scanKeywordText(
+      [
+        { text: "climate climate", startMs: 100, endMs: 500 },
+        { text: "change", startMs: 500, endMs: 800 },
+      ],
+      undefined,
+      aliases,
+    ).map((h) => h.startMs),
+  ).toEqual([100, 100]);
+  expect(() =>
+    scanKeywordText("x".repeat(2_000_001), undefined, aliases),
+  ).toThrow(/limit/);
+});

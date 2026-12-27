@@ -797,11 +797,18 @@ const SourceKeywordTotalSchema = z.strictObject({
   occurrenceCount: SourceKeywordCountSchema,
   sourceCount: SourceKeywordCountSchema,
 });
-const SourceKeywordContentIdentitySchema = z.strictObject({
-  kind: z.literal("video"),
-  transcriptVersionId: IdSchema,
-  scanId: IdSchema,
-});
+const SourceKeywordContentIdentitySchema = z.union([
+  z.strictObject({
+    kind: z.literal("video"),
+    transcriptVersionId: IdSchema,
+    scanId: IdSchema,
+  }),
+  z.strictObject({
+    kind: z.enum(["web_page", "saved_page", "pdf", "audio", "local_video"]),
+    contentKey: z.string().regex(/^[a-f0-9]{64}$/),
+    matcherVersion: z.number().int().positive(),
+  }),
+]);
 const CompleteSourceKeywordHitsSchema = z
   .strictObject({
     state: z.literal("complete"),
@@ -817,7 +824,7 @@ const CompleteSourceKeywordHitsSchema = z
     "Completed hit totals must agree with their distinct sparse counts.",
   );
 const IncompleteSourceKeywordHitsSchema = z.strictObject({
-  state: z.enum(["pending", "no_text", "no_speech"]),
+  state: z.enum(["pending", "no_text", "no_speech", "error"]),
   total: z.null(),
   counts: z.tuple([]),
   identity: z.null(),
@@ -878,8 +885,11 @@ export const SourceKeywordHitsPageSchema = z
           source.projectId === page.projectId &&
           source.hidden === (page.query.hidden === "only") &&
           (hits.state !== "complete" ||
-            source.kind === "youtube" ||
-            source.kind === "provider_video") &&
+            (hits.identity.kind === "video"
+              ? source.kind === "youtube" || source.kind === "provider_video"
+              : hits.identity.kind === "saved_page"
+                ? source.kind === "web_page"
+                : hits.identity.kind === source.kind)) &&
           hits.counts.every(
             ({ keywordId }) =>
               enabled.has(keywordId.toLowerCase()) &&
