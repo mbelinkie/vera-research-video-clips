@@ -12,3 +12,8 @@ PLACEHOLDER. The approved text for this page comes from #841.
 
 If you sign in again in another tab with the same account, Research keeps
 the link you typed once it confirms you still have access to the project.
+
+If your session ends while a picture is saving, sign back in to the same
+account. In the reopened form, select the same picture and choose **Add file**
+again with the same details. If the first upload finished, VERA opens the still
+already saved in the Library.

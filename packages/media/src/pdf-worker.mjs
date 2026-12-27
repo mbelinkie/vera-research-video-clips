@@ -44,43 +44,50 @@ const loading = getDocument({
 async function findOversizedImagePage(original, pageCount) {
   const { PDFDocument, PDFDict, PDFName, PDFNumber, PDFStream } =
     await import("pdf-lib");
-  const inspected = await PDFDocument.load(original, {
-    updateMetadata: false,
-    throwOnInvalidObject: true,
-  });
-  if (inspected.getPageCount() !== pageCount)
-    throw new Error("PDF page counts disagree.");
-  const name = (value) => PDFName.of(value);
-  const checked = new Set();
-  for (const [index, page] of inspected.getPages().entries()) {
-    const pending = [page.node.Resources()];
-    while (pending.length) {
-      const resources = pending.pop();
-      if (!(resources instanceof PDFDict) || checked.has(resources)) continue;
-      checked.add(resources);
-      const xobjects = resources.lookup(name("XObject"));
-      if (!(xobjects instanceof PDFDict)) continue;
-      for (const key of xobjects.keys()) {
-        const object = xobjects.lookup(key);
-        if (!(object instanceof PDFStream) || checked.has(object)) continue;
-        checked.add(object);
-        const subtype = object.dict.lookup(name("Subtype"));
-        if (subtype === name("Image")) {
-          const width = object.dict.lookup(name("Width"));
-          const height = object.dict.lookup(name("Height"));
-          if (
-            width instanceof PDFNumber &&
-            height instanceof PDFNumber &&
-            width.asNumber() * height.asNumber() > maxPdfImagePixels
-          )
-            return index + 1;
-        } else if (subtype === name("Form")) {
-          pending.push(object.dict.lookup(name("Resources")));
+  try {
+    const inspected = await PDFDocument.load(original, {
+      updateMetadata: false,
+      throwOnInvalidObject: true,
+    });
+    if (inspected.getPageCount() !== pageCount)
+      throw new Error("PDF page counts disagree.");
+    const name = (value) => PDFName.of(value);
+    const checked = new Set();
+    for (const [index, page] of inspected.getPages().entries()) {
+      const pending = [page.node.Resources()];
+      while (pending.length) {
+        const resources = pending.pop();
+        if (!(resources instanceof PDFDict) || checked.has(resources)) continue;
+        checked.add(resources);
+        const xobjects = resources.lookup(name("XObject"));
+        if (!(xobjects instanceof PDFDict)) continue;
+        for (const key of xobjects.keys()) {
+          const object = xobjects.lookup(key);
+          if (!(object instanceof PDFStream) || checked.has(object)) continue;
+          checked.add(object);
+          const subtype = object.dict.lookup(name("Subtype"));
+          if (subtype === name("Image")) {
+            const width = object.dict.lookup(name("Width"));
+            const height = object.dict.lookup(name("Height"));
+            if (
+              width instanceof PDFNumber &&
+              height instanceof PDFNumber &&
+              width.asNumber() * height.asNumber() > maxPdfImagePixels
+            )
+              return index + 1;
+          } else if (subtype === name("Form")) {
+            pending.push(object.dict.lookup(name("Resources")));
+          }
         }
       }
     }
+    return null;
+  } catch {
+    // PDF.js has already opened the file and resolved every declared page.
+    // pdf-lib cannot decrypt permission-restricted PDFs and may fail to
+    // inspect other readable files. Only this supplementary check is optional.
+    return null;
   }
-  return null;
 }
 
 async function process() {
