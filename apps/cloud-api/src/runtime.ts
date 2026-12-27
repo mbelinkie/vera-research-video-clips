@@ -1,3 +1,4 @@
+import { publicClientKey } from "./public-client-limit.ts";
 import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
@@ -345,11 +346,16 @@ async function startCloudApiRuntime(
     }
     await bootstrapManagedResearch(catalog, authorization);
   }
+  const publicNetwork =
+    config.pilotPublicAuthMode === "vera"
+      ? publicClientKey(config.trustedProxyPeers)
+      : undefined;
   const browserAuth =
     config.cloudAuthMode === "browser"
       ? createBrowserAuth({
           publicOrigin: config.browserPublicOrigin!,
           trustedProxyPeers: config.trustedProxyPeers,
+          publicClientKey: publicNetwork,
           provider: createCognitoProvider({
             issuer: config.cognitoIssuer!,
             domain: config.cognitoDomain!,
@@ -421,6 +427,7 @@ async function startCloudApiRuntime(
       : {}),
     ...(shared ? { sharedAdmission: shared.lifetime } : {}),
     ...(browserAuth ? { browserAuth } : {}),
+    ...(publicNetwork ? { publicClientKey: publicNetwork } : {}),
     ...(pilot && browserAuth && process.env.PILOT_HOME
       ? {
           plannedDowntime: new PlannedDowntime(
@@ -802,6 +809,7 @@ async function startCloudApiRuntime(
     const listener = createCloudApi({
       ...apiDependencies,
       ...entry.auth,
+      publicClientKey: undefined,
       ...(authoring
         ? { authoring: { ...authoring, sessions: entry.frontDoor } }
         : {}),

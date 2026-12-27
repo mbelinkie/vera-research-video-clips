@@ -30,7 +30,13 @@ import {
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
-import { describeWait, RollingLimit, usageLimits } from "../usage-limits.ts";
+import type { PublicClientKey } from "../public-client-limit.ts";
+import {
+  describeWait,
+  PublicWindowLimit,
+  RollingLimit,
+  usageLimits,
+} from "../usage-limits.ts";
 import type { IdentityProvider } from "./provider.ts";
 import type { SessionVault } from "./session-vault.ts";
 
@@ -80,6 +86,8 @@ export interface BrowserAuth {
   onRequest(request: FastifyRequest): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   register(request: FastifyRequest, displayName: string): Promise<User>;
+  /** Live admitted account, including before profile registration. */
+  verifiedSubject(request: FastifyRequest): Promise<string | undefined>;
 }
 export type BrowserAuthOptions = {
   publicOrigin: string;
@@ -93,7 +101,8 @@ export type BrowserAuthOptions = {
   sessionVault?: SessionVault;
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
-  /** New sign-ins per verified Access identity. */
+  publicClientKey?: PublicClientKey | undefined;
+  /** New sign-ins per verified legacy Access identity. */
   signInLimit?: RollingLimit;
 };
 const AuthRejected = () => new AuthenticationError("Sign in to continue.");
@@ -178,6 +187,12 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       usageLimits.signIn.windowMs,
       now,
     );
+  const publicSignIns = new PublicWindowLimit(
+    usageLimits.signIn.perIdentity,
+    usageLimits.signIn.total,
+    usageLimits.signIn.windowMs,
+    now,
+  );
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
@@ -297,7 +312,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       ];
       if (
         forwarded.some((header) => request.headers[header] !== undefined) &&
-        !options.trustedProxyPeers.includes(request.ip)
+        !options.trustedProxyPeers.includes(
+          request.raw.socket.remoteAddress ?? "",
+        )
       )
         throw forbidden();
       if (
@@ -322,6 +339,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             throw forbidden();
         }
       }
+    },
+    async verifiedSubject(request) {
+      return (await admittedSession(request))?.subject;
     },
     async authenticate(request) {
       const session = await resolveSession(request);
@@ -357,7 +377,11 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         // Pending sign-ins share one capacity, so each verified person gets a
         // bounded part of it. Refuse before any database or sign-in work.
         const identity = accessIdentity(request);
-        const waitMs = identity ? signIns.take(identity) : 0;
+        const waitMs = options.publicClientKey
+          ? publicSignIns.take(options.publicClientKey(request))
+          : identity
+            ? signIns.take(identity)
+            : 0;
         if (waitMs > 0) {
           const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
           reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));

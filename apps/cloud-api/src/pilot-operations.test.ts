@@ -1,3 +1,4 @@
+import { publicClientKey } from "./public-client-limit.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
@@ -258,6 +259,59 @@ describe("Cloudflare Access verification at the laptop", () => {
 });
 
 describe("VERA public browser boundary without Access", () => {
+  it("limits public login before catalog or provider work, even with rotating spoofed headers", async () => {
+    let now = 0;
+    const pilotAdmissionClock = vi.fn(async () => 0);
+    const authorizeUrl = vi.fn(() => "https://idp.example/authorize");
+    const catalog = { pilotAdmissionClock } as unknown as SharedProjectCatalog;
+    const auth = createBrowserAuth({
+      publicOrigin: "https://research.example",
+      trustedProxyPeers: ["127.0.0.1"],
+      publicClientKey: publicClientKey(["127.0.0.1"]),
+      catalog,
+      provider: { authorizeUrl } as unknown as IdentityProvider,
+      now: () => now,
+    });
+    const app = createCloudApi({
+      catalog,
+      browserAuth: auth,
+      authenticate: auth.authenticate,
+    });
+    const login = (ip?: string, peer = "127.0.0.1") =>
+      app.inject({
+        url: "/cloud-api/auth/login",
+        remoteAddress: peer,
+        headers: {
+          host: "research.example",
+          ...(ip ? { "cf-connecting-ip": ip } : {}),
+          "cf-access-authenticated-user-email": "ignored@example.test",
+        },
+      });
+    try {
+      for (let i = 0; i < 15; i++)
+        expect((await login("203.0.113.9")).statusCode).toBe(303);
+      const refused = await login("::ffff:203.0.113.9");
+      expect(refused.statusCode).toBe(429);
+      expect(refused.headers["retry-after"]).toBe("300");
+      expect(refused.headers["set-cookie"]).toBeUndefined();
+      for (let i = 0; i < 15; i++)
+        expect((await login("203.0.113." + i, "192.0.2.1")).statusCode).toBe(
+          303,
+        );
+      expect((await login()).statusCode).toBe(429);
+      expect((await login("malformed")).statusCode).toBe(429);
+      for (let i = 0; i < 90; i++)
+        expect((await login("198.51.100." + i)).statusCode).toBe(303);
+      expect((await login("192.0.2.200")).statusCode).toBe(429);
+      expect(pilotAdmissionClock).toHaveBeenCalledTimes(120);
+      expect(authorizeUrl).toHaveBeenCalledTimes(120);
+      now += 300_000;
+      expect((await login("203.0.113.9")).statusCode).toBe(303);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("allows anonymous session and sign-in but refuses data, private paths and a wrong Host", async () => {
     const pilotAdmissionClock = vi.fn(async () => 0);
     const listProjects = vi.fn(async () => []);

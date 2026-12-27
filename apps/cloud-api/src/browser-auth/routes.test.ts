@@ -1,3 +1,6 @@
+import { publicClientKey } from "../public-client-limit.ts";
+import { UsageControl } from "../usage-control.ts";
+import { usageLimits } from "../usage-limits.ts";
 import { inviteAndAcceptFixtureMember } from "../../../../tests/fixtures/project-membership.ts";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,6 +79,8 @@ async function setup(
   pilotQuota = false,
   sourceLanguage?: string,
   accountCreator = false,
+  publicPilot = false,
+  smallWriteLimit = false,
 ) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
@@ -105,7 +110,11 @@ async function setup(
         }
       : undefined,
   );
+  const publicNetwork = publicPilot
+    ? publicClientKey(["127.0.0.1"])
+    : undefined;
   const auth = createBrowserAuth({
+    publicClientKey: publicNetwork,
     publicOrigin: origin,
     trustedProxyPeers: ["127.0.0.1"],
     catalog,
@@ -119,6 +128,18 @@ async function setup(
       catalog,
       authenticate: (request) => auth.authenticate(request),
       browserAuth: auth,
+      publicClientKey: publicNetwork,
+      ...(smallWriteLimit
+        ? {
+            usage: new UsageControl(
+              {
+                ...usageLimits.writes,
+                count: { ...usageLimits.writes.count, perPerson: 2 },
+              },
+              () => now,
+            ),
+          }
+        : {}),
       ...(accountCreator
         ? { accountCreatorSubject: identitySubject("alice") }
         : {}),
@@ -1426,7 +1447,13 @@ describe("browser BFF and catalog authorization", () => {
 });
 
 it("pairs once with same-origin consent, then queues an attributed video from Chrome with no VERA cookie", async () => {
-  const { db, login, inject } = await setup(undefined, true);
+  const { db, login, inject } = await setup(
+    undefined,
+    true,
+    undefined,
+    false,
+    true,
+  );
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
   const post = (
@@ -3452,3 +3479,36 @@ it("owner session logs a published English clip and reads the same Library item 
     ).rows,
   ).toEqual([]);
 }, 45_000);
+
+it("charges pre-profile writes to the verified account across browser sessions, not visitor headers", async () => {
+  const { login, inject } = await setup(
+    undefined,
+    false,
+    undefined,
+    false,
+    true,
+    true,
+  );
+  const first = await login("alice");
+  const second = await login("alice");
+  const other = await login("bob");
+  const register = (session: typeof first, ip: string, displayName: string) =>
+    inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: {
+        origin,
+        cookie: session.cookie,
+        "x-vera-csrf": session.csrf,
+        "cf-connecting-ip": ip,
+      },
+      payload: { displayName },
+    });
+  expect(first.state.registered).toBe(false);
+  expect((await register(first, "203.0.113.1", " ")).statusCode).toBe(400);
+  expect((await register(second, "203.0.113.2", " ")).statusCode).toBe(400);
+  const refused = await register(first, "203.0.113.3", "Alice");
+  expect(refused.statusCode).toBe(429);
+  expect(refused.json().error.code).toBe("person_write_limit");
+  expect((await register(other, "203.0.113.1", "Bob")).statusCode).toBe(200);
+});

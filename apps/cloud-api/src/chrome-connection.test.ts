@@ -1,3 +1,4 @@
+import { publicClientKey } from "./public-client-limit.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -656,4 +657,50 @@ it("still limits pairings where no Access guard runs", async () => {
       429,
       tooMany,
     );
+});
+
+it("bounds public pair creation even after consumption, with a global cap and shared fallback", async () => {
+  const person = await user("Public pairing");
+  const listener = createCloudApi({
+    catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+    authenticate: authenticateDevBearer,
+    publicClientKey: publicClientKey(["127.0.0.1"]),
+  });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const pair = (ip?: string, peer = "127.0.0.1") =>
+    listener.inject({
+      method: "POST",
+      url: gateway + "/pair",
+      remoteAddress: peer,
+      headers: { origin, ...(ip ? { "cf-connecting-ip": ip } : {}) },
+      payload: { digest: randomBytes(32).toString("hex") },
+    });
+  try {
+    for (let i = 0; i < 12; i++) {
+      const result = await pair("203.0.113.9");
+      expect(result.statusCode, result.body).toBe(200);
+      const approved = await listener.inject({
+        method: "POST",
+        url: consent,
+        headers: person.headers,
+        payload: result.json(),
+      });
+      expect(approved.statusCode, approved.body).toBe(200);
+    }
+    const churn = await pair("::ffff:203.0.113.9");
+    gatewayError(churn, 429, tooMany);
+    expect(churn.headers["retry-after"]).toBe("300");
+    for (let i = 0; i < 12; i++)
+      expect((await pair("203.0.113." + i, "192.0.2.1")).statusCode).toBe(200);
+    gatewayError(await pair(), 429, tooMany);
+    for (let i = 0; i < 104; i++)
+      expect((await pair("198.51.100." + i)).statusCode).toBe(200);
+    gatewayError(await pair("192.0.2.200"), 429, tooMany);
+    clock.mockReturnValue(now + 300_000);
+    expect((await pair("203.0.113.9")).statusCode).toBe(200);
+  } finally {
+    clock.mockRestore();
+    await listener.close();
+  }
 });

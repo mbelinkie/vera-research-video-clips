@@ -14,7 +14,7 @@ import {
 } from "./app.ts";
 import { accessIdentity } from "./cloudflare-access.ts";
 import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
+import { PublicWindowLimit, usageLimits } from "./usage-limits.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture } from "./extension-capture.ts";
 import { saveChromePage } from "./saved-pages.ts";
@@ -46,6 +46,13 @@ export function registerChromeConnection(
   deps: CloudApiDependencies,
 ) {
   const { catalog } = deps;
+  const limits = usageLimits.pairing;
+  const publicPairings = new PublicWindowLimit(
+    limits.perNetwork,
+    limits.total,
+    limits.windowMs,
+    () => Date.now(),
+  );
   const pending = new Map<
     string,
     {
@@ -106,21 +113,31 @@ export function registerChromeConnection(
             "Only the paired Chrome extension can use this connection.",
           );
       });
-      gateway.post("/pair", { bodyLimit: 512 }, async (request) => {
+      gateway.post("/pair", { bodyLimit: 512 }, async (request, reply) => {
         const { digest } = z
           .strictObject({ digest: hexKey })
           .parse(request.body);
         prune();
-        const owner = pairingOwner(request);
+        const owner = deps.publicClientKey?.(request) ?? pairingOwner(request);
         if (
-          pending.size >= 128 ||
+          pending.size >= limits.total ||
           [...pending.values()].filter((entry) => entry.owner === owner)
-            .length >= 12
+            .length >= limits.perNetwork
         )
           fail(
             429,
             "Too many connections are pending. Try again in five minutes.",
           );
+        if (deps.publicClientKey) {
+          const wait = publicPairings.take(owner);
+          if (wait) {
+            reply.header("retry-after", Math.ceil(wait / 1000));
+            fail(
+              429,
+              "Too many connections are pending. Try again in five minutes.",
+            );
+          }
+        }
         const requestId = randomUUID();
         const code = String(randomInt(0, 100_000_000)).padStart(8, "0");
         pending.set(requestId, {

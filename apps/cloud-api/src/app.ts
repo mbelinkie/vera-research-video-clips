@@ -253,6 +253,7 @@ import {
 } from "./audio-import.ts";
 import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
+import type { PublicClientKey } from "./public-client-limit.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { registerPageRoutes } from "./page-routes.ts";
@@ -291,7 +292,10 @@ export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
-  browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
+    Partial<Pick<BrowserAuth, "verifiedSubject">>;
+  /** Only the configured public VERA tunnel listener may set this. */
+  publicClientKey?: PublicClientKey | undefined;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
@@ -734,7 +738,12 @@ export function createCloudApi(
   // The front door charges Authoring's requests and live edits to the same
   // allowance itself, after its own checks (#890). Sign-in limits hold for both.
   if (usage && browserAuth)
-    installUsageLimits(app, { usage, catalog, authenticate });
+    installUsageLimits(app, {
+      usage,
+      catalog,
+      authenticate,
+      verifiedSubject: browserAuth.verifiedSubject,
+    });
 
   // A gated person's Authoring address opens the project in Research, which
   // also explains having no access or no such project (#306).
