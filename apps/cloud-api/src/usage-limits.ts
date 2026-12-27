@@ -17,6 +17,8 @@ export const usageLimits = {
     sessionsPerAccount: 20,
   },
   pairing: { perNetwork: 12, total: 128, windowMs: 5 * 60_000 },
+  /** Separate running places before the shared maintenance lock. */
+  ingress: { access: 2, signOut: 2 },
   writes: {
     /** Saves, uploads and other changes started per window. */
     count: { perPerson: 600, perProject: 2_400, windowMs: 5 * 60_000 },
@@ -26,15 +28,18 @@ export const usageLimits = {
       perProject: 10 * 1024 ** 3,
       windowMs: 24 * 60 * 60_000,
     },
-    /** Changes still running at one moment. In Authoring, reads as well. */
-    inFlight: { perPerson: 20, perProject: 60 },
     /**
-     * Authoring requests that wait for one of those places instead of being
+     * Requests still running at one moment, including shared catalog reads.
+     * A full 30-row Research page peaked at 36 concurrent reads (#1052).
+     */
+    inFlight: { perPerson: 48, perProject: 60 },
+    /**
+     * Requests that wait for one of those places instead of being
      * refused (#890). A browser sends at most about 100 at once to one address,
      * so opening pages, several tabs included, is never refused.
      */
     waiting: { perPerson: 100 },
-    /** Live edits: 20 a second over all tabs. More wait; none is refused. */
+    /** Live edits and session-checking messages: 20 a second over all tabs. */
     typing: { perPerson: 40, windowMs: 2_000 },
   },
   /**

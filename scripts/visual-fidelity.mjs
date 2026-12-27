@@ -723,6 +723,37 @@ export function validateRegionMap(map, references) {
       region.authority,
     );
     validateMembersRosterPreset(label, region);
+    // #1009: r5 adds the Source view strip above the same locked r14 body.
+    // Reflow only those two design frames; never crop or resize the app.
+    if (region.design.frameHeight !== undefined) {
+      const heights = region.design.frameHeight;
+      invariant(
+        region.kind === "region" &&
+          region.status === "locked" &&
+          region.authority === "research-r14" &&
+          reference.id === region.authority &&
+          region.reference.entry === "review" &&
+          [
+            "research.source.web-page.article",
+            "research.source.web-page.failed",
+          ].includes(region.id) &&
+          region.app?.contentViewport === undefined &&
+          region.viewports.length === 2 &&
+          heights &&
+          typeof heights === "object" &&
+          !Array.isArray(heights) &&
+          Object.keys(heights).length === 2 &&
+          heights["1280x800"] === 737.9375 &&
+          heights["1024x768"] === 701.9375 &&
+          ["1280x800", "1024x768"].every(
+            (viewport) =>
+              region.viewports.includes(viewport) &&
+              regionAt(region, viewport).design.frame ===
+                `#F${viewport.split("x")[0]}`,
+          ),
+        `${label}: frameHeight requires the two approved r14 web-page lock heights`,
+      );
+    }
     // A floating panel's rounded corners show the page behind it, which is not
     // part of the panel. This blanks that page on both sides; it masks nothing
     // of the panel. Only the Members panels locked
@@ -1161,6 +1192,8 @@ export function regionAt(region, viewport) {
   };
   if (region.design.frame !== undefined)
     design.frame = perViewport(region.design.frame, viewport);
+  if (region.design.frameHeight !== undefined)
+    design.frameHeight = perViewport(region.design.frameHeight, viewport);
   return { ...region, design };
 }
 
