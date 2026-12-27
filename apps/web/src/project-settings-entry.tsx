@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
+import { css } from "./lifted/lift-runtime.generated.tsx";
 import "./lifted/vera-project-members.generated.css";
 import "./research-settings-r7.css";
 import "./archived-projects.css";
@@ -43,7 +44,10 @@ export function SettingsDidNotLoad({ onClose }: { onClose(): void }) {
   return (
     <div className="ps-scrim">
       <div
-        className="ps-dialog ps-closure"
+        className="ps-dialog"
+        style={css(
+          "width:min(460px,100%);height:auto;max-height:100%;overflow:auto;grid-template-rows:none;gap:12px;padding:14px 16px 16px",
+        )}
         role="alertdialog"
         aria-modal="true"
         aria-label="Project settings"
@@ -55,14 +59,20 @@ export function SettingsDidNotLoad({ onClose }: { onClose(): void }) {
           onClose();
         }}
       >
-        <p id="settings-did-not-load" className="ps-closure-body">
+        <p
+          id="settings-did-not-load"
+          style={css(
+            "margin:0;font:400 13px/1.5 Inter,sans-serif;color:#d9dce2",
+          )}
+        >
           Project settings didn’t load. Reload the page, then open them again.
         </p>
-        <div className="ps-actions ps-closure-actions">
+        <div style={css("display:flex;justify-content:flex-end;gap:8px")}>
           <button
             ref={close}
             type="button"
-            className="ps-btn ps-btn-tall"
+            className="ps-btn"
+            style={css("height:34px;padding:0 14px;font-size:12.5px")}
             onClick={onClose}
           >
             Close

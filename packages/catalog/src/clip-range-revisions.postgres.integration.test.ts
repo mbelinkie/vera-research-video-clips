@@ -9,6 +9,7 @@ import {
 } from "@research-video/db-cloud";
 import { currentExportWorkerAdvertisement } from "@research-video/export-settings";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { SharedProjectCatalog } from "./index.ts";
 
 const pgUrl = process.env.VERA49_TEST_PG_URL;
@@ -161,6 +162,7 @@ describe.skipIf(!enabled)(
           const raceProject = await left.createProject(owner, {
             name: `Retry/save ${winner} winner`,
           });
+          await confirmRightsBasis(left, owner, raceProject.id);
           const trackId = randomUUID();
           const evidence = {
             language: "en",
