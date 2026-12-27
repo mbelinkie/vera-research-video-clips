@@ -1108,8 +1108,9 @@ export function ResearchCatalog({
     }
   }
   // Hide or Unhide an item for the whole project (r14 hideItem). Hiding in
-  // the default view closes its detail and Undo takes focus; unhiding in
-  // Show hidden closes it too. Show hidden ends with the last hidden item.
+  // the default view closes its detail and Undo takes focus if it is still
+  // selected when acknowledged; unhiding in Show hidden closes it too.
+  // Show hidden ends with the last hidden item.
   function hideFailed(caught: unknown, hide: boolean) {
     setUndoItem(undefined);
     const verb = hide ? "hide" : "unhide";
@@ -1140,18 +1141,21 @@ export function ResearchCatalog({
       hide && hideId ? { id: item.id, projectId, hideId } : undefined;
     setUndoItem(receipt);
     const closes = hide !== libHidden;
-    if (closes) {
+    const stillSelected = selectedId.current === item.id;
+    if (closes && stillSelected) {
       selectedId.current = "";
       setSelectedItemId("");
     }
     if (!hide && libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
-    setFocusTarget(
-      receipt
-        ? '[data-f="lib-undo"]'
-        : closes
-          ? '[data-f="search"]'
-          : '[data-f="item-menu"]',
-    );
+    if (stillSelected) {
+      setFocusTarget(
+        receipt
+          ? '[data-f="lib-undo"]'
+          : closes
+            ? '[data-f="search"]'
+            : '[data-f="item-menu"]',
+      );
+    }
     setRetry((value) => value + 1);
   }
   async function deleteQuote(item: LibraryEntry) {
