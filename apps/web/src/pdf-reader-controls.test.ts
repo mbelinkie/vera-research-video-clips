@@ -14,10 +14,8 @@ import {
   localPdfRect,
   matchesForPdfPage,
   mergePdfMatches,
-  pdfInkBlends,
+  pdfBoldInk,
   pdfInkClip,
-  pdfInkRuns,
-  pdfInkSlices,
   pdfMatchGeometry,
   pdfMatchScroll,
 } from "./pdf-reader-geometry.ts";
@@ -167,72 +165,61 @@ it("anchors a split-item match to verified original UTF-16 nodes, and refuses st
   expect(get?.({ page: 2, start: 2, end: 9 })).toBeUndefined();
 });
 
-it("thickens keyword letters by darkening or lightening, whichever the letters nearby are", () => {
-  // Each part is so many slices of four columns, with a letter's stem in the
-  // second column, over eight rows. The top and bottom rows are clear.
-  const blends = (...parts: [number, number[], number[]][]) => {
-    const columns = parts.flatMap(([slices, background, ink]) =>
-      Array.from({ length: slices * 4 }, (_, i) => ({
-        background,
-        ink: i % 4 === 1 ? ink : background,
-      })),
-    );
-    const pixels = Array.from({ length: 8 }, (_, row) =>
-      columns.map(({ background, ink }) => [
-        ...(row > 0 && row < 7 ? ink : background),
-        255,
-      ]),
-    ).flat(2);
-    return pdfInkBlends(pixels, columns.length, columns.length / 4).join(" ");
-  };
-  const white = [255, 255, 255];
-  const black = [0, 0, 0];
-  const gray = [180, 180, 180];
-  const all = (blend: string, times: number) => Array(times).fill(blend);
-  expect(blends([6, white, black])).toBe(all("multiply", 6).join(" "));
-  expect(blends([6, black, white])).toBe(all("lighten", 6).join(" "));
-  expect(blends([6, [20, 40, 90], [250, 240, 200]])).toBe(
-    all("lighten", 6).join(" "),
-  );
-  expect(blends([6, [255, 255, 150], black])).toBe(all("darken", 6).join(" "));
-  // The background changes partway along the phrase, or the letters do too.
-  for (const [left, right] of [
-    [12, 5],
-    [5, 12],
-    [6, 6],
-  ] as const) {
-    expect(blends([left, gray, black], [right, white, black])).toBe(
-      [...all("darken", left), ...all("multiply", right)].join(" "),
-    );
-    expect(blends([left, black, white], [right, white, black])).toBe(
-      [...all("lighten", left), ...all("multiply", right)].join(" "),
-    );
-  }
-  expect(blends([1, black, white])).toBe("lighten");
-});
-it("cuts a keyword into slices along its line, and rejoins equal neighbours", () => {
-  const line = { left: 10, top: 20, width: 100, height: 20 };
-  expect(pdfInkSlices(line)).toEqual({ vertical: false, count: 20 });
-  expect(pdfInkSlices({ ...line, width: 20, height: 100 })).toEqual({
-    vertical: true,
-    count: 20,
+it("adds bold only where there are letters, whatever is behind them", () => {
+  // One row of gray levels: the page, and the same page without its text.
+  const row = (levels: number[]) => ({
+    data: new Uint8ClampedArray(levels.flatMap((v) => [v, v, v, 255])),
+    width: levels.length,
+    height: 1,
   });
-  // Too short to tell which way it runs.
-  expect(pdfInkSlices({ ...line, width: 15 }).count).toBe(1);
+  const bold = (page: number[], paper: number[], shift = 1) => {
+    const ink = pdfBoldInk(row(page), row(paper), shift);
+    return page.map((level, i) => {
+      const [dark, light] = [ink.darken, ink.lighten].map((data) =>
+        data?.[i * 4 + 3] ? data[i * 4]! : undefined,
+      );
+      const darkened = level * ((dark ?? 255) / 255);
+      return Math.round(255 - ((255 - darkened) * (255 - (light ?? 0))) / 255);
+    });
+  };
+  const white = [255, 255, 255, 255, 255];
+  expect(bold([255, 255, 0, 255, 255], white)).toEqual([255, 255, 0, 0, 255]);
+  expect(bold([0, 0, 255, 0, 0], [0, 0, 0, 0, 0])).toEqual([0, 0, 255, 255, 0]);
+  // Half a pixel at a time, as on an ordinary screen.
+  expect(bold([255, 255, 0, 255, 255], white, 0.5)).toEqual([
+    255, 255, 0, 128, 255,
+  ]);
+  // Black letters either side of the edge between gray and white.
+  const edge = [115, 115, 115, 255, 255, 255, 255];
+  expect(bold([115, 0, 115, 255, 0, 255, 255], edge)).toEqual([
+    115, 0, 0, 255, 0, 0, 255,
+  ]);
+  expect(bold([115, 115, 0, 0, 255, 255, 255], edge)).toEqual([
+    115, 115, 0, 0, 0, 255, 255,
+  ]);
+  // White letters on black beside black letters on white.
   expect(
-    pdfInkRuns({ ...line, width: 80 }, false, [
-      "darken",
-      "darken",
-      "multiply",
-      "multiply",
-    ]),
-  ).toEqual([
-    { blend: "darken", rect: { left: 10, top: 20, width: 40, height: 20 } },
-    { blend: "multiply", rect: { left: 50, top: 20, width: 40, height: 20 } },
-  ]);
-  expect(pdfInkRuns(line, true, ["lighten", "lighten"])).toEqual([
-    { blend: "lighten", rect: line },
-  ]);
+    bold([0, 255, 0, 255, 0, 255, 255], [0, 0, 0, 255, 255, 255, 255]),
+  ).toEqual([0, 255, 255, 255, 0, 0, 255]);
+  // No letters: nothing to add.
+  const none = pdfBoldInk(row(edge), row(edge), 1);
+  expect(none.lighten).toBeUndefined();
+});
+it("bolds a scan's letters from its picture, and never thins dark ones", () => {
+  const row = (levels: number[]) => ({
+    data: new Uint8ClampedArray(levels.flatMap((v) => [v, v, v, 255])),
+    width: levels.length,
+    height: 1,
+  });
+  const scan = row([240, 240, 20, 240, 240]);
+  const dark = pdfBoldInk(scan, scan, 1);
+  expect(dark.lighten).toBeUndefined();
+  expect(dark.darken?.[3 * 4 + 3]).toBe(255);
+  expect(dark.darken?.[4 * 4 + 3]).toBe(0);
+  const banner = row([10, 10, 240, 10, 10]);
+  const light = pdfBoldInk(banner, banner, 1);
+  expect(light.darken).toBeUndefined();
+  expect(light.lighten?.[3 * 4 + 3]).toBe(255);
 });
 it("starts a keyboard selection at the first text in view by position, not by PDF text order", () => {
   // Ten-unit characters, twelve high: [text, left, top].

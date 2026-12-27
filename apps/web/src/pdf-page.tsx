@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AnnotationMode,
+  OPS,
   TextLayer,
+  type PageViewport,
   type PDFDocumentProxy,
   type RenderTask,
 } from "pdfjs-dist";
@@ -13,15 +15,12 @@ import {
 } from "./pdf-reader-controls.tsx";
 import {
   firstPdfTextInView,
-  pdfInkBlends,
+  pdfBoldInk,
   pdfInkClip,
-  pdfInkRuns,
-  pdfInkSlices,
   pdfMatchGeometry,
   pdfMatchScroll,
   pdfTextInView,
   type PageRect,
-  type PdfInkBlend,
 } from "./pdf-reader-geometry.ts";
 import {
   matchItemRanges,
@@ -81,6 +80,8 @@ export function PdfPage({
     zoom: PdfZoom;
     width: number;
     layer: TextLayer;
+    viewport: PageViewport;
+    transform: number[];
   }>();
   const [failed, setFailed] = useState<{
     pdf: PDFDocumentProxy;
@@ -151,17 +152,18 @@ export function PdfPage({
       );
       canvasElement.width = raster.width;
       canvasElement.height = raster.height;
+      const transform = [
+        canvasElement.width / viewport.width,
+        0,
+        0,
+        canvasElement.height / viewport.height,
+        0,
+        0,
+      ];
       render = selected.render({
         canvas: canvasElement,
         viewport,
-        transform: [
-          canvasElement.width / viewport.width,
-          0,
-          0,
-          canvasElement.height / viewport.height,
-          0,
-          0,
-        ],
+        transform,
         annotationMode: AnnotationMode.DISABLE,
       });
       textLayer = new TextLayer({
@@ -188,6 +190,8 @@ export function PdfPage({
           zoom,
           width: availableWidth,
           layer: textLayer,
+          viewport,
+          transform,
         });
         setStatus(layer.textContent?.trim() ? "ready" : "image");
       }
@@ -240,61 +244,89 @@ export function PdfPage({
     if (!source || !source.width || !source.height) return;
     const ownerDocument = original.ownerDocument;
     const scale = source.width / pageElement.getBoundingClientRect().width;
-    // Sample every keyword in one small read of the page: a strip each, eight
-    // rows high and four columns to a slice, with its line laid left to right.
-    const [stripHeight, perSlice, sheetWidth] = [8, 4, 1024];
-    let [x, y] = [0, 0];
-    const strips = rects.map((rect) => {
-      const { vertical, count } = pdfInkSlices(rect);
-      const width = count === 1 ? stripHeight : count * perSlice;
-      if (x + width > sheetWidth) [x, y] = [0, y + stripHeight];
-      const strip = { rect, vertical, count, width, x, y };
-      x += width;
-      return strip;
-    });
-    const samples = ownerDocument.createElement("canvas");
-    samples.width = sheetWidth;
-    samples.height = y + stripHeight;
-    const sampler = samples.getContext("2d", { willReadFrequently: true });
-    if (!sampler) return;
-    sampler.imageSmoothingEnabled = false;
-    const groups = new Map<PdfInkBlend, PageRect[]>();
-    for (const { rect, vertical, width, x, y } of strips) {
-      if (vertical) sampler.setTransform(0, 1, 1, 0, x, y);
-      else sampler.setTransform(1, 0, 0, 1, x, y);
-      sampler.drawImage(
-        source,
-        rect.left * scale,
-        rect.top * scale,
-        rect.width * scale,
-        rect.height * scale,
-        0,
-        0,
-        vertical ? stripHeight : width,
-        vertical ? width : stripHeight,
-      );
-    }
-    for (const { rect, vertical, count, width, x, y } of strips) {
-      const { data } = sampler.getImageData(x, y, width, stripHeight);
-      const blends = pdfInkBlends(data, width, count);
-      for (const run of pdfInkRuns(rect, vertical, blends)) {
-        const group = groups.get(run.blend);
-        if (group) group.push(run.rect);
-        else groups.set(run.blend, [run.rect]);
+    const sheet = () => {
+      const canvas = ownerDocument.createElement("canvas");
+      canvas.width = source.width;
+      canvas.height = source.height;
+      return canvas;
+    };
+    // The same page again without its text, to tell letters from what is
+    // behind them. Only pages with a keyword need it.
+    const paper = sheet();
+    let cancelled = false;
+    let render: RenderTask | undefined;
+    async function embolden() {
+      const selected = await current!.pdf.getPage(current!.page);
+      if (cancelled) return;
+      render = selected.render({
+        canvas: paper,
+        viewport: current!.viewport,
+        transform: current!.transform,
+        annotationMode: AnnotationMode.DISABLE,
+        operationsFilter: (index, { fnArray }) =>
+          fnArray[index] !== OPS.showText,
+      });
+      await render.promise;
+      if (cancelled) return;
+      const from = source!.getContext("2d")!;
+      const behind = paper.getContext("2d")!;
+      const layers = { darken: sheet(), lighten: sheet() };
+      const used = new Set<keyof typeof layers>();
+      const shift = 0.5 * scale;
+      const margin = Math.floor(shift) + 1;
+      for (const rect of rects) {
+        const left = Math.floor(rect.left * scale);
+        const top = Math.max(0, Math.floor(rect.top * scale));
+        const area = [
+          left - margin,
+          top,
+          Math.ceil((rect.left + rect.width) * scale) - left + margin,
+          Math.min(
+            source!.height,
+            Math.ceil((rect.top + rect.height) * scale),
+          ) - top,
+        ] as const;
+        if (area[2] <= margin || area[3] <= 0) continue;
+        const ink = pdfBoldInk(
+          from.getImageData(...area),
+          behind.getImageData(...area),
+          shift,
+        );
+        for (const kind of ["darken", "lighten"] as const) {
+          const pixels = ink[kind];
+          if (!pixels) continue;
+          used.add(kind);
+          layers[kind]
+            .getContext("2d")!
+            .putImageData(
+              new ImageData(pixels, area[2], area[3]),
+              area[0],
+              area[1],
+              margin,
+              0,
+              area[2] - margin,
+              area[3],
+            );
+        }
+      }
+      for (const kind of used) {
+        const layer = layers[kind];
+        layer.style.mixBlendMode = kind === "darken" ? "multiply" : "screen";
+        layer.style.clipPath = `path("${pdfInkClip(rects)}")`;
+        ink!.append(layer);
       }
     }
-    // Reinforce the original raster's ink horizontally, not the approximate
-    // PDF.js text-layer glyphs. Most pages need only the one layer.
-    for (const [blend, group] of groups) {
-      const copy = ownerDocument.createElement("canvas");
-      copy.width = source.width;
-      copy.height = source.height;
-      copy.getContext("2d")?.drawImage(source, 0.5 * scale, 0);
-      copy.style.mixBlendMode = blend;
-      copy.style.clipPath = `path("${pdfInkClip(group)}")`;
-      ink.append(copy);
-    }
-    return () => ink.replaceChildren();
+    void embolden()
+      // Bold is an aid. A page that cannot be drawn twice still reads.
+      .catch(() => undefined)
+      .finally(() => {
+        paper.width = paper.height = 0;
+      });
+    return () => {
+      cancelled = true;
+      render?.cancel();
+      ink.replaceChildren();
+    };
   }, [current, indexedPage, keywordMatches]);
 
   useLayoutEffect(() => {

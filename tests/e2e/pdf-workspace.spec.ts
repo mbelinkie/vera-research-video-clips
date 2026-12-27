@@ -592,49 +592,85 @@ async function pdfWorkspaceScenario(
         "opacity",
         "0",
       );
-      const light = async (words: string) => {
-        const line = page2.locator("span", { hasText: words });
+      const ink = page2.locator(".pdf-search-ink");
+      await expect(ink.locator("canvas")).not.toHaveCount(0);
+      /** What the bold changes in each word's own part of the page picture. */
+      const changes = async (phrase: string) => {
+        const line = page2.locator("span", { hasText: phrase });
         await line.scrollIntoViewIfNeeded();
         const clip = (await line.boundingBox())!;
-        const picture = await page.screenshot({ clip });
-        return page.evaluate(async (source) => {
-          const image = new Image();
-          image.src = `data:image/png;base64,${source}`;
-          await image.decode();
-          const canvas = document.createElement("canvas");
-          canvas.width = image.width;
-          canvas.height = image.height;
-          const context = canvas.getContext("2d")!;
-          context.drawImage(image, 0, 0);
-          const { data } = context.getImageData(
-            0,
-            0,
-            image.width,
-            image.height,
-          );
-          let sum = 0;
-          for (let i = 0; i < data.length; i += 4) sum += data[i]!;
-          return {
-            mean: sum / (data.length / 4),
-            corner: [...data.slice(0, 3)],
-          };
-        }, picture.toString("base64"));
-      };
-      const ink = page2.locator(".pdf-search-ink");
-      const compare = async (words: string) => {
+        const words = await line.evaluate((element) => {
+          const node = element.firstChild!;
+          const left = element.getBoundingClientRect().left;
+          return [...node.textContent!.matchAll(/\S+/g)].map((word) => {
+            const range = document.createRange();
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            const rect = range.getBoundingClientRect();
+            return [rect.left - left, rect.right - left] as const;
+          });
+        });
         await ink.evaluate((el) => (el.style.display = "none"));
-        const plain = await light(words);
+        const plain = await page.screenshot({ clip });
         await ink.evaluate((el) => (el.style.display = ""));
-        const bold = await light(words);
-        // Blending rounds; one level in 255 cannot be seen.
-        bold.corner.forEach((value, i) =>
-          expect(Math.abs(value - plain.corner[i]!)).toBeLessThanOrEqual(1),
+        const bold = await page.screenshot({ clip });
+        return page.evaluate(
+          async ({ pictures, words }) => {
+            const [before, after] = await Promise.all(
+              pictures.map(async (source) => {
+                const image = new Image();
+                image.src = `data:image/png;base64,${source}`;
+                await image.decode();
+                const canvas = document.createElement("canvas");
+                canvas.width = image.width;
+                canvas.height = image.height;
+                const context = canvas.getContext("2d")!;
+                context.drawImage(image, 0, 0);
+                return context.getImageData(0, 0, image.width, image.height);
+              }),
+            );
+            return {
+              corner: [
+                [...before!.data.slice(0, 3)],
+                [...after!.data.slice(0, 3)],
+              ],
+              words: words.map(([from, to]) => {
+                const word = { lighter: 0, darker: 0, first: 0 };
+                for (let i = 0; i < before!.data.length; i += 4) {
+                  const x = (i / 4) % before!.width;
+                  if (x < from || x > to) continue;
+                  const change = after!.data[i]! - before!.data[i]!;
+                  if (change > 0) word.lighter++;
+                  if (change < 0) word.darker++;
+                  // The first letter alone, about a third of the line's height.
+                  if (x < from + before!.height / 3) word.first += change;
+                }
+                return word;
+              }),
+            };
+          },
+          {
+            pictures: [plain.toString("base64"), bold.toString("base64")],
+            words,
+          },
         );
-        return bold.mean - plain.mean;
       };
-      expect(await compare("Storm surge")).toBeGreaterThan(2);
-      expect(await compare("Tidal flood")).toBeLessThan(-2);
-      expect(await compare("Infrastructure policy")).toBeLessThan(-2);
+      const banked = await changes("Storm surge");
+      expect(banked.corner[1]).toEqual(banked.corner[0]);
+      for (const word of banked.words) {
+        expect(word.darker).toBe(0);
+        expect(word.lighter).toBeGreaterThan(50);
+        expect(word.first).toBeGreaterThan(100);
+      }
+      for (const phrase of ["Tidal flood", "Infrastructure policy"]) {
+        const found = await changes(phrase);
+        expect(found.corner[1]).toEqual(found.corner[0]);
+        for (const word of found.words) {
+          expect(word.lighter).toBe(0);
+          expect(word.darker).toBeGreaterThan(50);
+          expect(word.first).toBeLessThan(-100);
+        }
+      }
 
       // A role without a name is shown in the Library.
       await tabToReader();

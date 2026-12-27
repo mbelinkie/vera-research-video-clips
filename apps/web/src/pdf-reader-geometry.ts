@@ -107,72 +107,64 @@ export function pdfInkClip(rects: readonly PageRect[]) {
     .join(" ");
 }
 
-export type PdfInkBlend = "multiply" | "darken" | "lighten";
+type Raster = { data: Uint8ClampedArray; width: number; height: number };
 
-/** A keyword is thickened in short slices along its line, because what is
- * behind it can change partway: a highlight that stops, or a dark cell. */
-export function pdfInkSlices({ width, height }: PageRect) {
-  const vertical = height > width;
-  const [along, across] = vertical ? [height, width] : [width, height];
-  // About four slices to a line's height. A box this short could be a line
-  // running either way, so it stays whole.
-  const count =
-    along < 2 * across
-      ? 1
-      : Math.min(256, Math.max(1, Math.round((along / across) * 4)));
-  return { vertical, count };
-}
-
-/** How to thicken the letters in each slice without changing what is behind
- * them. `pixels` samples the keyword with its line running left to right. The
- * background is the middle value of the slice and its near neighbours, since
- * letters cover less than half of a line. The slice itself counts twice, so
- * the background next door does not win at the edge between two. */
-export function pdfInkBlends(
-  pixels: ArrayLike<number>,
-  columns: number,
-  slices: number,
-): PdfInkBlend[] {
-  const wide = columns / slices;
-  const light: number[][] = Array.from({ length: slices }, () => []);
-  for (let i = 0; i * 4 + 3 < pixels.length; i++)
-    light[Math.floor((i % columns) / wide)]!.push(
-      0.299 * pixels[i * 4]! +
-        0.587 * pixels[i * 4 + 1]! +
-        0.114 * pixels[i * 4 + 2]!,
-    );
-  return light.map((own, i) => {
-    const near = light
-      .slice(Math.max(0, i - 2), i + 3)
-      .concat([own])
-      .flat()
-      .sort((a, b) => a - b);
-    const background = near[near.length >> 1] ?? 255;
-    const ink = own.reduce((sum, each) => sum + each - background, 0);
-    if (ink > 0) return "lighten";
-    return background >= 250 ? "multiply" : "darken"; // 250 and up is paper
-  });
-}
-
-/** Join neighbouring slices that are thickened the same way. */
-export function pdfInkRuns(
-  { left, top, width, height }: PageRect,
-  vertical: boolean,
-  blends: readonly PdfInkBlend[],
-) {
-  const runs: { blend: PdfInkBlend; rect: PageRect }[] = [];
-  for (let from = 0, to = 0; from < blends.length; from = to) {
-    const blend = blends[from]!;
-    while (to < blends.length && blends[to] === blend) to++;
-    const [start, size] = [from / blends.length, (to - from) / blends.length];
-    runs.push({
-      blend,
-      rect: vertical
-        ? { left, top: top + height * start, width, height: height * size }
-        : { left: left + width * start, top, width: width * size, height },
-    });
+/** The extra ink that makes the letters in one part of a page bold: the
+ * page's own letters again, `shift` pixels to the right. `paper` is the same
+ * part drawn without its text, so every pixel's letters are known exactly and
+ * nothing behind them can change. `darken` is for a multiply layer and
+ * `lighten` for a screen layer; pixels without extra ink stay transparent.
+ *
+ * In a scan the letters belong to the picture and the two rasters are equal.
+ * Then the picture itself is shifted, only ever darker, or only ever lighter
+ * where it is nearly black. */
+export function pdfBoldInk(page: Raster, paper: Raster, shift: number) {
+  const { width, height } = page;
+  const darken = new Uint8ClampedArray(page.data.length);
+  const lighten = new Uint8ClampedArray(page.data.length);
+  const least = 3; // Below this a difference is rounding, not ink.
+  let letters = false;
+  for (let i = 0; i < page.data.length && !letters; i++)
+    letters = Math.abs(page.data[i]! - paper.data[i]!) >= least;
+  let nearlyBlack = false;
+  if (!letters) {
+    const green = page.data.filter((_, i) => i % 4 === 1).sort();
+    nearlyBlack = green[green.length >> 1]! < 64;
   }
-  return runs;
+  const whole = Math.floor(shift);
+  const part = shift - whole;
+  let [anyDark, anyLight] = [false, false];
+  for (let y = 0; y < height; y++)
+    for (let x = whole + 1; x < width; x++) {
+      const at = (y * width + x) * 4;
+      const near = at - whole * 4;
+      const moved = ({ data }: Raster, channel: number) =>
+        data[near + channel]! * (1 - part) + data[near - 4 + channel]! * part;
+      const dark = [255, 255, 255];
+      const light = [0, 0, 0];
+      let [darker, lighter] = [false, false];
+      for (let channel = 0; channel < 3; channel++) {
+        const ink = moved(page, channel);
+        const behind = letters
+          ? moved(paper, channel)
+          : page.data[at + channel]!;
+        if (behind - ink >= least && !nearlyBlack) {
+          dark[channel] = (255 * ink) / behind;
+          darker = true;
+        } else if (ink - behind >= least && (letters || nearlyBlack)) {
+          light[channel] = (255 * (ink - behind)) / (255 - behind);
+          lighter = true;
+        }
+      }
+      if (darker) darken.set([...dark, 255], at);
+      if (lighter) lighten.set([...light, 255], at);
+      anyDark ||= darker;
+      anyLight ||= lighter;
+    }
+  return {
+    darken: anyDark ? darken : undefined,
+    lighten: anyLight ? lighten : undefined,
+  };
 }
 
 export function pdfMatchScroll(
