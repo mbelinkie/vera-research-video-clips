@@ -7161,6 +7161,59 @@ describe("project clips CSV", () => {
 });
 
 describe("clip comment authority and atomic first comment", () => {
+  it.each([
+    { body: "Music swells @12:34", mentionsAlice: false },
+    { body: "Not sure, ask @alice...", mentionsAlice: true },
+  ])(
+    "preserves ordinary @ text in comments and first comments: $body",
+    async ({ body, mentionsAlice }) => {
+      const { catalog } = await authorityCatalog();
+      const owner = authorityActor("ordinary-mention-owner");
+      const alice = authorityActor("ordinary-mention-alice");
+      await catalog.registerUser(owner, "Owner", "ordinary_owner");
+      await catalog.registerUser(alice, "Alice", "alice");
+      const project = await catalog.createProject(owner, {
+        name: "Ordinary mention punctuation",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        alice.userId,
+        "researcher",
+      );
+      const mentions = mentionsAlice
+        ? [{ id: alice.userId, handle: "alice", displayName: "Alice" }]
+        : [];
+      const clip = await catalog.createClipCandidate(owner, project.id, {
+        ...clipCandidateFixtureInput("ordinary-mention-clip"),
+        firstComment: { body },
+      });
+      expect(clip.firstComment).toMatchObject({ body, mentions });
+      const comment = await catalog.createClipComment(
+        owner,
+        project.id,
+        clip.id,
+        {
+          idempotencyKey: "ordinary-mention-comment",
+          body,
+        },
+      );
+      expect(comment).toMatchObject({ body, mentions });
+      await expect(
+        catalog.readClipComment(owner, project.id, clip.id, comment.id),
+      ).resolves.toEqual(comment);
+      await expect(
+        catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          clip.firstComment!.id,
+        ),
+      ).resolves.toEqual(clip.firstComment);
+    },
+  );
+
   it.each(["jordan.okafor", "ab"])(
     "projects email-free Discord names (%s) while keeping invitation, roster and comment history IDs",
     async (username) => {

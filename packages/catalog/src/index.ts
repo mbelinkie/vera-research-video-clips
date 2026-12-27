@@ -24170,12 +24170,22 @@ export class SharedProjectCatalog {
         ),
       ),
     ].slice(0, 50);
-    // A literal trailing period is a valid handle character. Resolve the
-    // exact token first, then a trailing sentence period if no such handle
-    // exists; never fall back from an existing non-member to a member.
+    // Prefer a real expanded handle, then sentence punctuation, then the
+    // prefix that the old mention grammar would have recognized. Newly
+    // recognized text (e.g. @12:34) is not a mention if no handle resolves.
+    const tokens = handles.map((handle) => ({
+      legacy: /^[a-z][a-z0-9_]{2,31}/u.exec(handle)?.[0],
+      candidates: [
+        handle,
+        handle.replace(/\.$/u, ""),
+        handle.replace(/\.+$/u, ""),
+      ],
+    }));
     const candidates = [
       ...new Set(
-        handles.flatMap((handle) => [handle, handle.replace(/\.$/u, "")]),
+        tokens.flatMap(({ legacy, candidates }) =>
+          legacy ? [...candidates, legacy] : candidates,
+        ),
       ),
     ];
     const matches = candidates.length
@@ -24193,17 +24203,23 @@ export class SharedProjectCatalog {
     const byHandle = new Map(
       matches.rows.map((row) => [row.normalized_handle, row]),
     );
-    const selected = handles.map(
-      (handle) =>
-        byHandle.get(handle) ?? byHandle.get(handle.replace(/\.$/u, "")),
-    );
-    if (selected.some((row) => !row?.member_user_id)) {
-      throw new CatalogInvalidRequestError(
-        "Every @mention must resolve to a current member of this project.",
-      );
+    const selected: DbRow[] = [];
+    for (const { legacy, candidates } of tokens) {
+      const row =
+        candidates.map((handle) => byHandle.get(handle)).find(Boolean) ??
+        (legacy ? byHandle.get(legacy) : undefined);
+      if (!row && !legacy) continue;
+      // Preserve rejection of old-style unresolved mentions and known
+      // non-members. Never fall back from a real non-member to a member.
+      if (!row?.member_user_id) {
+        throw new CatalogInvalidRequestError(
+          "Every @mention must resolve to a current member of this project.",
+        );
+      }
+      selected.push(row);
     }
     const mentions = {
-      rows: [...new Map(selected.map((row) => [row!.id, row!])).values()],
+      rows: [...new Map(selected.map((row) => [row.id, row])).values()],
     };
     await this.database.query(
       "DELETE FROM clip_comment_mentions WHERE comment_id = $1",
