@@ -292,7 +292,10 @@ describe("r7 Rights basis", () => {
   };
 
   it("moves focus when the change form opens and closes without waiting for a frame", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json(confirmedRights)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(confirmedRights)),
+    );
     vi.stubGlobal("requestAnimationFrame", () => 1);
     panel = await renderPanel(render("owner"));
     await select("general");
