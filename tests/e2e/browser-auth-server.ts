@@ -28,7 +28,7 @@ import {
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import { SharedAdmissionGate } from "../../scripts/pilot-host/shared-admission-fence.ts";
 import { SharedProcessAdmission } from "../../scripts/pilot-host/shared-process-admission.ts";
-import { UsageControl } from "../../apps/cloud-api/src/usage-control.ts";
+import { requestPersonPlace } from "../../apps/cloud-api/src/usage-control.ts";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { SqlYouTubeSearchBudget } from "../../apps/cloud-api/src/youtube-search-budget.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
@@ -250,18 +250,8 @@ const sharedAdmission = await SharedProcessAdmission.start(
   identity,
   "research",
 );
-const ordinaryReads = new WeakSet();
-const usage = new (class extends UsageControl {
-  override async takePlace(...args: Parameters<UsageControl["takePlace"]>) {
-    await super.takePlace(...args);
-    const [request, , scope] = args;
-    if (scope === "person" && request.method === "GET")
-      ordinaryReads.add(request);
-  }
-})();
 const app = createCloudApi({
   sharedAdmission,
-  usage,
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
@@ -328,7 +318,7 @@ const app = createCloudApi({
   localArtifacts: { store, issuer, objectRoot },
 });
 app.addHook("onSend", async (request, reply) => {
-  if (ordinaryReads.has(request))
+  if (request.method === "GET" && requestPersonPlace(request))
     reply.header("x-fixture-research-place", "taken");
 });
 app.post<{ Body: { down: boolean } }>(

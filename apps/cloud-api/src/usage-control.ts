@@ -53,6 +53,10 @@ type Work = {
 };
 const work = new WeakMap<FastifyRequest, Work>();
 
+/** The signed-in account whose running place this request already holds. */
+export const requestPersonPlace = (request: FastifyRequest) =>
+  work.get(request)?.personPlace;
+
 /** Runs `release` once the request's own work has really ended. */
 export function onWorkEnd(request: FastifyRequest, release: () => void) {
   const state = work.get(request);
@@ -169,7 +173,7 @@ export class UsageControl {
       request,
       scopes.filter(
         ([scope, key]) =>
-          scope !== "person" || work.get(request)?.personPlace !== key,
+          scope !== "person" || requestPersonPlace(request) !== key,
       ),
     );
     for (const [scope, key] of scopes) {
@@ -235,7 +239,7 @@ export class UsageControl {
       throw clientLeft();
     }
     onWorkEnd(request, release);
-    if (scope === "person" || scope === "access") state.personPlace = key;
+    if (scope === "person") state.personPlace = key;
   }
 
   private spend(scope: "person" | "project", key: string, charge: Charge) {

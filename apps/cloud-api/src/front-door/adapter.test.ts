@@ -385,6 +385,7 @@ async function frontDoor(
   });
   return {
     app,
+    catalog,
     port,
     origin,
     host,
@@ -1091,7 +1092,9 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       );
       cleanup.push(() => rm(web, { recursive: true, force: true }));
       await writeFile(join(web, "index.html"), "<main>Research</main>");
-      await writeFile(join(web, "research-test.js"), "void 0;");
+      const assetPath = "/assets/research-test.js";
+      await mkdir(join(web, "assets"));
+      await writeFile(join(web, assetPath), "void 0;");
       await registerWebApp(f.app, web);
       await f.start();
       const someoneElse = f.headers(f.signIn("two"));
@@ -1105,7 +1108,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       };
       const measure = () =>
         Promise.all([
-          open(`/p/${other}/research`, "/research-test.js", reads),
+          open(`/p/${other}/research`, assetPath, reads),
           open(
             `/p/${other}/authoring`,
             `/authoring/projects/${other}/document`,
@@ -1124,8 +1127,10 @@ describe("Research request places with the maintenance lock (#1052)", () => {
           const path = reloads ? `/p/${project}/research` : reads;
           const response = await send(f.port, "GET", path, who);
           if (reloads) {
-            const asset = await send(f.port, "GET", "/research-test.js", who);
+            const asset = await send(f.port, "GET", assetPath, who);
+            expect(response.body).toBe("<main>Research</main>");
             expect(asset.status).toBe(200);
+            expect(asset.body).toBe("void 0;");
           }
           if (response.status === 429) refused++;
           finished++;
@@ -1135,6 +1140,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       let neighbour: ReturnType<typeof measure> | undefined;
       try {
         const holding = reloads ? 0 : inFlight.perPerson;
+        // All reloads and assets must finish with the real disk lock held.
         if (reloads)
           await vi.waitFor(() => expect(finished).toBe(512), {
             timeout: 5_000,
@@ -1222,7 +1228,9 @@ describe("Research request places with the maintenance lock (#1052)", () => {
   it("keeps sign-out, playback and original downloads available with every ordinary place occupied", async () => {
     const { lifetime, lockPath } = await sharedLock();
     const enter = vi.spyOn(lifetime, "enter");
-    const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
+    const usage = new UsageControl();
+    const takePlace = vi.spyOn(usage, "takePlace");
+    const f = await frontDoor({ extra: { sharedAdmission: lifetime, usage } });
     const { perPerson } = usageLimits.writes.inFlight;
     const who = f.signIn();
     const signOut = async (url: string) => {
@@ -1248,8 +1256,18 @@ describe("Research request places with the maintenance lock (#1052)", () => {
         get(picture + "/original"),
       ]);
     let independent: ReturnType<typeof open> | undefined;
+    let previews: Promise<Awaited<ReturnType<typeof get>>[]> = Promise.resolve(
+      [],
+    );
     try {
       await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(perPerson));
+      previews = Promise.all([
+        get(still + "/display"),
+        get(picture + "/display"),
+      ]);
+      await vi.waitFor(() =>
+        expect(takePlace).toHaveBeenCalledTimes(perPerson + 2),
+      );
       independent = open();
       await vi.waitFor(() =>
         expect(enter).toHaveBeenCalledTimes(perPerson + 5),
@@ -1276,6 +1294,10 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       expect(image.body).toBe(bytes);
     }
     await busy;
+    for (const preview of await previews) {
+      expect(preview.statusCode).toBe(200);
+      expect(preview.headers["content-disposition"]).toBeUndefined();
+    }
     expect(f.revoked).toHaveLength(2);
   });
 
@@ -1283,6 +1305,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     const { lifetime, lockPath } = await sharedLock();
     const enter = vi.spyOn(lifetime, "enter");
     const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
+    const revoke = vi.spyOn(f.catalog, "revokeBrowserSession");
     const browsers = [f.signIn(), f.signIn(), f.signIn()];
     const signOut = (
       who: (typeof browsers)[number],
@@ -1322,7 +1345,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       independent = [signOut(browsers[1]!, 0), signOut(browsers[2]!, 1)];
       await vi.waitFor(() => expect(validated).toBe(duplicateCount + 2));
       expect(enter).toHaveBeenCalledTimes(usageLimits.ingress.signOut);
-      expect(f.state.revokedSessions.size).toBe(0);
+      expect(revoke).not.toHaveBeenCalled();
     } finally {
       await rmdir(lockPath);
       await Promise.all([...duplicates, ...independent]);
@@ -1334,6 +1357,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       ).toEqual([expect.objectContaining({ value: "", maxAge: 0 })]);
     }
     expect(enter).toHaveBeenCalledTimes(browsers.length);
+    expect(revoke).toHaveBeenCalledTimes(browsers.length);
     for (const { cookie } of browsers) {
       const id = cookie.split("=")[1]!;
       expect(f.state.revokedSessions.has(digestSecret(id))).toBe(true);

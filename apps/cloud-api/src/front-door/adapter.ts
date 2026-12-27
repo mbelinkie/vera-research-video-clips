@@ -212,7 +212,7 @@ export function sharedSignOut(
 ): SignOutHandler {
   const known = new WeakMap<
     FastifyRequest,
-    { key: string; subject: string; signOut: SignOutHandler }
+    { key: string; subject: string; sessions: FrontDoorSessions }
   >();
   app.addHook("onRequest", async (request) => {
     if (!isSharedSignOut(request)) return;
@@ -223,22 +223,21 @@ export function sharedSignOut(
       known.set(request, {
         key: session.key,
         subject: session.subject,
-        signOut: (request, reply) => sessions.signOut(request, reply),
+        sessions,
       });
   });
   const running = new InFlightLimit();
   const revoke = async (
-    subject: string,
-    signOut: SignOutHandler,
+    session: { subject: string; sessions: FrontDoorSessions },
     request: FastifyRequest,
     reply: FastifyReply,
   ) => {
     // The wait is bounded by validated sessions, one operation per session.
     // Finish revoking even if the request that started it disconnects.
     const release = await running.enterInTurn(
-      subject,
+      session.subject,
       usageLimits.ingress.signOut,
-      subject,
+      session.subject,
       Infinity,
       () => {},
     );
@@ -247,7 +246,7 @@ export function sharedSignOut(
     try {
       const lease = await enterSharedHttp(lifetime);
       try {
-        const result = await signOut(request, reply);
+        const result = await session.sessions.signOut(request, reply);
         return { result, cookies: reply.getHeader("set-cookie") };
       } finally {
         await lease.complete();
@@ -266,7 +265,7 @@ export function sharedSignOut(
       if (cookies) reply.header("set-cookie", cookies);
       return result;
     }
-    const operation = revoke(session.subject, session.signOut, request, reply);
+    const operation = revoke(session, request, reply);
     pending.set(session.key, operation);
     try {
       return (await operation).result;
