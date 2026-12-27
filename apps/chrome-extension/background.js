@@ -747,6 +747,10 @@ async function pdfDraft(tab) {
   const url = safePageUrl(tab.url);
   if (!url) throw new Error(PDF_UNAVAILABLE_MESSAGE);
   const address = new URL(url);
+  // Research stores and shows the link, so a secret can't go with it. Without
+  // that parameter the site could return a different PDF: save nothing.
+  if (address.searchParams.size !== new URL(tab.url).searchParams.size)
+    throw new Error(PDF_UNAVAILABLE_MESSAGE);
   const file = address.pathname.split("/").pop();
   let filename = file;
   try {

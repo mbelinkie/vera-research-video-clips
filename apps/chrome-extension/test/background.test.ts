@@ -463,6 +463,31 @@ describe("PDF capture", () => {
       }),
     );
   });
+  it("refuses a PDF link that needs a secret-looking parameter, without repeating it", async () => {
+    const fixture = createFixture({
+      activeTab: {
+        ...source,
+        url: "https://example.test/bill.pdf?session=synthetic-2023&bill=12",
+      },
+      documentType: "application/pdf",
+    });
+    await loadWorker(fixture.chrome);
+    expect(
+      await runtimeMessage(
+        fixture,
+        { type: "vera.capture.start", kind: "pdf" },
+        { url: fixture.chrome.runtime.getURL("popup.html") },
+      ),
+    ).toEqual({
+      ok: false,
+      error:
+        "VERA couldn't open this PDF. Download it, then add the file in Research.",
+    });
+    expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
+    expect(
+      JSON.stringify(fixture.chrome.storage.local.set.mock.calls),
+    ).not.toContain("synthetic-2023");
+  });
   it("does not transmit a local PDF and gives the Research instruction", async () => {
     const fixture = createFixture({
       activeTab: { ...source, url: "file:///fixture/local.pdf" },
