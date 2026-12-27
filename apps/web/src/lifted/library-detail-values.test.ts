@@ -385,6 +385,21 @@ describe("Library detail values (r14 detail panel)", () => {
       qpText: "None recorded",
       qpEditLabel: "Add quoted person",
     });
+    // A role can be recorded without a name.
+    expect(
+      liftedLibraryDetailValues(
+        state({
+          item: {
+            ...quote,
+            content: { text: "Agreed.", speakerTitle: "Committee chair" },
+          } as LibraryItem,
+        }),
+      ).d,
+    ).toMatchObject({
+      qpText: "Committee chair",
+      qpEditLabel: "Edit",
+      qpStyle: expect.not.stringContaining("italic"),
+    });
     expect(nobody.qpStyle).toContain("font-style:italic");
   });
 

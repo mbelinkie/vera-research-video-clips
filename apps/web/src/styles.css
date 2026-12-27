@@ -5387,6 +5387,10 @@ h1 {
   color: #e8cf95;
 }
 
+.selected-quote-fields {
+  display: contents;
+}
+
 .research-sources-keyword-filter {
   display: flex;
   align-items: center;
