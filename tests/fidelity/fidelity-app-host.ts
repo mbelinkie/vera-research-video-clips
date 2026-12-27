@@ -325,7 +325,14 @@ if (releaseTranscript)
   app.post("/api/fixture/release-transcript", async (request, reply) => {
     if ((await auth.authenticate(request)).userId !== actor.userId)
       return reply.code(403).send();
-    await releaseTranscript();
+    // The fixture clock jumps a minute per catalog read. Concurrent browser
+    // polling must not spend the synthetic worker's lease during publication.
+    pinClock(catalogNow().toISOString());
+    try {
+      await releaseTranscript();
+    } finally {
+      pinClock(null);
+    }
     return reply.code(204).send();
   });
 // As in production, so a reload of an open project works (#287).

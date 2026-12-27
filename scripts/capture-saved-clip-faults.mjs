@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { chromium } from "@playwright/test";
+import { fullyVisible } from "./capture-visibility.mjs";
 import {
   localReady,
   openAppPage,
@@ -51,27 +52,10 @@ async function run(desktop, width, height) {
       if (strict) problems.push(`${name} ${label}: ${error.message}`);
     }
   };
-  /** All of it is inside the window, and nothing covers its middle. */
   const seen = async (target) => {
     await target.waitFor({ state: "visible", timeout: 5_000 });
     await target.scrollIntoViewIfNeeded();
-    assert.ok(
-      await target.evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-          box.x + box.width / 2,
-          box.y + box.height / 2,
-        );
-        return (
-          box.left >= 0 &&
-          box.top >= 0 &&
-          box.right <= innerWidth &&
-          box.bottom <= innerHeight &&
-          (node.contains(hit) || hit?.contains(node))
-        );
-      }),
-      "it is cut off or covered",
-    );
+    assert.ok(await target.evaluate(fullyVisible), "it is cut off or covered");
   };
   const rail = page.getByRole("complementary", { name: "Player" });
   const library = page.getByRole("region", { name: "Research library" });
