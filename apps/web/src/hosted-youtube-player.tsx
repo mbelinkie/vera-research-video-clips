@@ -230,6 +230,7 @@ export const BrowserYouTubePlayer = forwardRef<
     let failed = false;
     readyRef.current = false;
     setState("loading");
+    setPlaying(false);
     setRefusal(undefined);
     const container = mountRef.current;
     const mount = document.createElement("div");

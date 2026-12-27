@@ -5,12 +5,14 @@ import { asCloudDatabase } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import type { YouTubeComment } from "@research-video/contracts";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import {
   freshComments,
   YouTubeComments,
   youtubeCommentReader,
 } from "./youtube-comments.ts";
 import { searchQuotaDay } from "./youtube-search-budget.ts";
+import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
 const A = "M7lc1UVf-VE";
 const B = "dQw4w9WgXcQ";
@@ -187,6 +189,7 @@ describe("durable comment polling and delivery", () => {
     });
     expect(claims.find(Boolean)?.faces).toHaveLength(3);
     const reservation = claims.find(Boolean)!;
+    expect(await service.present(f.owner.userId, randomUUID())).toBeNull();
     expect(
       await service.present(f.outsider.userId, reservation.reservationId),
     ).toBeNull();
@@ -301,6 +304,119 @@ describe("durable comment polling and delivery", () => {
     expect(
       await service.present(f.owner.userId, late!.reservationId),
     ).toBeNull();
+  });
+
+  it("revokes a waiting reservation when real membership is removed", async () => {
+    const f = await fixture();
+    const project = await f.project(f.owner, "First", A);
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      project.id,
+      f.other.userId,
+      "viewer",
+    );
+    const service = new YouTubeComments(
+      f.db,
+      async () => ({
+        comments: [comment("recent", 1)],
+      }),
+      f.clock,
+    );
+    await service.sweep();
+    const reservation = await service.claim(f.other.userId);
+    expect(reservation?.comment.id).toBe("recent");
+    const membership = (await f.catalog.listMembers(f.owner, project.id)).find(
+      (member) => member.userId === f.other.userId,
+    )!;
+    await f.catalog.removeMember(
+      f.owner,
+      project.id,
+      f.other.userId,
+      membership.version,
+    );
+    expect(
+      await service.present(f.other.userId, reservation!.reservationId),
+    ).toBeNull();
+    expect(await service.claim(f.other.userId)).toBeNull();
+    expect(await service.claim(f.owner.userId)).not.toBeNull();
+  });
+
+  it("binds every HTTP operation to the authenticated registered account", async () => {
+    const f = await fixture();
+    await f.project(f.owner, "First", A);
+    const service = new YouTubeComments(
+      f.db,
+      async () => ({
+        comments: [comment("recent", 1)],
+      }),
+      f.clock,
+    );
+    await service.sweep();
+    const app = createCloudApi({
+      catalog: f.catalog,
+      authenticate: authenticateDevBearer,
+      youtubeComments: service,
+    });
+    const endpoint = "/api/session/youtube-comments";
+    const headers = (actor: typeof f.owner) => ({
+      authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+    });
+    try {
+      for (const [method, url, payload] of [
+        ["GET", endpoint, undefined],
+        ["PATCH", endpoint, { enabled: false }],
+        ["POST", endpoint + "/claim", {}],
+        ["POST", endpoint + "/present", { reservationId: randomUUID() }],
+        ["POST", endpoint + "/guidance", {}],
+      ] as const) {
+        expect((await app.inject({ method, url, payload })).statusCode).toBe(
+          401,
+        );
+      }
+      const owner = await app.inject({
+        method: "POST",
+        url: endpoint + "/claim",
+        headers: headers(f.owner),
+        payload: {},
+      });
+      expect(owner.statusCode).toBe(200);
+      expect(owner.headers["cache-control"]).toBe("no-store");
+      const reservationId = owner.json().card.reservationId;
+      const foreign = await app.inject({
+        method: "POST",
+        url: endpoint + "/present",
+        headers: headers(f.outsider),
+        payload: { reservationId },
+      });
+      expect(foreign.json()).toEqual({ card: null });
+      const forged = await app.inject({
+        method: "PATCH",
+        url: endpoint,
+        headers: headers(f.outsider),
+        payload: { enabled: false, userId: f.owner.userId },
+      });
+      expect(forged.statusCode).toBe(400);
+      const own = await app.inject({
+        method: "PATCH",
+        url: endpoint,
+        headers: headers(f.outsider),
+        payload: { enabled: false },
+      });
+      expect(own.json()).toEqual({ enabled: false });
+      expect(await service.preference(f.owner.userId)).toEqual({
+        enabled: true,
+      });
+      const present = await app.inject({
+        method: "POST",
+        url: endpoint + "/present",
+        headers: headers(f.owner),
+        payload: { reservationId },
+      });
+      expect(present.json().card.comment.id).toBe("recent");
+    } finally {
+      await app.close();
+    }
   });
 
   it("is silent on upstream failure, quota exhaustion and expiry; no-key sweeps still purge", async () => {

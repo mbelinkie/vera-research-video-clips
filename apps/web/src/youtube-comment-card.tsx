@@ -148,7 +148,11 @@ export function CommentCard({
           {card.title}
         </strong>
         <div className="yt-comment-label">
-          New YouTube comment ↗ <img src="/youtube-logo.svg" alt="YouTube" />
+          New YouTube comment ↗{" "}
+          <img
+            src={import.meta.env.BASE_URL + "youtube-logo.svg"}
+            alt="YouTube"
+          />
         </div>
         <div className="yt-comment-author">
           <Avatar {...card.comment} />
@@ -194,6 +198,7 @@ export function useYouTubeComments(
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<YouTubeCommentCard>();
   const lastKey = useRef(0);
+  const lastAttempt = useRef(0);
   const inFlight = useRef(false);
   const enabled = state?.userId === userId ? state?.enabled : undefined;
   const visible = shown?.userId === userId ? shown : undefined;
@@ -227,6 +232,7 @@ export function useYouTubeComments(
     setGuidance(undefined);
     setBusy(false);
     lastKey.current = 0;
+    lastAttempt.current = 0;
     if (!userId) return;
     let active = true;
     const refresh = async () => {
@@ -260,7 +266,6 @@ export function useYouTubeComments(
       return;
     }
     let active = true;
-    let lastAttempt = 0;
     let waiting = false;
     const tick = async () => {
       const now = Date.now();
@@ -310,10 +315,10 @@ export function useYouTubeComments(
         showGuidance ||
         waiting ||
         inFlight.current ||
-        now - lastAttempt < 30000
+        now - lastAttempt.current < 30000
       )
         return;
-      lastAttempt = now;
+      lastAttempt.current = now;
       waiting = true;
       inFlight.current = true;
       try {
