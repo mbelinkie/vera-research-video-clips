@@ -125,6 +125,8 @@ const codes = [
   "rights335owner",
   "expiry622owner",
   "expiry622editor",
+  "expiry1025wide",
+  "expiry1025compact",
   "expiry772owner",
   "expiry772other",
   "shell306owner",

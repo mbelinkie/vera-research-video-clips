@@ -304,7 +304,7 @@ export function isDesktopAudioPlaybackPath(path: string) {
 }
 
 export function isLocalAudioTranscriptionPath(path: string) {
-  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript$/iu.test(
+  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
     path,
   );
 }
@@ -3606,6 +3606,61 @@ export const AudioSpeechTranscriptSchema = z
 
 export type AudioSpeechTranscript = z.infer<typeof AudioSpeechTranscriptSchema>;
 
+// Recognition leases are opaque capabilities returned only to the claimant.
+// Renew every 30 seconds; the catalog's lease is valid for two minutes.
+export const AudioTranscriptRenewIntervalMs = 30_000;
+/** A refusal ends the claim; a passing outage does not until it could lapse. */
+export function audioLeaseLost(error: unknown, renewedAt: number) {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return (
+    (typeof status === "number" && [401, 403, 404, 409].includes(status)) ||
+    Date.now() - renewedAt >= 120_000 - AudioTranscriptRenewIntervalMs
+  );
+}
+
+export const AudioTranscriptIdentitySchema = z.strictObject({
+  origin: z.enum(["file", "url"]),
+  audioSha256: Sha256Schema,
+  durationMs: z.number().int().positive().max(MaxAudioDurationMs),
+});
+export type AudioTranscriptIdentity = z.infer<
+  typeof AudioTranscriptIdentitySchema
+>;
+
+export const AudioTranscriptStatusSchema = z.strictObject({
+  state: z.enum(["pending", "ready", "no_speech", "unavailable"]),
+  attempt: z.number().int().nonnegative(),
+  active: z.boolean(),
+});
+export type AudioTranscriptStatus = z.infer<typeof AudioTranscriptStatusSchema>;
+
+export const AudioTranscriptClaimRequestSchema =
+  AudioTranscriptIdentitySchema.extend({
+    retry: z.boolean().default(false),
+  });
+export const AudioTranscriptLeaseSchema = AudioTranscriptIdentitySchema.extend({
+  token: z.uuid(),
+});
+export type AudioTranscriptLease = z.infer<typeof AudioTranscriptLeaseSchema>;
+export const AudioTranscriptClaimSchema = z.strictObject({
+  status: AudioTranscriptStatusSchema,
+  lease: AudioTranscriptLeaseSchema.nullable(),
+});
+export type AudioTranscriptClaim = z.infer<typeof AudioTranscriptClaimSchema>;
+
+export const AudioTranscriptCompletionSchema = z.discriminatedUnion("outcome", [
+  AudioTranscriptLeaseSchema.extend({
+    outcome: z.literal("ready"),
+    transcript: AudioSpeechTranscriptSchema,
+  }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("no_speech") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("unavailable") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("deferred") }),
+]);
+export type AudioTranscriptCompletion = z.infer<
+  typeof AudioTranscriptCompletionSchema
+>;
+
 export const LocalVideoTranscriptSchema = z
   .strictObject({
     original: LocalFileIdentitySchema,
@@ -5918,6 +5973,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     "offered",
     "waiting",
     "translating",
+    /** Translation requested, but no current worker can report progress. */
+    "paused",
     /** Asked to stop; the worker still has the job. */
     "canceling",
     "failed",
