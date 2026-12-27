@@ -198,6 +198,18 @@ describe("the project's name in Project settings (#286)", () => {
     expect(text()).toContain("Saved · “Next”");
   });
 
+  it("#1034 returning to the current name ends the draft before a later refresh", async () => {
+    const fetch = await open(card("owner"), summary("Next", 6));
+    await type("Discard me");
+    await type("Before");
+    expect(text()).not.toContain("Save name");
+    await panel!.rerender(card("owner", "Theirs", 5));
+    expect(name().value).toBe("Theirs");
+    await type("Next");
+    await press("Save name");
+    expect(body(fetch, 0)).toMatchObject({ name: "Next", expectedVersion: 5 });
+  });
+
   it("#1034 Enter preserves the starting version and cannot silently apply a conflict", async () => {
     const fetch = await open(card("owner"), refusal(409, "conflict"));
     await type("Mine");

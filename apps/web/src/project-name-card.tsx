@@ -158,10 +158,11 @@ export function ProjectNameCard({
             return;
           const text = event.currentTarget.value;
           const version = current.version;
-          setDraft((previous) => ({
-            text,
-            version: previous?.version ?? version,
-          }));
+          setDraft((previous) =>
+            text === current.name && !conflict
+              ? undefined
+              : { text, version: previous?.version ?? version },
+          );
           setError(undefined);
           setSaved(false);
         }}
