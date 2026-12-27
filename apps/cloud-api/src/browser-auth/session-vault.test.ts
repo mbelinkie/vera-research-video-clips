@@ -342,6 +342,7 @@ async function httpFixture() {
     subjectAdmission: async () => ({ disabled: false, generation: 0 }),
     associateVerifiedMemberEmail: async () => undefined,
     findUserByVerifiedSubject: async () => ({ id: "u1", displayName: "Al" }),
+    canStartProjects: async () => false,
   } as unknown as BrowserAuthOptions["catalog"];
   const boot = () => {
     const app = Fastify();

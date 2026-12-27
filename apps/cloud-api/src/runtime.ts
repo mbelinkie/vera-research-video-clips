@@ -89,6 +89,7 @@ import {
   readPilotPeopleToken,
   scopedSubject,
 } from "./pilot-operations.ts";
+import { hostedProjectCreationPolicy } from "./project-creation-policy.ts";
 import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
@@ -328,6 +329,10 @@ async function startCloudApiRuntime(
     await database.close();
     throw error;
   }
+  const hostedProjectCreation = hostedProjectCreationPolicy(
+    config,
+    process.env.PILOT_PEOPLE_PRODUCER_SUBJECT,
+  );
   const catalog = new SharedProjectCatalog(
     database,
     objectStore,
@@ -335,6 +340,7 @@ async function startCloudApiRuntime(
     uploadUrlIssuer,
     pilotAdmission,
     shared?.broker,
+    hostedProjectCreation,
   );
   if (config.runtimeMode === "managed-local") {
     const authorization = process.env.MANAGED_RESEARCH_AUTHORIZATION;
@@ -789,6 +795,7 @@ async function startCloudApiRuntime(
       issuer,
       pilotAdmission,
       shared?.broker,
+      hostedProjectCreation,
     );
     const entry = createOwnerEntry({
       catalog: ownerCatalog,

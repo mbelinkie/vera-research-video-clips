@@ -115,6 +115,7 @@ import {
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
   AuthoringClipCatalogQuerySchema,
+  AuthoringLibraryClipQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -812,11 +813,13 @@ export function createCloudApi(
   app.post("/api/session/register", async (request) => {
     const body = RegisterUserRequestSchema.parse(request.body);
     if (browserAuth) return browserAuth.register(request, body.displayName);
-    return catalog.registerUser(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const user = await catalog.registerUser(
+      actor,
       body.displayName,
       body.handle,
     );
+    return { ...user, canStartProjects: await catalog.canStartProjects(actor) };
   });
 
   const languageServices = dependencies.languageServices;
@@ -1480,6 +1483,7 @@ export function createCloudApi(
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
       ...publicSessionProfile(await catalog.getCurrentUser(actor)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1500,6 +1504,7 @@ export function createCloudApi(
       ...publicSessionProfile(
         await catalog.updateSessionProfile(actor, parsed.data),
       ),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -3405,6 +3410,22 @@ export function createCloudApi(
         await authenticate(request),
         projectId,
         AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
+
+  app.get(
+    "/api/authoring/projects/:projectId/library-clips/:clipId",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.getAuthoringLibraryClip(
+        await authenticate(request),
+        projectId,
+        clipId,
+        AuthoringLibraryClipQuerySchema.parse(request.query),
       );
     },
   );
