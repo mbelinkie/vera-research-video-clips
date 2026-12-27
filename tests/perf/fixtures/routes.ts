@@ -279,9 +279,9 @@ export function createRouteModel(
         },
       ];
     });
+    // Sources added together keep the fixture's order, as its GET list does.
     const recent = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
-      (b.source.addedAt ?? "").localeCompare(a.source.addedAt ?? "") ||
-      a.source.id.localeCompare(b.source.id);
+      (b.source.addedAt ?? "").localeCompare(a.source.addedAt ?? "");
     const direction = query.direction === "asc" ? 1 : -1;
     rows.sort((a, b) => {
       if (query.sort === "hits") {
