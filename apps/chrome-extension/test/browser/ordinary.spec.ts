@@ -15,6 +15,39 @@ import {
 const textOf = (saved: ReturnType<typeof accepted>) =>
   saved.words.map((word) => word.before + word.text).join("");
 
+test("a tall fixed sidebar leaves a sparse page complete", async ({ lab }) => {
+  const page = await lab.open("sparse-sidebar");
+  const saved = accepted(await lab.capture(page));
+  expect(codes(saved)).toEqual([]);
+  expect(saved.raster.height).toBe(saved.documentHeight);
+  const { wrong, missing, found, raster } = await judge(
+    saved,
+    await wordsOn(page),
+  );
+  expect({ wrong, missing, found }).toEqual({
+    wrong: 0,
+    missing: 0,
+    found: 16,
+  });
+  expect(raster.at(30, 100)[0]).toBeLessThan(40);
+  expect(raster.at(30, 100)[2]).toBeGreaterThan(190);
+  await expect(page.locator("#side")).toHaveCSS("opacity", "1");
+});
+
+test("a bottom bar belongs in the picture when the page fits on one screen", async ({
+  lab,
+}) => {
+  const page = await lab.open("short-bottombar");
+  const saved = accepted(await lab.capture(page));
+  expect(codes(saved)).toEqual([]);
+  expect(saved.raster.height).toBe(await page.evaluate(() => innerHeight));
+  expect(textOf(saved)).toContain("Cookies");
+  const { wrong, missing, raster } = await judge(saved, await wordsOn(page));
+  expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  expect(raster.at(500, raster.height - 10)[0]).toBeLessThan(40);
+  expect(raster.at(500, raster.height - 10)[2]).toBeGreaterThan(190);
+});
+
 /** Saved to the end, with nothing to warn about. */
 const WHOLE = [
   "news",
