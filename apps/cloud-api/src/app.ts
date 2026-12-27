@@ -274,6 +274,7 @@ import {
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
 } from "./front-door/adapter.ts";
+import { askItemUse } from "./front-door/handover.ts";
 import {
   PilotWriteGate,
   PilotWritesPausedError,
@@ -3230,11 +3231,13 @@ export function createCloudApi(
         request.params,
       );
       const { expectedVersion } = DeleteQuoteRequestSchema.parse(request.body);
-      await catalog.library.deleteQuote(
+      const { authoring } = dependencies;
+      await catalog.library.deleteItem(
         await authenticate(request),
         projectId,
         itemId,
         expectedVersion,
+        authoring && ((id) => askItemUse(authoring.port, authoring.secret, id)),
       );
       return reply.status(204).send();
     },

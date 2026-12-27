@@ -5987,6 +5987,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     "offered",
     "waiting",
     "translating",
+    /** Translation requested, but no current worker can report progress. */
+    "paused",
     /** Asked to stop; the worker still has the job. */
     "canceling",
     "failed",

@@ -538,7 +538,7 @@ describe("saving a long web page", () => {
       userId: at.owner,
       externalSubject: `saved-page:${at.owner}`,
     };
-    await catalog.library.deleteQuote(actor, at.project, at.itemId!, 1);
+    await catalog.library.deleteItem(actor, at.project, at.itemId!, 1);
     const url = `${at.base}/saved-pages/${page.id}`;
     expect((await get(at.owner, url)).json()).toEqual(page);
     expect((await get(at.owner, `${url}/words`)).statusCode).toBe(200);

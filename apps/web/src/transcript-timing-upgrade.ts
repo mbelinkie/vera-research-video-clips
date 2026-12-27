@@ -7,6 +7,7 @@
 import type {
   NormalizedTranscript,
   PublishedClipEvidenceTracks,
+  TranscriptSelection,
 } from "@research-video/contracts";
 import { deriveTranscriptSelection } from "@research-video/transcript";
 
@@ -52,6 +53,97 @@ export function isWordTimingUpgrade(
       );
     })
   );
+}
+
+type ExpirySelectionEvidence = Readonly<{
+  publication: string;
+  selection: TranscriptSelection;
+  timingPublication?: PublishedClipEvidenceTracks;
+}>;
+
+function sameTrack(left: NormalizedTranscript, right: NormalizedTranscript) {
+  return (
+    left.track.id === right.track.id &&
+    left.track.version === right.track.version &&
+    left.track.contentSha256 === right.track.contentSha256 &&
+    left.track.videoId === right.track.videoId
+  );
+}
+
+/** Retain only a verified, unaligned English publication eligible for promotion. */
+export function expiryTimingSnapshot(
+  transcript: NormalizedTranscript,
+  published: PublishedClipEvidenceTracks,
+  selection: TranscriptSelection,
+): PublishedClipEvidenceTracks | undefined {
+  if (
+    published.preferredTranslationVersionId ||
+    published.english.track.sourceTrackId ||
+    published.english.track.alignment ||
+    !sameTrack(transcript, published.english) ||
+    selection.trackId !== transcript.track.id ||
+    selection.transcriptVersion !== transcript.track.version
+  )
+    return undefined;
+  return published;
+}
+
+/** After scope authorization, derive a candidate from current canonical evidence.
+ * Even exact candidates must still pass captureSaveCommand in the view.
+ */
+export function recoverExpirySelection(
+  prior: ExpirySelectionEvidence,
+  currentIdentity: string,
+  currentTranscript: NormalizedTranscript,
+  currentPublication: PublishedClipEvidenceTracks,
+): TranscriptSelection | undefined {
+  if (prior.publication === currentIdentity) return prior.selection;
+  const before = prior.timingPublication;
+  const selection = prior.selection;
+  if (
+    !before ||
+    selection.trackId !== before.english.track.id ||
+    selection.transcriptVersion !== before.english.track.version ||
+    !sameTrack(currentTranscript, currentPublication.english) ||
+    !isWordTimingUpgrade(before, currentPublication)
+  )
+    return undefined;
+
+  // The canonical selection sorts by ordinal, not array position. A repeated
+  // phrase must not disguise a reordered word or cue.
+  if (
+    !before.english.segments.every(
+      (segment, i) =>
+        segment.ordinal === currentPublication.english.segments[i]!.ordinal,
+    ) ||
+    !before.english.tokens.every(
+      (token, i) =>
+        token.ordinal === currentPublication.english.tokens[i]!.ordinal,
+    )
+  )
+    return undefined;
+  try {
+    const next = deriveTranscriptSelection({
+      transcript: currentTranscript,
+      anchor: {
+        segmentId: selection.firstSegmentId,
+        ...(selection.firstTokenId ? { tokenId: selection.firstTokenId } : {}),
+      },
+      focus: {
+        segmentId: selection.lastSegmentId,
+        ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
+      },
+    });
+    return next.text === selection.text &&
+      next.firstSegmentId === selection.firstSegmentId &&
+      next.lastSegmentId === selection.lastSegmentId &&
+      next.firstTokenId === selection.firstTokenId &&
+      next.lastTokenId === selection.lastTokenId
+      ? next
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The same passage on the timed transcript. A manual range is left alone. */

@@ -3,7 +3,8 @@
 // belong to it, and what was being done when something stopped.
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { ensurePrivateDir, syncDirectory, writeState } from "./files.ts";
@@ -23,6 +24,7 @@ import {
 import type {
   AdmissionFence,
   AdmissionIdentity,
+  SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
 import type { ReleaseDigests, ReleasePair } from "./shared-release.ts";
 
@@ -64,12 +66,25 @@ export type SharedOperation = {
     pictures?: string;
   };
   sourceOperation?: string;
+  /** A first opening (#1256): exactly what it changes in the catalog, and what
+   * was there before. The gate gets this operation's own id. */
+  opening?: {
+    deployment: string;
+    database: SharedDatabaseIdentity;
+    before: ProtectedValues;
+  };
   /** A rebuild (#1256): the lost installation's journal, marked once it opened. */
   oldJournal?: string;
   /** An update is final from here: undo would drop saves people have made. */
   committed?: true;
   /** The unfinished update an undo belongs to. */
   update?: SharedOperation;
+};
+export type ProtectedValues = {
+  ceiling: number;
+  enabled: boolean;
+  deployment: string | null;
+  epoch: string;
 };
 export type SharedBackupEntry = {
   operation: string;
@@ -218,8 +233,11 @@ export async function beginOperation(
     startedAt: new Date().toISOString(),
     ...operation,
   };
+  // Complete first, then linked into place: a link never replaces a note that is
+  // there, and nobody can find half of one.
+  const temporary = join(home, "state", `.${randomUUID()}.tmp`);
   const handle = await open(
-    path(home, "operation"),
+    temporary,
     constants.O_WRONLY |
       constants.O_CREAT |
       constants.O_EXCL |
@@ -231,6 +249,11 @@ export async function beginOperation(
     await handle.sync();
   } finally {
     await handle.close();
+  }
+  try {
+    await link(temporary, path(home, "operation"));
+  } finally {
+    await rm(temporary, { force: true });
   }
   await syncDirectory(join(home, "state"));
   return value;
@@ -248,6 +271,23 @@ export async function adoptOperation(
   const mine = { ...operation, owner: thisProcess() };
   await writeOperation(home, mine);
   return mine;
+}
+
+/** Move these out of `folder`, in this order, and make sure a power cut cannot
+ * bring them back. It syncs also when an earlier try had moved them all. */
+export async function moveAside(
+  folder: string,
+  target: string,
+  names: readonly string[],
+) {
+  if (names.length) await ensurePrivateDir(target);
+  for (const name of names) {
+    await rename(join(folder, name), join(target, name));
+    await syncDirectory(folder);
+  }
+  if (await pathExists(target)) await syncDirectory(target);
+  await syncDirectory(folder);
+  await syncDirectory(dirname(target));
 }
 
 export const sameOpening = (

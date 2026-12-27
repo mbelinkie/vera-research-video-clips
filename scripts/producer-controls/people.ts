@@ -626,6 +626,7 @@ export type MembershipRow = {
   role: z.infer<typeof roleSchema>;
   version: number;
 };
+type RemovalProject = { name: string; private: boolean };
 export type RosterRow = {
   email: string | null;
   subject: string | null;
@@ -640,7 +641,15 @@ export type RosterRow = {
   canStartProjects?: boolean;
   permissionRevision?: string | undefined;
   /** What removing this account would do, as of `revision` (#944). */
-  removal?: { revision: string; takeOver: string[]; leave: string[] };
+  removal?: {
+    revision: string;
+    takeOver: RemovalProject[];
+    /** Already the Administrator's, from a removal that stopped part way. */
+    takenOver?: RemovalProject[];
+    leave: RemovalProject[];
+  };
+  /** Why there is no `removal`: an invitation they haven't answered (#1114). */
+  pendingInvitation?: true;
 };
 const accessRowSchema = z.strictObject({
   email: MemberEmailSchema,
