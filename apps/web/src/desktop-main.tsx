@@ -626,6 +626,36 @@ function App() {
     if (currentSourceScope.current === sourceScope)
       setProjectsRefresh((value) => value + 1);
   };
+  async function refreshDescriptionSummary(project: ProjectSummary) {
+    const active = () => currentSourceScope.current === sourceScope;
+    if (!active()) return;
+    try {
+      const response = await apiFetch(
+        "cloud",
+        "/api/projects",
+        {},
+        authorization,
+      );
+      if (!response.ok || !active()) return;
+      const summaries = ProjectSummarySchema.array().parse(
+        await response.json(),
+      );
+      const summary = summaries.find((row) => row.id === project.id);
+      if (!summary || summary.currentUserRole !== project.currentUserRole)
+        return;
+      setProjects((current) =>
+        active()
+          ? current.map((row) =>
+              row.id === summary.id && row.version <= summary.version
+                ? summary
+                : row,
+            )
+          : current,
+      );
+    } catch {
+      // Keep the open project and last known summary if this read fails.
+    }
+  }
   const activeResearchSource =
     researchSource?.projectId === projectId &&
     researchSource.scope === sourceScope
@@ -746,7 +776,8 @@ function App() {
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
           onChanged: refreshSettingsProjects,
-          onDescriptionOpen: refreshSettingsProjects,
+          onDescriptionOpen: () =>
+            void refreshDescriptionSummary(activeProject),
         }}
         tab={
           destination === "videos"
