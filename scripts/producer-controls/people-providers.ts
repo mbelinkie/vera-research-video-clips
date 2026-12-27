@@ -940,8 +940,8 @@ export class ProviderPeoplePort implements PeoplePort {
       target.canStartProjects &&
       catalog?.role &&
       catalog.canStartProjects !== true &&
-      // Once this invitation has granted it, it may be taken away again.
-      !(await this.journal.load(target.operationId))?.steps.membership
+      // Only before it starts: afterwards the permission may be taken away.
+      !(await this.journal.load(target.operationId))
     )
       return refusal("conflict");
     if (!policy.include.some((i) => i.email.email === producer.email))

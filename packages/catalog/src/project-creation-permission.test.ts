@@ -85,6 +85,13 @@ it("enforces a live account permission across project roles, with the configured
       project.id,
       guest.externalSubject,
     );
+    // Invitation journals compare exactly these first four parts.
+    expect(state.revision).toMatch(
+      new RegExp(
+        `^${guest.userId}:${state.generation}:${state.version}:0:`,
+        "u",
+      ),
+    );
     const input = {
       projectId: project.id,
       subject: guest.externalSubject,
