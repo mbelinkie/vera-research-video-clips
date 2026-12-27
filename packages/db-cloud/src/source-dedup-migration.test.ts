@@ -209,6 +209,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0113_library_import",
       "0114_batch_submission_receipts",
       "0115_paid_translation_calls",
+      "0116_library_audio_transcript_jobs",
       "0117_project_shell_state",
       "0118_discord_account_identities",
       "0118_project_rights_basis",
