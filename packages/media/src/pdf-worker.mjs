@@ -216,10 +216,14 @@ async function process() {
       .getReader();
     let hasText = false;
     let itemsRead = 0;
+    let streamFinished = false;
     try {
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          streamFinished = true;
+          break;
+        }
         itemsRead += value.items.length;
         if (itemsRead > 200_000)
           return { error: "PDF page text exceeds its preparation limit." };
@@ -233,7 +237,9 @@ async function process() {
         }
       }
     } finally {
-      await reader.cancel();
+      // PDF.js requires an Error reason for early stream cancellation.
+      if (!streamFinished)
+        await reader.cancel(new Error("PDF preparation text probe finished."));
     }
     const labels = await document.getPageLabels();
     const label = labels?.[page - 1]?.slice(0, 256) ?? null;
