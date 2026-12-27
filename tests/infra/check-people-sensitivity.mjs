@@ -267,9 +267,17 @@ const publicChecks = [
   ],
 ];
 const args = process.argv.slice(2);
-if (args.length && (args.length !== 1 || args[0] !== "--public-boundary"))
+if (
+  args.length &&
+  (args.length !== 1 || !["--public-boundary", "--revisions"].includes(args[0]))
+)
   throw new Error("Unknown sensitivity suite selection");
-const selected = args.length ? publicChecks : [...checks, ...publicChecks];
+const selected =
+  args[0] === "--public-boundary"
+    ? publicChecks
+    : args[0] === "--revisions"
+      ? checks.filter(([label]) => label.endsWith(" revision"))
+      : [...checks, ...publicChecks];
 async function test(file, name, expectFailure) {
   const report = join(scratch, "sensitivity-report.json");
   await rm(report, { force: true });
