@@ -1173,7 +1173,23 @@ it("retains a failed action through worker restart but refuses another tab and c
     await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
   ).toMatchObject({ ok: false });
   expect(second.chrome.windows.create).not.toHaveBeenCalled();
+  second.setActiveTab({ ...source, url: "https://example.test/other" });
+  second.chrome.tabs.get.mockClear();
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: false });
+  expect(second.chrome.tabs.get).not.toHaveBeenCalled();
   second.setActiveTab(source);
+  second.chrome.storage.local.get.mockImplementation(async (key: string) =>
+    key === "connection"
+      ? { connection: { origin: "https://vera.example", key: "different" } }
+      : {},
+  );
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: false });
+  expect(second.chrome.windows.create).not.toHaveBeenCalled();
+  second.chrome.storage.local.get.mockImplementation(async () => ({}));
   expect(
     await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
   ).toMatchObject({ ok: true });
