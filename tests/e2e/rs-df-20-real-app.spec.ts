@@ -1,3 +1,4 @@
+import { isKeywordRead } from "../fixtures/keyword-page-delta.ts";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { expect, test } from "@playwright/test";
@@ -80,9 +81,8 @@ for (const viewport of [
           const url = new URL(response.url());
           return (
             url.origin === app.origin &&
-            /^\/cloud-api\/api\/projects\/[^/]+\/sources$/.test(url.pathname) &&
-            url.searchParams.get("includeLoggedCounts") === "true" &&
-            response.request().method() === "GET"
+            url.pathname.endsWith("/sources/keyword-hits") &&
+            isKeywordRead(response.url())
           );
         }),
         (async () => {

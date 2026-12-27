@@ -1,3 +1,4 @@
+import { isKeywordRead } from "../fixtures/keyword-page-delta.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createPostgresDatabase } from "@research-video/db-cloud";
 import {
@@ -1118,6 +1119,7 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
           "/cloud-api/api/projects/" + id + "/",
         ) &&
         !["GET", "HEAD"].includes(request.method()) &&
+        !isKeywordRead(request.url()) &&
         !isOwnMark(request.url())
       )
         writes.push(request.url());
@@ -2480,7 +2482,11 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       (url) => url.pathname.startsWith(base + "/"),
       async (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (route.request().method() === "POST" && !isOwnMark(path))
+        if (
+          route.request().method() === "POST" &&
+          !isKeywordRead(path) &&
+          !isOwnMark(path)
+        )
           writes.push(path);
         if (
           route.request().method() === "GET" &&
@@ -8084,6 +8090,7 @@ for (const { width, height } of [
         if (
           request.method() !== "GET" &&
           request.method() !== "HEAD" &&
+          !isKeywordRead(request.url()) &&
           new URL(request.url()).pathname.startsWith(base + "/") &&
           !isOwnMark(request.url())
         )

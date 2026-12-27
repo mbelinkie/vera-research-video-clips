@@ -157,9 +157,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   useLayoutEffect(() => {
     if (previousSettingsScope.current !== settingsScope) {
       previousSettingsScope.current = settingsScope;
+      // Only the way in goes stale. An open panel stays, as it does when a
+      // Producer hands the project on or loses the role.
       setKeywordsEntry(undefined);
       keywordReturnFocus.current = undefined;
-      setUiState((current) => ({ ...current, open: null }));
     }
     const intent = props.keywordSettingsIntent;
     if (!intent || usedKeywordIntent.current === intent) return;

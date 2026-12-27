@@ -146,8 +146,13 @@
     grid-template-columns: 76px minmax(0, 1fr) 96px 198px 62px 74px !important;
   }
 }
-@media (max-width: 760px) {
-  .research-sources-view .source-keyword-grid {
-    min-width: 680px;
+/* Below the design's 900px a row stacks, so only the sort buttons remain. */
+@media (max-width: 899.98px) {
+  .research-sources-view .source-keyword-headings {
+    display: flex !important;
+    flex-wrap: wrap;
+  }
+  .source-keyword-headings > span {
+    display: none;
   }
 }

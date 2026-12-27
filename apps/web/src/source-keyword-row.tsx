@@ -12,14 +12,19 @@ export type KeywordSourceRowProps = {
   sNarrow: boolean;
 };
 
-export function KeywordSourceRow({ r, hits }: KeywordSourceRowProps) {
+export function KeywordSourceRow({
+  r,
+  hits,
+  sWide,
+  sNarrow,
+}: KeywordSourceRowProps) {
   return (
     <div
       role="listitem"
       data-srow={r.id}
       onClick={r.rowClick}
       style={css(r.style)}
-      className="lift-sources-row-4 source-keyword-grid"
+      className={`lift-sources-row-4${sWide ? " source-keyword-grid" : ""}`}
     >
       <div
         aria-hidden="true"
@@ -214,15 +219,45 @@ export function KeywordSourceRow({ r, hits }: KeywordSourceRowProps) {
             </span>
           </>
         ) : null}
+        {sNarrow ? (
+          <>
+            <span
+              style={css(
+                "display:flex;align-items:center;gap:8px;flex-wrap:wrap;font:400 12px/1.35 Inter,sans-serif;color:#d9dce2",
+              )}
+            >
+              <span style={css(r.statusStyle)}>{fill(r.status)}</span>
+              {r.hasDate ? (
+                <>
+                  <span style={css("white-space:nowrap")}>
+                    {"Added "}
+                    {fill(r.date)}
+                  </span>
+                  <span style={css("color:#8b929e")}>{"·"}</span>
+                </>
+              ) : null}
+              <span style={css("white-space:nowrap")}>{fill(r.logged)}</span>
+            </span>
+            {hits}
+          </>
+        ) : null}
       </div>
-      <span style={css(r.statusStyle)}>{fill(r.status)}</span>
-      {hits}
-      <span style={css("font:400 12px/1.35 Inter,sans-serif;color:#d9dce2")}>
-        {fill(r.date)}
-      </span>
-      <span style={css("font:400 12px/1.35 Inter,sans-serif;color:#d9dce2")}>
-        {fill(r.logged)}
-      </span>
+      {sWide ? (
+        <>
+          <span style={css(r.statusStyle)}>{fill(r.status)}</span>
+          {hits}
+          <span
+            style={css("font:400 12px/1.35 Inter,sans-serif;color:#d9dce2")}
+          >
+            {fill(r.date)}
+          </span>
+          <span
+            style={css("font:400 12px/1.35 Inter,sans-serif;color:#d9dce2")}
+          >
+            {fill(r.logged)}
+          </span>
+        </>
+      ) : null}
     </div>
   );
 }

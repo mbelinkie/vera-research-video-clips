@@ -1,4 +1,7 @@
-import { keywordPageDelta } from "../fixtures/keyword-page-delta.ts";
+import {
+  isKeywordRead,
+  keywordPageDelta,
+} from "../fixtures/keyword-page-delta.ts";
 import {
   catalogHorizontalViolations,
   stressTitle,
@@ -4490,8 +4493,7 @@ test("Sources stays at the top when a refresh follows a window resize", async ({
   // Any other answer drawn after the resize would record the new positions, so
   // hold them all: the list's own refresh has to be the first thing drawn.
   await page.route("**/cloud-api/**", async (route) => {
-    if (new URL(route.request().url()).pathname.endsWith("/sources"))
-      await route.fallback();
+    if (isKeywordRead(route.request().url())) await route.fallback();
   });
   await refreshed();
   // The header and controls wrap, so every row moves down the window.
@@ -4644,6 +4646,9 @@ for (const desktop of [false, true]) {
               desktop || browserSession ? await box(header) : null;
             const fields = [searchBox, topicBox, scaleBox];
             const first = await box(list.getByRole("listitem").first());
+            const keywords = await box(
+              catalog.getByRole("group", { name: "Keywords", exact: true }),
+            );
             sample = {
               viewport,
               textSize,
@@ -4728,7 +4733,9 @@ for (const desktop of [false, true]) {
             if (
               first.y < region.y ||
               first.y >= viewport.height ||
-              (viewport.width >= 1024 && first.y - region.y > 112)
+              // 112px of list controls, and the approved keyword row (#1046).
+              (viewport.width >= 1024 &&
+                first.y - region.y > 112 + keywords.height)
             )
               failures.push(
                 "first source row must remain reachable below lifted controls",
@@ -4848,7 +4855,9 @@ for (const viewport of [
         name: "Show hidden (1)",
         exact: true,
       });
-      const heading = root.getByText("Date added", { exact: true });
+      const heading = root.getByRole("button", {
+        name: /^Sort by date added/,
+      });
       await expect
         .poll(() => list.getByRole("listitem").count())
         .toBeGreaterThan(8);
@@ -5741,7 +5750,8 @@ for (const viewport of [
     page.on("request", (request) => {
       if (
         request.method() !== "GET" &&
-        request.url().includes(`/api/projects/${projectId}/`)
+        request.url().includes(`/api/projects/${projectId}/`) &&
+        !isKeywordRead(request.url())
       )
         writes.push(request.url());
     });
@@ -5842,7 +5852,8 @@ for (const viewport of [
       page.on("request", (request) => {
         if (
           request.method() !== "GET" &&
-          request.url().includes(`/api/projects/${projectId}/`)
+          request.url().includes(`/api/projects/${projectId}/`) &&
+          !isKeywordRead(request.url())
         )
           writes.push(request.url());
       });
@@ -7830,7 +7841,11 @@ for (const viewport of [
       });
       const writes: string[] = [];
       page.on("request", (request) => {
-        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+        if (
+          request.url().includes("/cloud-api/") &&
+          request.method() !== "GET" &&
+          !isKeywordRead(request.url())
+        )
           writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       const title = page.getByRole("button", {
@@ -7993,7 +8008,11 @@ for (const viewport of [
       });
       const writes: string[] = [];
       page.on("request", (request) => {
-        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+        if (
+          request.url().includes("/cloud-api/") &&
+          request.method() !== "GET" &&
+          !isKeywordRead(request.url())
+        )
           writes.push(request.method());
       });
       await page
@@ -8038,7 +8057,8 @@ for (const viewport of [
           page.on("request", (request) => {
             if (
               request.url().includes("/cloud-api/") &&
-              request.method() !== "GET"
+              request.method() !== "GET" &&
+              !isKeywordRead(request.url())
             )
               writes.push(request.method());
           });
@@ -10494,7 +10514,8 @@ test("audio reader retains playback and saved selections without draft writes", 
   page.on("request", (request) => {
     if (
       request.url().includes("/cloud-api/") &&
-      ["POST", "PATCH"].includes(request.method())
+      ["POST", "PATCH"].includes(request.method()) &&
+      !isKeywordRead(request.url())
     )
       writes.push(request.url());
   });
