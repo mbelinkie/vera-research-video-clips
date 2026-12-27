@@ -1304,6 +1304,9 @@ for (const { width, height, code } of [
       await expect(context).toHaveValue(note);
       await expect(topics).toHaveValue("canopy, timing");
       await expect(log).toBeEnabled();
+      await page.screenshot({
+        path: testInfo.outputPath("timing-restored.png"),
+      });
       await expire();
       publish(3);
       await readmit();
@@ -1311,6 +1314,8 @@ for (const { width, height, code } of [
         hasText: "The previous selection could not be restored.",
       });
       await expect(recovery).toBeVisible();
+      await expect(context).toBeVisible();
+      await expect(topics).toBeVisible();
       await expect(context).toHaveValue(note);
       await expect(topics).toHaveValue("canopy, timing");
       await expect(excerpt).toHaveCount(0);

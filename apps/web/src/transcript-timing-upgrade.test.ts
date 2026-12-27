@@ -327,6 +327,15 @@ describe("expiry across timing publication", () => {
         ];
       },
     ],
+    [
+      "reordered tokens outside the selected passage",
+      (n) => {
+        [n.tokens[4]!.ordinal, n.tokens[5]!.ordinal] = [
+          n.tokens[5]!.ordinal,
+          n.tokens[4]!.ordinal,
+        ];
+      },
+    ],
     ["no timing lineage", (n) => void delete n.track.alignment],
   ])("retains metadata only for %s", (_name, change) => {
     const next = timed();
