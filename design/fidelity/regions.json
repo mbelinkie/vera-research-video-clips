@@ -3216,7 +3216,7 @@
       },
       "app": {
         "state": "source-audio",
-        "selector": "#card-audio",
+        "selector": ".audio-form",
         "setup": []
       },
       "routes": []

@@ -889,15 +889,17 @@ describe("private People adapters", () => {
       // #944: "lost" answers nothing after finishing, "partial" stops after
       // the person is shut out, with rows still to clear.
       removal: "whole" as "whole" | "lost" | "partial" | "refused",
+      pending: false,
       projectName: "Pilot",
       externalError: false,
       unknownField: false,
       mutatePolicy: false,
     };
+    // "Theirs 2" is private (#1114).
     const inventory = (name: string, memberRole: string) => ({
       projectId,
       name,
-      kind: "shared",
+      kind: name === "Theirs 2" ? "personal" : "shared",
       state: "active",
       role: memberRole,
       version: 1,
@@ -911,7 +913,7 @@ describe("private People adapters", () => {
       version: role ? version : null,
       otherMemberships: options.otherMemberships,
       protected: false,
-      pending: false,
+      pending: options.pending,
       canStartProjects,
       removalInventory: [
         ...(role ? [inventory("Pilot", role)] : []),
@@ -1276,8 +1278,11 @@ describe("private People adapters", () => {
     )!;
     expect(shown.removal).toEqual({
       revision: f.state().revision,
-      takeOver: ["Theirs 1", "Theirs 2"],
-      leave: ["Pilot"],
+      takeOver: [
+        { name: "Theirs 1", private: false },
+        { name: "Theirs 2", private: true },
+      ],
+      leave: [{ name: "Pilot", private: false }],
     });
     // They start one more project while the Administrator is reading.
     f.options.otherMemberships = 3;
@@ -1300,6 +1305,17 @@ describe("private People adapters", () => {
     // Retry, with the new list confirmed.
     expect((await run(f.state().revision)).ok).toBe(true);
     expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+  });
+  it("says when a pending invitation is what stops a removal (#1114)", async () => {
+    const f = await invited();
+    const shown = async () =>
+      (await f.port("invite").list(projectId)).rows.find(
+        (r) => r.email === guestEmail,
+      )!;
+    expect(await shown()).not.toHaveProperty("pendingInvitation");
+    f.options.pending = true;
+    expect(await shown()).toMatchObject({ pendingInvitation: true });
+    expect(await shown()).not.toHaveProperty("removal");
   });
   it.each(["lost", "partial"] as const)(
     "Retry finishes a removal whose answer was %s, through another project",
@@ -1328,6 +1344,18 @@ describe("private People adapters", () => {
           },
         });
         expect(f.writes).toEqual(["remove"]);
+        // They are already the Administrator's, not projects to leave (#1114).
+        const shown = (await f.port("invite").list(projectId)).rows.find(
+          (r) => r.email === guestEmail,
+        )!;
+        expect(shown.removal).toMatchObject({
+          takeOver: [],
+          takenOver: [
+            { name: "Theirs 1", private: false },
+            { name: "Theirs 2", private: true },
+          ],
+          leave: [],
+        });
         // Shut out of VERA, they can still change their own sign-in account.
         f.resetPassword();
         f.options.removal = "whole";

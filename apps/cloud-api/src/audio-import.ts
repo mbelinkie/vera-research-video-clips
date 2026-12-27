@@ -1,9 +1,16 @@
+import { CatalogConflictError } from "@research-video/catalog";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   AudioFileImportSchema,
   AudioPreviewLimitMs,
   AudioSpeechTranscriptSchema,
+  AudioTranscriptClaimRequestSchema,
+  AudioTranscriptRenewIntervalMs,
+  AudioTranscriptLeaseSchema,
+  audioLeaseLost,
+  AudioTranscriptCompletionSchema,
+  type AudioTranscriptCompletion,
   AudioUrlImportSchema,
   CreateSourceRequestSchema,
   MaxAudioBytes,
@@ -23,6 +30,10 @@ import {
   InvalidAudio,
   preparePublicAudio,
 } from "@research-video/providers/library-audio-media";
+import {
+  LibraryAudioNoSpeech,
+  LibraryAudioSpeechError,
+} from "@research-video/providers/library-audio-speech";
 import type { CloudApiDependencies } from "./app.ts";
 import { mediaSlots } from "./usage-control.ts";
 import { downloadSlots } from "./usage-limits.ts";
@@ -40,11 +51,10 @@ export type PublicAudioReader = (
 export type PublicAudioPreparation = typeof preparePublicAudio;
 
 class AudioImportError extends Error {
-  readonly code = "audio_import_failed";
-
   constructor(
     readonly statusCode: number,
     message: string,
+    readonly code = "audio_import_failed",
   ) {
     super(message);
   }
@@ -130,13 +140,24 @@ export function registerAudioRoutes(
     dependencies.publicAudioPreparation ?? preparePublicAudio;
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
   const enterSlot = mediaSlots();
+  const recognizing = new Set<AbortController>();
+  app.addHook("preClose", async () => {
+    for (const job of recognizing) job.abort();
+  });
   const finish = (request: FastifyRequest) => writes.delete(request);
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (!enterSlot(request, actor.userId, projectId))
+    // Transcript bookkeeping is a short database write. Refusing it while files
+    // are importing could throw away a long recognition.
+    if (
+      !/\/transcript\/(?:claim|renew|complete)$/u.test(
+        request.routeOptions.url ?? "",
+      ) &&
+      !enterSlot(request, actor.userId, projectId)
+    )
       throw new AudioImportError(
         429,
         "Other audio is being imported. Try again shortly.",
@@ -167,6 +188,7 @@ export function registerAudioRoutes(
     },
     analysis: Omit<AudioAssetManifest, "playbackSha256">,
     bytes: Buffer,
+    waveformDetail: string | undefined,
   ) => {
     const { projectId } = ProjectParams.parse(request.params);
     const actor = writes.get(request);
@@ -192,15 +214,23 @@ export function registerAudioRoutes(
       }),
       analysis,
       bytes,
+      waveformDetail,
     );
   };
 
   app.post(
     base + "/from-file",
-    { bodyLimit: 350 * 1024 },
+    // The largest preview, its 256 peaks and the fixed-size waveform detail.
+    { bodyLimit: 400 * 1024 },
     async (request, reply) => {
-      const { peaks, durationMs, originalSha256, previewBase64, ...metadata } =
-        AudioFileImportSchema.parse(request.body);
+      const {
+        peaks,
+        durationMs,
+        originalSha256,
+        previewBase64,
+        waveformDetail,
+        ...metadata
+      } = AudioFileImportSchema.parse(request.body);
       if (dependencies.browserAuth && metadata.localFile)
         throw localFilesUnavailableInPilot();
       const preview = Buffer.from(previewBase64, "base64");
@@ -223,6 +253,7 @@ export function registerAudioRoutes(
           mimeType: "audio/wav",
         },
         preview,
+        waveformDetail,
       );
       return reply.code(201).send(source);
     },
@@ -241,7 +272,7 @@ export function registerAudioRoutes(
           413,
           "This audio exceeds the import size limit.",
         );
-      const analysis = await prepareAudio(bytes);
+      const { waveformDetail, ...analysis } = await prepareAudio(bytes);
       const source = await publish(
         request,
         { ...metadata, url: canonicalUrl },
@@ -251,6 +282,7 @@ export function registerAudioRoutes(
           origin: { kind: "url" },
         },
         bytes,
+        waveformDetail,
       );
       return reply.code(201).send(source);
     } catch (error) {
@@ -275,6 +307,16 @@ export function registerAudioRoutes(
     );
   });
 
+  app.get(base + "/:sourceId/waveform", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    reply.header("Cache-Control", "private, no-store");
+    return catalog.library.getAudioWaveform(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+  });
+
   const transcriptPath = base + "/:sourceId/transcript";
   app.get(transcriptPath, async (request, reply) => {
     const { projectId, sourceId } = SourceParams.parse(request.params);
@@ -288,38 +330,139 @@ export function registerAudioRoutes(
     };
   });
 
+  app.get(transcriptPath + "/status", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    reply.header("Cache-Control", "private, no-store");
+    return catalog.library.getAudioTranscriptStatus(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+  });
+
+  const jobContext = (request: FastifyRequest) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const actor = writes.get(request);
+    if (!actor)
+      throw new AudioImportError(400, "The audio request was interrupted.");
+    return { actor, projectId, sourceId };
+  };
+
+  app.post(
+    transcriptPath + "/claim",
+    { bodyLimit: 4096 },
+    async (request, reply) => {
+      const { actor, projectId, sourceId } = jobContext(request);
+      reply.header("Cache-Control", "private, no-store");
+      return catalog.library.claimAudioTranscript(
+        actor,
+        projectId,
+        sourceId,
+        AudioTranscriptClaimRequestSchema.parse(request.body),
+      );
+    },
+  );
+
+  app.post(
+    transcriptPath + "/renew",
+    { bodyLimit: 4096 },
+    async (request, reply) => {
+      const { actor, projectId, sourceId } = jobContext(request);
+      reply.header("Cache-Control", "private, no-store");
+      return catalog.library.renewAudioTranscript(
+        actor,
+        projectId,
+        sourceId,
+        AudioTranscriptLeaseSchema.parse(request.body),
+      );
+    },
+  );
+
+  app.post(
+    transcriptPath + "/complete",
+    { bodyLimit: 768 * 1024 },
+    async (request, reply) => {
+      const { actor, projectId, sourceId } = jobContext(request);
+      reply.header("Cache-Control", "private, no-store");
+      return catalog.library.completeAudioTranscript(
+        actor,
+        projectId,
+        sourceId,
+        AudioTranscriptCompletionSchema.parse(request.body),
+      );
+    },
+  );
+
   app.post(
     transcriptPath,
     { bodyLimit: 768 * 1024 },
     async (request, reply) => {
-      const { projectId, sourceId } = SourceParams.parse(request.params);
-      const actor = writes.get(request);
-      if (!actor)
-        throw new AudioImportError(400, "The audio request was interrupted.");
+      const { actor, projectId, sourceId } = jobContext(request);
       reply.header("Cache-Control", "private, no-store");
       const action = z
         .discriminatedUnion("mode", [
           z.strictObject({
             mode: z.enum(["file", "kept_audio"]),
             transcript: AudioSpeechTranscriptSchema,
+            // Absent from apps installed before leases existed.
+            lease: AudioTranscriptLeaseSchema.optional(),
           }),
-          z.strictObject({ mode: z.literal("url") }),
+          z.strictObject({
+            mode: z.literal("url"),
+            retry: z.boolean().default(false),
+          }),
         ])
         .parse(request.body);
       if (action.mode !== "url") {
-        return catalog.library.publishAudioTranscript(
+        const origin = action.mode === "file" ? "file" : "url";
+        let lease = action.lease;
+        if (!lease) {
+          // An older app has already recognized the words. Claim for it now, so
+          // the same checks apply and an existing transcript or claim still wins.
+          const manifest = await catalog.library.getAudioManifest(
+            actor,
+            projectId,
+            sourceId,
+          );
+          const claim = await catalog.library.claimAudioTranscript(
+            actor,
+            projectId,
+            sourceId,
+            {
+              origin,
+              audioSha256: action.transcript.audioSha256,
+              durationMs: manifest.durationMs,
+              retry: true,
+            },
+          );
+          if (claim.status.state === "ready")
+            return catalog.library.getAudioTranscript(
+              actor,
+              projectId,
+              sourceId,
+            );
+          if (!claim.lease)
+            throw new CatalogConflictError(
+              "This sound is already being transcribed, or transcripts are paused.",
+            );
+          lease = claim.lease;
+        }
+        if (lease.origin !== origin)
+          throw new CatalogConflictError(
+            "The transcript does not match this audio source.",
+          );
+        await catalog.library.completeAudioTranscript(
           actor,
           projectId,
           sourceId,
-          action.transcript,
-          action.mode === "file" ? "file" : "url",
+          {
+            ...lease,
+            outcome: "ready",
+            transcript: action.transcript,
+          },
         );
+        return action.transcript;
       }
-      const source = await catalog.library.getSource(
-        actor,
-        projectId,
-        sourceId,
-      );
       const manifest = await catalog.library.getAudioManifest(
         actor,
         projectId,
@@ -330,51 +473,147 @@ export function registerAudioRoutes(
           400,
           "Relink the original in the workstation app to transcribe this file.",
         );
-      if (
-        source.kind !== "audio" ||
-        !("role" in source.details) ||
-        source.details.role !== "speech"
-      )
-        throw new AudioImportError(
-          409,
-          "Set the source role to Speech before transcribing.",
-        );
       const existing = await catalog.library.getAudioTranscript(
         actor,
         projectId,
         sourceId,
       );
       if (existing) return existing;
-      if (!dependencies.transcribePublicAudio)
-        throw new AudioImportError(
-          503,
-          "Local Whisper is unavailable on the Research host.",
-        );
-      const object = await catalog.library.getAudioPlayback(
+      const current = await catalog.library.getAudioTranscriptStatus(
         actor,
         projectId,
         sourceId,
       );
+      if (current.state === "no_speech") return reply.send(null);
+      if (!dependencies.transcribePublicAudio)
+        throw new AudioImportError(
+          503,
+          "Local Whisper is unavailable on the Research host.",
+          "no_recognizer",
+        );
+      const claim = await catalog.library.claimAudioTranscript(
+        actor,
+        projectId,
+        sourceId,
+        {
+          origin: "url",
+          audioSha256: manifest.playbackSha256,
+          durationMs: manifest.durationMs,
+          retry: action.retry,
+        },
+      );
+      if (!claim.lease) {
+        if (claim.status.state === "ready")
+          return catalog.library.getAudioTranscript(actor, projectId, sourceId);
+        if (claim.status.state === "no_speech") return reply.send(null);
+        return reply.code(202).send(claim.status);
+      }
+      const lease = claim.lease;
       const abort = new AbortController();
-      const cancel = () => abort.abort();
-      reply.raw.once("close", cancel);
+      // The claim, not this connection, owns the work: someone who switches to
+      // Authoring or closes the tab still gets the words. Losing the claim or
+      // write access ends it at the next renewal; so does stopping the host.
+      recognizing.add(abort);
+      let renewal: Promise<unknown> | undefined;
+      let renewedAt = Date.now();
+      const heartbeat = setInterval(() => {
+        if (renewal || abort.signal.aborted) return;
+        renewal = catalog.library
+          .renewAudioTranscript(actor, projectId, sourceId, lease)
+          .then(() => {
+            renewedAt = Date.now();
+          })
+          .catch((error: unknown) => {
+            if (audioLeaseLost(error, renewedAt)) abort.abort();
+          })
+          .finally(() => {
+            renewal = undefined;
+          });
+      }, AudioTranscriptRenewIntervalMs);
       try {
-        const transcript = await dependencies.transcribePublicAudio(
-          sourceId,
-          Buffer.from(object.bytes),
-          manifest.durationMs,
-          abort.signal,
-        );
+        let result: AudioTranscriptCompletion;
+        let failure: unknown;
+        try {
+          const object = await catalog.library.getAudioPlayback(
+            actor,
+            projectId,
+            sourceId,
+          );
+          abort.signal.throwIfAborted();
+          const transcript = await dependencies.transcribePublicAudio(
+            sourceId,
+            Buffer.from(object.bytes),
+            manifest.durationMs,
+            abort.signal,
+          );
+          abort.signal.throwIfAborted();
+          if (
+            transcript.audioSha256 !== lease.audioSha256 ||
+            transcript.segments.some(
+              (segment) => segment.endMs > lease.durationMs,
+            )
+          )
+            throw new LibraryAudioSpeechError(
+              409,
+              "Speech transcript does not match the source.",
+            );
+          result = { ...lease, outcome: "ready", transcript };
+        } catch (error) {
+          failure = error;
+          if (
+            !abort.signal.aborted &&
+            error instanceof LibraryAudioNoSpeech &&
+            error.audioSha256 === lease.audioSha256
+          ) {
+            result = { ...lease, outcome: "no_speech" };
+            failure = undefined;
+          } else {
+            const deferred =
+              abort.signal.aborted ||
+              !(error instanceof LibraryAudioSpeechError) ||
+              error instanceof LibraryAudioNoSpeech ||
+              [409, 429, 503, 504].includes(error.statusCode);
+            result = {
+              ...lease,
+              outcome: deferred ? "deferred" : "unavailable",
+            };
+          }
+        }
+        clearInterval(heartbeat);
+        await renewal;
+        if (abort.signal.aborted) result = { ...lease, outcome: "deferred" };
+        try {
+          await catalog.library.completeAudioTranscript(
+            actor,
+            projectId,
+            sourceId,
+            result,
+          );
+        } catch (error) {
+          if (!(error instanceof CatalogConflictError)) throw error;
+          abort.signal.throwIfAborted();
+          const status = await catalog.library.getAudioTranscriptStatus(
+            actor,
+            projectId,
+            sourceId,
+          );
+          if (status.state === "ready")
+            return catalog.library.getAudioTranscript(
+              actor,
+              projectId,
+              sourceId,
+            );
+          if (status.state === "no_speech") return reply.send(null);
+          return reply.code(202).send(status);
+        }
         abort.signal.throwIfAborted();
-        return await catalog.library.publishAudioTranscript(
-          actor,
-          projectId,
-          sourceId,
-          transcript,
-          "url",
-        );
+        if (failure) throw failure;
+        return result.outcome === "ready"
+          ? result.transcript
+          : reply.send(null);
       } finally {
-        reply.raw.off("close", cancel);
+        clearInterval(heartbeat);
+        recognizing.delete(abort);
       }
     },
   );

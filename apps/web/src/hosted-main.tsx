@@ -3335,8 +3335,11 @@ function App() {
             )
               setReadAgain((value) => value + 1);
           },
-          onDescriptionOpen: () =>
-            void refreshDescriptionSummary(activeProject),
+          // Without this membership the read would be dropped, not delayed.
+          onDescriptionOpen:
+            requestAdmissionRole && requestAdmissionRole === listedProjectRole
+              ? () => void refreshDescriptionSummary(activeProject)
+              : undefined,
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         account={{

@@ -13,6 +13,11 @@ PLACEHOLDER. The approved text for this page comes from #841.
 If you sign in again in another tab with the same account, Research keeps
 the link you typed once it confirms you still have access to the project.
 
+Sound recordings do not need a role. When automatic processing is enabled,
+Research writes out the words by itself, one sound at a time, using local
+speech recognition in the Mac app or on the Research host.
+For a referenced recording, keep the original available on the workstation.
+
 If your session ends while a picture is saving, sign back in to the same
 account. In the reopened form, select the same picture and choose **Add file**
 again with the same details. If the first upload finished, VERA opens the still

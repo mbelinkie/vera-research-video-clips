@@ -45,6 +45,8 @@ import { ApproximateTimes, approximateTimes } from "./approximate-times.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import {
   draftWithWordTiming,
+  expiryTimingSnapshot,
+  recoverExpirySelection,
   isWordTimingUpgrade,
 } from "./transcript-timing-upgrade.ts";
 import { hostedSelectionTrack } from "./clip-request.ts";
@@ -52,6 +54,7 @@ import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import {
   captureLoggingTracks,
   captureSaveCommand,
+  type CaptureSaveInput,
   type DesktopPreferredEvidencePolicy,
 } from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
@@ -251,6 +254,40 @@ export function draftFromSelection(
     outText: formatCaptureTime(selection.transcriptEndMs),
     selection,
   };
+}
+
+/** Recovery never promotes historical evidence without the ordinary save preview. */
+export function validatedExpiryDraft(
+  selection: TranscriptSelection | undefined,
+  input: Omit<
+    CaptureSaveInput,
+    | "marks"
+    | "inText"
+    | "outText"
+    | "selection"
+    | "speech"
+    | "attach"
+    | "attestation"
+  >,
+): CaptureDraft | undefined {
+  if (!selection) return undefined;
+  const draft = draftFromSelection(selection);
+  try {
+    captureSaveCommand(
+      {
+        ...input,
+        ...draft,
+        selection,
+        speech: undefined,
+        attach: false,
+        attestation: undefined,
+      },
+      "capture:preview",
+    );
+    return draft;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A fresh moment draft never inherits an Out or transcript selection. */
@@ -469,6 +506,7 @@ function ScopedYouTubeSourceView({
   const [recoveredMetadata, setRecoveredMetadata] = useState<{
     description: string;
     topics: string;
+    requiresSelection: boolean;
   }>();
   const [reportedDuration, setReportedDuration] = useState<number>();
   const actualDuration = transportDurationMs(reportedDuration, durationMs);
@@ -602,51 +640,47 @@ function ScopedYouTubeSourceView({
       captureRecovery.discard();
       return;
     }
-    const restored = captureRecovery.take({
+    const recovery = captureRecovery.take({
       projectId,
       sourceId,
       videoId,
       publication,
     });
-    if (!restored) return;
-    const restoredDraft = restored.selection
-      ? draftFromSelection(restored.selection)
-      : restored.manual;
-    if (restored.selection) {
-      if (!captureTranscript || !capturePublication) return;
-      try {
-        captureSaveCommand(
-          {
-            projectId,
-            sourceId,
-            canWrite: captureLog.canWrite,
-            userId: captureLog.userId,
-            providerMediaId: captureLog.providerMediaId,
-            details,
-            transcript: captureTranscript,
-            published: capturePublication,
-            desktopPreferredEvidence,
-            durationMs: actualDuration,
-            marks: restoredDraft.marks,
-            inText: restoredDraft.inText,
-            outText: restoredDraft.outText,
-            selection: restored.selection,
-            speech: undefined,
-            attach: false,
-            attestation: undefined,
-            description: restored.description,
-            topics: restored.topics,
-          },
-          "capture:preview",
-        );
-      } catch {
-        return;
-      }
+    if (!recovery) return;
+    const restored = recovery.draft;
+    let restoredDraft =
+      recovery.kind === "metadata" ? recovery.draft.manual : undefined;
+    if (!restoredDraft) {
+      if (!captureTranscript || !capturePublication || !publication) return;
+      const selection =
+        recovery.kind === "metadata"
+          ? undefined
+          : recoverExpirySelection(
+              recovery.draft,
+              publication,
+              captureTranscript,
+              capturePublication,
+            );
+      restoredDraft = validatedExpiryDraft(selection, {
+        projectId,
+        sourceId,
+        canWrite: captureLog.canWrite,
+        userId: captureLog.userId,
+        providerMediaId: captureLog.providerMediaId,
+        details,
+        transcript: captureTranscript,
+        published: capturePublication,
+        desktopPreferredEvidence,
+        durationMs: actualDuration,
+        description: restored.description,
+        topics: restored.topics,
+      });
     }
-    setDraft(restoredDraft);
+    setDraft(restoredDraft ?? emptyCaptureDraft);
     setRecoveredMetadata({
       description: restored.description,
       topics: restored.topics,
+      requiresSelection: !restoredDraft,
     });
     setMomentDraftRevision((revision) => revision + 1);
   }, [
@@ -680,13 +714,25 @@ function ScopedYouTubeSourceView({
     cancelTarget();
     previewRef.current?.();
     setDraft(emptyCaptureDraft);
+    if (recoveredMetadata) {
+      setRecoveredMetadata(undefined);
+      captureRecovery?.discard();
+    }
     setCaptureNotice("");
     sourceViewRef.current
       ?.querySelector<HTMLElement>('.video-transcript [data-text="1"]')
       ?.focus();
   };
+  const requiresSelection =
+    change !== "replaced" && Boolean(recoveredMetadata?.requiresSelection);
   const setMark = (bound: CaptureBound, ms: number) => {
     if (captureLocked.current) return;
+    if (requiresSelection) {
+      setCaptureNotice(
+        "Select a passage again, or discard the recovered text.",
+      );
+      return;
+    }
     cancelTarget();
     if (
       !Number.isSafeInteger(ms) ||
@@ -770,6 +816,29 @@ function ScopedYouTubeSourceView({
           selection.transcriptVersion !== captureTranscript.track.version))
     )
       return;
+    if (requiresSelection) {
+      const next = validatedExpiryDraft(selection, {
+        projectId,
+        sourceId,
+        canWrite: captureLog.canWrite,
+        userId: captureLog.userId,
+        providerMediaId: captureLog.providerMediaId,
+        details,
+        transcript: captureTranscript,
+        published: capturePublication,
+        desktopPreferredEvidence,
+        durationMs: actualDuration,
+        description: "",
+        topics: "",
+      });
+      if (!next) {
+        setCaptureNotice("Select a valid passage in the current transcript.");
+        return;
+      }
+      setRecoveredMetadata(
+        (current) => current && { ...current, requiresSelection: false },
+      );
+    }
     previewRef.current?.();
     setCaptureNotice("");
     setDraft(draftFromSelection(selection));
@@ -867,20 +936,41 @@ function ScopedYouTubeSourceView({
             },
           }}
           onLock={setCaptureLocked}
-          initialMetadata={recoveredMetadata}
+          initialMetadata={
+            change === "replaced" ? undefined : recoveredMetadata
+          }
+          requiresSelection={requiresSelection}
           onDraft={(metadata) => {
             if (!captureRecovery) return;
+            if (!metadata || !videoId) {
+              captureRecovery.record(undefined);
+              return;
+            }
+            const identity = { projectId, sourceId, videoId, publication };
             const { selection, ...manual } = draft;
+            const timingPublication =
+              selection && captureTranscript && capturePublication
+                ? expiryTimingSnapshot(
+                    captureTranscript,
+                    capturePublication,
+                    selection,
+                  )
+                : undefined;
             captureRecovery.record(
-              metadata && videoId && (!selection || publication)
-                ? {
-                    projectId,
-                    sourceId,
-                    videoId,
-                    ...(selection ? { selection, publication } : { manual }),
+              selection
+                ? publication
+                  ? {
+                      ...identity,
+                      ...metadata,
+                      selection,
+                      ...(timingPublication ? { timingPublication } : {}),
+                    }
+                  : undefined
+                : {
+                    ...identity,
                     ...metadata,
-                  }
-                : undefined,
+                    ...(requiresSelection ? {} : { manual }),
+                  },
             );
           }}
           input={captureInput}

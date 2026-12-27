@@ -27,6 +27,13 @@ export type CaptureLogContext = {
   onPublicationStale(): void;
 };
 
+export function captureRecoveryMetadataVisible(
+  show: boolean,
+  requiresSelection: boolean,
+) {
+  return show || requiresSelection;
+}
+
 export function CaptureFrameTools({
   data,
   actions,
@@ -35,6 +42,7 @@ export function CaptureFrameTools({
   projectName,
   onLock,
   initialMetadata,
+  requiresSelection = false,
   onDraft,
 }: {
   data: Omit<
@@ -57,6 +65,7 @@ export function CaptureFrameTools({
   projectName: string | undefined;
   onLock(locked: boolean): void;
   initialMetadata?: { description: string; topics: string } | undefined;
+  requiresSelection?: boolean;
   onDraft?(metadata: { description: string; topics: string } | undefined): void;
 }) {
   const [session] = useState(() => new CaptureSaveSession());
@@ -91,7 +100,7 @@ export function CaptureFrameTools({
     };
   }, [session, onLock]);
   useEffect(() => {
-    if (!show) {
+    if (!captureRecoveryMetadataVisible(show, requiresSelection)) {
       session.clearSaved();
       setSpeech(undefined);
       setAttach(false);
@@ -99,7 +108,7 @@ export function CaptureFrameTools({
       setDescription("");
       setTopics("");
     }
-  }, [show, session]);
+  }, [show, requiresSelection, session]);
   useEffect(() => {
     if (show) setNotice(undefined);
   }, [rangeKey, show]);
@@ -182,24 +191,24 @@ export function CaptureFrameTools({
       return error instanceof Error ? error.message : "Invalid clip.";
     }
   }, [canPreview, saveInput]);
-  const recoverable = input.selection
-    ? range && !data.fieldError && !refusal
-    : description || topics;
+  // Retain verified selections and unsaved text, including manual ranges.
   // Never retain a possibly committed command under a new idempotency key.
   useLayoutEffect(() => {
     onDraft?.(
-      show &&
-        canWrite &&
-        recoverable &&
+      canWrite &&
         !saving &&
         !locked &&
-        !submitting.current
+        !submitting.current &&
+        (requiresSelection || (show && !input.selection)
+          ? Boolean(description || topics)
+          : show && range && input.selection && !data.fieldError && !refusal)
         ? { description, topics }
         : undefined,
     );
   });
   async function log() {
     if (
+      requiresSelection ||
       !context ||
       !projectName ||
       !range ||
@@ -238,6 +247,7 @@ export function CaptureFrameTools({
   // The design advertises C; scope it to the focused source view, never an editor.
   const logRef = useRef<(() => Promise<void>) | undefined>(undefined);
   logRef.current =
+    !requiresSelection &&
     show &&
     range &&
     !data.fieldError &&
@@ -286,7 +296,11 @@ export function CaptureFrameTools({
             needsDescription,
             description,
             canLog: Boolean(
-              context?.canWrite && context.userId && projectName && !refusal,
+              !requiresSelection &&
+              context?.canWrite &&
+              context.userId &&
+              projectName &&
+              !refusal,
             ),
             saving,
           },
@@ -310,8 +324,11 @@ export function CaptureFrameTools({
             describe: (value) => {
               if (!frozen) setDescription(value);
             },
+            preview: () => {
+              if (!requiresSelection) actions.preview();
+            },
             copy: () => {
-              void copy();
+              if (!requiresSelection) void copy();
             },
             log: () => {
               void log();
@@ -319,7 +336,13 @@ export function CaptureFrameTools({
           },
         )}
       />
-      {show && (
+      {requiresSelection && (
+        <p role="status">
+          The previous selection could not be restored. Your context and topics
+          are kept; select the passage again.
+        </p>
+      )}
+      {captureRecoveryMetadataVisible(show, requiresSelection) && (
         <fieldset
           disabled={frozen || !context?.canWrite}
           style={{
@@ -332,7 +355,7 @@ export function CaptureFrameTools({
           }}
         >
           <legend>Log to {projectName ?? "selected project"}</legend>
-          {!input.selection && range && (
+          {!requiresSelection && !input.selection && range && (
             <>
               <label>
                 Speech status
@@ -393,6 +416,17 @@ export function CaptureFrameTools({
                 onChange={(event) => setDescription(event.currentTarget.value)}
               />
             </label>
+          )}
+          {requiresSelection && (
+            <button
+              type="button"
+              onClick={() => {
+                onDraft?.(undefined);
+                actions.clear();
+              }}
+            >
+              Discard recovered text
+            </button>
           )}
         </fieldset>
       )}
