@@ -6,6 +6,7 @@ import {
   ProjectNameSchema,
   ProjectSummarySchema,
   type ProjectRole,
+  type ProjectSummary,
   type RenameProjectRequest,
 } from "@research-video/contracts";
 import { canEditSourceCaptions } from "./project-source-captions-settings.ts";
@@ -22,9 +23,11 @@ const field = (error: unknown, key: "status" | "code") =>
 export function ProjectNameCard({
   source,
   role,
+  onSaved,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
+  onSaved?: (summary: ProjectSummary) => void;
 }) {
   const latest = useRef({ source, role });
   latest.current = { source, role };
@@ -81,6 +84,7 @@ export function ProjectNameCard({
       setDraft(undefined);
       setSaved(true);
       setAnswered({ name: answer.name, version: answer.version });
+      onSaved?.(answer);
       latest.current.source.onChanged?.();
     } catch (cause) {
       if (!active()) return;

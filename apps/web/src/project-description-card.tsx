@@ -9,6 +9,7 @@ import {
   ProjectSummarySchema,
   UpdateProjectDescriptionRequestSchema,
   type ProjectRole,
+  type ProjectSummary,
   type UpdateProjectDescriptionRequest,
 } from "@research-video/contracts";
 import { offReason } from "./off-reason.ts";
@@ -37,9 +38,11 @@ const descriptionNote =
 export function ProjectDescriptionCard({
   source,
   role,
+  onSaved,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
+  onSaved?: (summary: ProjectSummary) => void;
 }) {
   const latest = useRef({ source, role });
   latest.current = { source, role };
@@ -152,6 +155,7 @@ export function ProjectDescriptionCard({
       setReceipt({ description: answer.description, version: answer.version });
       setDraft(undefined);
       setStatus({ kind: "saved" });
+      onSaved?.(answer);
       latest.current.source.onChanged?.();
     } catch (error) {
       if (!active()) return;
