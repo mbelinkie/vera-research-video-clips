@@ -494,7 +494,14 @@ export function FirstProjectPage({
         onTab={() => {}}
         onSyncRetry={() => void onRefresh()}
         onSignOut={onSignOut}
-        home={{ onNew: openNew, canStartProjects }}
+        home={{
+          onNew: openNew,
+          canStartProjects,
+          newProjectUnavailableReason:
+            status === "failed"
+              ? "Your projects didn’t load. Choose Try again."
+              : undefined,
+        }}
       />
       {accountControls}
       {accountNotice}

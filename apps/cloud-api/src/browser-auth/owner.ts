@@ -100,8 +100,12 @@ export function createOwnerEntry(options: {
     if (touch) current.lastSeen = now;
     return { user, csrf: current.csrf, current };
   }
-  async function signOut(_request: FastifyRequest, reply: FastifyReply) {
-    replaceSession(undefined);
+  async function signOut(request: FastifyRequest, reply: FastifyReply) {
+    if (
+      session &&
+      matches(session.id, readCookie(request.headers.cookie, cookie))
+    )
+      replaceSession(undefined);
     reply.header("set-cookie", clearCookie(cookie));
     return { logoutUrl: "/auth/login" };
   }
@@ -177,10 +181,11 @@ export function createOwnerEntry(options: {
       return { userId: user.id, externalSubject: subject };
     },
     browserAuth: {
+      frontDoor,
       async register() {
         throw denied();
       },
-      routes(app, _downtime, authoringGated) {
+      routes(app, _downtime, authoringGated, sharedSignOut) {
         app.addHook("onRequest", async (request, reply) => {
           reply
             .header("cache-control", "no-store")
@@ -200,8 +205,17 @@ export function createOwnerEntry(options: {
             throw denied();
           if (!["GET", "HEAD"].includes(request.method)) {
             if (request.headers.origin !== origin) throw denied();
-            const { csrf } = await resolve(request);
-            if (!matches(csrf, request.headers["x-vera-csrf"])) throw denied();
+            const signingOut =
+              route === "/auth/logout" ||
+              route === "/authoring/account/sign-out";
+            const current = signingOut
+              ? frontDoor.known(request)
+              : await resolve(request);
+            if (
+              !current ||
+              !matches(current.csrf, request.headers["x-vera-csrf"])
+            )
+              throw denied();
           }
         });
         app.post("/auth/owner", { bodyLimit: 128 }, async (request, reply) => {
@@ -251,7 +265,11 @@ export function createOwnerEntry(options: {
             return { authenticated: false, registered: false };
           }
         });
-        app.post("/auth/logout", signOut);
+        app.post(
+          "/auth/logout",
+          { ...(sharedSignOut && { config: { sharedSignOut: true } }) },
+          sharedSignOut ?? signOut,
+        );
         app.get("/auth/login", async (_request, reply) =>
           reply
             .type("text/plain")

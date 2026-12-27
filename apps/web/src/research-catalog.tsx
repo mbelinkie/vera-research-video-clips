@@ -248,11 +248,15 @@ export function ResearchCatalog({
   renderQuotePersonEditor,
   desktopExportAuthorization,
   webClipExports = false,
+  keywordSources,
+  onClearKeywordSources,
 }: CatalogProps & {
   tab: "sources" | "library";
   /** Where an empty Library sends people. */
   onOpenSources?: (() => void) | undefined;
   webClipExports?: boolean;
+  keywordSources?: { id: string; label: string } | undefined;
+  onClearKeywordSources?: (() => void) | undefined;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryItemTarget | undefined;
   onLibraryTargetHandled?: () => void;
@@ -289,6 +293,33 @@ export function ResearchCatalog({
   const [peekId, setPeekId] = useExpiryField(`catalog:${tab}:peek`, "");
   const selectedId = useRef("");
   const sources = tab === "sources";
+  const keywordId = sources ? keywordSources?.id : undefined;
+  const keywordFilterRef = useRef<HTMLButtonElement>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const previousKeyword = useRef<typeof keywordSources>(undefined);
+  // A count just opened, until its first list has loaded.
+  const openingKeyword = useRef<typeof keywordSources>(undefined);
+  useLayoutEffect(() => {
+    if (!sources || previousKeyword.current === keywordSources) return;
+    previousKeyword.current = keywordSources;
+    openingKeyword.current = keywordSources;
+    // Clearing the keyword goes back to the normal list too.
+    setShowHidden(false);
+    if (keywordSources) {
+      // A count covers the whole project, so no earlier filter may hide its
+      // sources. Each click on a count is a new object, even for one keyword.
+      setQuery("");
+      setFilters(emptyFilters);
+    } else
+      setFilters((current) =>
+        current.page ? { ...current, page: 0 } : current,
+      );
+    // The setters only write this catalog's own fields.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keywordSources, sources]);
+  useEffect(() => {
+    if (keywordId && active && visible) keywordFilterRef.current?.focus();
+  }, [keywordId, active, visible]);
   const arrivalScope = useMemo(
     () => ({}),
     [request, projectId, userId, sources],
@@ -373,7 +404,6 @@ export function ResearchCatalog({
     setFocusRow("");
     setShowArrival(undefined);
   }, [arrivalScope]);
-  const [showHidden, setShowHidden] = useState(false);
   // The design's note under the list (after Hide, Show in Sources or a
   // failure) and the source its Undo shows again.
   const [note, setNote] = useState("");
@@ -487,7 +517,7 @@ export function ResearchCatalog({
       window.cancelAnimationFrame(pending);
       frame.style.removeProperty(name);
     };
-  }, [sources, visible, libraryList]);
+  }, [sources, visible, libraryList, keywordId]);
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -533,6 +563,7 @@ export function ResearchCatalog({
     ? kindQuery(sk)
     : { kind: filters.kind, subtype: undefined };
   if (kind) params.set("kind", kind);
+  if (keywordId) params.set("keywordId", keywordId);
   if (subtype) params.set("subtype", subtype);
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
@@ -596,6 +627,23 @@ export function ResearchCatalog({
     error,
     refused,
   } = useResearchRead(load, active && targetPageReady, refresh + retry, true);
+  // Counts include hidden sources. When a count's sources are all hidden, open
+  // those rather than an empty list. Only once: after that the person chooses.
+  const unfiltered =
+    !query && !filters.query && !filters.kind && !filters.topic;
+  useEffect(() => {
+    if (
+      !openingKeyword.current ||
+      openingKeyword.current !== keywordSources ||
+      !unfiltered ||
+      showHidden ||
+      !pageData ||
+      !counts
+    )
+      return;
+    openingKeyword.current = undefined;
+    if (!pageData.length && counts.hidden > 0) setShowHidden(true);
+  }, [counts, keywordSources, pageData, showHidden, unfiltered]);
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
   const data = emptyNew && pageData ? emptyLibraryPage : pageData;
@@ -610,6 +658,7 @@ export function ResearchCatalog({
     !!data?.some((row) => "bibliography" in row && row.kind === "pdf");
   const listsAll =
     !kind &&
+    !keywordId &&
     !filters.topic &&
     !filters.query &&
     !filters.page &&
@@ -928,18 +977,15 @@ export function ResearchCatalog({
     });
   };
 
-  // A Viewer's + Add source is off. The lifted button has no slot for that, so
-  // it is marked here, and says why on hover and on focus.
+  // The lifted button has no disabled slot. Mark it here and explain the
+  // Viewer restriction on hover and focus.
   useLayoutEffect(() => {
     const button = viewRef.current?.querySelector('[data-f="addsrc"]');
-    if (viewer) {
-      button?.setAttribute("aria-disabled", "true");
-      button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
-    } else {
-      button?.removeAttribute("aria-disabled");
-      button?.removeAttribute("aria-description");
-    }
-  }, [viewer, sources]);
+    if (!canWrite) button?.setAttribute("aria-disabled", "true");
+    else button?.removeAttribute("aria-disabled");
+    if (viewer) button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
+    else button?.removeAttribute("aria-description");
+  }, [canWrite, viewer, sources]);
   const [addHover, setAddHover] = useState<{ right: number; top: number }>();
   const [addFocus, setAddFocus] = useState<{ right: number; top: number }>();
   const addTip = addHover ?? addFocus;
@@ -1750,6 +1796,7 @@ export function ResearchCatalog({
       counts.hidden === 0 &&
       sourceRows?.length === 0 &&
       !listingHidden &&
+      !keywordId &&
       sk === "any" &&
       !query &&
       !filters.query &&
@@ -1798,6 +1845,18 @@ export function ResearchCatalog({
           {textSizeControl}
         </div>
       )}
+      {keywordId && (
+        <div className="research-sources-keyword-filter">
+          <span>Keyword: {keywordSources?.label}</span>
+          <button
+            ref={keywordFilterRef}
+            type="button"
+            onClick={onClearKeywordSources}
+          >
+            Clear keyword filter
+          </button>
+        </div>
+      )}
       {sources && (
         <div className="research-sources-frame" ref={sourcesFrameRef}>
           <div
@@ -1823,7 +1882,11 @@ export function ResearchCatalog({
                   shown: sourceRows?.length ?? 0,
                   visible: counts?.visible ?? 0,
                   hidden: hiddenCount,
-                  filtered: sk !== "any" || !!filters.query || !!filters.topic,
+                  filtered:
+                    !!keywordId ||
+                    sk !== "any" ||
+                    !!filters.query ||
+                    !!filters.topic,
                   showHidden: listingHidden,
                   note,
                   canUndo: canHide && !!undoSource,
@@ -1831,6 +1894,7 @@ export function ResearchCatalog({
                   onKind: (value) =>
                     update("kind", value === "any" ? "" : value),
                   onToggleHidden: () => {
+                    openingKeyword.current = undefined;
                     setShowHidden(!listingHidden);
                     setFilters((current) => ({ ...current, page: 0 }));
                     setFocusTarget("");
@@ -1838,7 +1902,7 @@ export function ResearchCatalog({
                     setUndoSource(undefined);
                   },
                   onAdd: () => {
-                    if (!viewer) setAddOpen(true);
+                    if (canWrite) setAddOpen(true);
                   },
                   onUndo: () => {
                     if (undoSource) void toggleHidden(undoSource, true);

@@ -3,6 +3,7 @@ import { MaxPdfBytes } from "@research-video/contracts";
 import {
   firstPdfLine,
   pdfFixture,
+  restrictedPdfFixture,
   scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
 import { inspectPdfPage, pdfProcessor } from "./pdf-documents.ts";
@@ -13,6 +14,32 @@ it("reads the real multi-page fixture without changing the original bytes", asyn
   expect(await pdfProcessor.validate(bytes)).toBe(3);
   expect(bytes).toEqual(original);
 });
+it("imports a permission-restricted PDF with encrypted object streams", async () => {
+  const bytes = restrictedPdfFixture();
+  const original = Buffer.from(bytes);
+  expect(await pdfProcessor.validate(bytes)).toBe(3);
+  expect(bytes).toEqual(original);
+  const png = Buffer.from(await pdfProcessor.renderPage(bytes, 1));
+  expect(png.subarray(0, 8)).toEqual(
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
+  expect(png.readUInt32BE(16)).toBe(2000);
+  expect(png.readUInt32BE(20)).toBe(2500);
+  // Even this otherwise qualifying geometry cannot be registered natively.
+  expect(await inspectPdfPage(bytes, 1)).toBeNull();
+  expect(bytes).toEqual(original);
+}, 30_000);
+
+it("still refuses PDFs requiring a user password", async () => {
+  await expect(
+    pdfProcessor.validate(restrictedPdfFixture("user-password")),
+  ).rejects.toMatchObject({
+    code: "invalid_pdf",
+    statusCode: 422,
+    message: "Password-protected PDFs cannot be imported.",
+  });
+});
+
 it.each([
   { label: "direct", options: {}, page: 1 },
   { label: "later page", options: { leadingBlank: true }, page: 2 },

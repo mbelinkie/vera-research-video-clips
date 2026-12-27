@@ -1602,10 +1602,10 @@ test("the web page source regions are locked with only the accepted differences 
       ]),
     ],
     "review-frame-corners": [
-      part(article, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
-      part(failed, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
-      part(article, compact, [rect(0, 630, 9, 9), rect(1015, 630, 9, 9)]),
-      part(failed, compact, [rect(0, 599, 9, 9), rect(1015, 599, 9, 9)]),
+      part(article, wide, [rect(0, 598, 9, 9), rect(1271, 598, 9, 9)]),
+      part(failed, wide, [rect(0, 598, 9, 9), rect(1271, 598, 9, 9)]),
+      part(article, compact, [rect(0, 564, 9, 9), rect(1015, 564, 9, 9)]),
+      part(failed, compact, [rect(0, 533, 9, 9), rect(1015, 533, 9, 9)]),
     ],
     "rs-644-refusal-accessibility": [
       part(
@@ -1737,7 +1737,57 @@ test("the web page source regions are locked with only the accepted differences 
       "1280x800": "#F1280",
       "1024x768": "#F1024",
     });
+    assert.deepEqual(region.design.frameHeight, {
+      "1280x800": 737.9375,
+      "1024x768": 701.9375,
+    });
+    assert.equal(regionAt(region, "1280x800").design.frameHeight, 737.9375);
+    assert.equal(regionAt(region, "1024x768").design.frameHeight, 701.9375);
   }
+});
+
+test("#1009 design frame heights are restricted to the approved r14 web-page locks", () => {
+  const { regions, references } = inputs;
+  const id = "research.source.web-page.article";
+  const heights = { "1280x800": 737.9375, "1024x768": 701.9375 };
+  assert.doesNotThrow(() => validateRegionMap(regions, references));
+  assert.deepEqual(
+    regions.regions
+      .filter((r) => r.design.frameHeight !== undefined)
+      .map((r) => r.id),
+    [id, "research.source.web-page.failed"],
+  );
+  for (const invalid of [
+    738,
+    null,
+    { "1280x800": 737.9375 },
+    { ...heights, "1024x768": 768 },
+    { "1280x800": 738, "1024x768": 702 },
+    { ...heights, "1280x800": "737.9375" },
+    { ...heights, extra: 1 },
+  ]) {
+    const map = clone(regions);
+    map.regions.find((r) => r.id === id).design.frameHeight = invalid;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /frameHeight requires/,
+    );
+  }
+  const wrongRegion = clone(regions);
+  wrongRegion.regions.find(
+    (r) => r.id === "research.source.video.head",
+  ).design.frameHeight = heights;
+  assert.throws(
+    () => validateRegionMap(wrongRegion, references),
+    /frameHeight requires/,
+  );
+  const wrongFrame = clone(regions);
+  wrongFrame.regions.find((r) => r.id === id).design.frame["1024x768"] =
+    "#F1280";
+  assert.throws(
+    () => validateRegionMap(wrongFrame, references),
+    /frameHeight requires/,
+  );
 });
 
 test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF-17, #260)", () => {
@@ -1933,6 +1983,8 @@ test("the design frame is moved to the nearest whole pixel, never further", asyn
   });
   assert.deepEqual(frameShift({ x: 10.75, y: 1760.5 }), { x: 0.25, y: 0.5 });
   assert.deepEqual(frameShift({ x: 0, y: 0 }), { x: 0, y: 0 });
+  assert.equal(frameShift({ x: 0, y: 737.9375 }).y, 0.0625);
+  assert.equal(frameShift({ x: 0, y: 701.9375 }).y, 0.0625);
 });
 
 test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
@@ -3604,6 +3656,83 @@ test("772 captures only the real in-project expiry notice at both nominal sizes"
   }
   assert.equal(region.app.state, "signin-session-expired");
   assert.equal(region.app.selector, '[data-notice="expired"]');
+});
+
+test("903 the expiry notice accepts only the four approved Research lines", () => {
+  const id = "research.account.signin-session-expired";
+  const applied = inputs.exceptions.exceptions.filter((e) =>
+    (e.applies ?? [e]).some((part) => part.region === id),
+  );
+  assert.deepEqual(
+    applied.map((e) => e.id),
+    ["session-expired-research-words"],
+  );
+  const [exception] = applied;
+  assert.equal(
+    exception.approval.link,
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/903#issuecomment-8049382835",
+  );
+  assert.deepEqual(
+    exception.applies.map((part) => [part.region, part.viewport]),
+    [
+      [id, "1280x800"],
+      [id, "1024x768"],
+    ],
+  );
+  for (const part of exception.applies) {
+    assert.deepEqual(Object.keys(part).sort(), [
+      "pixels",
+      "region",
+      "structure",
+      "viewport",
+    ]);
+    assert.deepEqual(Object.keys(part.structure), ["ignore"]);
+    // Each words or width difference is accepted for one exact pair of values.
+    assert.deepEqual(
+      part.structure.ignore.map(({ path, properties, values, ...rest }) => {
+        assert.deepEqual(rest, {});
+        assert.equal(values.length, 1);
+        return [path, properties.join(), values[0].design, values[0].app];
+      }),
+      [
+        [
+          "div>div:1>span:0>span:0",
+          "text",
+          "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+          "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:",
+        ],
+        [
+          "div>div:1>ul:1>li:0>span:0",
+          "text",
+          "Row 4 · “The tide gauge has read high since spring”",
+          "Source address",
+        ],
+        ["div>div:1>ul:1>li:0>span:0", "box.width", 318.98, 96.38],
+        [
+          "div>div:1>ul:1>li:1>span:0",
+          "text",
+          "Row 9 · “Two readings a day, logged by hand until 2019”",
+          "Source reason",
+        ],
+        ["div>div:1>ul:1>li:1>span:0", "box.width", 345.25, 89.19],
+        [
+          "div>div:1>span:2>span:0",
+          "text",
+          "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+          "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project.",
+        ],
+        ["div>div:1>span:2>span:0", "box.width", 517.25, 473.84],
+      ],
+    );
+    // One mask per printed line of changed text; none reaches an edge or corner.
+    assert.deepEqual(part.pixels.rectangles, [
+      { x: 17, y: 67, width: 193, height: 11 },
+      { x: 35, y: 93, width: 319, height: 13 },
+      { x: 35, y: 114, width: 345, height: 13 },
+      { x: 117, y: 140, width: 417, height: 13 },
+      { x: 173, y: 159, width: 46, height: 13 },
+    ]);
+  }
 });
 
 test("772 rejects full-page or reduced-viewport expiry comparisons", () => {

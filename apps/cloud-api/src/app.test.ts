@@ -3,13 +3,14 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AuthorizationError } from "@research-video/auth";
-import { asCloudDatabase } from "@research-video/db-cloud";
+import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { SourceSearchProviderError } from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
@@ -644,6 +645,7 @@ describe("cloud API", () => {
       const project = await catalog.createProject(owner, {
         name: "Synthetic HTTP range acceptance",
       });
+      await confirmRightsBasis(catalog, owner, project.id);
       const transcript = normalizeTranscriptFixture(wordFixture);
       const video = {
         youtubeVideoId: transcript.track.videoId,
@@ -1463,6 +1465,78 @@ describe("cloud API", () => {
     expect(
       (await patch(aliasPath, aliasEdit, researcher.headers)).statusCode,
     ).toBe(403);
+    const detailsPath = keywordPath + "/details";
+    const details = {
+      label: "New climate",
+      description: null,
+      expectedKeywordVersion: 2,
+      aliases: aliasEdited
+        .json()
+        .keyword.aliases.map(
+          ({
+            id,
+            version,
+            language,
+            phrase,
+            enabled,
+          }: {
+            id: string;
+            version: number;
+            language: string;
+            phrase: string;
+            enabled: boolean;
+          }) => ({
+            id,
+            expectedAliasVersion: version,
+            language,
+            phrase,
+            enabled,
+          }),
+        ),
+      idempotencyKey: "details",
+    };
+    for (const member of [researcher, editor, viewer, outsider]) {
+      expect(
+        (await patch(detailsPath, details, member.headers)).statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (await patch(detailsPath, { ...details, enabled: true })).statusCode,
+    ).toBe(400);
+    const detailConflict = await patch(detailsPath, {
+      ...details,
+      aliases: [
+        ...details.aliases,
+        { language: "de", phrase: "Ocean", enabled: true },
+      ],
+    });
+    expect(detailConflict.statusCode).toBe(409);
+    expect(detailConflict.json().error.code).toBe("phrase_owned");
+    const detailSaved = await patch(detailsPath, details, admin.headers);
+    expect(detailSaved.statusCode).toBe(200);
+    expect(detailSaved.json()).toMatchObject({
+      keywordSetVersion: 7,
+      keyword: {
+        label: "New climate",
+        version: 3,
+        aliases: expect.arrayContaining([
+          expect.objectContaining({
+            language: "mul",
+            phrase: "New climate",
+            enabled: true,
+          }),
+        ]),
+      },
+    });
+    expect((await patch(detailsPath, details, admin.headers)).json()).toEqual(
+      detailSaved.json(),
+    );
+    const detailStale = await patch(detailsPath, {
+      ...details,
+      idempotencyKey: "stale-details",
+    });
+    expect(detailStale.statusCode).toBe(409);
+    expect(detailStale.json().error.code).toBe("stale_change");
     const suggestion = await catalog.suggestProjectKeyword(
       researcher.actor,
       project.id,
@@ -1482,7 +1556,7 @@ describe("cloud API", () => {
       payload: {
         action: "approve",
         expectedSuggestionVersion: 1,
-        expectedKeywordSetVersion: 6,
+        expectedKeywordSetVersion: 7,
         idempotencyKey: "review-owned",
       },
     });
@@ -3920,6 +3994,11 @@ describe("cloud API", () => {
       payload: { name: "Clip research" },
     });
     const projectId = projectResponse.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:clip-owner" },
+      projectId,
+    );
     await inviteAndAcceptFixtureMember(
       catalog,
       { userId, externalSubject: "fixture:clip-owner" },
@@ -4701,6 +4780,11 @@ describe("cloud API", () => {
       payload: { name: "Player range API" },
     });
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:player-range-owner" },
+      projectId,
+    );
     const noSpeechAttestation = {
       schemaVersion: 1,
       actor: {
@@ -6310,6 +6394,11 @@ describe("cloud API", () => {
     });
     expect(project.statusCode).toBe(201);
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:r715-owner" },
+      projectId,
+    );
     const path = `/api/projects/${projectId}/transcription-batches`;
     const payload = {
       name: "Immediate review",
@@ -9097,6 +9186,261 @@ describe("logged export delivery API", () => {
       ownerDisplayName: "Owner",
     });
   });
+
+  async function createRoleAttributionFixture() {
+    const database = await createApiTestDatabase();
+    let now = new Date("2026-12-26T12:00:00Z");
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => now,
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const register = async (name: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: `fixture:${name}`,
+      };
+      await catalog.registerUser(actor, name);
+      return actor;
+    };
+    const owner = await register("Mira Chen");
+    const producer = await register("Ravi Shah");
+    const target = await register("Sam Villanueva");
+    const { id } = await catalog.createProject(owner, { name: "Role notices" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      target.userId,
+      "researcher",
+    );
+    const version = async (actor = target) =>
+      (await catalog.getOwnMembership(actor, id)).version;
+    const path = `/api/authoring/projects/${id}/my-role-changed-by`;
+    const read = (
+      actor: typeof target | undefined,
+      generation: number,
+      extra = "",
+    ) =>
+      app.inject({
+        method: "GET",
+        url: `${path}?membershipVersion=${generation}${extra}`,
+        headers: actor
+          ? { authorization: `Bearer ${actor.userId}|${actor.externalSubject}` }
+          : {},
+      });
+    const expectName = async (
+      generation: number,
+      roleChangedBy: string | null,
+    ) => {
+      const response = await read(target, generation);
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({ roleChangedBy });
+    };
+    return {
+      database,
+      catalog,
+      register,
+      owner,
+      producer,
+      target,
+      id,
+      version,
+      read,
+      expectName,
+      setTime: (time: string) => {
+        now = new Date(time);
+      },
+    };
+  }
+
+  it("returns the current role changer's name only to the affected member", async () => {
+    const {
+      database,
+      catalog,
+      register,
+      owner,
+      producer,
+      target,
+      id,
+      version,
+      read,
+      expectName,
+      setTime,
+    } = await createRoleAttributionFixture();
+    const outsider = await register("Lou Vega");
+    const initial = await version();
+    await expectName(initial, null);
+
+    setTime("2026-12-26T12:01:00Z");
+    await catalog.changeMemberRole(owner, id, target.userId, "viewer", initial);
+    const first = await version();
+    await expectName(first, "Mira Chen");
+
+    const setRole = async (role: "viewer" | "researcher", key: string) =>
+      catalog.updateProjectGovernance(producer, id, {
+        expectedVersion: (await catalog.getProject(producer, id)).version,
+        idempotencyKey: key,
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role,
+          expectedMemberVersion: await version(),
+        },
+      });
+    await setRole("viewer", "same-role-no-op");
+    await expectName(first, "Mira Chen");
+    // The second change happens at the same timestamp as the first.
+    await setRole("researcher", "second-role-change");
+    const second = await version();
+    const { rows: changes } = await database.query(
+      `SELECT actor_user_id, target_member_version FROM project_governance_audit_events
+       WHERE project_id = $1 AND target_user_id = $2 AND event_type = 'member_role_changed'
+       ORDER BY target_member_version`,
+      [id, target.userId],
+    );
+    expect(changes).toEqual([
+      { actor_user_id: owner.userId, target_member_version: first },
+      { actor_user_id: producer.userId, target_member_version: second },
+    ]);
+    await expectName(second, "Ravi Shah");
+    await expectName(first, null);
+
+    expect((await read(owner, second)).json()).toEqual({ roleChangedBy: null });
+    expect(
+      (await read(owner, second, `&userId=${target.userId}`)).statusCode,
+    ).toBe(400);
+    expect((await read(outsider, second)).statusCode).toBe(403);
+    expect(
+      (
+        await read(
+          { ...target, externalSubject: outsider.externalSubject },
+          second,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect((await read(undefined, second)).statusCode).toBe(401);
+    expect((await read(target, 2_147_483_648)).statusCode).toBe(400);
+
+    await database.query("UPDATE users SET display_name = $2 WHERE id = $1", [
+      producer.userId,
+      "   ",
+    ]);
+    await expectName(second, null);
+    await database.query("UPDATE users SET display_name = $2 WHERE id = $1", [
+      producer.userId,
+      "Ravi Shah",
+    ]);
+    await catalog.removeMember(
+      owner,
+      id,
+      producer.userId,
+      await version(producer),
+    );
+    await expectName(second, null);
+    await catalog.removeMember(owner, id, target.userId, second);
+    expect((await read(target, second)).statusCode).toBe(403);
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      target.userId,
+      "researcher",
+    );
+    await expectName(await version(), null);
+  });
+
+  it.each(["active", "archived", "restored", "tied", "transferred"] as const)(
+    "backfills legacy role attribution when %s",
+    async (scenario) => {
+      const {
+        database,
+        catalog,
+        owner,
+        producer,
+        target,
+        id,
+        version,
+        expectName,
+        setTime,
+      } = await createRoleAttributionFixture();
+      setTime("2026-12-26T12:01:00Z");
+      await catalog.changeMemberRole(
+        owner,
+        id,
+        target.userId,
+        "viewer",
+        await version(),
+      );
+      if (scenario !== "tied") setTime("2026-12-26T12:02:00Z");
+      await catalog.changeMemberRole(
+        producer,
+        id,
+        target.userId,
+        "administrator",
+        await version(),
+      );
+      if (scenario === "transferred") {
+        setTime("2026-12-26T12:03:00Z");
+        await catalog.transferOwnership(
+          owner,
+          id,
+          target.userId,
+          await version(owner),
+          await version(),
+        );
+      }
+      const beforeLifecycle = await catalog.getOwnMembership(target, id);
+      const manager = scenario === "transferred" ? target : owner;
+      const changeState = async (
+        command: "archive" | "restore",
+        time: string,
+      ) => {
+        setTime(time);
+        await catalog.changeProjectState(manager, id, command, {
+          expectedVersion: (await catalog.getProject(manager, id)).version,
+          idempotencyKey: command,
+        });
+      };
+      if (scenario !== "active") {
+        await changeState("archive", "2026-12-26T12:04:00Z");
+        if (scenario !== "archived") {
+          await changeState("restore", "2026-12-26T12:05:00Z");
+        }
+      }
+      const membership = await catalog.getOwnMembership(target, id);
+      expect(membership.version).toBe(beforeLifecycle.version);
+      expect(membership.role).toBe(beforeLifecycle.role);
+      if (scenario !== "active")
+        expect(membership.updatedAt).not.toBe(beforeLifecycle.updatedAt);
+
+      // Recreate the pre-0119 schema with its populated audit history intact.
+      await database.exec(`
+        ALTER TABLE project_governance_audit_events DROP COLUMN target_member_version;
+        DELETE FROM schema_migrations WHERE version = '0119_role_change_member_version';
+      `);
+      expect(await runCloudMigrations(database)).toEqual([
+        "0119_role_change_member_version",
+      ]);
+      await expectName(
+        membership.version,
+        scenario === "tied" || scenario === "transferred" ? null : "Ravi Shah",
+      );
+    },
+  );
 
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
     const database = await createApiTestDatabase();
