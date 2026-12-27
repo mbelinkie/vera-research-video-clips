@@ -19,6 +19,10 @@ import {
   type RefObject,
 } from "react";
 import type { SavedPage, SavedPageWordRange } from "@research-video/contracts";
+import {
+  canRevealSavedPage,
+  type SavedPageRevealTarget,
+} from "./saved-page-reveal.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { useResearchImage } from "./research-catalog.tsx";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
@@ -194,6 +198,8 @@ export function SavedPageView({
   locked,
   focusTurn,
   hidden = false,
+  revealTarget,
+  onRevealConsumed,
   onSelect,
 }: {
   request: ResearchRequest;
@@ -209,12 +215,16 @@ export function SavedPageView({
   /** Goes up when the page should take the keyboard back from a closed form. */
   focusTurn: number;
   hidden?: boolean;
+  /** Explicit quote navigation, consumed once by the reader. */
+  revealTarget: SavedPageRevealTarget | undefined;
+  onRevealConsumed(target: SavedPageRevealTarget): void;
   onSelect(selection: WordSelection | undefined): void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const { width } = viewport;
   const [caret, setCaret] = useState<number>();
   const [focused, setFocused] = useState(false);
   const [said, setSaid] = useState("");
@@ -229,7 +239,15 @@ export function SavedPageView({
 
   useLayoutEffect(() => {
     const element = scroller.current!;
-    const measure = () => element.clientWidth && setWidth(element.clientWidth);
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = element;
+      setViewport((current) =>
+        current.width === (width || current.width) && current.height === height
+          ? current
+          : // Keep the last fitted width while hidden; do not reset the zoom/place.
+            { width: width || current.width, height },
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -301,15 +319,45 @@ export function SavedPageView({
     },
     [index, scale],
   );
-  // Show a saved quote when it opens, not each time the zoom changes.
-  const markStart = mark?.start;
-  const shown = useRef<number | undefined>(undefined);
+  // A new mark is not navigation: refreshes can move it while someone reads.
+  // The owner clears the request after a visible, measured reveal. Remember
+  // handled turns here too, including repeated layout effects before that clear.
+  const handled = useRef<
+    Partial<Record<SavedPageRevealTarget["kind"], number>>
+  >({});
   useLayoutEffect(() => {
-    if (hidden || markStart === shown.current || !scale) return;
-    shown.current = markStart;
-    if (markStart === undefined) return;
-    reveal(markStart, scroller.current!.clientHeight / 4);
-  }, [hidden, markStart, reveal, scale]);
+    const element = scroller.current;
+    if (
+      !element ||
+      !canRevealSavedPage(
+        revealTarget,
+        page.id,
+        index.words.length,
+        {
+          hidden,
+          scale,
+          measuredWidth: width,
+          width: element.clientWidth,
+          height: element.clientHeight,
+        },
+        handled.current,
+      )
+    )
+      return;
+    reveal(revealTarget.start, element.clientHeight / 4);
+    handled.current[revealTarget.kind] = revealTarget.sequence;
+    onRevealConsumed(revealTarget);
+  }, [
+    hidden,
+    revealTarget,
+    page.id,
+    index,
+    reveal,
+    scale,
+    width,
+    viewport.height,
+    onRevealConsumed,
+  ]);
 
   const lines = useMemo(() => textLines(index), [index]);
   /** The browser's own selection follows, for its menu and screen readers. */
