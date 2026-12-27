@@ -384,7 +384,9 @@ async function startCloudApiRuntime(
   // One person or project has one allowance across the public and owner sites.
   const usage = browserAuth ? new UsageControl() : undefined;
   const ingressGuard =
-    !pilot && config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
+    config.pilotPublicAuthMode !== "vera" &&
+    config.cloudflareAccessTeamDomain &&
+    config.cloudflareAccessAud
       ? createCloudflareAccessGuard(
           cloudflareAccessVerifier({
             teamDomain: config.cloudflareAccessTeamDomain,

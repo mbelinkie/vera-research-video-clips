@@ -372,6 +372,15 @@ describe("browser BFF configuration boundary", () => {
     expect(() => loadConfig({ PILOT_PUBLIC_AUTH_MODE: "vera" })).toThrow(
       "production browser Mac pilot",
     );
+    const nonstandardOrigin = "https://research.example:8443";
+    expect(() =>
+      loadConfig({
+        ...valid,
+        BROWSER_PUBLIC_ORIGIN: nonstandardOrigin,
+        BROWSER_CALLBACK_URL: `${nonstandardOrigin}/cloud-api/auth/callback`,
+        BROWSER_LOGOUT_URL: `${nonstandardOrigin}/`,
+      }),
+    ).toThrow("standard HTTPS port 443");
     expect(loadConfig(valid).operatorPort).toBe(43_114);
     expect(loadConfig(valid).diskPauseBelowMb).toBe(2_048);
   });
