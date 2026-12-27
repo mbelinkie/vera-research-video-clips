@@ -10238,10 +10238,10 @@ test("#1032 Library empty page: own Hide preserves receipt, Undo and focus", asy
   await expect(library.locator('[data-f="shown"]')).toHaveText(
     `All ${libraryPageSize + 1} items`,
   );
-  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
-  await next.click();
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  await expect(rows.first()).toBeFocused();
   expect(writes).toEqual([
     { hidden: true, includeHideReceipt: true },
     { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },

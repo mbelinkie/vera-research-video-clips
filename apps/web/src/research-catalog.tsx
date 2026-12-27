@@ -419,6 +419,7 @@ export function ResearchCatalog({
   }>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
+  const [undoFocus, setUndoFocus] = useState<{ id: string; scope: object }>();
   const [addOpen, setAddOpen] = useExpiryField(
     `catalog:${tab}:add-open`,
     false,
@@ -620,6 +621,12 @@ export function ResearchCatalog({
       filters.page === foundTarget.page);
   const recoverEmptyLibrary =
     !sources && active && visible && !target && !clipNotification && !emptyNew;
+  // Undo may restore an item beyond the page to which recovery retreated.
+  // Its focus intent belongs to this view, not to a later search or project.
+  const undoScope = useMemo(
+    () => ({}),
+    [visitScope, listKey, query, target, clipNotification, canWrite],
+  );
   // A locator retiring must not invalidate the ordinary page revision cache.
   // Rotate just the recovery scope, so an exceptional snapshot cannot outlive
   // an intervening exact navigation intent.
@@ -927,6 +934,7 @@ export function ResearchCatalog({
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
     // A pending focus move (after Undo) never outlives a new view.
+    setUndoFocus(undefined);
     setFocusTarget("");
     setSelectedItemId("");
   }
@@ -1250,8 +1258,7 @@ export function ResearchCatalog({
     setItemNote("");
     setUndoItem(undefined);
     setLibHidden(false);
-    setFocusId(item.id);
-    setFocusRow(item.id);
+    setUndoFocus({ id: item.id, scope: undoScope });
     setRetry((value) => value + 1);
   }
   function showHiddenItems(on: boolean, fromChip = false) {
@@ -1314,6 +1321,67 @@ export function ResearchCatalog({
     );
   }, [recoveringPage, recoveryPage, filters]);
   const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
+  const pendingUndo =
+    undoFocus?.scope === undoScope && recoverEmptyLibrary && !libHidden
+      ? undoFocus
+      : undefined;
+  const restoredRow = pageRows?.find((row) => row.id === pendingUndo?.id);
+  const loadUndoPage = useCallback(
+    async (signal: AbortSignal) => {
+      const matchQuery = new URLSearchParams(listKey);
+      matchQuery.delete("limit");
+      const matching = await readItemSnapshot(
+        request,
+        projectId,
+        signal,
+        matchQuery,
+      );
+      const at = matching.findIndex((row) => row.id === pendingUndo?.id);
+      return at < 0 ? null : Math.floor(at / researchPageSize);
+    },
+    [request, projectId, listKey, pendingUndo],
+  );
+  const undoPage = useResearchRead(
+    loadUndoPage,
+    !!pendingUndo && !restoredRow,
+    0,
+    true,
+  );
+  useLayoutEffect(() => {
+    if (!undoFocus) return;
+    if (
+      !pendingUndo ||
+      refused ||
+      snapshotRead.refused ||
+      undoPage.error ||
+      undoPage.data === null
+    ) {
+      setUndoFocus(undefined);
+      setFocusRow("");
+      return;
+    }
+    if (restoredRow) {
+      setFocusId(restoredRow.id);
+      setFocusRow(restoredRow.id);
+      setUndoFocus(undefined);
+    } else if (undoPage.data !== undefined && undoPage.data !== filters.page) {
+      // Locate the restored identity in the current matching order, rather
+      // than assuming it still belongs to the page on which it was hidden.
+      const page = undoPage.data;
+      setFilters((current) =>
+        current === filters ? { ...current, page } : current,
+      );
+    }
+  }, [
+    undoFocus,
+    pendingUndo,
+    restoredRow,
+    undoPage.data,
+    undoPage.error,
+    filters,
+    refused,
+    snapshotRead.refused,
+  ]);
   const itemRows = pageRows ?? stepping?.rows;
   const itemOffset =
     !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
@@ -1609,6 +1677,7 @@ export function ResearchCatalog({
     )
       return;
     setStep(undefined);
+    setUndoFocus(undefined);
     if (compact) {
       selectedId.current = "";
       setSelectedItemId("");
@@ -2306,6 +2375,7 @@ export function ResearchCatalog({
                               onLibraryTargetHandled?.();
                               onNotificationHandled?.();
                               setTargetError("");
+                              setUndoFocus(undefined);
                               setFocusId(item.id);
                               setPeekId("");
                               setSelectedItemId(item.id);
