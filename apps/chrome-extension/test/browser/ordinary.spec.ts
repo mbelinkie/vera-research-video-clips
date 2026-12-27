@@ -202,6 +202,19 @@ for (const animated of [true, false])
     },
   );
 
+test("a ticker doesn't stop the save when no word is under the bottom bar", async ({
+  lab,
+}) => {
+  const page = await lab.open("sparse-bottombar-ticker");
+  // Leaves the strip shared by the first two screens blank.
+  await page.getByText("Pier", { exact: true }).evaluate((el) => el.remove());
+  const saved = accepted(await lab.capture(page));
+  expect(codes(saved)).toEqual([]);
+  expect(saved.raster.height).toBe(saved.documentHeight);
+  const { wrong, missing, found } = await judge(saved, await wordsOn(page));
+  expect({ wrong, missing, found }).toEqual({ wrong: 0, missing: 0, found: 4 });
+});
+
 /** Saved to the end, with nothing to warn about. */
 const WHOLE = [
   "news",

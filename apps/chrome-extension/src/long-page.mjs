@@ -84,7 +84,7 @@ function shiftSince(kept, words, scrollY) {
 }
 
 /** Two photographs of one place, apart from anything that never holds still. */
-function samePlace(first, second, moving, scale, strict = false) {
+function samePlace(first, second, moving, scale) {
   if (first.width !== second.width || first.height !== second.height)
     return false;
   const rows = compareRows(first, second, {
@@ -94,7 +94,6 @@ function samePlace(first, second, moving, scale, strict = false) {
     to: first.height,
     skip: boxesOnPage(moving, 0, scale),
   });
-  if (strict) return rows.every((row) => row.differ === 0);
   return rows.filter((row) => row.differ > 0.02).length < rows.length * 0.1;
 }
 
@@ -447,9 +446,10 @@ export async function captureLongPage({
       const join = chooseJoin(rows, start, spans, scale);
       screen.from = join.row;
       if (overlap !== "mismatch" && join.near < 0.02) {
-        // A clean seam can hide disagreement under fixed furniture. When
-        // that area contains words, confirm them with the word check or a
-        // second photograph before keeping them.
+        // A clean seam can hide disagreement under fixed furniture, and a
+        // blank one proves nothing. Confirm this screen's words with the word
+        // check or a second photograph before keeping them. Only the words
+        // have to agree: something else on the page may be animating.
         const maskedWords = still.some((word) =>
           fixed.some(
             (box) =>
@@ -468,10 +468,7 @@ export async function captureLongPage({
         const again = await photo();
         const repeated = readPixels(again);
         again.close();
-        const same = maskedWords
-          ? sameWordPixels(image, repeated, still, scale)
-          : samePlace(image, repeated, read.moving, scale, true);
-        if (same) return { screen };
+        if (sameWordPixels(image, repeated, still, scale)) return { screen };
         bitmap.close();
         continue;
       }
