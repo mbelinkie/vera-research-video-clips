@@ -2,6 +2,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRole } from "@research-video/contracts";
 import { R7_SECTIONS, ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { keywordCatalogFixture } from "./test-support/keyword-fixtures.ts";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -32,6 +33,11 @@ const source = (id = projectId) => ({
   openToJoin: false,
   auth: { authorization: "Bearer synthetic" },
 });
+const emptyKeywords = {
+  ...keywordCatalogFixture([]),
+  projectId,
+  currentUserId: source().selfUserId,
+};
 const render = (role: ProjectRole, id = projectId) => (
   <ResearchSettingsR7
     key={id}
@@ -64,7 +70,11 @@ const toggle = async (value: boolean) => {
 
 describe("mounted r7 settings first slice", () => {
   it("shows all six approved sections, retains Members, and refuses unconnected settings", async () => {
-    const fetch = vi.fn(async () => Response.json(unconfirmedRights));
+    const fetch = vi.fn(async (path: string, _init?: RequestInit) =>
+      Response.json(
+        path.endsWith("/rights-basis") ? unconfirmedRights : emptyKeywords,
+      ),
+    );
     vi.stubGlobal("fetch", fetch);
     panel = await renderPanel(render("owner"));
     expect(panel.host.textContent).toContain("Verified Members");
@@ -75,6 +85,12 @@ describe("mounted r7 settings first slice", () => {
     ).toEqual(["members", "general", "paid", "script", "video", "delivery"]);
     for (const id of ["general", "script", "video", "delivery"]) {
       await select(id);
+      if (id === "script") {
+        expect(panel.find<HTMLInputElement>("[data-kw-quick]").disabled).toBe(
+          false,
+        );
+        expect(panel.button("Add").disabled).toBe(false);
+      }
       expect(panel.host.querySelectorAll("[data-sub]").length).toBeGreaterThan(
         1,
       );
@@ -90,7 +106,9 @@ describe("mounted r7 settings first slice", () => {
             "[data-set-body] input, [data-set-body] button, [data-set-body] select, [data-set-body] textarea",
           ),
         ]
-          .filter((el) => !el.closest('[data-sub="rights"]'))
+          .filter(
+            (el) => !el.closest('[data-sub="rights"], [data-sub="keywords"]'),
+          )
           .every((el) => el.disabled),
       ).toBe(true);
       expect(
@@ -101,7 +119,11 @@ describe("mounted r7 settings first slice", () => {
     }
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls.map(([path]) => path)).toContain(
+      `/cloud-api/api/projects/${projectId}/keywords`,
+    );
+    expect(fetch).toHaveBeenCalledWith(
       `/cloud-api/api/projects/${projectId}/rights-basis`,
       expect.objectContaining({ method: "GET" }),
     );
@@ -120,7 +142,9 @@ describe("mounted r7 settings first slice", () => {
         Response.json(
           url.endsWith("/rights-basis")
             ? unconfirmedRights
-            : { preferred: true, version: 1 },
+            : url.endsWith("/keywords")
+              ? emptyKeywords
+              : { preferred: true, version: 1 },
         ),
       ),
     );

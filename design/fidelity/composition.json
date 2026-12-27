@@ -711,18 +711,6 @@
       ]
     },
     {
-      "id": "settings.keywords",
-      "area": "settings",
-      "control": "Project settings: Keywords",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1008",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"keywords\", \"Keywords\""
-        }
-      ]
-    },
-    {
       "id": "settings.presenter",
       "area": "settings",
       "control": "Project settings: Presenter image",

@@ -2400,7 +2400,8 @@ PUNCH-003 and PUNCH-004 are complete.
 PUNCH-005 slice 1 completed on 2026-08-24. Projects now own a stable,
 versioned approved positive-literal keyword catalog that remains distinct from
 clip tags and transcript evidence. Researchers can suggest a new keyword or a
-language-tagged alias; current Owners and Administrators approve or reject with
+language-tagged alias; current Owners and Administrators approve or reject, since
+#1008 in Project settings → Keywords on the web and in the Mac app, with
 optimistic suggestion/set versions and exact command replay. NFKC, deterministic
 case/whitespace normalization, exact normalized BCP-47-tag uniqueness,
 project-row locking, the 100-alias bound, and actionable normalized-label
@@ -2448,7 +2449,14 @@ aliases from Project Settings with record- and keyword-set-level optimistic
 checks. Disabled records continue reserving normalized labels/phrases, an
 enabled keyword must retain an enabled alias, and every effective catalog
 change advances the keyword-set version once while preserving prior evidence
-and queueing the existing idempotent replacement scans. Researchers can
+and queueing the existing idempotent replacement scans. Since #1008 the Keywords
+section of Project settings is the one place that makes a keyword or phrase live;
+the older Mac panel only suggests, withdraws and rejects. Approving a new keyword
+also makes the keyword itself match in any language, as adding one does. The
+readers mark phrases by the scanner's rule: a phrase set to one language only in
+a transcript with that exact language tag, and an "Any language" (`mul`) phrase
+everywhere. Saved web pages record no language, so only "Any language" phrases
+are marked there. Researchers can
 withdraw only their own pending suggestions with explicit actor/time/reason
 evidence; withdrawal and review serialize, and all commands retain exact
 idempotency receipts. Cloud migration 0041 fabricates no historical lifecycle

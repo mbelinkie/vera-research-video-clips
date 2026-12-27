@@ -16,6 +16,7 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
 import { ProjectRightsBasisCard } from "./project-rights-basis-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
 import { ProjectDescriptionCard } from "./project-description-card.tsx";
@@ -80,7 +81,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
       "What people see while they research and write. Each setting says when a change shows up.",
     subs: ["keywords", "presenter", "pace", "cutwarn"],
     cards: [
-      ["keywords", "Keywords", "You can’t add keywords here yet."],
+      ["keywords", "Keywords", ""],
       ["presenter", "Presenter image", notYet],
       ["pace", "Narration pace", notYet],
       [
@@ -490,16 +491,6 @@ function UnavailableControls({
           {input("Monthly limit in dollars", "number")}
         </div>
       );
-    case "keywords":
-      return (
-        writable && (
-          <div className="ps-row">
-            {input("New keyword")}
-            {button("Add")}
-            {button("Add with details…")}
-          </div>
-        )
-      );
     case "presenter":
       return writable && button("Upload image…");
     case "pace":
@@ -661,7 +652,14 @@ export function ResearchSettingsR7({
           cancelRights.click();
           return;
         }
-        if (!onEscape?.()) onClose();
+        const form = (event.target as Element | null)?.closest?.(
+          "[data-kw-form]",
+        );
+        if (form) {
+          const cancel =
+            form.querySelector<HTMLButtonElement>("[data-kw-f-cancel]");
+          if (cancel && !cancel.disabled) cancel.click();
+        } else if (!onEscape?.()) onClose();
         return;
       }
       if (!dialog.current || event.defaultPrevented) return;
@@ -790,6 +788,12 @@ export function ResearchSettingsR7({
                     source={source}
                     role={role}
                     producerNames={producerNames}
+                  />
+                ) : id === "keywords" ? (
+                  <ProjectKeywordsCard
+                    key={source.projectId}
+                    source={source}
+                    role={role}
                   />
                 ) : id === "name" ? (
                   <ProjectNameCard
