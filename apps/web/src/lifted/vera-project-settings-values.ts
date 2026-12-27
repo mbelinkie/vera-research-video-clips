@@ -11,12 +11,14 @@ import { memberContact } from "../discord-account-values.ts";
 import type {
   ProjectRole,
   ProjectInvitation,
+  ProjectKind,
   AssignableProjectRole,
 } from "@research-video/contracts";
 
 import { invitedByLine, invitedName } from "../invitation-names.ts";
 import type { MemberCommand } from "../project-settings-command.ts";
 import { initials } from "./vera-header-values.ts";
+import type { LiftedVeraProjectMembersProps } from "./vera-project-members.generated.tsx";
 import type { LiftedVeraProjectSettingsProps } from "./vera-project-settings.generated.tsx";
 
 type Key = "P" | "E" | "R" | "V";
@@ -93,6 +95,7 @@ export const SETTINGS_UI: ProjectSettingsUi = {
 
 export type ProjectSettingsInput = {
   projectName: string;
+  projectKind?: ProjectKind | undefined;
   selfUserId: string;
   members: readonly SettingsMember[];
   openToJoin: boolean;
@@ -115,7 +118,8 @@ const noop = () => {};
 
 export function projectSettingsValues(
   input: ProjectSettingsInput,
-): LiftedVeraProjectSettingsProps {
+): LiftedVeraProjectSettingsProps &
+  Pick<LiftedVeraProjectMembersProps, "otjConfirmLabel"> {
   const { ui, members } = input;
   const action = (command: MemberCommand) => {
     if (!input.busy && canManage) input.onCommand?.(command);
@@ -139,6 +143,9 @@ export function projectSettingsValues(
   const myRole = me ? KEY[me.role] : undefined;
   const canManage = myRole === "P";
   const isOwner = Boolean(me && owner && me.userId === owner.userId);
+  const personal = input.projectKind === "personal";
+  const canChangeVisibility =
+    !personal && (isOwner || (canManage && input.openToJoin));
 
   const by: Record<Key, SettingsMember[]> = { P: [], E: [], R: [], V: [] };
   for (const m of members) by[KEY[m.role]].push(m);
@@ -424,10 +431,9 @@ export function projectSettingsValues(
     ownOk: accept,
     ownCancel: cancel,
     otjOn: input.openToJoin,
-    otjRO:
-      Boolean(input.busy) || (!isOwner && !(canManage && input.openToJoin)),
+    otjRO: Boolean(input.busy) || !canChangeVisibility,
     otjToggle: () => {
-      if (input.projectVersion && (isOwner || (canManage && input.openToJoin)))
+      if (input.projectVersion && canChangeVisibility)
         confirm(
           {
             kind: "visibility",
@@ -437,16 +443,21 @@ export function projectSettingsValues(
           input.openToJoin
             ? "Close this project to new members?"
             : `Turn on Open to join? Anyone with a VERA account will be able to join ${input.projectName} as a Researcher. Researchers can read and write Research items.`,
-          "Confirm",
+          input.openToJoin ? "Turn off" : "Turn on",
         );
     },
-    otjText: isOwner
-      ? input.openToJoin
-        ? "On. Anyone with a VERA account can join as a Researcher."
-        : "Off. When it’s on, anyone with a VERA account can join as a Researcher."
-      : (input.openToJoin ? "On" : "Off") + ". Only the owner can enable this.",
-    otjConfirmOn: canManage && ui.confirm?.command.kind === "visibility",
+    otjText: personal
+      ? "Only shared projects can be open to join."
+      : isOwner
+        ? input.openToJoin
+          ? "On. Anyone with a VERA account can join as a Researcher."
+          : "Off. When it’s on, anyone with a VERA account can join as a Researcher."
+        : (input.openToJoin ? "On" : "Off") +
+          ". Only the owner can enable this.",
+    otjConfirmOn:
+      canChangeVisibility && ui.confirm?.command.kind === "visibility",
     otjConfirmText: ui.confirm?.text,
+    otjConfirmLabel: ui.confirm?.label,
     otjOk: accept,
     otjCancel: cancel,
     setAria: "Project settings · " + input.projectName,

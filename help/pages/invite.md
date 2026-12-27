@@ -15,3 +15,7 @@ A pending invitation shows the email address used to invite the person when it i
 When Discord sign-in is enabled, Producers see a member’s current verified
 Discord name if no verified email address is available. It updates after VERA
 confirms a new name at sign-in. Your project role and work stay the same.
+
+In a shared project, the Owner can turn on **Open to join** under **Members**
+in **Project settings**. The Owner or another Producer can switch it off and
+confirm with **Turn off**. Members who already joined keep their access.

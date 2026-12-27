@@ -84,6 +84,10 @@ import {
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
 import {
+  clearRevealSequence,
+  type SavedQuoteOpenRequest,
+} from "./saved-page-reveal.ts";
+import {
   readingViewOf,
   sameReaderScope,
   WebPageSourceView,
@@ -320,6 +324,13 @@ export function WebPageWorkspace({
   );
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
+  const [openRequest, setOpenRequest] = useState<
+    SavedQuoteOpenRequest & { scope: ReaderScope }
+  >();
+  const openSequence = useRef(0);
+  const acknowledgeReveal = useCallback((sequence: number) => {
+    setOpenRequest((current) => clearRevealSequence(current, sequence));
+  }, []);
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
   const extraction =
     "extraction" in source.details ? source.details.extraction : undefined;
@@ -497,6 +508,15 @@ export function WebPageWorkspace({
   const quotes = useResearchRead(loadQuotes, true, refresh + retry, true);
   const [topPicture, setTopPicture] = useState(false);
   const pictureItemId = topPicture ? undefined : selectedQuote?.id;
+  const requestOpenQuote = (quote: Quote) => {
+    setSelectedQuote(quote);
+    setTopPicture(false);
+    setOpenRequest({
+      sequence: ++openSequence.current,
+      quoteId: quote.id,
+      scope: pictureScope,
+    });
+  };
   const loadPicture = useCallback(
     (signal: AbortSignal) =>
       readSavedSourcePicture(
@@ -552,6 +572,23 @@ export function WebPageWorkspace({
     pictureEnabled && !!wordsPage,
     refresh + retry + pictureRefresh,
   );
+  // A request belongs to the current reader and selected item, not to a
+  // retained picture or the next session. A transient failure may be retried.
+  const discardOpenRequest =
+    !!openRequest &&
+    (!sameReaderScope(openRequest.scope, pictureScope) ||
+      openRequest.quoteId !== openQuoteId ||
+      quotes.refused ||
+      quoteWords.refused ||
+      withWords.refused ||
+      withWords.data === null ||
+      quoteWords.data === null ||
+      (!!quoteWords.data && quoteWords.data.itemId !== openRequest.quoteId));
+  const revealRequest = discardOpenRequest ? undefined : openRequest;
+  useEffect(() => {
+    if (discardOpenRequest && openRequest)
+      acknowledgeReveal(openRequest.sequence);
+  }, [discardOpenRequest, openRequest, acknowledgeReveal]);
   const [pictureChoice, setPictureChoice] = useState<{
     quoteId: string | undefined;
     words: boolean;
@@ -665,6 +702,7 @@ export function WebPageWorkspace({
       recentQuote.projectId === projectId &&
       recentQuote.sourceId === sourceId
     ) {
+      setOpenRequest(undefined);
       setSelectedQuote(recentQuote);
       setTopPicture(false);
       setQuotePage(0);
@@ -781,6 +819,7 @@ export function WebPageWorkspace({
       if (controller.signal.aborted) return;
       if (item.kind !== "quote")
         throw new Error("The saved item is not a quote.");
+      setOpenRequest(undefined);
       setSelectedQuote(item);
       setTopPicture(false);
       setFocusQuoteId(item.id);
@@ -1059,10 +1098,7 @@ export function WebPageWorkspace({
                     (current) => current && { ...current, fromKeys: false },
                   )
                 }
-                onOpenQuote={(quote) => {
-                  setSelectedQuote(quote);
-                  setTopPicture(false);
-                }}
+                onOpenQuote={requestOpenQuote}
                 tools={quoteForm || null}
               />
             ) : (
@@ -1110,7 +1146,11 @@ export function WebPageWorkspace({
                     quotes={quotes.data ?? []}
                     tools={pictureTools}
                     hidden={!showWords}
+                    revealRequest={revealRequest}
+                    onRevealConsumed={acknowledgeReveal}
+                    onRequestOpenQuote={requestOpenQuote}
                     onCloseQuote={() => {
+                      setOpenRequest(undefined);
                       setSelectedQuote(undefined);
                       setPictureChoice({ quoteId: undefined, words: true });
                     }}
@@ -1119,6 +1159,7 @@ export function WebPageWorkspace({
                       setTopPicture(false);
                     }}
                     onSaved={(quote) => {
+                      setOpenRequest(undefined);
                       setSelectedQuote(quote);
                       setTopPicture(false);
                       setQuotePage(0);
@@ -1318,8 +1359,7 @@ export function WebPageWorkspace({
                           selectedQuote?.id === quote.id && !topPicture
                         }
                         onClick={() => {
-                          setSelectedQuote(quote);
-                          setTopPicture(false);
+                          requestOpenQuote(quote);
                           if (readerScroll.current)
                             readerScroll.current.scrollTop = 0;
                         }}

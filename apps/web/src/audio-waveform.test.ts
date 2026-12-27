@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   AudioPeakCount,
+  AudioWaveformDetailCount,
+  decodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -122,6 +124,9 @@ describe("browser audio waveform preparation", () => {
 
       expect(prepared.durationMs).toBe(2_000);
       expect(prepared.peaks).toHaveLength(AudioPeakCount);
+      const detail = decodeAudioWaveformDetail(prepared.waveformDetail);
+      expect(detail).toHaveLength(AudioWaveformDetailCount);
+      expect(Math.max(...detail)).toBe(1);
       expect(prepared.preview.type).toBe("audio/wav");
       expect("file" in prepared).toBe(false);
       expect(context.decodeAudioData).toHaveBeenCalledOnce();

@@ -3329,6 +3329,7 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: session.user.id,
           discordContact: Boolean(discordSettings),
           openToJoin: activeProject.visibility === "open_to_join",
@@ -3360,8 +3361,11 @@ function App() {
             )
               setReadAgain((value) => value + 1);
           },
-          onDescriptionOpen: () =>
-            void refreshDescriptionSummary(activeProject),
+          // Without this membership the read would be dropped, not delayed.
+          onDescriptionOpen:
+            requestAdmissionRole && requestAdmissionRole === listedProjectRole
+              ? () => void refreshDescriptionSummary(activeProject)
+              : undefined,
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         discordSettings={discordSettings}

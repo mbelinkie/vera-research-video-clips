@@ -20,6 +20,7 @@ import {
   desktopBridge,
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -616,6 +617,21 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  // Above Research, which goes away while Authoring is open: a transcript that
+  // has started, and the sounds waiting behind it, carry on.
+  const audioRequest = useMemo(
+    () => researchRequest({ authorization }),
+    [authorization],
+  );
+  const audioTranscripts = useAudioTranscriptController(
+    audioRequest,
+    activeProject?.id ?? "",
+    user?.id,
+    Boolean(
+      user && activeProject && activeProject.currentUserRole !== "viewer",
+    ),
+    true,
+  );
   const { scope: batchScope } = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -788,6 +804,7 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
@@ -893,6 +910,7 @@ function App() {
                 openSingleDesktopVideo
                 desktopExportAuthorization={authorization}
                 localImport
+                audioTranscriptRunner={audioTranscripts}
                 canWrite={activeProject.currentUserRole !== "viewer"}
                 viewer={activeProject.currentUserRole === "viewer"}
                 canHide={
