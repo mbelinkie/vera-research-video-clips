@@ -16,6 +16,7 @@ import type {
   FrontDoorSession,
   FrontDoorSessions,
 } from "../browser-auth/routes.ts";
+import { accessIdentity } from "../cloudflare-access.ts";
 import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
   isLookup,
@@ -116,34 +117,64 @@ const unavailable = () =>
 export const isAuthoringPageFile = (request: FastifyRequest) =>
   matchAuthoringAddress(request.raw.method ?? "", request.raw.url ?? "")
     ?.kind === "asset";
-/** Reads whose running place is tracked (#890). A change always is. */
-export const isAuthoringRead = (request: FastifyRequest) =>
-  request.method === "GET" && takesPlace(request);
-/** Every request the front door will answer, also at an address it does not
- * know, however that is written. Page files hold nobody's data, signing out must
- * always work, and Research's own hook counts a problem report. */
-const takesPlace = (request: FastifyRequest) => {
-  const route = request.routeOptions.url;
-  if (!frontDoorRoutes.includes(route ?? "") || route === PROBLEM_REPORTS)
-    return false;
-  const kind = matchAuthoringAddress(
-    request.raw.method ?? "",
-    request.raw.url ?? "",
-  )?.kind;
-  return kind !== "asset" && kind !== "sign-out";
-};
+/** These reads serve bytes that can take a long time to reach the browser. */
+const researchDownloads = new Set([
+  "/api/local-model-catalog/:releaseId/versions/:versionId/artifact",
+  "/api/projects/:projectId/audio/:sourceId/playback",
+  "/api/projects/:projectId/local-files/:sourceId/:role",
+  "/api/projects/:projectId/pdfs/:sourceId/document",
+  "/api/projects/:projectId/pages/:pageId/revisions/:revision/pdf-representation/artifacts/:artifactId",
+  "/api/projects/:projectId/videos/:videoId/transcripts/:transcriptVersionId/artifacts/:artifactType",
+  "/api/projects/:projectId/clips.csv",
+  "/api/projects/:projectId/clip-comments.csv",
+]);
+
 /**
- * Holds one person to their running places before their request may touch the
- * maintenance lock or the database, where everybody waits in one line (#890).
- * The session is only read from memory: this decides whom to count, never who
- * may enter. Install after `trackRequestWork` and before anything that waits.
+ * Takes a running place before the request reaches the maintenance lock.
+ * Memory and the verified Access identity tell us whom to count, never who
+ * may enter. The same places serve Research and Authoring (#890, #1052).
  */
-export const authoringPlaces =
-  (usage: UsageControl, sessions: Pick<FrontDoorSessions, "known">) =>
-  async (request: FastifyRequest) => {
-    const known = takesPlace(request) ? sessions.known(request) : undefined;
-    if (known) await usage.takePlace(request, known.subject);
+export function authoringPlaces(
+  usage: UsageControl,
+  sessions: Pick<FrontDoorSessions, "known"> | undefined,
+  { authoring, shared }: { authoring: boolean; shared: boolean },
+) {
+  const place = (request: FastifyRequest) => {
+    const route = request.routeOptions.url ?? "";
+    const authoringRoute =
+      authoring && frontDoorRoutes.includes(route) && route !== PROBLEM_REPORTS;
+    if (authoringRoute && isAuthoringPageFile(request)) return;
+    const signOut =
+      request.method === "POST" &&
+      ["/auth/logout", "/authoring/account/sign-out"].includes(route);
+    if (signOut && !shared) return;
+
+    const known = sessions?.known(request);
+    const access = shared && !known ? accessIdentity(request) : undefined;
+    if (signOut && (known || access))
+      return {
+        person: known?.subject ?? `access:${access}`,
+        scope: "signOut",
+      } as const;
+    if (access) return { person: `access:${access}`, scope: "access" } as const;
+
+    const read = request.method === "GET" || request.method === "HEAD";
+    const researchRoute =
+      shared &&
+      ((route.startsWith("/api/") && !(read && researchDownloads.has(route))) ||
+        route.startsWith("/auth/") ||
+        (!read && route === "/__objects/:token"));
+    if (known && (authoringRoute || researchRoute))
+      return { person: known.subject, scope: "person" } as const;
   };
+  return {
+    tracks: (request: FastifyRequest) => place(request) !== undefined,
+    async enter(request: FastifyRequest) {
+      const turn = place(request);
+      if (turn) await usage.takePlace(request, turn.person, turn.scope);
+    },
+  };
+}
 /** Any other `Upgrade` request stays the ordinary request it always was. */
 export const isLiveConnection = (request: IncomingMessage) =>
   request.headers.upgrade?.toLowerCase() === "websocket" &&

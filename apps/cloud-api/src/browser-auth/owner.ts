@@ -177,6 +177,7 @@ export function createOwnerEntry(options: {
       return { userId: user.id, externalSubject: subject };
     },
     browserAuth: {
+      frontDoor,
       async register() {
         throw denied();
       },

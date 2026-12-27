@@ -262,7 +262,6 @@ import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
-  isAuthoringRead,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
@@ -289,7 +288,8 @@ export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
-  browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
+    Partial<Pick<BrowserAuth, "frontDoor">>;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
@@ -469,17 +469,23 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
-  trackRequestWork(
-    app,
-    usage,
-    dependencies?.authoring ? isAuthoringRead : undefined,
-  );
+  const places =
+    usage &&
+    dependencies?.browserAuth &&
+    (dependencies.authoring || dependencies.sharedAdmission)
+      ? authoringPlaces(
+          usage,
+          dependencies.authoring?.sessions ??
+            dependencies.browserAuth.frontDoor,
+          {
+            authoring: Boolean(dependencies.authoring),
+            shared: Boolean(dependencies.sharedAdmission),
+          },
+        )
+      : undefined;
+  trackRequestWork(app, usage, places?.tracks);
   // Nor may one person's queue for that lease be everybody's queue (#890).
-  if (usage && dependencies?.authoring)
-    app.addHook(
-      "onRequest",
-      authoringPlaces(usage, dependencies.authoring.sessions),
-    );
+  if (places) app.addHook("onRequest", places.enter);
   if (dependencies?.sharedAdmission)
     installSharedHttpAdmission(
       app,
