@@ -3295,6 +3295,28 @@ export function createCloudApi(
   });
 
   app.get(
+    "/api/authoring/projects/:projectId/my-role-changed-by",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { membershipVersion } = z
+        .strictObject({
+          membershipVersion: z.coerce
+            .number()
+            .int()
+            .positive()
+            .max(2_147_483_647),
+        })
+        .parse(request.query);
+      return catalog.getOwnRoleChangedBy(
+        await authenticate(request),
+        projectId,
+        membershipVersion,
+      );
+    },
+  );
+
+  app.get(
     "/api/authoring/projects/:projectId/clip-catalog",
     async (request, reply) => {
       reply.header("cache-control", "private, no-store");

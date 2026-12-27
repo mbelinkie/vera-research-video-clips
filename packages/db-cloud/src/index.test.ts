@@ -274,6 +274,7 @@ describe("cloud migrations", () => {
           "0114_batch_submission_receipts",
           "0115_paid_translation_calls",
           "0117_project_shell_state",
+          "0118_role_change_member_version",
         ]);
         expect(
           (
@@ -641,6 +642,7 @@ describe("cloud migrations", () => {
       "0114_batch_submission_receipts",
       "0115_paid_translation_calls",
       "0117_project_shell_state",
+      "0118_role_change_member_version",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

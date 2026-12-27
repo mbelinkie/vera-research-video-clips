@@ -8924,7 +8924,7 @@ export class SharedProjectCatalog {
           throw new CatalogConflictError("The project version is stale.");
         }
         const now = this.now().toISOString();
-        let event: ProjectGovernanceEvent["eventType"];
+        let event: ProjectGovernanceEvent["eventType"] | undefined;
         let targetId: string | undefined;
         let selfRemovalReceipt: ProjectSummary | undefined;
         if (action.type === "convert_to_shared") {
@@ -8975,7 +8975,7 @@ export class SharedProjectCatalog {
               prepare,
             );
             event = "member_removed";
-          } else {
+          } else if (
             await this.mutateMember(
               tx,
               projectId,
@@ -8985,18 +8985,20 @@ export class SharedProjectCatalog {
               now,
               { operation: "change_role", role: action.role },
               prepare,
-            );
+            )
+          ) {
             event = "member_role_changed";
           }
         }
-        await insertGovernanceEvent(
-          tx,
-          projectId,
-          event,
-          actor.userId,
-          targetId,
-          now,
-        );
+        if (event)
+          await insertGovernanceEvent(
+            tx,
+            projectId,
+            event,
+            actor.userId,
+            targetId,
+            now,
+          );
         await tx.query(
           "UPDATE projects SET version = version + 1, updated_at = $2 WHERE id = $1",
           [projectId, now],
@@ -9517,6 +9519,53 @@ export class SharedProjectCatalog {
     return (await this.listProjectMembers(actor, projectId)).map((member) =>
       ProjectMemberDetailsSchema.parse(member),
     );
+  }
+
+  /** Authoring notice attribution for the signed-in person's current role. */
+  async getOwnRoleChangedBy(
+    actor: AuthenticatedActor,
+    projectId: string,
+    membershipVersion: number,
+  ): Promise<{ roleChangedBy: string | null }> {
+    // Legacy events have only a timestamp. Accept an unambiguous match to
+    // this membership's update, and never tie-break on a random event UUID.
+    const { rows } = await this.database.query<{ display_name: string | null }>(
+      `SELECT changer.display_name
+       FROM project_members member
+       JOIN users caller ON caller.id = member.user_id
+       LEFT JOIN LATERAL (
+         SELECT CASE WHEN count(*) = 1 THEN (array_agg(e.actor_user_id))[1] END AS actor_id
+         FROM project_governance_audit_events e
+         WHERE member.version = $4
+           AND e.project_id = member.project_id AND e.target_user_id = member.user_id
+           AND e.event_type = 'member_role_changed'
+           AND (e.target_member_version = member.version OR (
+             e.target_member_version IS NULL AND e.created_at = member.updated_at
+             AND member.created_at < e.created_at
+             AND NOT EXISTS (
+               SELECT 1 FROM project_governance_audit_events transfer
+               WHERE transfer.project_id = member.project_id
+                 AND transfer.event_type = 'ownership_transferred'
+                 AND transfer.created_at = e.created_at
+                 AND member.user_id IN (transfer.actor_user_id, transfer.target_user_id)
+             )
+           ))
+         GROUP BY (e.target_member_version IS NOT NULL)
+         ORDER BY (e.target_member_version IS NOT NULL) DESC
+         LIMIT 1
+       ) event ON true
+       LEFT JOIN project_members changer_member
+         ON changer_member.project_id = member.project_id
+        AND changer_member.user_id = event.actor_id
+       LEFT JOIN users changer ON changer.id = changer_member.user_id
+         AND NOT changer.admission_disabled AND NOT changer.profile_pending
+       WHERE member.project_id = $1 AND caller.id = $2 AND caller.external_subject = $3
+         AND NOT caller.admission_disabled AND NOT caller.profile_pending`,
+      [projectId, actor.userId, actor.externalSubject, membershipVersion],
+    );
+    if (!rows[0])
+      throw new AuthorizationError("You do not have access to this project.");
+    return { roleChangedBy: rows[0].display_name?.trim() || null };
   }
 
   private memberEmailCutoff() {
@@ -25841,8 +25890,10 @@ async function insertGovernanceEvent(
 ): Promise<void> {
   await database.query(
     `INSERT INTO project_governance_audit_events
-       (id, project_id, event_type, actor_user_id, target_user_id, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
+       (id, project_id, event_type, actor_user_id, target_user_id, created_at, target_member_version)
+     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $3 = 'member_role_changed' THEN (
+       SELECT version FROM project_members WHERE project_id = $2 AND user_id = $5
+     ) END)`,
     [
       randomUUID(),
       projectId,

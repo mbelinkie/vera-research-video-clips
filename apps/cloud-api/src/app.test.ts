@@ -9098,6 +9098,151 @@ describe("logged export delivery API", () => {
     });
   });
 
+  it("returns the current role changer's name only to the affected member", async () => {
+    const database = await createApiTestDatabase();
+    let now = new Date("2026-12-26T12:00:00Z");
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => now,
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const register = async (name: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: `fixture:${name}`,
+      };
+      await catalog.registerUser(actor, name);
+      return actor;
+    };
+    const owner = await register("Mira Chen");
+    const producer = await register("Ravi Shah");
+    const target = await register("Sam Villanueva");
+    const outsider = await register("Lou Vega");
+    const { id } = await catalog.createProject(owner, { name: "Role notices" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      target.userId,
+      "researcher",
+    );
+    const version = async (actor = target) =>
+      (await catalog.getOwnMembership(actor, id)).version;
+    const path = `/api/authoring/projects/${id}/my-role-changed-by`;
+    const read = (
+      actor: typeof target | undefined,
+      generation: number,
+      extra = "",
+    ) =>
+      app.inject({
+        method: "GET",
+        url: `${path}?membershipVersion=${generation}${extra}`,
+        headers: actor
+          ? { authorization: `Bearer ${actor.userId}|${actor.externalSubject}` }
+          : {},
+      });
+    const expectName = async (
+      generation: number,
+      roleChangedBy: string | null,
+    ) => {
+      const response = await read(target, generation);
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({ roleChangedBy });
+    };
+    const initial = await version();
+    await expectName(initial, null);
+
+    now = new Date("2026-12-26T12:01:00Z");
+    await catalog.changeMemberRole(owner, id, target.userId, "viewer", initial);
+    const first = await version();
+    await expectName(first, "Mira Chen");
+    // Events written before the migration still have their original timestamp.
+    await database.query(
+      "UPDATE project_governance_audit_events SET target_member_version = NULL WHERE project_id = $1 AND event_type = 'member_role_changed'",
+      [id],
+    );
+    await expectName(first, "Mira Chen");
+
+    const setRole = async (role: "viewer" | "researcher", key: string) =>
+      catalog.updateProjectGovernance(producer, id, {
+        expectedVersion: (await catalog.getProject(producer, id)).version,
+        idempotencyKey: key,
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role,
+          expectedMemberVersion: await version(),
+        },
+      });
+    await setRole("viewer", "same-role-no-op");
+    await expectName(first, "Mira Chen");
+    await database.query(
+      "UPDATE project_governance_audit_events SET target_member_version = $2 WHERE project_id = $1 AND event_type = 'member_role_changed'",
+      [id, first],
+    );
+    // The second change happens at the same timestamp as the first.
+    await setRole("researcher", "second-role-change");
+    const second = await version();
+    await expectName(second, "Ravi Shah");
+    await expectName(first, null);
+
+    expect((await read(owner, second)).json()).toEqual({ roleChangedBy: null });
+    expect(
+      (await read(owner, second, `&userId=${target.userId}`)).statusCode,
+    ).toBe(400);
+    expect((await read(outsider, second)).statusCode).toBe(403);
+    expect(
+      (
+        await read(
+          { ...target, externalSubject: outsider.externalSubject },
+          second,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect((await read(undefined, second)).statusCode).toBe(401);
+    expect((await read(target, 2_147_483_648)).statusCode).toBe(400);
+
+    await database.query("UPDATE users SET display_name = $2 WHERE id = $1", [
+      producer.userId,
+      "   ",
+    ]);
+    await expectName(second, null);
+    await database.query("UPDATE users SET display_name = $2 WHERE id = $1", [
+      producer.userId,
+      "Ravi Shah",
+    ]);
+    await catalog.removeMember(
+      owner,
+      id,
+      producer.userId,
+      await version(producer),
+    );
+    await expectName(second, null);
+    await catalog.removeMember(owner, id, target.userId, second);
+    expect((await read(target, second)).statusCode).toBe(403);
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      target.userId,
+      "researcher",
+    );
+    await expectName(await version(), null);
+  });
+
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
