@@ -47,6 +47,10 @@ import {
   wordRange,
   type WordSelection,
 } from "./saved-page-selection.ts";
+import {
+  matchSavedPageReveal,
+  type SavedQuoteOpenRequest,
+} from "./saved-page-reveal.ts";
 import { SavedPageView } from "./saved-page-view.tsx";
 import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 import { VeraLoading } from "./vera-logo.tsx";
@@ -67,6 +71,9 @@ export function SavedPageWorkspace({
   quotes,
   tools,
   hidden,
+  revealRequest,
+  onRevealConsumed,
+  onRequestOpenQuote,
   onOpenQuote,
   onCloseQuote,
   onSaved,
@@ -86,6 +93,10 @@ export function SavedPageWorkspace({
   tools: ReactNode;
   /** Another view is showing. A selection or an unsaved quote waits here. */
   hidden: boolean;
+  revealRequest: SavedQuoteOpenRequest | undefined;
+  onRevealConsumed(sequence: number): void;
+  /** A deliberate list click, unlike conflict reconciliation below. */
+  onRequestOpenQuote(quote: Quote): void;
   onOpenQuote(quote: Quote): void;
   onCloseQuote(): void;
   onSaved(quote: Quote): void;
@@ -173,6 +184,17 @@ export function SavedPageWorkspace({
   );
   const read = useResearchRead(load, true, retry);
   const { page, index } = read.data ?? {};
+  const revealTarget = matchSavedPageReveal({
+    request: revealRequest,
+    quoteId,
+    words,
+    open,
+    page,
+    wordCount: index?.words.length,
+    hidden,
+    locked: !!pending || busy,
+    failed: !!wordsError || !!read.error,
+  });
 
   // The words waiting to be logged survive a new sign-in, like a PDF's.
   useLayoutEffect(() => {
@@ -349,6 +371,8 @@ export function SavedPageWorkspace({
           locked={!!pending || busy}
           focusTurn={focusTurn}
           hidden={hidden}
+          revealTarget={revealTarget}
+          onRevealConsumed={onRevealConsumed}
           onSelect={select}
         />
       )}
@@ -396,7 +420,7 @@ export function SavedPageWorkspace({
                     type="button"
                     disabled={!!pending || busy}
                     aria-pressed={quote?.id === item.id}
-                    onClick={() => onOpenQuote(item)}
+                    onClick={() => onRequestOpenQuote(item)}
                   >
                     {item.content.text}
                   </button>

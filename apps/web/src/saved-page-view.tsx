@@ -19,6 +19,7 @@ import {
   type RefObject,
 } from "react";
 import type { SavedPage, SavedPageWordRange } from "@research-video/contracts";
+import type { SavedPageRevealTarget } from "./saved-page-reveal.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { useResearchImage } from "./research-catalog.tsx";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
@@ -209,6 +210,9 @@ export function SavedPageView({
   /** Goes up when the page should take the keyboard back from a closed form. */
   focusTurn: number;
   hidden?: boolean;
+  /** Explicit quote navigation, consumed once by the reader (phase 2). */
+  revealTarget: SavedPageRevealTarget | undefined;
+  onRevealConsumed(sequence: number): void;
   onSelect(selection: WordSelection | undefined): void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
