@@ -598,7 +598,7 @@
       "sites": [
         {
           "file": "page-picture-workspace.tsx",
-          "text": "Editing text regions is not available yet."
+          "text": "Text regions cannot be edited with Draw box."
         }
       ]
     },

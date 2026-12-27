@@ -4059,7 +4059,9 @@ for (const desktop of [false, true]) {
         });
       await check(
         title,
-        '[data-f="back"], .research-source-heading button',
+        title === "A fixture article"
+          ? '[aria-label="Source view"] > button:first-child'
+          : '[data-f="back"], .research-source-heading button',
         "standard",
       );
       await page.setViewportSize(sizes[0]!);
@@ -6713,7 +6715,9 @@ test("logs the exact article selection, confirms citation fields, and opens the 
     page.locator('[data-f="list"]').getByRole("button", { name: /Literal/ }),
   ).toBeFocused();
   await expect.poll(() => loggedText(text)).toBe(selected);
-  await page.getByRole("button", { name: "Details & citation" }).click();
+  await page
+    .getByRole("button", { name: "Source details", exact: true })
+    .click();
   await expect(page.getByText("Found automatically")).toBeVisible();
   await page.getByRole("button", { name: "Confirm title" }).click();
   await page.getByRole("button", { name: "Save citation" }).click();
@@ -7299,7 +7303,7 @@ for (const viewport of [
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await expect(editor).toHaveCount(0);
       await expect(
-        page.getByRole("navigation", { name: "Article views" }),
+        page.getByRole("group", { name: "Source view" }),
       ).toHaveCount(1);
       const logged = page.getByRole("region", { name: "Logged on this page" });
       const card = logged.locator("[data-lq]");
@@ -7326,7 +7330,9 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
 
-      await page.getByRole("button", { name: "Details & citation" }).click();
+      await page
+        .getByRole("button", { name: "Source details", exact: true })
+        .click();
       await expect(
         page.getByRole("button", { name: "Save citation" }),
       ).toBeVisible();
@@ -7534,17 +7540,20 @@ async function expectPagePictureGeometry(
   panel: Locator,
   viewport: { width: number; height: number },
 ) {
-  // The former video-body-sized region was over 80px shorter.
+  // The picture fills the remaining window, below the real header and strip.
   await expect
-    .poll(async () => (await pagePictureLayout(panel)).wrap.height)
-    .toBeGreaterThanOrEqual(viewport.height - 100);
+    .poll(async () => {
+      const { wrap } = await pagePictureLayout(panel);
+      return Math.abs(viewport.height - wrap.bottom);
+    })
+    .toBeLessThanOrEqual(16);
   const layout = await pagePictureLayout(panel);
   const { wrap, pane, rail, hint } = layout;
-  expect(wrap.width).toBeCloseTo(viewport.width - 16, 0);
-  expect(wrap.x).toBeCloseTo(8, 0);
+  expect(wrap.width).toBeCloseTo(viewport.width, 0);
+  expect(wrap.x).toBeCloseTo(0, 0);
   expect(wrap.height).toBeLessThanOrEqual(viewport.height);
   expect(rail.width).toBeCloseTo(380, 0);
-  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 16 - 380, 0);
+  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 380, 0);
   expect(pane.right + 1).toBeCloseTo(rail.x, 0);
   expect(pane.bottom).toBeCloseTo(wrap.bottom, 0);
   expect(rail.bottom).toBeCloseTo(wrap.bottom, 0);
@@ -7900,7 +7909,7 @@ for (const viewport of [
       (route) => route.fulfill({ status: 503, json: {} }),
     );
     await page
-      .getByRole("navigation", { name: "Article views" })
+      .getByRole("group", { name: "Source view" })
       .getByRole("button", { name: "Text", exact: true })
       .click();
     await page
@@ -8465,7 +8474,11 @@ for (const viewport of [
       "A long fixture article about the neighbourhood and its history. "
         .repeat(4)
         .trim();
-    const { sent } = await research(page, {
+    // The approved window uses the rebuilt app chrome, not the taller
+    // development credential/project picker. Keep the existing half-window
+    // picture-pane assertion on the actual desktop-frame fixture.
+    const { sent, items } = await research(page, {
+      desktop: true,
       reader,
       articleTitle: title,
       articleBody: Array.from(
@@ -8473,6 +8486,15 @@ for (const viewport of [
         (_, index) => `Paragraph ${index + 1}: ${articleText}`,
       ).join("\n\n"),
     });
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(807),
+        sourceId: articleId,
+        kind: "quote",
+        content: { text: "Paragraph 2:" },
+      }),
+    );
     const pageId = id(901);
     const revisionHash = "sha256:" + "9".repeat(64);
     const prefix = `/cloud-api/api/projects/${projectId}`;
@@ -8540,10 +8562,63 @@ for (const viewport of [
       },
     );
     await page.getByRole("button", { name: title, exact: true }).click();
-    const views = page.getByRole("navigation", { name: "Article views" });
-    await views
-      .getByRole("button", { name: "Page picture", exact: true })
-      .click();
+    // Use the same exact button on main and candidate: baseline must fail
+    // because the old switch is below the article, not because its role changed.
+    const pictureButton = page.getByRole("button", {
+      name: "Page picture",
+      exact: true,
+    });
+    const articleTextPane = page.getByRole("document", {
+      name: /^Article text/,
+    });
+    await expect(articleTextPane).toBeVisible();
+    const textScroll = articleTextPane.locator("..");
+    const header = page.locator(".research-frame-header");
+    const sourceBack = page.locator('[data-f="back"]');
+    const initialGeometry = async () => ({
+      nav: (await header.boundingBox())!.y,
+      switch: (await pictureButton.boundingBox())!.y,
+      outer: await page.evaluate(() => document.scrollingElement!.scrollTop),
+    });
+    const before = await initialGeometry();
+    const textBounds = (await textScroll.boundingBox())!;
+    const switchBounds = (await pictureButton.boundingBox())!;
+    expect(
+      switchBounds.y + switchBounds.height,
+      "RS-1009 switch must be above the text reader",
+    ).toBeLessThanOrEqual(textBounds.y);
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(sourceBack).toBeInViewport({ ratio: 1 });
+    const views = page.getByRole("group", { name: "Source view" });
+    const textButton = views.getByRole("button", { name: "Text", exact: true });
+    await expect(views.getByRole("button")).toHaveCount(2);
+    await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    const actions = page.locator(".web-page-source-actions");
+    const assertClosedPills = async () => {
+      const buttons = actions.getByRole("button");
+      await expect(buttons).toHaveCount(2);
+      for (const button of await buttons.all()) {
+        await expect(button).toHaveCSS("height", "22px");
+        await expect(button).toHaveCSS("padding", "0px 9px");
+        await expect(button).toHaveCSS("border-radius", "999px");
+        await expect(button).toHaveCSS("border-top-width", "1px");
+        await expect(button).toHaveCSS("border-top-color", "rgb(58, 64, 72)");
+        await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      }
+    };
+    await assertClosedPills();
+    await textScroll.evaluate((el) => {
+      el.scrollTop = 420;
+    });
+    const textY = await textScroll.evaluate((el) => el.scrollTop);
+    expect(textY).toBeGreaterThan(0);
+    await pictureButton.focus();
+    await page.keyboard.press("Space");
+    await expect(pictureButton).toHaveAttribute("aria-pressed", "true");
+    await expect(pictureButton).toBeFocused();
+    await expect(articleTextPane).toBeHidden();
+    await assertClosedPills();
     const panel = page.locator(".research-page-workspace");
     const picture = panel.getByRole("img", { name: "Saved page picture" });
     const wrap = panel.locator('[data-f="picwrap"]');
@@ -8551,6 +8626,16 @@ for (const viewport of [
     const rail = panel.locator('[data-f="prail"]');
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(panel.locator('[data-f="pback"]')).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(sourceBack).toHaveCount(0);
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+    const afterSwitch = await initialGeometry();
+    expect(afterSwitch.outer).toBe(before.outer);
+    expect(afterSwitch.nav).toBeCloseTo(before.nav, 0);
+    expect(afterSwitch.switch).toBeCloseTo(before.switch, 0);
     await expect(panel.locator('[data-f="picline"]')).toHaveText(
       "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
@@ -8652,6 +8737,33 @@ for (const viewport of [
     });
     expect((await scroll()).paneScroll.x).toBeGreaterThan(0);
     expect((await scroll()).paneScroll.y).toBeGreaterThan(0);
+    const picturePosition = await scroll();
+    await textButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(textButton).toBeFocused();
+    await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    await expect(articleTextPane).toBeVisible();
+    await expect
+      .poll(() => textScroll.evaluate((el) => el.scrollTop))
+      .toBe(textY);
+    await expect(picture).toBeHidden();
+    await pictureButton.focus();
+    await page.keyboard.press("Space");
+    await expect(pictureButton).toBeFocused();
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(async () => (await scroll()).paneScroll.x)
+      .toBe(picturePosition.paneScroll.x);
+    await expect
+      .poll(async () => (await scroll()).paneScroll.y)
+      .toBe(picturePosition.paneScroll.y);
+    await expect
+      .poll(async () => (await scroll()).railScroll.y)
+      .toBe(picturePosition.railScroll.y);
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    expect((await initialGeometry()).outer).toBe(before.outer);
     const resized =
       viewport.width === 1280
         ? { width: 1024, height: 768 }
@@ -8689,16 +8801,73 @@ for (const viewport of [
     ).toHaveAttribute("aria-pressed", "true");
     const article = page.getByRole("document", { name: /^Article text/ });
     await expect(article).toContainText("Paragraph 80:");
-    await views.getByRole("button", { name: "Details & citation" }).click();
-    await expect(
-      views.getByRole("button", { name: "Details & citation" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    const details = page.getByRole("button", {
+      name: "Source details",
+      exact: true,
+    });
+    await details.click();
+    const detailsPanel = page.getByRole("dialog", {
+      name: "Source details",
+      exact: true,
+    });
+    await expect(detailsPanel).toBeVisible();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(details).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await expect(details).toHaveCSS("background-color", "rgb(38, 33, 23)");
+    await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    // The whole panel stays in a short window, so its last field is reachable.
+    await page.setViewportSize({ width: resized.width, height: 420 });
+    await expect(detailsPanel).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize(resized);
+    await page.keyboard.press("Escape");
+    await expect(detailsPanel).toBeHidden();
+    await expect(details).toBeFocused();
     await views
       .getByRole("button", { name: "Page picture", exact: true })
       .click();
     await expect(picture).toBeVisible();
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+
+    // Past the article's end the wheel goes on to the records below it.
+    await textButton.click();
+    const records = page.getByRole("region", {
+      name: "Reader and source records",
+    });
+    expect(await records.evaluate((el) => el.scrollTop)).toBe(0);
+    await textScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await textScroll.hover({ position: { x: 60, y: 120 } });
+    await expect
+      .poll(async () => {
+        await page.mouse.wheel(0, 200);
+        return records.evaluate((el) => el.scrollTop);
+      })
+      .toBeGreaterThan(0);
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+
+    // Opening a quote in Text reads that quote's picture. The page picture
+    // still keeps its place and zoom for when the reader comes back.
+    await pictureButton.click();
+    await panel.getByRole("button", { name: "100%", exact: true }).click();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    await pane.evaluate((el) => {
+      el.scrollLeft = 150;
+      el.scrollTop = 300;
+    });
+    await textButton.click();
+    await page.locator("[data-open]").first().click();
+    await pictureButton.click();
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    const kept = (await scroll()).paneScroll;
+    expect([kept.x, kept.y]).toEqual([150, 300]);
     expect(sent).toEqual([]);
   });
 }
@@ -8736,8 +8905,16 @@ test("shows read counts in the source workspace and retains the article reply dr
   );
   await dialog.getByRole("button", { name: "Close comments" }).click();
   await page.getByRole("button", { name: "Text", exact: true }).click();
-  await page.getByRole("button", { name: "Details & citation" }).click();
-  await expect(page.getByRole("button", { name: /^Comments/ })).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Source details", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: /^Comments/ })).toBeInViewport({
+    ratio: 1,
+  });
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Source details" }),
+  ).toBeHidden();
   await page.getByRole("button", { name: "Text", exact: true }).click();
   const readControl = page.getByRole("button", {
     name: "Comments · 2",
@@ -8898,7 +9075,9 @@ for (const viewport of [
     );
     await expect(reply).toHaveValue("@Maya synthetic note");
     await dialog.getByRole("button", { name: "Close comments" }).click();
-    await page.getByRole("button", { name: "Details & citation" }).click();
+    await page
+      .getByRole("button", { name: "Source details", exact: true })
+      .click();
     await page.getByRole("button", { name: "Text", exact: true }).click();
     await page
       .getByRole("button", { name: "Comments · 2", exact: true })
@@ -16220,8 +16399,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     }
     async function selectPassage() {
       await page
-        .locator('[data-f="list"] [data-open]')
-        .filter({ hasText: quoteText })
+        .getByRole("region", { name: "Saved quotes", exact: true })
+        .getByRole("button", { name: quoteText, exact: true })
         .click();
       await expect(
         page.getByRole("img", { name: "Saved picture of the quoted passage" }),
@@ -16265,7 +16444,16 @@ test.describe("saved Chrome picture crop (#97)", () => {
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((role) => role === "top")).toBe(true);
     const initialTopReads = reads.length;
+    // Neither picture has Draw box, so neither explanation offers drawing.
+    const note = page.locator(".web-page-source-note");
+    await expect(note).toHaveText(
+      "The top of the page as captured, for viewing only. Quotes can be logged in Text.",
+    );
     await selectPassage();
+    await expect(note).toHaveText(
+      "The quoted passage as captured, for viewing only. Quotes can be logged in Text.",
+    );
+    await expect(page.getByRole("button", { name: "Draw box" })).toHaveCount(0);
     expect(topReceiptRequests).toEqual(["?role=top"]);
     expect(passageReceiptRequests).toEqual([
       `${prefix}/items/${quoteId}/extension-capture`,
@@ -16437,7 +16625,7 @@ test.describe("saved Chrome picture crop (#97)", () => {
         stills.getByRole("button", { name: "Close stills" }),
       ).toBeVisible();
       await expect(title).toHaveValue("New independent draft");
-      const views = page.getByRole("navigation", { name: "Article views" });
+      const views = page.getByRole("group", { name: "Source view" });
       await views.getByRole("button", { name: "Text", exact: true }).click();
       await expect(title).toHaveValue("New independent draft");
       await views.getByRole("button", { name: "Page picture" }).click();
@@ -19203,10 +19391,12 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   await pictureTab.click();
   await expect(subtitle).toHaveText(confirmation);
   await expect(image).toHaveJSProperty("naturalWidth", 400);
-  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
-  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
-  expect(reopenedRasterReads.length).toBeGreaterThan(0);
-  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  await expect
+    .poll(() => sourceReads.length)
+    .toBeGreaterThan(readsBeforeReopen);
+  // The admitted immutable raster stays mounted across reading modes. Refresh
+  // the head, but never refetch or replace an already decoded matching pin.
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
   expect(replacementReads).toBe(1);
   expect(writes).toBe(1);
 });
