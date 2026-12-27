@@ -164,8 +164,9 @@ When a pull request changes a screen and nobody but its author has recorded
 looking at it, one comment on the pull request says so and names the affected
 areas. It is not a required check, sets no status and never holds a merge.
 
-The receipt is a comment on the pull request. Post it from your own GitHub
-account, with nothing before or after it:
+The receipt is a comment on the pull request's **Conversation** tab, not a review
+summary or a comment on a line. Post it from your own GitHub account, with
+nothing before or after it:
 
 ````md
 <!-- vera-visual-receipt -->
@@ -200,7 +201,7 @@ access can edit or delete comments.
 
 `scripts/visual-receipt-warning.mjs` does the work. It runs in the "Docs-only
 review status" job of `test.yml` on each push, and in `visual-receipt.yml` when
-someone else posts, edits or deletes a receipt. Both use `main`'s copy of the
+someone else posts, edits or deletes a receipt or the target branch changes. Both use `main`'s copy of the
 script, never the pull request's. The affected areas come from the changed
 files; if GitHub cannot list them all, every area is named. Pull requests from
 forks get no reminder.

@@ -184,7 +184,18 @@ test("the receipt job stays small, warn-only and away from pull request code", (
     for (const [, script] of text.matchAll(/run: (.+(?:\n {10}.*)*)/g))
       assert.doesNotMatch(script, /\$\{\{/);
   }
-  assert.doesNotMatch(onComment, /pull_request_target|^ {2}pull_request:/m);
+  assert.doesNotMatch(onComment, /pull_request_target/);
+  // A new target branch changes the diff but starts no Test run. Only that
+  // edit needs a machine, and a fork's is skipped.
+  assert.match(onComment, /^ {2}pull_request:\n {4}types: \[edited\]$/m);
+  assert.match(
+    onComment,
+    /github\.event\.changes\.base\s+&& github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  );
+  assert.match(
+    onComment,
+    /PR_NUMBER: \$\{\{ github\.event\.issue\.number \|\| github\.event\.pull_request\.number \}\}/,
+  );
   assert.match(onComment, /github\.event\.issue\.pull_request/);
   assert.match(
     onComment,
