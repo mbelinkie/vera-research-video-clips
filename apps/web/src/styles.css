@@ -5310,3 +5310,12 @@ h1 {
 .selected-quote-fields {
   display: contents;
 }
+
+.research-sources-keyword-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}

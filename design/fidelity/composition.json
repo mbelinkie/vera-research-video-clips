@@ -663,18 +663,6 @@
       ]
     },
     {
-      "id": "settings.desc",
-      "area": "settings",
-      "control": "Project settings: Description",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"desc\", \"Description\""
-        }
-      ]
-    },
-    {
       "id": "settings.rights",
       "area": "settings",
       "control": "Project settings: Rights basis",
@@ -731,18 +719,6 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"limit\", \"Monthly limit\""
-        }
-      ]
-    },
-    {
-      "id": "settings.keywords",
-      "area": "settings",
-      "control": "Project settings: Keywords",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1008",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"keywords\", \"Keywords\""
         }
       ]
     },

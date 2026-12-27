@@ -39,6 +39,7 @@ import {
   type PdfZoom,
 } from "./pdf-reader-controls.tsx";
 import { usePdfSearch } from "./use-pdf-search.ts";
+import { keywordPhrasesFor } from "./project-keyword-phrases.ts";
 import { useProjectKeywordRead } from "./video-transcript-records.ts";
 import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
 import type { PdfMatch } from "./pdf-search-index.ts";
@@ -414,7 +415,11 @@ export function PdfWorkspace({
     keywordRead.error || keywordRead.refused
       ? { state: "error" }
       : keywordRead.data
-        ? { state: "ready", labels: keywordRead.data }
+        ? {
+            state: "ready",
+            // Like a saved web page, a PDF records no language.
+            labels: keywordPhrasesFor(keywordRead.data, undefined),
+          }
         : { state: "loading" },
   );
   const index =
