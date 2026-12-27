@@ -1,3 +1,4 @@
+import { syntheticSound } from "./sound-fixture.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 /**
  * Fixed sample data for the design-fidelity app host (RS-DF-01, #249). It
@@ -14,8 +15,6 @@ import type {
 } from "@research-video/catalog";
 import { prepareStill } from "@research-video/media/still-images";
 import {
-  AudioPeakCount,
-  AudioPreviewLimitMs,
   TranscriptionJobPayloadSchema,
   type ClaimedTranscriptionJob,
   type CreateItemRequest,
@@ -420,47 +419,23 @@ export const SAMPLE_STILLS = [
 ] as const;
 
 /**
- * The interview's kept audio (RS-DF-18, #261), published through the
- * catalog's own audio path so the Sources view opens a real waveform. The
- * waveform is a fixed synthetic shape and the 15 s preview is silence; the
- * original stays on its owner's machine, so only its checksum is recorded.
+ * The interview's kept audio (RS-DF-18, #261), published through the catalog's
+ * own audio path so the Sources view opens a waveform and a recording of the
+ * same length.
  */
-function sampleAudioAnalysis(durationMs: number) {
-  return {
-    durationMs,
-    peaks: Array.from(
-      { length: AudioPeakCount },
-      (_, index) =>
-        Math.round((0.35 + 0.3 * Math.sin(index / 5) ** 2) * 1000) / 1000,
-    ),
-    playbackDurationMs: AudioPreviewLimitMs,
-    origin: {
-      kind: "file" as const,
-      originalSha256: createHash("sha256")
-        .update("fidelity-audio:ortiz-interview")
-        .digest("hex"),
+function interviewAudio(durationMs: number) {
+  const sound = syntheticSound(durationMs);
+  return [
+    {
+      durationMs,
+      peaks: sound.peaks,
+      playbackDurationMs: durationMs,
+      origin: { kind: "url" as const },
+      mimeType: "audio/wav" as const,
     },
-    mimeType: "audio/wav" as const,
-  };
-}
-
-/** Silence in Research's fixed preview layout: PCM, 8 kHz, mono, 16-bit. */
-function sampleAudioPreview() {
-  const dataSize = (AudioPreviewLimitMs / 1000) * 16_000;
-  const wav = Buffer.alloc(44 + dataSize);
-  wav.write("RIFF", 0, "ascii");
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8, "ascii");
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24);
-  wav.writeUInt32LE(16_000, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36, "ascii");
-  wav.writeUInt32LE(dataSize, 40);
-  return wav;
+    sound.recording(),
+    sound.waveformDetail,
+  ] as const;
 }
 
 /** Create the sample project for `actor`. Runs once, in order, at host start. */
@@ -527,10 +502,9 @@ export async function seedSampleProject(
             creators[creator],
             project.id,
             { ...source, idempotencyKey: `fidelity-audio:${key}` },
-            sampleAudioAnalysis(
+            ...interviewAudio(
               (source.details as { durationMs: number }).durationMs,
             ),
-            sampleAudioPreview(),
           )
         : await catalog.library.createSource(
             creators[creator],
@@ -657,6 +631,7 @@ export async function seedSampleProject(
   }
   pinClock(null);
   return {
+    creators,
     project,
     pageSourceId: ids.get("shade-came-back")!,
     hearingSourceId: ids.get("council-hearing")!,
