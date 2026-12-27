@@ -104,7 +104,7 @@ export type TranslationOffer = {
 const polling = {
   intervalMs: 5_000,
   while: ({ status }: { status: VideoTranslationStatus }) =>
-    ["waiting", "translating", "canceling"].includes(status.state),
+    ["waiting", "translating", "paused", "canceling"].includes(status.state),
 };
 
 export function useTranslationOffer(input: {
