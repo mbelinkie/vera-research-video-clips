@@ -1,11 +1,12 @@
 // Recheck of every source screen that is not a video (#795), in the running
 // app on synthetic records. Run after `npm run build:web`:
-//   node --import tsx scripts/capture-other-sources.mjs [name filter]
+//   node --import tsx scripts/capture-other-sources.mjs [--remainder] [name filter]
 // It takes full-window pictures at each size for a person to look at, and
 // walks through saving, reloading and opening the saved item from Library.
 // Pictures and report.json go to out/other-sources. A pass here is not visual
 // acceptance.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
@@ -21,13 +22,21 @@ import {
 import { profiles } from "./research-composition.mjs";
 
 const out = "out/other-sources";
-const only = process.argv[2] ?? "";
+const remainder = process.argv.includes("--remainder");
+const only = process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? "";
+const TYPED_ARTICLE = "Cooling the corridor: notes from a field season";
+const FIRST_QUOTE = {
+  typed: "A street tree is the cheapest air conditioner",
+  "typed-article": "Shade fell earlier on the west side of the street.",
+};
+const REMAINDER_KINDS = ["image", "typed", "typed-article", "failed"];
 const TITLES = {
   article: /^The block where the shade came back/,
   failed: /^Council trims the street-tree watering/,
   audio: /^Interview, Dr\. Lena Ortiz/,
   image: /^Thermal map, Fairmount block/,
   typed: /^Shade: A Civic History/,
+  "typed-article": TYPED_ARTICLE,
   pdf: PDF_TITLE,
 };
 const READY = {
@@ -36,6 +45,7 @@ const READY = {
   audio: (page) => page.getByRole("button", { name: "Play selection" }),
   image: (page) => page.getByRole("button", { name: /^Thermal map/ }).first(),
   typed: (page) => page.locator('[data-f="other-logged"]'),
+  "typed-article": (page) => page.locator('[data-f="other-logged"]'),
   pdf: (page) => page.getByRole("group", { name: "PDF page 1" }),
 };
 const records = [];
@@ -74,11 +84,11 @@ async function openLibraryItem(page, name) {
   return detail;
 }
 
-/** Save the publisher through the one-line citation (#805). */
-async function saveCitation(page, publisher) {
+/** Save a field through the one-line citation (#805). */
+async function saveCitation(page, value, field = "Publisher") {
   const line = page.locator("summary").filter({ hasText: "Citation" });
   await line.click();
-  await page.getByLabel("Publisher").fill(publisher);
+  await page.getByLabel(field, { exact: true }).fill(value);
   await page.getByRole("button", { name: "Save citation" }).click();
   await visible(page.getByText("Citation saved."));
 }
@@ -120,6 +130,64 @@ async function imagePixelDigest(image, region) {
     const digest = await crypto.subtle.digest("SHA-256", data);
     return Array.from(new Uint8Array(digest));
   }, region);
+}
+
+async function addTypedArticle(app) {
+  const { context } = await openAppPage(browser, app);
+  try {
+    const request = await api(context, app);
+    const project = `/projects/${app.sampleProject}`;
+    const { id } = await request("POST", `${project}/sources`, {
+      kind: "offline",
+      bibliography: { title: { value: TYPED_ARTICLE, state: "confirmed" } },
+      details: { subtype: "print_article" },
+    });
+    await request("POST", `${project}/items`, {
+      kind: "quote",
+      sourceId: id,
+      idempotencyKey: randomUUID(),
+      content: { text: FIRST_QUOTE["typed-article"], location: "p. 3" },
+    });
+  } finally {
+    await context.close();
+  }
+}
+
+/** Check the visual handles separately from the keyboard coordinate fields. */
+async function checkCropHandles(page, snap, jobName) {
+  const editor = page.locator(".stills-crop-editor");
+  const handles = editor.locator("[data-crop-corner]");
+  await expect(handles).toHaveCount(4);
+  const width = editor.getByRole("spinbutton", { name: "Width", exact: true });
+  const left = editor.getByRole("spinbutton", {
+    name: "Left (x)",
+    exact: true,
+  });
+  const reached = new Set();
+  const resized = new Set();
+  for (let tabs = 0; tabs < 80; tabs++) {
+    await page.keyboard.press("Tab");
+    const focus = page.locator(":focus");
+    if (await left.and(focus).count()) break;
+    const current = handles.and(focus);
+    if (!(await current.count())) continue;
+    const corner = await current.getAttribute("data-crop-corner");
+    reached.add(corner);
+    const before = await width.inputValue();
+    await page.keyboard.press(
+      corner.endsWith("w") ? "ArrowRight" : "ArrowLeft",
+    );
+    if ((await width.inputValue()) !== before) resized.add(corner);
+  }
+  await expect(left).toBeFocused();
+  await snap("image-crop-handles");
+  const passed = resized.size === 4;
+  records.push({
+    name: `${jobName}/handles`,
+    result: passed ? "PASS" : "FAIL",
+    owner: passed ? undefined : "#267",
+    error: `Tab reached ${reached.size} of 4 handles, and arrow keys resized ${resized.size} of 4`,
+  });
 }
 
 /** Each step throws on the first thing that is not as expected. */
@@ -232,6 +300,7 @@ const walkthroughs = {
     await page.getByRole("button", { name: "Save metadata" }).click();
     await visible(page.getByRole("button", { name: "Edit metadata" }));
     await openCropWithKeyboard(page);
+    if (remainder) await checkCropHandles(page, snap, jobName);
     const editor = page.locator(".stills-crop-editor");
     const expectedPixels = await imagePixelDigest(
       editor.getByRole("img"),
@@ -290,6 +359,7 @@ const walkthroughs = {
         .getByRole("img", { name: CROP_TITLE, exact: true }),
     ).toHaveJSProperty("naturalWidth", 600);
 
+    if (remainder) return;
     const crop = await openCropWithKeyboard(page);
     const width = page.getByRole("spinbutton", { name: "Width", exact: true });
     await tabTo(page, width);
@@ -309,8 +379,8 @@ const walkthroughs = {
           : `Escape closed crop: ${closed}; focus returned to Crop this still: ${focusReturned}`,
     });
   },
-  typed: async ({ page, app, desktop, snap }) => {
-    await open(page, app, "typed", desktop);
+  typed: async ({ page, app, desktop, snap, kind = "typed" }) => {
+    await open(page, app, kind, desktop);
     const type = page.getByRole("button", { name: "Type a quote" });
     await type.click();
     const panel = page.getByRole("dialog", { name: "Type a quote" });
@@ -338,14 +408,18 @@ const walkthroughs = {
     await snap("typed-person");
     await page.getByRole("button", { name: "Save changes" }).click();
     await visible(card.getByText("— Ana Whitcomb"));
-    await saveCitation(page, "Second Edition Press");
+    const [citation, field] =
+      kind === "typed-article"
+        ? ["Fairmount Field Journal", "Publication"]
+        : ["Second Edition Press", "Publisher"];
+    await saveCitation(page, citation, field);
     await page.reload();
-    await open(page, app, "typed", desktop);
+    await open(page, app, kind, desktop);
     for (const place of places)
       await visible(page.getByText(`Typed line ${place}`));
     await visible(card.getByText("— Ana Whitcomb"));
     await visible(card.getByText(/^p\. 12 · You/));
-    await visible(page.locator("summary", { hasText: "Second Edition Press" }));
+    await visible(page.locator("summary", { hasText: citation }));
     await card.scrollIntoViewIfNeeded();
     await snap("typed-source");
     await card.getByRole("button", { name: "View in Library" }).click();
@@ -353,6 +427,19 @@ const walkthroughs = {
     await visible(detail.getByText("Typed line Page"));
     await visible(detail.getByText("p. 12", { exact: true }));
     await snap("typed-library");
+    if (remainder) {
+      await page
+        .context()
+        .grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin: app.origin,
+        });
+      await detail
+        .getByRole("button", { name: "Copy quote + citation" })
+        .click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toMatch(/^Typed line Page\n.*p\. 12/s);
+    }
   },
   failed: async ({ page, app, desktop, snap }) => {
     await open(page, app, "failed", desktop);
@@ -360,13 +447,15 @@ const walkthroughs = {
     await page.getByRole("button", { name: "Try reading it again" }).hover();
     await visible(tip);
     await snap("failed-tip");
-    await page.getByRole("button", { name: /Why this/i }).click();
+    const why = page.locator('[data-f="why"]');
+    await why.click();
     await page.locator('[data-f="whytext"]').fill("The vote behind the cut");
     await page.locator('[data-f="whysave"]').click();
     await visible(page.locator('[data-f="whyedit"]'));
     await snap("failed-why");
     await page.keyboard.press("Escape");
     await page.locator('[data-f="whypop"]').waitFor({ state: "detached" });
+    await expect(why).toBeFocused();
     await page.getByRole("button", { name: "Type a quote instead" }).click();
     await page
       .getByLabel("Quote text")
@@ -601,16 +690,29 @@ const addPdf = async (app) => {
 };
 
 // Reading only, so these share one host.
-const shared = await startOtherSources(browser, "grouped");
-await addPdf(shared);
+const shared = await startOtherSources(
+  browser,
+  "grouped",
+  remainder ? ["viewer", "editor", "researcher"] : ["viewer"],
+);
+if (remainder) await addTypedArticle(shared);
+else await addPdf(shared);
 const roles = [
   ["web-producer", {}],
   ["web-viewer", { viewer: true }],
   ["desktop-producer", { desktop: true }],
   ["desktop-viewer", { desktop: true, viewer: true }],
 ];
-for (const [who, options] of roles)
-  for (const kind of Object.keys(TITLES))
+const writers = [
+  ["web-editor", { role: "editor" }],
+  ["web-researcher", { role: "researcher" }],
+  ["desktop-editor", { role: "editor", desktop: true }],
+  ["desktop-researcher", { role: "researcher", desktop: true }],
+];
+for (const [who, options] of remainder ? [...roles, ...writers] : roles)
+  for (const kind of remainder
+    ? REMAINDER_KINDS
+    : Object.keys(TITLES).filter((kind) => kind !== "typed-article"))
     job(`look/${who}/${kind}`, async () => {
       const { context, page } = await openAppPage(browser, shared, options);
       try {
@@ -627,7 +729,8 @@ for (const [who, options] of roles)
             assert.deepEqual(await enabled.allInnerTexts(), []);
           }
         for (const [profile, size] of Object.entries(profiles)) {
-          if (looks && !["1280x800", "narrow"].includes(profile)) continue;
+          if (!remainder && looks && !["1280x800", "narrow"].includes(profile))
+            continue;
           await page.setViewportSize(size);
           await page.evaluate((large) => {
             document.documentElement.style.zoom = large ? "1.25" : "";
@@ -641,6 +744,25 @@ for (const [who, options] of roles)
             () => document.documentElement.scrollWidth - innerWidth,
           );
           assert.ok(wide <= 2, `${profile}: page ${wide}px wider than window`);
+          if (remainder) {
+            const workspace = page.getByRole("region", {
+              name: "Source workspace",
+            });
+            const primary =
+              kind === "image"
+                ? workspace.locator(".stills-preview-frame img")
+                : kind === "failed"
+                  ? READY.failed(page)
+                  : workspace
+                      .locator("[data-lq]")
+                      .filter({ hasText: FIRST_QUOTE[kind] });
+            await expect(primary.first(), profile).toBeInViewport();
+            if (FIRST_QUOTE[kind] && !options.viewer)
+              await expect(
+                workspace.getByRole("button", { name: "Type a quote" }),
+                profile,
+              ).toBeInViewport();
+          }
         }
       } finally {
         await page.screenshot({ path: `${out}/${kind}-${who}-end.png` });
@@ -648,24 +770,33 @@ for (const [who, options] of roles)
       }
     });
 // Each walkthrough saves, so it gets its own host.
-for (const [who, options] of [roles[0], roles[2]])
-  for (const [kind, walk] of Object.entries(walkthroughs))
+for (const [who, options] of remainder ? writers : [roles[0], roles[2]])
+  for (const kind of remainder ? REMAINDER_KINDS : Object.keys(walkthroughs))
     job(`save/${who}/${kind}`, async () => {
-      const app = await startOtherSources(browser, "grouped");
+      const app = await startOtherSources(
+        browser,
+        "grouped",
+        remainder ? [options.role] : ["viewer"],
+      );
       try {
+        if (kind === "typed-article") await addTypedArticle(app);
+        const walk = walkthroughs[kind === "typed-article" ? "typed" : kind];
         const { page } = await openAppPage(browser, app, options);
         page.setDefaultTimeout(15_000);
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
         const snap = async (name) => {
           await settle(page);
-          await page.screenshot({ path: `${out}/${who}-${name}.png` });
+          await page.screenshot({
+            path: `${out}/${who}-${kind === "typed-article" ? name.replace(/^typed-/, "typed-article-") : name}.png`,
+          });
         };
         try {
           await walk({
             page,
             app,
             snap,
+            kind,
             ...options,
             jobName: `save/${who}/${kind}`,
           });
@@ -673,7 +804,7 @@ for (const [who, options] of [roles[0], roles[2]])
           await page.screenshot({ path: `${out}/${who}-${kind}-FAILED.png` });
           throw error;
         }
-        if (READS[kind] || kind === "page") {
+        if (!remainder && (READS[kind] || kind === "page")) {
           const { page: reader } = await openAppPage(browser, app, {
             ...options,
             viewer: true,
@@ -721,6 +852,6 @@ await writeFile(
   `${out}/report.json`,
   `${JSON.stringify({ sha: sha.trim(), uncommitted: dirty, records }, null, 2)}\n`,
 );
-for (const { name, result, error } of records)
-  console.log(result, name, error ? error.slice(0, 700) : "");
+for (const { name, result, error, owner } of records)
+  console.log(result, name, owner ?? "", error ? error.slice(0, 700) : "");
 if (records.some(({ result }) => result === "FAIL")) process.exitCode = 1;
