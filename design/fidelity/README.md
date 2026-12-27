@@ -53,6 +53,60 @@ archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
 so the required **Check** job fails on one changed byte, a missing file or a
 missing or disagreeing handoff row.
 
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes
+([TL#1933](https://github.com/mbelinkie/vera-script-to-timeline/issues/1933)),
+when the app should now look better than the locked design (TL#1934). Ordinary
+work still matches the design. Use one entry per PR, not one per tweak.
+Authoring has
+[its own version of these steps](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/design/fidelity/README.md#making-an-approved-improvement-the-locked-look);
+the files and the approval rule differ here.
+
+**Research can't lock an improvement yet.** `accepted.link` must be a link to a
+Producer comment, and on December 26, 2026 TL#1933 had no comment from him giving
+the go-ahead. His go-ahead is only quoted in that ticket's description, which
+Authoring's check accepts and this one doesn't. Never write that comment for him,
+link one that doesn't cover the improvement, or loosen the check. Without a
+comment that covers it, stop before step 2.
+
+1. **Copy, then edit the copy.** Copy the design file that the region renders
+   (`reference`) under a new name in the same folder and change only the improved
+   part. If the region renders the r14 `review` page, copy that too and point its
+   `dc-import` at the new app file.
+2. **Lock it.** Add a `feature` entry with a new id to `references.json`, listing
+   every file it loads, and a row for each new file in
+   `RESEARCH-R14-HANDOFF.md`. `authority` names only the improved part.
+   `accepted.link` is the Producer's go-ahead comment on TL#1933, or his own
+   comment for anything on that ticket's "Ask Matthew first" list. Never describe
+   an improvement as seen by him if it wasn't. Add the entry to the inventory
+   tests in `scripts/visual-fidelity.test.mjs`. A copy of a VERA shell or Project
+   settings design also joins the `shell` list in `openDesign`
+   (`scripts/visual-fidelity-capture.mjs`).
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. Do the same for every other region that
+   shows the improved part. `validateRegionMap` ties some
+   settings, such as `plainBackdrop`, to a design id that several regions share.
+   Don't replace that id, because the other regions still use it. Accept the new
+   id beside it for this one region, keep every other condition, and add a test
+   that no other region may use it.
+4. **Change the app.** For lifted parts, point the region in `design/lift.json` at
+   the new design and file, then run `npm run design:lift`. Don't edit generated
+   files, because the next run overwrites them.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, rebuild, and the same gate must fail.
+6. **Record it** beside the new handoff rows: before and after pictures, the rule
+   it follows or the exception it adds
+   ([design rules](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/design-rules.md),
+   TL#1952), and the decision link. The PR's independent reviewer checks the
+   record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending`. The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. Research has no committed example; Authoring's is
+[the row menu](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/prototypes/issue-1934/README.md).
+
 ## Whole-window composition evidence
 
 The required Check job also captures actual hosted whole-window evidence
@@ -487,8 +541,12 @@ browser sizes; its fixture types real Research drafts before the session ends.
 The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
 because the approved words name an Authoring script, its two sample edits, an
 email address the Research session does not carry, and "this browser" where the
-drafts live in one tab. Expiry remains pending until the Producer approves that
-wording, as every exception needs. Welcome and returning were locked by #616;
+drafts live in one tab. The Producer approved those four lines on #903, and
+`session-expired-research-words` accepts exactly them. Expiry stays pending for
+one other reason: 92 pixels at the notice's four rounded corners, where the page
+behind shows through. The design draws a bare Authoring page there; the app draws
+the person's own Sources page, dimmed by the open Add a source window. Its lock
+is #1077. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
 unavailable again with 12-hour time.
 
