@@ -1078,7 +1078,7 @@ export function WebPageWorkspace({
             {(showWords || sameReaderScope(wordsOpened, pictureScope)) &&
               wordsPage && (
                 <SavedPageWorkspace
-                  key={JSON.stringify([projectId, sourceId, userId])}
+                  key={JSON.stringify(["words", projectId, sourceId, userId])}
                   request={request}
                   source={source}
                   canWrite={canWrite}
@@ -1109,7 +1109,7 @@ export function WebPageWorkspace({
               )}
             {keepPageWorkspace && (
               <PagePictureWorkspace
-                key={JSON.stringify([projectId, sourceId, userId])}
+                key={JSON.stringify(["page", projectId, sourceId, userId])}
                 page={page.data ?? null}
                 title={source.bibliography.title?.value ?? "Page"}
                 request={request}
