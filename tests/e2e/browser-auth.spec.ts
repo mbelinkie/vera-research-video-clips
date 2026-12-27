@@ -5088,8 +5088,8 @@ async function createSource274(
     201,
   );
 }
-/** Publish a bounded synthetic PCM preview via the real file import route. */
-async function createAudio274(actor: Actor, root: string, title: string) {
+/** Shared exact-byte fixture for publication and checksum-verified relinking. */
+function audio274Bytes() {
   const durationMs = 1000;
   const size = durationMs * 16;
   const bytes = Buffer.alloc(44 + size);
@@ -5106,6 +5106,12 @@ async function createAudio274(actor: Actor, root: string, title: string) {
   bytes.write("data", 36);
   bytes.writeUInt32LE(size, 40);
   bytes.writeInt16LE(100, 44);
+  return bytes;
+}
+/** Publish a bounded synthetic PCM preview via the real file import route. */
+async function createAudio274(actor: Actor, root: string, title: string) {
+  const durationMs = 1000;
+  const bytes = audio274Bytes();
   const input = {
     title,
     role: "ambience",
@@ -9587,10 +9593,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    await expect(row(bob).locator("[data-rnew]")).toContainText(
-      "New since you last opened it",
+    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    await expect(row(bob).locator("[data-rnew]")).toHaveText(
+      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
+    await expect(row(alice)).toContainText(
+      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+    );
 
     const opened = bob.waitForResponse((response) =>
       response.url().endsWith(`/api/projects/${project.id}/opened`),
@@ -9600,7 +9610,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.locator('[data-mode="authoring"]').hover();
     await expect(bob.getByRole("tooltip")).toHaveText("Not available yet");
     await bob.locator("[data-vera-home]").click();
-    await expect(row(bob)).toBeVisible();
+    await expect(row(bob)).toContainText(/shell306owner\s·\s/u);
     await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
 
     // Losing only these requests costs the markers, never the page.
@@ -9614,6 +9624,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.reload();
     await lost;
     await expect(row(bob)).toContainText("Opens in Research");
+    await expect(row(bob)).toContainText("Last update unavailable");
     const unreported = bob.waitForEvent("requestfailed", (request) =>
       request.url().endsWith("/opened"),
     );
@@ -10001,13 +10012,26 @@ test.describe("Research #276 live arrivals", () => {
       const saved = workspace.getByRole("region", {
         name: "Saved audio selections",
       });
-      await expect(saved.getByText("No selections yet.")).toBeVisible();
-      const name = workspace.getByLabel("Selection name");
+      await expect(saved.getByRole("heading")).toHaveText(
+        "Logged from this sound · 0",
+      );
+      // A file-backed preview alone cannot create a new clip in the approved Sound screen.
+      await expect(
+        workspace.getByText(
+          "Find the file first, so the clip is cut from the full-quality sound.",
+        ),
+      ).toBeVisible();
+      await workspace.locator('input[type="file"]').setInputFiles({
+        name: "live-pcm.wav",
+        mimeType: "audio/wav",
+        buffer: audio274Bytes(),
+      });
+      const name = workspace.getByLabel("Name", { exact: true });
       await name.fill("Unsaved audio");
-      const from = workspace.getByLabel("In (seconds)");
-      const to = workspace.getByLabel("Out (seconds)");
-      await from.fill("0.2");
-      await to.fill("0.8");
+      const from = workspace.getByLabel("In", { exact: true });
+      const to = workspace.getByLabel("Out", { exact: true });
+      await from.fill("0:00.2");
+      await to.fill("0:00.8");
       const item = accepted<SharedItem>(
         await browserWrite(
           b,
@@ -10019,7 +10043,10 @@ test.describe("Research #276 live arrivals", () => {
       );
       expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
       const savedAt = Date.now();
-      const arrived = saved.getByRole("button", { name: "New audio from Bob" });
+      const arrived = saved.getByRole("button", {
+        name: "New audio from Bob",
+        exact: true,
+      });
       await expect(arrived).toBeVisible({ timeout: 10_000 });
       await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
         timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
@@ -10027,8 +10054,8 @@ test.describe("Research #276 live arrivals", () => {
       const arrivalMs = Date.now() - savedAt;
       expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(name).toHaveValue("Unsaved audio");
-      await expect(from).toHaveValue("0.2");
-      await expect(to).toHaveValue("0.8");
+      await expect(from).toHaveValue("0:00.2");
+      await expect(to).toHaveValue("0:00.8");
       await expect(to).toBeFocused();
       await test.info().attach("live-arrivals", {
         body: JSON.stringify({
@@ -10294,7 +10321,7 @@ for (const [width, height] of [
       ).toBe(200);
       await viewer.reload();
       await expect(viewerRow).toContainText("Viewer");
-      await expect(viewerRow).toContainText("Last update unavailable");
+      await expect(viewerRow).toContainText("Nothing logged yet");
       const members = viewerRow.getByRole("button", {
         name: /Members of .*1 can write, 1 more/,
       });
@@ -10361,14 +10388,32 @@ test("801 narrow Home keeps project names readable and draws no text over other 
     const names = ["Explainer", "Extended cut"].map(
       (end) => `Harbor Lights ${end} ${mark}`,
     );
-    for (const name of names)
-      await api(context, accessListPath, "POST", {
-        name,
-        description: "How the harbor got its lights",
-      });
+    for (const name of names) {
+      const { id } = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", {
+          name,
+          description: "How the harbor got its lights",
+        }),
+      );
+      // A project with a last update, whose time is never shortened (#1103).
+      const source = await api(
+        context,
+        `${accessListPath}/${id}/sources`,
+        "POST",
+        {
+          kind: "offline",
+          bibliography: { title: confirmed274("Interview") },
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(source.status()).toBe(201);
+    }
     const page = await context.newPage();
-    // 760×768, and what the browser's own 125% zoom makes of it.
+    // 760×768, what the browser's own 125% zoom makes of it, and both sides of
+    // the width where the updates move to a line of their own.
     for (const viewport of [
+      { width: 901, height: 768 },
+      { width: 900, height: 768 },
       { width: 760, height: 768 },
       { width: 608, height: 614 },
     ]) {
@@ -10383,6 +10428,9 @@ test("801 narrow Home keeps project names readable and draws no text over other 
           `${name} is cut at ${viewport.width}`,
         ).toBeLessThanOrEqual(0);
       }
+      await expect(
+        table.getByText(/^(?:Today|Yesterday) /u).first(),
+      ).toBeVisible();
       // What a reader sees of each run of text, less what its own cell or an
       // ellipsis hides, against every other run in the same row.
       const overlaps = await table.evaluate((node) => {
@@ -10433,6 +10481,21 @@ test("801 narrow Home keeps project names readable and draws no text over other 
         return [...new Set(found)];
       });
       expect(overlaps, `at ${viewport.width}`).toEqual([]);
+      expect(
+        await table.locator("[data-popen]").evaluateAll((links) =>
+          links
+            .filter((link) => {
+              const box = link.getBoundingClientRect();
+              const y = box.y + box.height / 2;
+              return (
+                y < innerHeight &&
+                document.elementFromPoint(box.x + box.width / 2, y) !== link
+              );
+            })
+            .map((link) => link.getAttribute("aria-label")),
+        ),
+        `not opened from its middle at ${viewport.width}`,
+      ).toEqual([]);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth - window.innerWidth,

@@ -304,7 +304,7 @@ export function isDesktopAudioPlaybackPath(path: string) {
 }
 
 export function isLocalAudioTranscriptionPath(path: string) {
-  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript$/iu.test(
+  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
     path,
   );
 }
@@ -1155,7 +1155,22 @@ export const ObservedShellModeSchema = z.strictObject({
   admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   revision: ShellActivityRevisionSchema.nullable(),
 });
-/** The person's own home (#306). Null means the mode reports nothing yet. */
+/** Who last changed one side of a project, for one person's home (#1103). Only
+ * a current member is named. `unknown` is an old source that names nobody. */
+export const HomeLastChangeSchema = z.discriminatedUnion("who", [
+  z.strictObject({
+    who: z.literal("member"),
+    name: UserSchema.shape.displayName,
+    at: UtcTimestampSchema,
+  }),
+  z.strictObject({
+    who: z.enum(["you", "former", "unknown"]),
+    at: UtcTimestampSchema,
+  }),
+]);
+/** The person's own home (#306). A null last change means nobody has changed
+ * that side. What Authoring did not say, or may not be told to this person, has
+ * a null `authoringUpdated` and no `authoringLastChange` at all. */
 export const OwnHomeStateSchema = z.strictObject({
   authoringGated: z.boolean(),
   /** What the creator's next project can't be called. Advisory: the server decides. */
@@ -1166,7 +1181,9 @@ export const OwnHomeStateSchema = z.strictObject({
       lastMode: ShellModeSchema.nullable(),
       opensIn: ShellModeSchema,
       researchUpdated: z.boolean(),
+      researchLastChange: HomeLastChangeSchema.nullable(),
       authoringUpdated: z.boolean().nullable(),
+      authoringLastChange: HomeLastChangeSchema.nullable().optional(),
     }),
   ),
 });
@@ -1175,6 +1192,7 @@ export const ProjectOpenedRequestSchema = z.strictObject({
   mode: z.literal("research"),
   admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
 });
+export type HomeLastChange = z.infer<typeof HomeLastChangeSchema>;
 export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
 export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
 export type ShellMode = z.infer<typeof ShellModeSchema>;
@@ -3587,6 +3605,61 @@ export const AudioSpeechTranscriptSchema = z
   .refine(hasValidSpeechSegments, speechTimingError);
 
 export type AudioSpeechTranscript = z.infer<typeof AudioSpeechTranscriptSchema>;
+
+// Recognition leases are opaque capabilities returned only to the claimant.
+// Renew every 30 seconds; the catalog's lease is valid for two minutes.
+export const AudioTranscriptRenewIntervalMs = 30_000;
+/** A refusal ends the claim; a passing outage does not until it could lapse. */
+export function audioLeaseLost(error: unknown, renewedAt: number) {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return (
+    (typeof status === "number" && [401, 403, 404, 409].includes(status)) ||
+    Date.now() - renewedAt >= 120_000 - AudioTranscriptRenewIntervalMs
+  );
+}
+
+export const AudioTranscriptIdentitySchema = z.strictObject({
+  origin: z.enum(["file", "url"]),
+  audioSha256: Sha256Schema,
+  durationMs: z.number().int().positive().max(MaxAudioDurationMs),
+});
+export type AudioTranscriptIdentity = z.infer<
+  typeof AudioTranscriptIdentitySchema
+>;
+
+export const AudioTranscriptStatusSchema = z.strictObject({
+  state: z.enum(["pending", "ready", "no_speech", "unavailable"]),
+  attempt: z.number().int().nonnegative(),
+  active: z.boolean(),
+});
+export type AudioTranscriptStatus = z.infer<typeof AudioTranscriptStatusSchema>;
+
+export const AudioTranscriptClaimRequestSchema =
+  AudioTranscriptIdentitySchema.extend({
+    retry: z.boolean().default(false),
+  });
+export const AudioTranscriptLeaseSchema = AudioTranscriptIdentitySchema.extend({
+  token: z.uuid(),
+});
+export type AudioTranscriptLease = z.infer<typeof AudioTranscriptLeaseSchema>;
+export const AudioTranscriptClaimSchema = z.strictObject({
+  status: AudioTranscriptStatusSchema,
+  lease: AudioTranscriptLeaseSchema.nullable(),
+});
+export type AudioTranscriptClaim = z.infer<typeof AudioTranscriptClaimSchema>;
+
+export const AudioTranscriptCompletionSchema = z.discriminatedUnion("outcome", [
+  AudioTranscriptLeaseSchema.extend({
+    outcome: z.literal("ready"),
+    transcript: AudioSpeechTranscriptSchema,
+  }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("no_speech") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("unavailable") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("deferred") }),
+]);
+export type AudioTranscriptCompletion = z.infer<
+  typeof AudioTranscriptCompletionSchema
+>;
 
 export const LocalVideoTranscriptSchema = z
   .strictObject({

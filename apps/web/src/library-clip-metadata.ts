@@ -20,6 +20,7 @@ import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   matchesRebuiltTarget,
   type LocalClipTarget,
+  type AudioSelectionTarget,
   type RebuiltSourceTarget,
 } from "./source-route.ts";
 
@@ -236,4 +237,52 @@ export async function readLibraryClipSourceTarget(
       "The saved clip candidate no longer matches this Library item.",
     );
   return { ...target, selection: candidate.selection };
+}
+
+export type LibraryAudio = Extract<LibraryItem, { kind: "audio" }>;
+
+/** A fresh exact item read, not a title or range lookup. */
+export async function readAudioSelectionTarget(
+  request: ResearchRequest,
+  item: LibraryAudio,
+  source: LibrarySource,
+  intentId: string,
+  signal: AbortSignal,
+): Promise<AudioSelectionTarget> {
+  if (
+    source.kind !== "audio" ||
+    source.id !== item.sourceId ||
+    source.projectId !== item.projectId
+  )
+    throw new ResearchScopeError(
+      "The audio source did not match this Library item.",
+    );
+  const latest = await readResearch(
+    request,
+    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}`,
+    LibraryItemSchema,
+    { signal },
+  );
+  signal.throwIfAborted();
+  if (
+    latest.kind !== "audio" ||
+    latest.id !== item.id ||
+    latest.projectId !== item.projectId ||
+    latest.sourceId !== item.sourceId ||
+    latest.version !== item.version ||
+    latest.content.startMs !== item.content.startMs ||
+    latest.content.endMs !== item.content.endMs
+  )
+    throw new ResearchScopeError(
+      "The Library audio selection changed. Reopen the current item.",
+    );
+  return {
+    kind: "audio_selection",
+    intentId,
+    projectId: item.projectId,
+    sourceId: item.sourceId,
+    itemId: item.id,
+    startMs: latest.content.startMs,
+    endMs: latest.content.endMs,
+  };
 }
