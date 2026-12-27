@@ -218,13 +218,8 @@ export class LocalDesktopSetupService {
     activateForRestart?: (activate: () => SetupSnapshot) => SetupSnapshot,
   ): Promise<SetupSnapshot> {
     const identity = await validateDirectoryForWrite(input.absolutePath);
-    if (activateForRestart && input.target === "output_root") {
-      const output = managedExportsFolder(input.absolutePath);
-      await mkdir(output, { recursive: true }).catch(() => {
-        throw new DesktopSetupValidationError("invalid_root");
-      });
-      await validateDirectoryForWrite(output);
-    }
+    if (activateForRestart && input.target === "output_root")
+      await prepareManagedExportsFolder(input.absolutePath);
     const activate = () => {
       const candidate = this.repository.recordValidatedCandidate({
         target: input.target,
@@ -1341,6 +1336,17 @@ function translationProviderHealth(input: {
 
 export const managedExportsFolder = (root: string) =>
   join(root, "Research Video Clips Exports");
+
+export async function prepareManagedExportsFolder(
+  root: string,
+): Promise<string> {
+  const output = managedExportsFolder(root);
+  await mkdir(output, { recursive: true }).catch(() => {
+    throw new DesktopSetupValidationError("invalid_root");
+  });
+  await validateDirectoryForWrite(output);
+  return output;
+}
 
 export async function validateDirectoryForWrite(path: string): Promise<string> {
   await assertExactAbsolutePath(path);

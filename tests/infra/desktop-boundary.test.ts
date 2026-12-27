@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -113,6 +113,19 @@ describe("local Intel desktop package boundary", () => {
         const config = await fetch(origin + "/api/desktop-setup/runtime-config", { headers });
         if ((await config.json()).outputRoot !== output) {
           throw new Error("Restart did not pick up the selected folder");
+        }
+      `);
+      const managed = join(output, "Research Video Clips Exports");
+      await rm(managed, { recursive: true });
+      await writeFile(managed, "blocked export directory");
+      await launch(`
+        const selection = await fetch(origin + "/api/desktop-setup/native-selection", {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ target: "output_root", path: output }),
+        });
+        if (selection.status !== 400 || (await selection.json()).error.code !== "invalid_root") {
+          throw new Error("Invalid export folder was not refused after restart");
         }
       `);
     } finally {

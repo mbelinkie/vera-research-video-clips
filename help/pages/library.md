@@ -9,3 +9,7 @@ related: log-clip, handy-research
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+To choose where Desktop saves exports, open a clip in the Library and select
+**Change…** beside the destination in the export sheet. Desktop checks the
+folder before you can start the export.

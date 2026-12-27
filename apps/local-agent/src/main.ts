@@ -98,6 +98,7 @@ import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 import {
   LocalDesktopSetupService,
   managedExportsFolder,
+  prepareManagedExportsFolder,
 } from "./desktop-setup.ts";
 import {
   captureWorkingFilesRoot,
@@ -215,9 +216,19 @@ const ffprobePath =
 const ytDlpPath =
   trustedDesktopConfig.ytDlp ??
   (isDesktopRuntime ? unconfiguredTool("yt-dlp") : config.ytDlpPath);
-const managedExportRoot = trustedDesktopConfig.outputRoot
-  ? managedExportsFolder(trustedDesktopConfig.outputRoot)
-  : join(config.dataDir, "exports");
+const configuredOutputRoot = trustedDesktopConfig.outputRoot;
+// Keep Desktop available so the user can choose a working folder.
+const desktopExportRoot =
+  isDesktopRuntime && configuredOutputRoot
+    ? await prepareManagedExportsFolder(configuredOutputRoot).catch(
+        () => undefined,
+      )
+    : undefined;
+const managedExportRoot =
+  desktopExportRoot ??
+  (!isDesktopRuntime && configuredOutputRoot
+    ? managedExportsFolder(configuredOutputRoot)
+    : join(config.dataDir, "exports"));
 let transcriptCacheRoot = trustedDesktopConfig.cacheRoot
   ? join(trustedDesktopConfig.cacheRoot, "Research Video Clips Cache")
   : join(config.dataDir, "transcript-cache");
@@ -343,9 +354,7 @@ async function preferredLocalTranslationResolver(authorization: string) {
   });
 }
 const exportStorageCapacity = createFileSystemStorageCapacityProvider(
-  isDesktopRuntime && !trustedDesktopConfig.outputRoot
-    ? undefined
-    : managedExportRoot,
+  isDesktopRuntime ? desktopExportRoot : managedExportRoot,
   undefined,
   isDesktopRuntime,
 );
@@ -428,6 +437,7 @@ let app!: ReturnType<typeof createLocalAgent>;
 if (desktopSessionSecret) {
   exportSupervisor = new LocalExportSupervisor({
     canRun: async () => {
+      if (!desktopExportRoot) return false;
       const snapshot = desktopSetup.getSnapshot();
       if (!snapshot.setup?.workerEnabled) return false;
       const readiness = await desktopSetup.getReadinessReport();

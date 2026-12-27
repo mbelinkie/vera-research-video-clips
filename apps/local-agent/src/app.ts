@@ -2631,6 +2631,8 @@ function localFailureMessage(
     return "Working files are busy. Try again when local work is idle.";
   if (candidateCode === "working_files_unavailable")
     return "Working-files storage is unavailable.";
+  if (candidateCode === "invalid_root" && operation === "clip_library")
+    return "The selected folder is not a canonical writable folder.";
   if (candidateCode === "local_original_relink_required") {
     return LocalOriginalRelinkMessage;
   }

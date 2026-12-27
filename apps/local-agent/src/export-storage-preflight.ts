@@ -27,7 +27,10 @@ import {
 } from "@research-video/contracts";
 import { sha256Fingerprint } from "@research-video/export-settings";
 
-import { validateDirectoryForWrite } from "./desktop-setup.ts";
+import {
+  DesktopSetupValidationError,
+  validateDirectoryForWrite,
+} from "./desktop-setup.ts";
 import type { LocalClipOriginalResult } from "./local-files.ts";
 
 const OutputEstimatePolicyVersion = 1;
@@ -553,9 +556,14 @@ export function createFileSystemStorageCapacityProvider(
 ): ExportStorageCapacityProvider {
   return {
     async availableBytes() {
+      if (requireWritableDirectory) {
+        if (!dataRoot) throw new DesktopSetupValidationError("invalid_root");
+        await validateDirectoryForWrite(dataRoot).catch(() => {
+          throw new DesktopSetupValidationError("invalid_root");
+        });
+      }
       try {
         if (!dataRoot) throw new Error("No export folder is configured.");
-        if (requireWritableDirectory) await validateDirectoryForWrite(dataRoot);
         const storage = await statfs(dataRoot, { bigint: true });
         return safeBytes(storage.bavail * storage.bsize);
       } catch {
