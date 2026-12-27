@@ -23,6 +23,7 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   PdfQuoteRequestSchema,
+  PdfQuotePageSummarySchema,
   PdfPreparationStatusSchema,
   type PdfPreparationStatus,
   PdfSha256Schema,
@@ -35,6 +36,7 @@ import { isDesktopRuntime } from "./api-client.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import {
   PdfReaderControls,
+  PdfPageStrip,
   pdfFitZoom,
   PdfKeywordRow,
   wrapPdfMatch,
@@ -46,16 +48,23 @@ import { useProjectKeywordRead } from "./video-transcript-records.ts";
 import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
 import type { PdfMatch } from "./pdf-search-index.ts";
 import { PdfPage } from "./pdf-page.tsx";
-import { copyPdfCitation, pdfCitationText } from "./pdf-clipboard.ts";
+import {
+  copyPdfCitation,
+  isPdfCopyShortcut,
+  pdfCitationText,
+} from "./pdf-clipboard.ts";
 import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 import {
   initialPdfSelection,
+  readPdfReaderSelection,
   updatePdfSelection,
   type PdfSelectionOutcome,
 } from "./pdf-selection.ts";
 import {
   restorePdfQuoteDraft,
   pdfQuoteRailSelection,
+  pdfCrossPageIntentIsCurrent,
+  type PdfCrossPageIntent,
 } from "./pdf-quote-rail-model.ts";
 import {
   researchError,
@@ -286,8 +295,10 @@ export function PdfWorkspace({
   const registry = useContext(ProjectDraftContext);
   const pdfKey = `pdf:${sourceId}:${source.version}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
+  const readerWindow = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState<number[]>([]);
   const [zoom, setZoom] = useExpiryField<PdfZoom>(pdfKey + ":zoom", "fit");
-  const [{ content: selected, outside, problem }, dispatchSelection] =
+  const [{ content: selected, outside, problem, lastPage }, dispatchSelection] =
     useReducer(updatePdfSelection, initialPdfSelection);
   const [draft, setDraft] = useState<{
     digest: string;
@@ -310,34 +321,33 @@ export function PdfWorkspace({
   >();
   const clearTransientSelection = useCallback(() => {
     const element = workspace.current;
-    const layer = element?.querySelector(
-      ".pdf-reader-scroll > .pdf-page > .pdf-text-layer",
+    const layers = Array.from(
+      element?.querySelectorAll(".pdf-reader-scroll .pdf-text-layer") ?? [],
     );
     const selection = element?.ownerDocument.getSelection();
     if (
       selection &&
-      ((selection.anchorNode && layer?.contains(selection.anchorNode)) ||
-        (selection.focusNode && layer?.contains(selection.focusNode)))
+      layers.some(
+        (layer) =>
+          layer.contains(selection.anchorNode) ||
+          layer.contains(selection.focusNode),
+      )
     )
       selection.removeAllRanges();
     dispatchSelection({ kind: "reset" });
     copyToken.current++;
     setCopyResult(undefined);
   }, []);
-  const [fit, setFit] = useState<{
-    page: number;
-    pdf: PDFDocumentProxy;
-    zoom: number;
-  }>();
+  const [fit, setFit] = useState<
+    Record<number, { pdf: PDFDocumentProxy; zoom: number }>
+  >({});
   const reportFit = useCallback(
     (page: number, pdf: PDFDocumentProxy, zoom: number) => {
       if (Number.isFinite(zoom) && zoom > 0)
         setFit((previous) =>
-          previous?.page === page &&
-          previous.pdf === pdf &&
-          previous.zoom === zoom
+          previous[page]?.pdf === pdf && previous[page]?.zoom === zoom
             ? previous
-            : { page, pdf, zoom },
+            : { ...previous, [page]: { pdf, zoom } },
         );
     },
     [],
@@ -469,6 +479,18 @@ export function PdfWorkspace({
     [request, projectId, sourceId, quotePage],
   );
   const quotes = useResearchRead(loadQuotes, true, refresh);
+  const loadQuotePages = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(request, base + "/quote-pages", PdfQuotePageSummarySchema, {
+        signal,
+      }),
+    [request, base],
+  );
+  const quotePages = useResearchRead(
+    loadQuotePages,
+    Boolean(view?.pdf),
+    refresh,
+  );
   const { memberName } = useMemberNames(
     request,
     projectId,
@@ -504,7 +526,7 @@ export function PdfWorkspace({
   }>();
   useEffect(() => {
     setLabels(undefined);
-    setFit(undefined);
+    setFit({});
     if (!pdf) return;
     let disposed = false;
     void pdf.getPageLabels().then(
@@ -522,7 +544,23 @@ export function PdfWorkspace({
       setPage(Math.max(1, Math.min(page, pdf.numPages)));
   }, [pdf, page, pending, setPage]);
   const controlPage =
-    pdf && previewPage && previewPage <= pdf.numPages ? previewPage : page;
+    pdf && previewPage && previewPage <= pdf.numPages
+      ? previewPage
+      : (visible[0] ?? page);
+  useLayoutEffect(() => {
+    if (jump?.state !== "moving")
+      readerWindow.current?.scrollTo({ top: 0, left: 0 });
+    setVisible([]);
+  }, [page, pdf, zoom, previewPage]);
+  useEffect(() => {
+    const reader = readerWindow.current;
+    if (!reader || pending) return;
+    const changed = () => reportSelection(readPdfReaderSelection(reader));
+    reader.ownerDocument.addEventListener("selectionchange", changed);
+    return () =>
+      reader.ownerDocument.removeEventListener("selectionchange", changed);
+  }, [pdf, pending, previewPage, reportSelection, page]);
+
   const printed =
     labels?.pdf === pdf ? labels?.values?.[controlPage - 1] : undefined;
   const keywordRead = useProjectKeywordRead(request, projectId, !!pdf, refresh);
@@ -542,6 +580,10 @@ export function PdfWorkspace({
             })),
           }
         : { state: "loading" },
+    preparation?.pages
+      .filter((p) => p.state === "skipped")
+      .map((p) => p.page)
+      .join(",") ?? "",
   );
   const index =
     search.state?.state === "ready" ? search.state.index : undefined;
@@ -549,15 +591,6 @@ export function PdfWorkspace({
     search.find?.state === "ready" ? search.find.matches.get(query) : undefined;
   const keywords =
     search.keywords?.state === "ready" ? search.keywords.matches : undefined;
-  const pageKeywords = useMemo(
-    () =>
-      mergePdfMatches(
-        Array.from(keywords?.values() ?? []).flatMap((list) =>
-          matchesForPdfPage(list, page),
-        ),
-      ),
-    [keywords, page],
-  );
   const currentJump =
     jump &&
     (jump.mode === "find"
@@ -566,10 +599,18 @@ export function PdfWorkspace({
       ? jump
       : undefined;
   const currentFind = findCursor?.list === findMatches ? findCursor : undefined;
-  const pageFindMatches = useMemo(
-    () => matchesForPdfPage(findMatches ?? [], page),
-    [findMatches, page],
-  );
+  const perPage = useMemo(() => {
+    const hits = Array.from(keywords?.values() ?? []).flat();
+    return new Map(
+      [page, page + 1].map((number) => [
+        number,
+        {
+          keywords: mergePdfMatches(matchesForPdfPage(hits, number)),
+          find: matchesForPdfPage(findMatches ?? [], number),
+        },
+      ]),
+    );
+  }, [keywords, findMatches, page]);
   const activeFind =
     currentJump?.mode === "find" && currentJump.state !== "failed"
       ? currentJump.match
@@ -686,12 +727,97 @@ export function PdfWorkspace({
     });
   }, [registry, canWrite, pdfKey, sha256, pending]);
 
+  const [confirmation, setConfirmation] = useState<
+    PdfCrossPageIntent & { proceed(): void }
+  >();
+  const confirmationScope = JSON.stringify([
+    pdfKey,
+    sha256,
+    canWrite,
+    zoom,
+    page,
+  ]);
+  useEffect(() => setConfirmation(undefined), [confirmationScope, pdf]);
+  function preflight(action: "log" | "copy", proceed: () => void) {
+    if (!lastPage || pending) {
+      proceed();
+      return;
+    }
+    const native = readerWindow.current?.ownerDocument.getSelection();
+    const actual =
+      readerWindow.current && readPdfReaderSelection(readerWindow.current);
+    if (
+      !native?.anchorNode ||
+      !native.focusNode ||
+      actual?.kind !== "cross-page" ||
+      !selected ||
+      JSON.stringify(actual.content) !== JSON.stringify(selected) ||
+      actual.lastPage !== lastPage ||
+      (action === "log" && !canWrite)
+    )
+      return;
+    setConfirmation({
+      action,
+      content: selected,
+      lastPage,
+      scope: confirmationScope,
+      anchor: native.anchorNode,
+      focus: native.focusNode,
+      anchorOffset: native.anchorOffset,
+      focusOffset: native.focusOffset,
+      proceed,
+    });
+  }
+  function confirmSelection() {
+    const intent = confirmation;
+    setConfirmation(undefined);
+    const native = readerWindow.current?.ownerDocument.getSelection();
+    const actual =
+      readerWindow.current && readPdfReaderSelection(readerWindow.current);
+    if (
+      !intent ||
+      !pdfCrossPageIntentIsCurrent(
+        intent,
+        confirmationScope,
+        canWrite,
+        actual,
+        native,
+      )
+    )
+      return;
+    intent.proceed();
+  }
+  useEffect(() => {
+    if (!confirmation) return;
+    const reader = readerWindow.current;
+    if (!reader) {
+      setConfirmation(undefined);
+      return;
+    }
+    const changed = () => {
+      if (
+        !pdfCrossPageIntentIsCurrent(
+          confirmation,
+          confirmationScope,
+          canWrite,
+          readPdfReaderSelection(reader),
+          reader.ownerDocument.getSelection(),
+        )
+      )
+        setConfirmation(undefined);
+    };
+    reader.ownerDocument.addEventListener("selectionchange", changed);
+    return () =>
+      reader.ownerDocument.removeEventListener("selectionchange", changed);
+  }, [confirmation, confirmationScope, canWrite]);
   if (quotes.refused) return <p role="alert">{quotes.error}</p>;
 
   function openPage(next: number) {
     if (pending || !pdf) return;
     setJump(undefined);
+    readerWindow.current?.scrollTo({ top: 0, left: 0 });
     setPage(Math.max(1, Math.min(pdf.numPages, next)));
+    setVisible([]);
     clearTransientSelection();
     setSaved(undefined);
   }
@@ -706,23 +832,26 @@ export function PdfWorkspace({
     selection && labels?.pdf === pdf
       ? labels?.values?.[selection.highlight.page - 1]
       : undefined;
+  function copySelection() {
+    if (!selection) return;
+    preflight("copy", () => {
+      const id = ++copyToken.current;
+      const citation = pdfCitationText(source, selection, selectedLabel);
+      const clipboard = navigator.clipboard;
+      void copyPdfCitation(
+        citation,
+        clipboard?.writeText?.bind(clipboard),
+      ).then((result) => {
+        if (copyToken.current === id) setCopyResult(result);
+      });
+    });
+  }
   const copyAction = (
     <button
       type="button"
       disabled={!selection}
       onPointerDown={(event) => event.preventDefault()}
-      onClick={() => {
-        if (!selection) return;
-        const id = ++copyToken.current;
-        const citation = pdfCitationText(source, selection, selectedLabel);
-        const clipboard = navigator.clipboard;
-        void copyPdfCitation(
-          citation,
-          clipboard?.writeText?.bind(clipboard),
-        ).then((result) => {
-          if (copyToken.current === id) setCopyResult(result);
-        });
-      }}
+      onClick={copySelection}
     >
       Copy with citation
     </button>
@@ -738,6 +867,29 @@ export function PdfWorkspace({
       aria-label="PDF workspace"
       ref={workspace}
       onKeyDown={(event) => {
+        if (confirmation && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setConfirmation(undefined);
+          return;
+        }
+        if (
+          lastPage &&
+          !pending &&
+          isPdfCopyShortcut(
+            event.nativeEvent,
+            !(event.target instanceof HTMLElement) ||
+              !!event.target.closest(
+                "input, textarea, [contenteditable]:not([contenteditable=false])",
+              ),
+          ) &&
+          readerWindow.current &&
+          readPdfReaderSelection(readerWindow.current).kind === "cross-page"
+        ) {
+          event.preventDefault();
+          copySelection();
+          return;
+        }
         if (
           !(event.target instanceof HTMLElement) ||
           !event.target.closest(".pdf-reader-scroll") ||
@@ -818,8 +970,8 @@ export function PdfWorkspace({
               printed={printed}
               zoom={saved && previewPage && !pending ? "fit" : zoom}
               fitZoom={
-                fit?.pdf === pdf && fit.page === controlPage
-                  ? fit.zoom
+                fit[controlPage]?.pdf === pdf
+                  ? fit[controlPage]?.zoom
                   : undefined
               }
               blocked={Boolean(pending)}
@@ -938,41 +1090,155 @@ export function PdfWorkspace({
             onFitZoom={reportFit}
           />
         ) : (
-          pdf &&
-          (preparation?.pages[page - 1]?.state === "skipped" ? (
-            <div className="pdf-reader-scroll" role="status">
-              <p>Page {page} is unavailable.</p>
-              {canWrite && (
-                <button
-                  type="button"
-                  disabled={prepBusy}
-                  onClick={() => void prepareAction(page, "retry")}
-                >
-                  Try again
-                </button>
-              )}
-              {prepError && <p role="alert">{prepError}</p>}
-            </div>
-          ) : (
-            <>
-              <PdfPage
-                pdf={pdf}
-                page={page}
-                zoom={zoom}
-                indexedPage={index?.pages[page - 1]}
-                keywordMatches={pageKeywords}
-                findMatches={pageFindMatches}
-                activeFind={activeFind}
-                jump={currentJump?.state !== "failed" ? currentJump : undefined}
-                onLocated={locateJump}
-                onNavigate={(step) => openPage(page + step)}
-                onFitZoom={reportFit}
-                navigationBlocked={Boolean(pending)}
-                highlight={(pending ?? selected)?.highlight}
-                {...(!pending ? { onSelection: reportSelection } : {})}
+          pdf && (
+            <div className="pdf-reader-with-strip">
+              <div
+                className="pdf-page-scroll pdf-reader-scroll pdf-reader-window"
+                ref={readerWindow}
+                tabIndex={0}
+                aria-label="PDF page reader"
+                onScroll={(event) => {
+                  const pane = event.currentTarget.getBoundingClientRect();
+                  const pages = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLElement>(
+                      "[data-pdf-page]",
+                    ),
+                  );
+                  const shown = pages
+                    .filter((el) => {
+                      const rect = el.getBoundingClientRect();
+                      return rect.bottom > pane.top && rect.top < pane.bottom;
+                    })
+                    .map((el) => Number(el.dataset.pdfPage));
+                  setVisible((previous) =>
+                    previous.join(",") === shown.join(",") ? previous : shown,
+                  );
+                }}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "PageUp" || event.key === "PageDown") {
+                    event.preventDefault();
+                    openPage(controlPage + (event.key === "PageUp" ? -1 : 1));
+                  } else if (
+                    event.shiftKey &&
+                    event.key.startsWith("Arrow") &&
+                    !pending
+                  ) {
+                    const sheets = Array.from(
+                      event.currentTarget.querySelectorAll<HTMLElement>(
+                        ".pdf-reader-sheet",
+                      ),
+                    );
+                    const target = sheets.find((sheet) =>
+                      sheet.querySelector(`[data-pdf-page="${controlPage}"]`),
+                    );
+                    if (target) {
+                      event.preventDefault();
+                      target.dispatchEvent(
+                        new KeyboardEvent("keydown", {
+                          key: event.key,
+                          shiftKey: true,
+                          ctrlKey: event.ctrlKey,
+                          metaKey: event.metaKey,
+                          altKey: event.altKey,
+                          bubbles: true,
+                          cancelable: true,
+                        }),
+                      );
+                    }
+                  }
+                }}
+              >
+                {Array.from(
+                  { length: Math.min(2, pdf.numPages - page + 1) },
+                  (_, offset) => page + offset,
+                ).map((number) =>
+                  preparation?.pages[number - 1]?.state === "skipped" ? (
+                    <div
+                      key={number}
+                      data-pdf-page={number}
+                      className="pdf-unavailable-sheet"
+                      role="status"
+                    >
+                      <p>Page {number} is unavailable.</p>
+                      {canWrite && (
+                        <button
+                          type="button"
+                          disabled={prepBusy}
+                          onClick={() => void prepareAction(number, "retry")}
+                        >
+                          Try again
+                        </button>
+                      )}
+                      {prepError && <p role="alert">{prepError}</p>}
+                    </div>
+                  ) : (
+                    <PdfPage
+                      key={number}
+                      embedded
+                      pdf={pdf}
+                      page={number}
+                      zoom={zoom}
+                      indexedPage={index?.pages[number - 1]}
+                      keywordMatches={perPage.get(number)!.keywords}
+                      findMatches={perPage.get(number)!.find}
+                      activeFind={activeFind}
+                      jump={
+                        currentJump?.state !== "failed"
+                          ? currentJump
+                          : undefined
+                      }
+                      onLocated={locateJump}
+                      onNavigate={(step) => openPage(number + step)}
+                      onFitZoom={reportFit}
+                      navigationBlocked={Boolean(pending)}
+                      highlight={
+                        !lastPage &&
+                        (pending ?? selected)?.highlight.page === number
+                          ? (pending ?? selected)?.highlight
+                          : undefined
+                      }
+                    />
+                  ),
+                )}
+              </div>
+              <PdfPageStrip
+                total={pdf.numPages}
+                page={controlPage}
+                quotes={
+                  quotePages.data && quotePages.data.documentSha256 === sha256
+                    ? quotePages.data.pages
+                    : []
+                }
+                matches={
+                  currentJump?.mode === "keyword" ||
+                  (!currentJump && currentKeyword)
+                    ? (currentJump?.list ?? currentKeyword?.list ?? [])
+                    : (findMatches ?? [])
+                }
+                activePage={currentJump?.match.page ?? activeFind?.page}
+                unavailable={Array.from(
+                  new Set([
+                    ...(index?.unavailablePages ?? []),
+                    ...(preparation?.pages
+                      .filter((p) => p.state === "skipped")
+                      .map((p) => p.page) ?? []),
+                  ]),
+                )}
+                imageOnly={Array.from(
+                  new Set([
+                    ...(index?.noTextPages ?? []),
+                    ...(preparation?.pages
+                      .filter((p) => p.state === "ready-no-text")
+                      .map((p) => p.page) ?? []),
+                  ]),
+                )}
+                visible={visible.length ? visible : [page]}
+                blocked={Boolean(pending)}
+                onPage={openPage}
               />
-            </>
-          ))
+            </div>
+          )
         )}
       </div>
       {!view?.refused && (
@@ -1014,8 +1280,13 @@ export function PdfWorkspace({
                   pdfRail={{
                     hasSelection: Boolean(selection),
                     onStage: () => {
-                      if (selection) setPending(selection);
+                      if (selection && !lastPage) setPending(selection);
                     },
+                    preflight: (proceed) =>
+                      preflight("log", () => {
+                        if (selection) setPending(selection);
+                        proceed();
+                      }),
                     copyAction,
                   }}
                   name="PDF quote"
@@ -1075,6 +1346,32 @@ export function PdfWorkspace({
                     </p>
                   )}
                 </>
+              )}
+              {confirmation && (
+                <section
+                  role="dialog"
+                  aria-label="Selection crosses a page break"
+                  className="pdf-cross-page-confirm"
+                >
+                  <h3>Selection crosses a page break</h3>
+                  <p>Only the text on the earlier PDF page will be kept.</p>
+                  <blockquote>{confirmation.content.text}</blockquote>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={confirmSelection}
+                  >
+                    {confirmation.action === "log" ? "Log" : "Copy"} the page{" "}
+                    {confirmation.content.highlight.page} part
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={() => setConfirmation(undefined)}
+                  >
+                    Change selection
+                  </button>
+                </section>
               )}
               {copyResult &&
                 (copyResult.copied ? (

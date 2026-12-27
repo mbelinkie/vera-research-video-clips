@@ -494,3 +494,81 @@
   padding: 4px 7px;
   font-size: 12px;
 }
+
+.pdf-reader-window {
+  overflow: auto;
+  position: relative;
+}
+.pdf-reader-sheet + .pdf-reader-sheet {
+  margin-block-start: 12px;
+}
+.pdf-unavailable-sheet {
+  min-height: 160px;
+  padding: 12px;
+}
+.pdf-cross-page-confirm {
+  border: 1px solid #c49b50;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.pdf-reader-with-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  gap: 4px;
+}
+.pdf-page-strip {
+  position: relative;
+  margin-block-start: 8px;
+  background: #1b1e24;
+  border: 1px solid #343943;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: none;
+}
+.pdf-page-strip:focus-visible {
+  outline: 2px solid #c49b50;
+}
+.pdf-page-strip[aria-disabled="true"] {
+  cursor: default;
+}
+.pdf-strip-segment {
+  position: absolute;
+  inset-inline: 0;
+}
+.pdf-strip-segment.unavailable {
+  background: #5a3436;
+}
+.pdf-strip-segment.image-only {
+  background: repeating-linear-gradient(
+    135deg,
+    #3a3f48 0 2px,
+    transparent 2px 5px
+  );
+}
+.pdf-strip-segment.in-view {
+  outline: 1px solid #8b929e;
+  z-index: 1;
+}
+.pdf-strip-quote,
+.pdf-strip-match {
+  position: absolute;
+  top: 50%;
+  height: 3px;
+  width: 5px;
+  border-radius: 1px;
+  transform: translateY(-50%);
+}
+.pdf-strip-quote {
+  left: 1px;
+  background: #c49b50;
+}
+.pdf-strip-match {
+  right: 1px;
+  background: #c98a3c;
+}
+.pdf-strip-match.active {
+  width: 7px;
+  background: #ff961e;
+}

@@ -351,6 +351,17 @@ export function registerPdfRoutes(
     );
   });
 
+  app.get(base + "/:sourceId/quote-pages", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfQuotePageSummary(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
   app.get(base + "/:sourceId/thumbnail", async (request, reply) => {
     const { projectId, sourceId } = SourceParams.parse(request.params);
     const thumbnail = await catalog.library.getPdfThumbnail(

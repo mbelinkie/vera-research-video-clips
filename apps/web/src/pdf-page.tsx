@@ -45,6 +45,7 @@ export function PdfPage({
   onNavigate,
   onFitZoom,
   navigationBlocked,
+  embedded = false,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
@@ -59,10 +60,15 @@ export function PdfPage({
   onNavigate(step: number): void;
   onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
   navigationBlocked: boolean;
+  embedded?: boolean;
   highlight: Highlight | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const reader = () =>
+    embedded
+      ? scroll.current?.closest<HTMLDivElement>(".pdf-reader-window")
+      : scroll.current;
   const [availableWidth, setAvailableWidth] = useState(0);
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -94,7 +100,7 @@ export function PdfPage({
   );
 
   useEffect(() => {
-    const element = scroll.current!;
+    const element = reader()!;
     const measure = () => {
       if (element.clientWidth > 0) setAvailableWidth(element.clientWidth);
     };
@@ -102,11 +108,11 @@ export function PdfPage({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [embedded]);
 
   useLayoutEffect(() => {
-    scroll.current?.scrollTo({ top: 0, left: 0 });
-  }, [pdf, page]);
+    if (!embedded) scroll.current?.scrollTo({ top: 0, left: 0 });
+  }, [pdf, page, embedded]);
 
   useEffect(() => {
     if (!availableWidth) return;
@@ -363,7 +369,7 @@ export function PdfPage({
 
   useLayoutEffect(() => {
     const marks = flash.current;
-    const pane = scroll.current;
+    const pane = reader();
     const original = text.current;
     const pageElement = wrapper.current;
     if (!marks || !pane || !original || !pageElement) return;
@@ -438,7 +444,7 @@ export function PdfPage({
         top < pane.clientHeight &&
         top + target.height > 0,
     );
-  }, [current, currentError, indexedPage, jump, onLocated, page]);
+  }, [current, currentError, indexedPage, jump, onLocated, page, embedded]);
 
   useEffect(() => {
     const pageElement = wrapper.current;
@@ -470,11 +476,13 @@ export function PdfPage({
         <p role="alert">This PDF page could not be displayed.</p>
       )}
       <div
-        className="pdf-page-scroll pdf-reader-scroll"
+        className={
+          embedded ? "pdf-reader-sheet" : "pdf-page-scroll pdf-reader-scroll"
+        }
         ref={scroll}
         hidden={currentError}
-        tabIndex={0}
-        aria-label="PDF page reader"
+        tabIndex={embedded ? -1 : 0}
+        aria-label={embedded ? undefined : "PDF page reader"}
         aria-description={
           navigationBlocked
             ? "Finish logging the current quote first."
@@ -502,12 +510,21 @@ export function PdfPage({
             event.preventDefault();
             // Drawing a page or zoom anew can leave a bare caret on the layer
             // itself. Only a caret in the text is a place to continue from.
+            const insideReaderText = (node: Node | null) =>
+              !!node &&
+              (embedded
+                ? Array.from(
+                    reader()?.querySelectorAll(
+                      ".pdf-page[data-pdf-ready=true] .pdf-text-layer",
+                    ) ?? [],
+                  ).some((candidate) => candidate.contains(node))
+                : layer.contains(node));
             if (
-              !layer.contains(selection.anchorNode) ||
-              !layer.contains(selection.focusNode) ||
+              !insideReaderText(selection.anchorNode) ||
+              !insideReaderText(selection.focusNode) ||
               (selection.isCollapsed && selection.anchorNode?.nodeType !== 3)
             ) {
-              const pane = event.currentTarget;
+              const pane = reader() ?? event.currentTarget;
               const box = pane.getBoundingClientRect();
               const left = box.left + pane.clientLeft;
               const top = box.top + pane.clientTop;
@@ -543,8 +560,8 @@ export function PdfPage({
             // The current page is the capture boundary; a native movement may
             // not silently extend into toolbar or rail text.
             if (
-              !layer.contains(selection.anchorNode) ||
-              !layer.contains(selection.focusNode)
+              !insideReaderText(selection.anchorNode) ||
+              !insideReaderText(selection.focusNode)
             )
               selection.setBaseAndExtent(
                 anchor,
@@ -554,7 +571,7 @@ export function PdfPage({
               );
             // Reveal the moving end, not the whole selection (which can be
             // taller than the viewport). Keep scrolling local to this reader.
-            const scroller = scroll.current;
+            const scroller = reader();
             if (scroller && selection.focusNode) {
               const caret = layer.ownerDocument.createRange();
               caret.setStart(selection.focusNode, selection.focusOffset);
@@ -585,6 +602,8 @@ export function PdfPage({
         <div
           className={`pdf-page${highlight ? " pdf-page-selection" : ""}`}
           ref={wrapper}
+          data-pdf-page={page}
+          data-pdf-ready={Boolean(current && status === "ready")}
           style={{ visibility: !current ? "hidden" : undefined }}
           role="group"
           aria-label={`PDF page ${page}`}

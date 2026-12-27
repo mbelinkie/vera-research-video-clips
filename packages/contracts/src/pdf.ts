@@ -119,3 +119,9 @@ export const PdfRemoveRequestSchema = z.strictObject({
   expectedVersion: z.number().int().positive(),
   confirmed: z.literal(true),
 });
+
+/** A bounded, document-scoped map of pages with logged quotes. */
+export const PdfQuotePageSummarySchema = z.strictObject({
+  documentSha256: PdfSha256Schema,
+  pages: z.array(PdfPageNumberSchema).max(MaxPdfPages),
+});

@@ -548,3 +548,129 @@ export function PdfKeywordRow({
     </div>
   );
 }
+
+export function pdfStripPage(fraction: number, total: number) {
+  return Math.min(total, Math.max(1, Math.floor(fraction * total) + 1));
+}
+
+export function pdfStripMarks({
+  total,
+  quotes,
+  matches,
+  unavailable,
+  imageOnly,
+  visible,
+}: {
+  total: number;
+  quotes: readonly number[];
+  matches: readonly PdfMatch[];
+  unavailable: readonly number[];
+  imageOnly: readonly number[];
+  visible: readonly number[];
+}) {
+  const quoteSet = new Set(quotes);
+  const matchSet = new Set(matches.map((match) => match.page));
+  const unavailableSet = new Set(unavailable);
+  const imageSet = new Set(imageOnly);
+  const visibleSet = new Set(visible);
+  return Array.from({ length: total }, (_, offset) => {
+    const page = offset + 1;
+    return {
+      page,
+      quote: quoteSet.has(page),
+      match: matchSet.has(page),
+      unavailable: unavailableSet.has(page),
+      imageOnly: imageSet.has(page),
+      visible: visibleSet.has(page),
+    };
+  });
+}
+
+/** A compact document map, not a second list of 1000 focusable buttons.
+ * The page number control and arrow keys offer equivalent precise navigation. */
+export function PdfPageStrip({
+  total,
+  page,
+  quotes,
+  matches,
+  unavailable,
+  imageOnly,
+  visible,
+  activePage,
+  blocked,
+  onPage,
+}: {
+  total: number;
+  page: number;
+  quotes: readonly number[];
+  matches: readonly PdfMatch[];
+  unavailable: readonly number[];
+  imageOnly: readonly number[];
+  visible: readonly number[];
+  activePage?: number;
+  blocked: boolean;
+  onPage(page: number): void;
+}) {
+  const marks = pdfStripMarks({
+    total,
+    quotes,
+    matches,
+    unavailable,
+    imageOnly,
+    visible,
+  });
+  return (
+    <div
+      className="pdf-page-strip"
+      role="slider"
+      aria-label="PDF page strip"
+      aria-orientation="vertical"
+      aria-valuemin={1}
+      aria-valuemax={total}
+      aria-valuenow={page}
+      aria-valuetext={`Page ${page} of ${total}`}
+      aria-disabled={blocked}
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (blocked || event.button !== 0) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        onPage(pdfStripPage((event.clientY - box.top) / box.height, total));
+      }}
+      onKeyDown={(event) => {
+        const next =
+          event.key === "Home"
+            ? 1
+            : event.key === "End"
+              ? total
+              : event.key === "ArrowDown" || event.key === "ArrowRight"
+                ? page + 1
+                : event.key === "ArrowUp" || event.key === "ArrowLeft"
+                  ? page - 1
+                  : undefined;
+        if (next === undefined) return;
+        event.preventDefault();
+        if (!blocked) onPage(Math.max(1, Math.min(total, next)));
+      }}
+    >
+      {marks.map((mark) => (
+        <span
+          key={mark.page}
+          aria-hidden="true"
+          className={`pdf-strip-segment${mark.unavailable ? " unavailable" : mark.imageOnly ? " image-only" : ""}${mark.visible ? " in-view" : ""}`}
+          style={{
+            top: ((mark.page - 1) / total) * 100 + "%",
+            height: 100 / total + "%",
+          }}
+          title={`Page ${mark.page}${mark.quote ? " · quotes" : ""}${mark.match ? " · matches" : ""}${mark.unavailable ? " · unavailable" : mark.imageOnly ? " · image-only" : ""}`}
+        >
+          {mark.quote && <i className="pdf-strip-quote" />}
+          {mark.match && (
+            <i
+              className={`pdf-strip-match${activePage === mark.page ? " active" : ""}`}
+            />
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}

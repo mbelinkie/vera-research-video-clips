@@ -61,6 +61,7 @@ import {
   PdfRemoveRequestSchema,
   type PdfTypedQuoteRequest,
   PdfPageNumberSchema,
+  PdfQuotePageSummarySchema,
   type PdfQuoteRequest,
   CreateSourceRequestSchema,
   LibrarySourceSchema,
@@ -1611,6 +1612,27 @@ export class ProjectLibrary {
   async getPdfPreparation(actor: Actor, projectId: string, sourceId: string) {
     await this.authorizeRead(actor, projectId);
     return readPdfPreparationStatus(this.db, projectId, sourceId);
+  }
+
+  async getPdfQuotePageSummary(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const document = await readPdfDocumentRow(this.db, projectId, sourceId);
+    const { rows } = await this.db.query<{ page: number }>(
+      `SELECT DISTINCT COALESCE(pdf_page_number, pdf_typed_page_number) AS page
+       FROM library_items
+       WHERE project_id=$1 AND source_id=$2 AND kind='quote'
+         AND COALESCE(pdf_page_number, pdf_typed_page_number) BETWEEN 1 AND $3
+       ORDER BY page`,
+      [projectId, sourceId, document.pageCount],
+    );
+    return PdfQuotePageSummarySchema.parse({
+      documentSha256: document.sha256,
+      pages: rows.map((row) => row.page),
+    });
   }
 
   async getPdfThumbnail(actor: Actor, projectId: string, sourceId: string) {
