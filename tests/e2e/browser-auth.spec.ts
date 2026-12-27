@@ -21,6 +21,7 @@ import {
   confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
   libraryPageSize,
+  PublishedClipEvidenceTracksSchema,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
   type ProjectRightsBasis,
@@ -46,6 +47,8 @@ type FakeCode =
   | "rights335owner"
   | "expiry622owner"
   | "expiry622editor"
+  | "expiry1025wide"
+  | "expiry1025compact"
   | "expiry772owner"
   | "expiry772other"
   | "onboarding573wide"
@@ -1338,6 +1341,243 @@ test("RS-772 a different person finds nothing of the earlier person's project on
   }
 });
 
+/** Flip synthetic evidence only after expiry hides the live source. Auth,
+ * admission, source reads and expiry remain real browser-auth fixture requests.
+ */
+async function expiryPublicationFixture(page: Page, videoId: string) {
+  const ids = Array.from({ length: 3 }, () => ({
+    track: randomUUID(),
+    publication: randomUUID(),
+  }));
+  const segmentIds = [randomUUID(), randomUUID()];
+  const tokenIds = Array.from({ length: 12 }, () => randomUUID());
+  const publication = (version: 1 | 2 | 3) => {
+    const timed = version === 2;
+    const lines = [
+      "This fixture has accurate word timing.",
+      version === 3
+        ? "Click any word to seek now."
+        : "Click any word to seek precisely.",
+    ];
+    const track = {
+      id: ids[version - 1]!.track,
+      videoId,
+      language: "en",
+      kind: "english",
+      source: "youtube-auto",
+      provider: "fixture",
+      timingPrecision: timed ? "word" : "estimated",
+      schemaVersion: 1,
+      contentSha256: ["a", "b", "c"][version - 1]!.repeat(64),
+      version,
+      ...(timed
+        ? {
+            alignment: {
+              artifactId: "vera-word-timing/fixture",
+              fingerprint: "d".repeat(64),
+              sourceContentSha256: "a".repeat(64),
+            },
+          }
+        : {}),
+    };
+    const segments = lines.map((text, i) => ({
+      id: segmentIds[i]!,
+      trackId: track.id,
+      ordinal: i,
+      text,
+      startMs: i === 0 ? 0 : 1800,
+      endMs: i === 0 ? 1800 : 4000,
+    }));
+    const tokens = segments.flatMap((segment, i) =>
+      segment.text.split(" ").map((text, k) => {
+        const span = segment.endMs - segment.startMs;
+        return {
+          id: tokenIds[i * 6 + k]!,
+          segmentId: segment.id,
+          ordinal: i * 6 + k,
+          text,
+          startMs:
+            segment.startMs + Math.floor((span * k) / 6) + (timed ? 100 : 0),
+          endMs:
+            segment.startMs +
+            Math.floor((span * (k + 1)) / 6) -
+            (timed ? 100 : 0),
+          ...(timed
+            ? { alignmentStatus: "acoustic" }
+            : { endTiming: "derived" }),
+        };
+      }),
+    );
+    const english = { track, segments, tokens };
+    return PublishedClipEvidenceTracksSchema.parse({
+      transcriptVersionId: ids[version - 1]!.publication,
+      preferredLanguage: "en",
+      english,
+      original: english,
+    });
+  };
+  const publications = [publication(1), publication(2), publication(3)];
+  let version: 1 | 2 | 3 = 1;
+  await page.route(`**/transcripts/clip-evidence/${videoId}*`, (route) =>
+    route.fulfill({ json: publications[version - 1] }),
+  );
+  await page.route(`**/transcripts/word-timing/${videoId}`, (route) =>
+    route.fulfill({
+      json: {
+        transcriptVersionId: publications[version - 1]!.transcriptVersionId,
+        state: version === 2 ? "ready" : "pending",
+      },
+    }),
+  );
+  return (next: 2 | 3) => {
+    version = next;
+  };
+}
+
+for (const { width, height, code } of [
+  { width: 1280, height: 800, code: "expiry1025wide" },
+  { width: 1024, height: 768, code: "expiry1025compact" },
+] as const) {
+  test(`#1025 expiry timing and replaced transcript recovery at ${width}x${height}`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const browserContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const page = await signIn(browserContext, code);
+      const userId = (await session(browserContext)).user!.id;
+      expect(
+        (
+          await api(browserContext, "/cloud-api/api/session/profile", "PATCH", {
+            preferredLanguage: "en",
+          })
+        ).ok(),
+      ).toBe(true);
+      const { id: projectId } = await json<{ id: string }>(
+        await api(browserContext, "/cloud-api/api/projects", "POST", {
+          name: "Expiry publication " + randomUUID(),
+        }),
+      );
+      const { sourceId, videoId } = await json<{
+        sourceId: string;
+        videoId: string;
+      }>(
+        await api(
+          browserContext,
+          `/__fixture/projects/${projectId}/transcript`,
+          "POST",
+        ),
+      );
+      const publish = await expiryPublicationFixture(page, videoId);
+      await openCaptureSource(page, projectId, sourceId);
+      const tools = await selectCaptureRange(page);
+      const context = page.getByLabel("Context (optional)");
+      const topics = page.getByLabel("Topics", { exact: true });
+      const excerpt = tools.getByLabel("Selected text");
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      const note = "Private unsaved note — café\nSecond line";
+      await context.fill(note);
+      await topics.fill("canopy, timing");
+      await expect(log).toBeEnabled();
+      await expect(page.locator('[data-f="approximate-times"]')).toBeVisible();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname ===
+            `/cloud-api/api/projects/${projectId}/items`
+        )
+          writes.push(request.url());
+      });
+      async function expire() {
+        const { notice } = await expireOpenProject(browserContext, page);
+        await expect(notice.getByRole("listitem")).toContainText([
+          "Clip draft",
+        ]);
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
+      }
+      async function readmit() {
+        await readmitExpiredProject(browserContext, page, code, userId);
+        await expect(page.getByLabel("Target project")).toHaveValue(projectId);
+        await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+      }
+      await expire();
+      publish(2);
+      await readmit();
+      await expect(excerpt).toHaveText(
+        "“This fixture has accurate word timing. Click any word to seek precisely.”",
+      );
+      await expect(inTime).toHaveValue("0:00.1");
+      await expect(outTime).toHaveValue("0:03.9");
+      await expect(page.locator('[data-f="approximate-times"]')).toHaveCount(0);
+      await expect(context).toHaveValue(note);
+      await expect(topics).toHaveValue("canopy, timing");
+      await expect(log).toBeEnabled();
+      await page.screenshot({
+        path: testInfo.outputPath("timing-restored.png"),
+      });
+      await expire();
+      publish(3);
+      await readmit();
+      const recovery = page.getByRole("status").filter({
+        hasText: "The previous selection could not be restored.",
+      });
+      await expect(recovery).toBeVisible();
+      await expect(context).toBeVisible();
+      await expect(topics).toBeVisible();
+      await expect(context).toHaveValue(note);
+      await expect(topics).toHaveValue("canopy, timing");
+      await expect(excerpt).toHaveCount(0);
+      await expect(inTime).toHaveCount(0);
+      await expect(outTime).toHaveCount(0);
+      for (const action of ["log", "preview", "copy"])
+        await expect(tools.locator(`[data-f="${action}"]`)).toHaveCount(0);
+      await context.fill(note + " — edited");
+      await topics.fill("edited, retained");
+      await page.screenshot({ path: testInfo.outputPath("metadata-only.png") });
+      await expire();
+      await readmit();
+      await expect(recovery).toBeVisible();
+      await expect(context).toHaveValue(note + " — edited");
+      await expect(topics).toHaveValue("edited, retained");
+      if (width === 1024) {
+        await page
+          .getByRole("button", { name: "Discard recovered text" })
+          .click();
+        await expect(recovery).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+      }
+      const text = page
+        .getByRole("region", { name: "Transcript" })
+        .getByRole("document", { name: /^Transcript\./ });
+      await text.focus();
+      for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+      for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+      await expect(excerpt).toHaveText(
+        "“This fixture has accurate word timing. Click any word to seek now.”",
+      );
+      await expect(recovery).toHaveCount(0);
+      await expect(context).toHaveValue(
+        width === 1024 ? "" : note + " — edited",
+      );
+      await expect(topics).toHaveValue(
+        width === 1024 ? "" : "edited, retained",
+      );
+      await expect(log).toBeEnabled();
+      expect(writes).toEqual([]);
+    } finally {
+      await browserContext.close();
+    }
+  });
+}
+
 for (const afterExpiry of ["different account", "revoked access"] as const) {
   test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
     browser,
@@ -1396,7 +1636,10 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       ).toMatchObject({
         membership: { projectId, userId: editorId, role: "editor" },
       });
-      const { sourceId } = await json<{ sourceId: string }>(
+      const { sourceId, videoId } = await json<{
+        sourceId: string;
+        videoId: string;
+      }>(
         await api(
           ownerContext,
           `/__fixture/projects/${projectId}/transcript`,
@@ -1511,6 +1754,8 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
         tools.getByRole("button", { name: /Log clip/ }),
       ).toBeEnabled();
       await expire();
+      // #1025: publication mismatch must not weaken the existing auth guard.
+      await expiryPublicationFixture(page, videoId);
       if (afterExpiry === "revoked access") {
         expect(
           (
