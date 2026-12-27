@@ -85,8 +85,11 @@ comment that covers it, stop before step 2.
    (`scripts/visual-fidelity-capture.mjs`).
 3. **Point the region at it:** set `authority` and `reference.design` to the new
    id. Keep it `locked`, or lock it. Do the same for every other region that
-   shows the improved part. If `validateRegionMap` names the old id for that
-   region, change the id there and nothing else.
+   shows the improved part. `validateRegionMap` ties some
+   settings, such as `plainBackdrop`, to a design id that several regions share.
+   Don't replace that id, because the other regions still use it. Accept the new
+   id beside it for this one region, keep every other condition, and add a test
+   that no other region may use it.
 4. **Change the app.** For lifted parts, point the region in `design/lift.json` at
    the new design and file, then run `npm run design:lift`. Don't edit generated
    files, because the next run overwrites them.
