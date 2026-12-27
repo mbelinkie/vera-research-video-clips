@@ -1134,9 +1134,14 @@ it("allows picture retry only from the bound confirmation tab for the original a
     payload: { kind: "page", url: "https://example.test/article?story=7" },
   });
   fixture.setActiveTab({ ...source, id: 8 });
+  fixture.chrome.windows.update.mockClear();
+  fixture.chrome.tabs.captureVisibleTab.mockClear();
   expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
     ok: false,
   });
+  // Refusal must precede focusing the source window or reading any pixels.
+  expect(fixture.chrome.windows.update).not.toHaveBeenCalled();
+  expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
 });
 
 it("retains a failed action through worker restart but refuses another tab and clears a successful retry", async () => {
