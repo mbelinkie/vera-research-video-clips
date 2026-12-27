@@ -6533,6 +6533,13 @@ describe("project local processing policy", () => {
     });
     expect(tenant.totals).toEqual([]);
     expect(tenant.matchedSourceCount).toBe(0);
+    const tenantUnfiltered = await catalog.listSourceKeywordHits(owner, other.id, {
+      ...unfiltered.query,
+      selectedKeywordIds: [],
+    });
+    expect(tenantUnfiltered.rows.map(({ hits }) => hits.state)).toEqual([
+      "no_text",
+    ]);
     expect(
       (await readHits({ selectedKeywordIds, sort: "hits", limit: 1 })).revision,
     ).toBe(sorted.revision);
