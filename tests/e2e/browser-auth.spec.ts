@@ -9118,7 +9118,9 @@ test.describe("Research #276 live arrivals", () => {
       await expect(saved.getByText("No clips logged yet.")).toBeVisible();
       // A file-backed preview alone cannot create a new clip in the approved Sound screen.
       await expect(
-        workspace.getByText("Find the file first to log a new clip."),
+        workspace.getByText(
+          "Find the file first, so the clip is cut from the full-quality sound.",
+        ),
       ).toBeVisible();
       await workspace.locator('input[type="file"]').setInputFiles({
         name: "live-pcm.wav",

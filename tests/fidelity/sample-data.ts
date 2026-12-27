@@ -14,7 +14,7 @@ import type {
 } from "@research-video/catalog";
 import { prepareStill } from "@research-video/media/still-images";
 import {
-  AudioPeakCount,
+  audioPeakCount,
   TranscriptionJobPayloadSchema,
   type ClaimedTranscriptionJob,
   type CreateItemRequest,
@@ -428,7 +428,7 @@ function sampleAudioAnalysis(durationMs: number) {
   return {
     durationMs,
     peaks: Array.from(
-      { length: AudioPeakCount },
+      { length: audioPeakCount(durationMs) },
       (_, index) =>
         Math.round((0.35 + 0.3 * Math.sin(index / 5) ** 2) * 1000) / 1000,
     ),

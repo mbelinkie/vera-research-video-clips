@@ -1298,7 +1298,7 @@ for (const surface of ["Library", "workspace"] as const) {
                 "The original could not be played. Showing the shared preview.",
                 { exact: true },
               )
-            : preview.getByText(/Original not available here/);
+            : preview.getByText(/The original file has moved/);
         const selection = detail.getByRole("button", {
           name: "Play selection",
           exact: true,

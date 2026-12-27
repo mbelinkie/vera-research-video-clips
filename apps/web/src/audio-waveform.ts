@@ -9,6 +9,7 @@
 
 import {
   AudioPeakCount,
+  audioPeakCount,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -374,7 +375,10 @@ function analyzeDecodedAudio(decoded: AudioBufferLike): AudioAnalysis {
 
   return {
     durationMs: Math.max(1, Math.round(durationSeconds * 1_000)),
-    peaks: extractWaveformPeaks(channels),
+    peaks: extractWaveformPeaks(
+      channels,
+      audioPeakCount(durationSeconds * 1000),
+    ),
   };
 }
 

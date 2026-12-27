@@ -27,12 +27,14 @@ describe("Sound media transport", () => {
   it("starts at In, stops at Out, and cancels the old stop after manual seeking", async () => {
     const ref = createRef<HTMLAudioElement>();
     const request = vi.fn<ResearchRequest>();
+    const savedPlayback = createRef<((range: AudioRange) => void) | null>();
     const panel = await renderPanel(
       <AudioPlayer
         request={request}
         path="/audio/synthetic"
         manifest={manifest}
         player={ref}
+        savedPlaybackRef={savedPlayback}
         originalUrl="blob:synthetic-original"
         range={range}
         onRange={vi.fn()}
@@ -95,6 +97,17 @@ describe("Sound media transport", () => {
       });
       expect(audio.currentTime).toBe(2.25);
       expect(pause).toHaveBeenCalledOnce();
+      await act(async () => {
+        savedPlayback.current?.({ startMs: 4000, endMs: 5000 });
+      });
+      expect(audio.currentTime).toBe(4);
+      await act(async () => audio.dispatchEvent(event("seeking")));
+      await act(async () => {
+        audio.currentTime = 5.1;
+        audio.dispatchEvent(event("timeupdate"));
+      });
+      expect(audio.currentTime).toBe(5);
+      expect(pause).toHaveBeenCalledTimes(2);
       expect(request).not.toHaveBeenCalled();
     } finally {
       await panel.unmount();
@@ -128,6 +141,61 @@ describe("Sound media transport", () => {
       await panel.unmount();
     }
   });
+  it("accepts real high-resolution peaks and bounds whole-source DOM work", async () => {
+    expect(AudioAssetManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(
+      AudioAssetManifestSchema.safeParse({
+        ...manifest,
+        peaks: Array(8193).fill(0),
+      }).success,
+    ).toBe(false);
+    expect(
+      AudioAssetManifestSchema.safeParse({
+        ...manifest,
+        peaks: Array(8192).fill(1.1),
+      }).success,
+    ).toBe(false);
+    const dense = AudioAssetManifestSchema.parse({
+      ...manifest,
+      peaks: Array.from({ length: 8192 }, (_, i) => (i % 17) / 16),
+    });
+    const panel = await renderPanel(
+      <SoundWaveform
+        manifest={dense}
+        range={{ startMs: 70000, endMs: 76800 }}
+        position={0}
+        onSeek={vi.fn()}
+        onRange={vi.fn()}
+      />,
+    );
+    try {
+      const overview = panel.find('[aria-label="Whole sound overview"]');
+      expect(overview.getAttribute("aria-valuetext")).toBe(
+        "0:43.400 to 1:43.400",
+      );
+      expect(
+        overview.querySelectorAll(".audio-waveform-peaks span").length,
+      ).toBeLessThanOrEqual(256);
+      const bars = panel.host.querySelectorAll(
+        ".audio-editable-waveform .audio-waveform-peaks span",
+      );
+      expect(bars.length).toBeGreaterThan(200);
+      expect(bars.length).toBeLessThanOrEqual(320);
+      expect(
+        panel.host.querySelectorAll(
+          ".audio-editable-waveform .audio-waveform-peaks .selected",
+        ).length,
+      ).toBeGreaterThan(0);
+      await act(async () => panel.click(panel.button("Whole sound")));
+      expect(
+        panel.host.querySelectorAll(
+          ".audio-editable-waveform .audio-waveform-peaks span",
+        ).length,
+      ).toBeLessThanOrEqual(320);
+    } finally {
+      await panel.unmount();
+    }
+  });
   it("zooms and fits the real selection without editing it, then nudges the exact range", async () => {
     const changed = vi.fn();
     function Fixture() {
@@ -152,7 +220,7 @@ describe("Sound media transport", () => {
     try {
       const overview = panel.find('[aria-label="Whole sound overview"]');
       expect(overview.getAttribute("aria-valuetext")).toBe(
-        "16:35.000 to 16:50.000",
+        "16:12.500 to 17:12.500",
       );
       await act(async () => panel.click(panel.button("Fit selection")));
       expect(overview.getAttribute("aria-valuetext")).toBe(

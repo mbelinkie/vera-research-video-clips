@@ -207,7 +207,8 @@ export function registerAudioRoutes(
 
   app.post(
     base + "/from-file",
-    { bodyLimit: 350 * 1024 },
+    // Allow bounded detailed peaks alongside the unchanged maximum preview.
+    { bodyLimit: 400 * 1024 },
     async (request, reply) => {
       const { peaks, durationMs, originalSha256, previewBase64, ...metadata } =
         AudioFileImportSchema.parse(request.body);

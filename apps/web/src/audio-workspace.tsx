@@ -32,7 +32,6 @@ import {
 import {
   AudioPlayer,
   audioRoles,
-  audioTime,
   soundTime,
   type AudioRange,
 } from "./audio-player.tsx";
@@ -133,10 +132,10 @@ export function AudioTranscriptStatus({
       </strong>
       <p>
         {silent
-          ? "No words were detected. You can still listen and log clips."
+          ? "VERA didn’t hear anyone speaking. You can still log any part of this sound."
           : unavailable
-            ? "VERA couldn’t read the words. You can still listen and log clips."
-            : "The words will appear here when they’re ready. You can listen and log clips now."}
+            ? "VERA couldn’t write out the words. You can still listen and log clips."
+            : "VERA is writing out the words. They’ll appear here when they’re ready. You can listen and log clips now."}
       </p>
       {unavailable && (error || canWrite) && (
         <button type="button" onClick={onRetry}>
@@ -259,6 +258,8 @@ export function AudioWorkspace({
   const path = `${project}/audio/${id}`;
   const transcriptPath = `${path}/transcript`;
   const player = useRef<HTMLAudioElement>(null);
+  const savedPlayback = useRef<((range: AudioRange) => void) | null>(null);
+  const [playbackReady, setPlaybackReady] = useState(false);
   const filePicker = useRef<HTMLInputElement>(null);
   const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
   const [selectionIntent, setSelectionIntent] = useExpiryField(
@@ -800,9 +801,14 @@ export function AudioWorkspace({
       {missingOriginal && manifest && (
         <div className="audio-missing-original" role="status">
           <span>
-            Original not available here. You can listen to the shared preview (
-            {soundTime(manifest.playbackDurationMs)}) and read any transcript
-            and saved clips.
+            The original file has moved. You can still listen to{" "}
+            {manifest.playbackDurationMs === 15000
+              ? "the first 15 seconds"
+              : `the first ${soundTime(manifest.playbackDurationMs)}`}{" "}
+            here.{" "}
+            {canFindOriginal
+              ? "Find the file to hear the rest and log clips."
+              : "The full recording is not available here."}
           </span>
           {canFindOriginal && (
             <button
@@ -882,7 +888,9 @@ export function AudioWorkspace({
                 follow={false}
                 wrapCues
                 searchMatches={highlights}
-                {...(selectedTokenIds ? { selectedTokenIds } : {})}
+                {...(!missingOriginal && selectedTokenIds
+                  ? { selectedTokenIds }
+                  : {})}
                 {...(activeMatch
                   ? { activeSearchMatchId: activeMatch.id }
                   : {})}
@@ -946,6 +954,8 @@ export function AudioWorkspace({
                 seekTarget={seekTarget}
                 onMark={mark}
                 missingOriginal={missingOriginal}
+                savedPlaybackRef={savedPlayback}
+                onPlaybackReady={setPlaybackReady}
                 selectionActionTarget={
                   canWrite ? selectionActionTarget : undefined
                 }
@@ -975,9 +985,13 @@ export function AudioWorkspace({
               )}
             </div>
             {canWrite && missingOriginal && (
-              <p className="audio-find-first">
-                Find the file first to log a new clip.
-              </p>
+              <section className="audio-find-first">
+                <h3>New clip</h3>
+                <p>
+                  Find the file first, so the clip is cut from the full-quality
+                  sound.
+                </p>
+              </section>
             )}
             {canWrite && !missingOriginal && (
               <form ref={formRef} className="audio-form" onSubmit={save}>
@@ -985,7 +999,7 @@ export function AudioWorkspace({
                   <h3>New clip</h3>
                   <span>
                     {validRange
-                      ? soundTime(selection.endMs - selection.startMs)
+                      ? `${(selection.endMs - selection.startMs) / 1000} s`
                       : "—"}
                   </span>
                 </div>
@@ -1091,6 +1105,7 @@ export function AudioWorkspace({
                 <label>
                   Note
                   <textarea
+                    rows={1}
                     name="note"
                     value={notes}
                     maxLength={20000}
@@ -1100,7 +1115,11 @@ export function AudioWorkspace({
                     }}
                   />
                 </label>
-                {selectionText && <blockquote>{selectionText}</blockquote>}
+                {selectionText && (
+                  <blockquote className="audio-excerpt-accessible">
+                    {selectionText}
+                  </blockquote>
+                )}
                 {selectionUnverified && (
                   <p role="status">
                     The previous transcript selection has not been verified.
@@ -1196,25 +1215,56 @@ export function AudioWorkspace({
                       >
                         {item.content.title ?? "Audio selection"}
                       </button>
-                      <span className="audio-saved-author">
-                        {item.createdBy === userId
-                          ? "You"
-                          : memberName(item.createdBy)}{" "}
-                        {item.createdAt && (
-                          <time dateTime={item.createdAt}>
-                            {new Date(item.createdAt).toLocaleDateString()}
-                          </time>
+                      <div className="audio-saved-line">
+                        <span className="audio-saved-author">
+                          {item.createdBy === userId
+                            ? "You"
+                            : memberName(item.createdBy)}
+                          {" · "}
+                          {item.createdAt && (
+                            <time dateTime={item.createdAt}>
+                              {new Date(item.createdAt).toLocaleDateString(
+                                "en-GB",
+                                { day: "numeric", month: "short" },
+                              )}
+                            </time>
+                          )}
+                        </span>
+                        <span>
+                          {soundTime(item.content.startMs)} –{" "}
+                          {soundTime(item.content.endMs)}
+                          {item.content.role
+                            ? ` · ${audioRoles[item.content.role]}`
+                            : ""}
+                        </span>
+                        {!missingOriginal && manifest && (
+                          <button
+                            type="button"
+                            className="audio-saved-play"
+                            aria-label={`Play ${item.content.title ?? "audio selection"}`}
+                            disabled={
+                              !playbackReady ||
+                              !validAudioRange(
+                                item.content,
+                                manifest.durationMs,
+                              )
+                            }
+                            onClick={() =>
+                              savedPlayback.current?.(item.content)
+                            }
+                          >
+                            ▶
+                          </button>
                         )}
-                      </span>
-                      <span>
-                        {audioTime(item.content.startMs)}–
-                        {audioTime(item.content.endMs)}
-                        {item.content.role
-                          ? ` · ${audioRoles[item.content.role]}`
-                          : ""}
-                      </span>
+                      </div>
                       {item.content.speaker && <p>{item.content.speaker}</p>}
-                      {item.content.text && <p>{item.content.text}</p>}
+                      {item.content.text &&
+                        item.content.text !== item.content.title && (
+                          <details className="audio-saved-excerpt">
+                            <summary>Transcript excerpt</summary>
+                            <p>{item.content.text}</p>
+                          </details>
+                        )}
                       {item.notes && <p>{item.notes}</p>}
                       {item.topics.length > 0 && (
                         <p className="research-topics">

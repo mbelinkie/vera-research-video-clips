@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  AudioPeakCount,
+  audioPeakCount,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -76,7 +76,11 @@ export async function preparePublicAudio(bytes: Buffer): Promise<{
   );
   return {
     durationMs,
-    peaks: calculatePeaks(pcm, pcm.byteLength / PCM_BYTES_PER_SAMPLE),
+    peaks: calculatePeaks(
+      pcm,
+      pcm.byteLength / PCM_BYTES_PER_SAMPLE,
+      audioPeakCount(durationMs),
+    ),
     mimeType,
   };
 }
@@ -147,7 +151,11 @@ function referencePreview(
   return {
     durationMs,
     mimeType,
-    peaks: calculatePeaks(pcm, pcm.length / PCM_BYTES_PER_SAMPLE),
+    peaks: calculatePeaks(
+      pcm,
+      pcm.length / PCM_BYTES_PER_SAMPLE,
+      audioPeakCount(durationMs),
+    ),
     preview,
   };
 }
@@ -524,16 +532,17 @@ function runFfmpeg(
   });
 }
 
-function calculatePeaks(pcm: Buffer, sampleCount: number): number[] {
-  const peaks = Array<number>(AudioPeakCount).fill(0);
-  for (let bin = 0; bin < AudioPeakCount; bin++) {
-    const start = Math.floor((bin * sampleCount) / AudioPeakCount);
+function calculatePeaks(
+  pcm: Buffer,
+  sampleCount: number,
+  count: number,
+): number[] {
+  const peaks = Array<number>(count).fill(0);
+  for (let bin = 0; bin < count; bin++) {
+    const start = Math.floor((bin * sampleCount) / count);
     const end = Math.min(
       sampleCount,
-      Math.max(
-        start + 1,
-        Math.floor(((bin + 1) * sampleCount) / AudioPeakCount),
-      ),
+      Math.max(start + 1, Math.floor(((bin + 1) * sampleCount) / count)),
     );
     let peak = 0;
     for (let sample = start; sample < end; sample++) {
@@ -541,7 +550,9 @@ function calculatePeaks(pcm: Buffer, sampleCount: number): number[] {
         Math.abs(pcm.readInt16LE(sample * PCM_BYTES_PER_SAMPLE)) / 32_768;
       if (value > peak) peak = value;
     }
-    peaks[bin] = Number.isFinite(peak) ? Math.min(1, Math.max(0, peak)) : 0;
+    peaks[bin] = Number.isFinite(peak)
+      ? Math.round(Math.min(1, Math.max(0, peak)) * 1000) / 1000
+      : 0;
   }
   return peaks;
 }

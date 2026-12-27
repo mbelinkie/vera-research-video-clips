@@ -618,6 +618,16 @@ describe("live automatic Sound workspace", () => {
       expect(writer.host.textContent).toContain("Find the file first");
       expect(writer.host.textContent).not.toContain("Play selection");
       expect(writer.host.textContent).not.toContain("Fit selection");
+      expect(
+        writer.host
+          .querySelector(".audio-overview")
+          ?.getAttribute("aria-valuemax"),
+      ).toBe("1000");
+      expect(
+        writer.host.querySelector(".audio-window-times")?.textContent,
+      ).toBe("0:00.0 – 0:01.0");
+      expect(writer.host.querySelector(".audio-range-handle")).toBeNull();
+      expect(writer.host.querySelector(".audio-saved-play")).toBeNull();
       expect(writer.host.querySelector('input[type="file"]')).not.toBeNull();
     } finally {
       await writer.unmount();

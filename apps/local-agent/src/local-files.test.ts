@@ -38,7 +38,7 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
   MaxAudioBytes,
-  AudioPeakCount,
+  AudioDetailedPeakCount,
   AudioPreviewLimitMs,
   MaxSpeechWavBytes,
   type LibrarySource,
@@ -2443,7 +2443,7 @@ describe("files registered by reference", () => {
       durationMs: 300_000,
       playbackDurationMs: AudioPreviewLimitMs,
     });
-    expect(manifest.json().peaks).toHaveLength(AudioPeakCount);
+    expect(manifest.json().peaks).toHaveLength(AudioDetailedPeakCount);
     expect(
       manifest.json().peaks.every((peak: number) => peak > 0 && peak <= 1),
     ).toBe(true);

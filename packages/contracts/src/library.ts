@@ -460,11 +460,20 @@ export const MaxSpeechWavBytes =
   44 + (MaxAudioDurationMs / 1000) * 16_000 * 2 + 1024 * 1024;
 export const AudioPreviewLimitMs = 15_000;
 export const AudioPeakCount = 256;
+export const AudioDetailedPeakCount = 8192;
+/** Keep short recordings compact; retain genuine subsecond detail for long recordings. */
+export function audioPeakCount(durationMs: number) {
+  return durationMs > 60_000 ? AudioDetailedPeakCount : AudioPeakCount;
+}
 
 const AudioChecksumSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const AudioAnalysisSchema = z.strictObject({
   durationMs: z.number().int().positive().max(MaxAudioDurationMs),
-  peaks: z.array(z.number().min(0).max(1)).length(AudioPeakCount),
+  // Existing manifests remain readable; accept only the two bounded resolutions.
+  peaks: z.union([
+    z.array(z.number().min(0).max(1)).length(AudioPeakCount),
+    z.array(z.number().min(0).max(1)).length(AudioDetailedPeakCount),
+  ]),
 });
 
 const AudioImportFields = {

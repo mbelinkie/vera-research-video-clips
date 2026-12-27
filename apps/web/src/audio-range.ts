@@ -62,11 +62,23 @@ export function audioVisiblePeaks(
   peaks: readonly number[],
   duration: number,
   window: AudioRange,
+  maxBars = 320,
 ) {
+  if (!peaks.length || duration <= 0 || window.endMs <= window.startMs)
+    return [];
   const bin = duration / peaks.length;
-  return peaks.flatMap((peak, index) => {
+  const first = Math.max(0, Math.floor(window.startMs / bin));
+  const last = Math.min(peaks.length, Math.ceil(window.endMs / bin));
+  const step = Math.max(1, Math.ceil((last - first) / maxBars));
+  return Array.from(
+    { length: Math.max(0, Math.ceil((last - first) / step)) },
+    (_, i) => first + i * step,
+  ).flatMap((index) => {
+    const stop = Math.min(last, index + step);
+    let peak = 0;
+    for (let i = index; i < stop; i++) peak = Math.max(peak, peaks[i]!);
     const start = Math.max(window.startMs, index * bin);
-    const end = Math.min(window.endMs, (index + 1) * bin);
+    const end = Math.min(window.endMs, stop * bin);
     return end > start
       ? [
           {
