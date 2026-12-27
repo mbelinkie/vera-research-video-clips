@@ -56,9 +56,9 @@ export function PdfBoxOverlay({
     if (moved)
       edge.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [moved]);
-  const place = (next: PdfBox, key: string) => {
+  const place = (next: PdfBox, key: string, resize = false) => {
     onBox(next);
-    setMoved(pdfBoxEdge(next, key));
+    setMoved(pdfBoxEdge(next, key, resize));
   };
   useEffect(() => {
     element.current?.focus({ preventScroll: true });
@@ -132,7 +132,11 @@ export function PdfBoxOverlay({
             if (box) onConfirm();
             else place(initialPdfBox, "ArrowUp");
           } else
-            place(nudgePdfBox(box ?? initialPdfBox, e.key, e.shiftKey), e.key);
+            place(
+              nudgePdfBox(box ?? initialPdfBox, e.key, e.shiftKey),
+              e.key,
+              e.shiftKey,
+            );
         } else if (e.key === "PageUp" || e.key === "PageDown") {
           // The page being boxed stays; only the view of it moves.
           e.preventDefault();

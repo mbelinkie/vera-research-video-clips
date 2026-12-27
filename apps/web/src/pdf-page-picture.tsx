@@ -1,7 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { LibraryItem } from "@research-video/contracts";
 import { requireCurrentResponse } from "./browser-api.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
+import { shownLocation } from "./quote-location.ts";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
 import "./pdf-reader.css";
 
@@ -103,6 +111,7 @@ export function LibraryPdfPicture({
   const picture = usePdfPagePicture(request, quote);
   const dialog = useRef<HTMLDialogElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
   const [larger, setLarger] = useState(false);
   useLayoutEffect(() => {
     if (larger && picture.url && !dialog.current?.open)
@@ -137,21 +146,18 @@ export function LibraryPdfPicture({
         <dialog
           ref={dialog}
           className="library-pdf-larger"
-          aria-label="Saved PDF page picture"
+          aria-labelledby={titleId}
           onClose={() => {
             setLarger(false);
             button.current?.focus();
           }}
         >
-          <div className="library-pdf-larger-frame">
-            <PdfPicture
-              quote={quote}
-              url={picture.url}
-              fitRatio={picture.ratio}
-            />
-          </div>
-          <div className="research-toolbar">
-            <span>Full page · Fit to frame</span>
+          <header>
+            <h3 id={titleId}>
+              {shownLocation(quote.content.location)?.trim() ||
+                `PDF page ${picture.page}`}{" "}
+              · as the quote background
+            </h3>
             <button
               autoFocus
               type="button"
@@ -159,7 +165,15 @@ export function LibraryPdfPicture({
             >
               Close
             </button>
+          </header>
+          <div className="library-pdf-larger-frame">
+            <PdfPicture
+              quote={quote}
+              url={picture.url}
+              fitRatio={picture.ratio}
+            />
           </div>
+          <p>Full page · Fit to frame</p>
         </dialog>
       )}
     </section>

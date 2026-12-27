@@ -874,9 +874,27 @@ async function pdfWorkspaceScenario(
       const larger = passage.getByRole("button", { name: "View larger" });
       await larger.click();
       const dialog = page.getByRole("dialog", {
-        name: "Saved PDF page picture",
+        name: "p. 2 · as the quote background",
       });
       await expect(dialog.getByRole("img")).toBeVisible();
+      // The citation and Close are above the page, and nothing is cut off.
+      const close = dialog.getByRole("button", { name: "Close" });
+      await expect(close).toBeFocused();
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+      ]) {
+        await page.setViewportSize(size);
+        const picture = (await dialog.getByRole("img").boundingBox())!;
+        for (const above of [dialog.getByRole("heading"), close]) {
+          const box = (await above.boundingBox())!;
+          expect(box.y + box.height).toBeLessThanOrEqual(picture.y);
+        }
+        await expect(dialog).toBeInViewport({ ratio: 1 });
+        expect(
+          await dialog.evaluate((el) => el.scrollHeight - el.clientHeight),
+        ).toBe(0);
+      }
       await expect(dialog.locator(".pdf-highlight")).not.toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
@@ -1383,6 +1401,28 @@ async function pdfWorkspaceScenario(
         .toBeLessThan(before);
       expect(await outline.getAttribute("style")).toBe(placed);
       await overlay.press("Escape");
+
+      // Shrinking follows the side being moved. At 200% the box is taller
+      // than the window, so following its top would hide the bottom.
+      const { width, height } = page.viewportSize()!;
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("2");
+      await expect(page1).toBeVisible();
+      await workspace
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
+        .click();
+      await overlay.press("Enter");
+      await expect.poll(footInView).toBe(false);
+      await overlay.press("ArrowDown");
+      await expect.poll(footInView).toBe(true);
+      await overlay.press("Shift+ArrowUp");
+      await expect(outline).toHaveAttribute("style", /height: 49%/);
+      expect(await footInView()).toBe(true);
+      await overlay.press("Escape");
+      await page.setViewportSize({ width, height });
 
       // The still and the typed quote are kept, and each opens from Library.
       await page.reload();

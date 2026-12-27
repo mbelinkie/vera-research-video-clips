@@ -31,4 +31,5 @@ These pictures are for review only; no check compares them.
 - "Too many pages" doesn't give the file's own page count.
 - The source header has a Back to Sources button and a different title layout.
 - On a scan, the side panel still shows the Select text hint.
-- View larger has its caption and Close under the picture, not above it.
+- The line under the View larger picture is shorter than the design's, and its
+  heading has no item number, because saved items have none yet.
