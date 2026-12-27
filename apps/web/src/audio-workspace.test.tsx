@@ -192,6 +192,15 @@ describe("approved Sound layout values", () => {
       ["paused", "are paused for this project"],
       ["elsewhere", "Open this sound there"],
       ["original", "needs the original file"],
+      // #1078 relies on this exact sentence.
+      [
+        "file",
+        "This recording stays on its owner’s computer, so the Mac app writes out the words. Open this sound there and choose Find the file…, and they’ll appear here for everyone.",
+      ],
+      [
+        "waiting",
+        "VERA isn’t writing out the words yet. They’ll appear here when they’re ready. You can listen now.",
+      ],
     ] as const) {
       const waiting = renderToStaticMarkup(
         <AudioTranscriptStatus
@@ -562,6 +571,43 @@ describe("live automatic Sound workspace", () => {
       ).toBe(false);
     } finally {
       await panel.unmount();
+    }
+  });
+  it("tells a Viewer that VERA is writing out the words only while a device is", async () => {
+    for (const active of [false, true]) {
+      const base = fakeRead(async () => Response.json({ transcript: null }));
+      const status = deferredResponse();
+      const request = vi.fn<ResearchRequest>(async (path, init, target) =>
+        path.endsWith("/transcript/status")
+          ? status.promise
+          : base(path, init, target),
+      );
+      const panel = await renderPanel(
+        <Mounted request={request} canWrite={false} />,
+      );
+      try {
+        await act(async () =>
+          status.resolve(
+            Response.json({
+              state: "pending",
+              active,
+              attempt: active ? 1 : 0,
+            }),
+          ),
+        );
+        await vi.waitFor(() =>
+          expect(panel.find(".audio-transcript-status").textContent).toContain(
+            active
+              ? "VERA is writing out the words."
+              : "VERA isn’t writing out the words yet.",
+          ),
+        );
+        expect(
+          request.mock.calls.some(([, init]) => init?.method === "POST"),
+        ).toBe(false);
+      } finally {
+        await panel.unmount();
+      }
     }
   });
   it("does not auto-retry terminal recognition failure; retry is a distinct action", async () => {

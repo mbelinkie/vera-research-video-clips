@@ -112,7 +112,7 @@ export function AudioTranscriptStatus({
   error: string | undefined;
   status?: TranscriptJobStatus | undefined;
   /** Why this app is not writing out the words itself. */
-  hold?: AudioTranscriptHold | "original" | "file" | undefined;
+  hold?: AudioTranscriptHold | "original" | "file" | "waiting" | undefined;
   canWrite?: boolean;
   onRetry(): void;
 }) {
@@ -144,6 +144,8 @@ export function AudioTranscriptStatus({
                   file: "This recording stays on its owner’s computer, so the Mac app writes out the words. Open this sound there and choose Find the file…, and they’ll appear here for everyone.",
                   original:
                     "VERA needs the original file to write out the words. Open this sound in the Mac app that has the file and they’ll appear here for everyone.",
+                  waiting:
+                    "VERA isn’t writing out the words yet. They’ll appear here when they’re ready. You can listen now.",
                 }[hold]
               : "VERA is writing out the words. They’ll appear here when they’re ready. You can listen and log clips now."}
       </p>
@@ -834,7 +836,10 @@ export function AudioWorkspace({
       ? reference
         ? "original"
         : "file"
-      : held;
+      : // A Viewer's app never starts one, so only a running claim means writing.
+        !canWrite && job.data?.state === "pending" && !job.data.active
+        ? "waiting"
+        : held;
   const findOriginal = () =>
     reference ? void original.relink() : filePicker.current?.click();
   const canFindOriginal = canWrite && (!reference || Boolean(original.path));
