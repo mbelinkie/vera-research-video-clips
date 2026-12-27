@@ -3562,9 +3562,13 @@ h1 {
   all: revert;
 }
 
-/* Match the r14 keyword count's system monospace weight synthesis. The
-   app-wide reset disables it and can select a different Linux fallback. */
-.web-page-body-frame [data-kw] > span:last-child {
+/* The r14 keyword counts render in Menlo on Mac and Liberation Mono on
+   Linux. Chromium's generic monospace fallback can differ between the
+   app and design documents. Preserve the design's metrics and weight
+   synthesis, overriding only the count's lifted inline font family. */
+.web-page-body-frame [data-kw] > span:last-child,
+.web-page-body-frame [data-kw] > span:last-child > span {
+  font-family: Menlo, "Liberation Mono", ui-monospace, monospace !important;
   font-synthesis: weight style small-caps;
 }
 
