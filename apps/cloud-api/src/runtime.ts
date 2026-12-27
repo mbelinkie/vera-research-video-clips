@@ -15,6 +15,7 @@ import { createFileSessionVault } from "./browser-auth/session-vault.ts";
 import { askAuthoring, readFrontDoorSecret } from "./front-door/handover.ts";
 import { registerWebApp } from "./front-door/web-app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
+import { createDiscordProvider } from "./browser-auth/discord-provider.ts";
 import { createCognitoProvider } from "./browser-auth/provider.ts";
 
 import { S3Client } from "@aws-sdk/client-s3";
@@ -358,6 +359,15 @@ async function startCloudApiRuntime(
             callbackUrl: config.browserCallbackUrl!,
             logoutUrl: config.browserLogoutUrl!,
           }),
+          ...(config.discordSignInEnabled
+            ? {
+                discordProvider: createDiscordProvider({
+                  clientId: config.discordClientId!,
+                  clientSecret: config.discordClientSecret!,
+                  callbackUrl: config.discordCallbackUrl!,
+                }),
+              }
+            : {}),
           catalog,
           sessionIdleMs: config.browserSessionIdleMs,
           sessionAbsoluteMs: config.browserSessionAbsoluteMs,

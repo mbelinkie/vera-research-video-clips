@@ -16,17 +16,36 @@ import { open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
+const TokenFields = {
+  accessToken: z.string(),
+  refreshToken: z.string().min(1),
+  expiresAtMs: z.number(),
+};
 const StoredSessionSchema = z.strictObject({
   key: z.string().regex(/^[a-f0-9]{64}$/u),
   subject: z.string().min(1),
   admissionGeneration: z.number().int(),
-  tokens: z.strictObject({
-    subject: z.string().min(1),
-    verifiedEmail: z.string().exactOptional(),
-    accessToken: z.string(),
-    refreshToken: z.string().min(1),
-    expiresAtMs: z.number(),
-  }),
+  canonicalUserId: z.string().uuid().exactOptional(),
+  discordObservationPendingAtMs: z.number().int().nonnegative().exactOptional(),
+  tokens: z.union([
+    z.strictObject({
+      ...TokenFields,
+      provider: z.literal("cognito").exactOptional(),
+      subject: z.string().startsWith("cognito:"),
+      verifiedEmail: z.string().exactOptional(),
+    }),
+    z.strictObject({
+      ...TokenFields,
+      provider: z.literal("discord"),
+      subject: z.custom<`discord:${string}`>(
+        (value) =>
+          typeof value === "string" &&
+          /^discord:[1-9][0-9]{0,19}$/u.test(value) &&
+          (value.length < 28 || value.slice(8) <= "18446744073709551615"),
+      ),
+      username: z.string().min(1).max(160),
+    }),
+  ]),
   memberEmail: z.strictObject({
     email: z.string().nullable(),
     observedAtMs: z.number(),

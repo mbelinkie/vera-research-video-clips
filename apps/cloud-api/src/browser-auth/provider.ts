@@ -2,13 +2,28 @@ import { MemberEmailSchema } from "@research-video/contracts";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import type { JwksCache } from "aws-jwt-verify/jwk";
 
-export type VerifiedTokens = Readonly<{
+type ProviderCredentials = Readonly<{
   subject: string;
-  verifiedEmail?: string;
   accessToken: string;
   refreshToken: string;
   expiresAtMs: number;
 }>;
+/** Untagged records remain Cognito for the existing encrypted vault format.
+ * Discord proof carries a provider-local subject, never email evidence. */
+export type CognitoVerifiedTokens = ProviderCredentials &
+  Readonly<{
+    provider?: "cognito";
+    verifiedEmail?: string;
+    username?: never;
+  }>;
+export type DiscordVerifiedTokens = ProviderCredentials &
+  Readonly<{
+    provider: "discord";
+    subject: `discord:${string}`;
+    username: string;
+    verifiedEmail?: never;
+  }>;
+export type VerifiedTokens = CognitoVerifiedTokens | DiscordVerifiedTokens;
 /** The identity provider answered, and the answer was no. Every other refresh
  * failure means nobody answered, which says nothing about the person. */
 export class RefreshRefusedError extends Error {
@@ -17,22 +32,15 @@ export class RefreshRefusedError extends Error {
     this.name = "RefreshRefusedError";
   }
 }
-export interface IdentityProvider {
+export interface IdentityProvider<T extends VerifiedTokens = VerifiedTokens> {
   authorizeUrl(input: {
     state: string;
     nonce: string;
     challenge: string;
   }): string;
   logoutUrl(): string;
-  exchange(
-    code: string,
-    verifier: string,
-    nonce: string,
-  ): Promise<VerifiedTokens>;
-  refresh(
-    refreshToken: string,
-    expectedSubject: string,
-  ): Promise<VerifiedTokens>;
+  exchange(code: string, verifier: string, nonce: string): Promise<T>;
+  refresh(refreshToken: string, expectedSubject: string): Promise<T>;
   revoke(refreshToken: string): Promise<void>;
 }
 export type CognitoOptions = Readonly<{
@@ -56,7 +64,7 @@ export function createCognitoProvider(
   options: CognitoOptions,
   /** Private fixture seams; main.ts never supplies these. */
   testDependencies?: { jwksCache?: JwksCache; fetcher?: typeof fetch },
-): IdentityProvider {
+): IdentityProvider<CognitoVerifiedTokens> {
   const userPoolId = new URL(options.issuer).pathname.slice(1);
   const accessVerifier = CognitoJwtVerifier.create(
     { userPoolId, tokenUse: "access", clientId: options.clientId },
@@ -108,7 +116,7 @@ export function createCognitoProvider(
     tokens: CognitoTokenResponse,
     previousRefresh?: string,
     nonce?: string,
-  ): Promise<VerifiedTokens> => {
+  ): Promise<CognitoVerifiedTokens> => {
     if (
       tokens.token_type !== "Bearer" ||
       !tokens.access_token ||
