@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthoringLibraryClipSchema } from "./authoring-library-clip.js";
 import {
   AudioMimeSchema,
   ClipExportStatusSchema,
@@ -9,6 +10,7 @@ import {
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
+export * from "./authoring-library-clip.js";
 export * from "./library.js";
 export * from "./library-import.js";
 export * from "./pdf.js";
@@ -4561,32 +4563,49 @@ export const AuthoringClipCatalogQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(50).default(50),
     cursor: AuthoringClipCatalogCursorSchema.optional(),
+    /** Also list clips stored only as Library items. Older apps never ask. */
+    includeLibraryClips: z.literal("true").optional(),
   })
   .strict();
-export const AuthoringClipCatalogPageSchema = z
-  .object({
-    projectId: IdSchema,
-    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
-    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
-    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
-  })
-  .strict()
-  .superRefine((page, ctx) => {
-    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["clips"],
-        message: "Authoring catalog clips must belong to the requested project",
-      });
-    }
-    if (page.nextCursor !== null && page.clips.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["nextCursor"],
-        message: "Empty continuing page",
-      });
-    }
-  });
+const authoringClipCatalogPage = <Row extends z.ZodType<{ projectId: string }>>(
+  row: Row,
+) =>
+  z
+    .object({
+      projectId: IdSchema,
+      clips: z.array(row).max(50),
+      nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+      syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+    })
+    .strict()
+    .superRefine((page, ctx) => {
+      if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["clips"],
+          message:
+            "Authoring catalog clips must belong to the requested project",
+        });
+      }
+      if (page.nextCursor !== null && page.clips.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["nextCursor"],
+          message: "Empty continuing page",
+        });
+      }
+    });
+export const AuthoringClipCatalogPageSchema = authoringClipCatalogPage(
+  AuthoringClipCatalogRowSchema,
+);
+/** The page an opted-in reader gets: both forms, newest first. */
+export const AuthoringClipCatalogWithLibraryPageSchema =
+  authoringClipCatalogPage(
+    z.union([AuthoringLibraryClipSchema, AuthoringClipCatalogRowSchema]),
+  );
+export type AuthoringClipCatalogWithLibraryPage = z.infer<
+  typeof AuthoringClipCatalogWithLibraryPageSchema
+>;
 export type AuthoringClipCatalogRow = z.infer<
   typeof AuthoringClipCatalogRowSchema
 >;
