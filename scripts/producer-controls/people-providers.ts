@@ -1662,6 +1662,11 @@ export function demoPeoplePanel(): PeoplePanel {
             ...r,
             canStartProjects: permissions.get(r.email) ?? false,
             permissionRevision: people.get(r.email)?.membership.revision,
+            removal: {
+              revision: people.get(r.email)!.membership.revision,
+              takeOver: [],
+              leave: r.membershipRole ? ["Example project"] : [],
+            },
           };
         }),
       };

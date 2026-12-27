@@ -381,6 +381,8 @@ Avoid overriding browser/operating-system shortcuts and provide a shortcut refer
 
 A project is a named, access-controlled research collection, not merely a tag. Let the user create a project with a required name and optional description, members/roles, output directory override, and optional external catalog bindings.
 
+On a hosted VERA, starting a project needs an account permission, "Can start projects" (#944). It is off by default and is not a project role. The one configured VERA Administrator (`PILOT_PEOPLE_PRODUCER_SUBJECT`; in code never `administrator`, which is the Producer role) always has it, gives and takes it, and takes over the projects of anyone removed from VERA. Local, desktop and managed-local installs are unrestricted.
+
 - Show the current target project in the workspace toolbar and again in the selection action bar.
 - Permit browsing a video without choosing a project.
 - Require a project before `Queue / log only` or `Export + log` can complete.

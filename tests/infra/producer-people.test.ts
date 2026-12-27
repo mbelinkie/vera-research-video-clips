@@ -396,14 +396,11 @@ describe("ordered people workflow", () => {
       expect(f.calls).toEqual([]);
     },
   );
-  it("refuses cross-project global removal and mismatched immutable subject", async () => {
+  it("removes across projects but refuses a mismatched immutable subject", async () => {
+    const other = fixture([true, true, true]);
+    other.observation.otherMemberships = 1;
+    expect(await other.run("remove")).toMatchObject({ ok: true });
     const f = fixture([true, true, true]);
-    f.observation.otherMemberships = 1;
-    expect(await f.run("remove")).toMatchObject({
-      ok: false,
-      reason: "protected",
-    });
-    f.observation.otherMemberships = 0;
     f.observation.layers.membership = {
       ...layerState("membership", true),
       subject: "other#sub",
@@ -745,6 +742,7 @@ describe("private People adapters", () => {
   const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Pilot";
   const producerSub = "00000000-0000-4000-8000-000000000002";
   const guestSub = "00000000-0000-4000-8000-000000000003";
+  const secondProject = "00000000-0000-4000-8000-0000000000aa";
   const projectId = target.projectId;
   const producerSubject = "cognito:" + issuer + "#" + producerSub;
   const guestSubject = "cognito:" + issuer + "#" + guestSub;
@@ -888,10 +886,21 @@ describe("private People adapters", () => {
       failSignout: false,
       failGrant: false,
       otherMemberships: 0,
+      // #944: "lost" answers nothing after finishing, "partial" stops after
+      // the person is shut out, with rows still to clear.
+      removal: "whole" as "whole" | "lost" | "partial",
       externalError: false,
       unknownField: false,
       mutatePolicy: false,
     };
+    const inventory = (name: string, memberRole: string) => ({
+      projectId,
+      name,
+      kind: "shared",
+      state: "active",
+      role: memberRole,
+      version: 1,
+    });
     const state = () => ({
       subject: guestSubject,
       userId: generation || version ? guestId : null,
@@ -903,7 +912,13 @@ describe("private People adapters", () => {
       protected: false,
       pending: false,
       canStartProjects,
-      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}:${Number(canStartProjects)}`,
+      removalInventory: [
+        ...(role ? [inventory("Pilot", role)] : []),
+        ...Array.from({ length: options.otherMemberships }, (_, i) =>
+          inventory("Theirs " + (i + 1), disabled ? "administrator" : "owner"),
+        ),
+      ],
+      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}:${Number(canStartProjects)}:${options.otherMemberships}`,
     });
     const transport: PeopleTransport = {
       async cloudflare(method, path, payload) {
@@ -1005,7 +1020,7 @@ describe("private People adapters", () => {
         calls.push("catalog:" + input.action);
         if (input.action === "projects")
           return [{ id: projectId, name: "Pilot" }];
-        expect(input.projectId).toBe(projectId);
+        expect([projectId, secondProject]).toContain(input.projectId);
         if (input.action === "roster")
           return [
             {
@@ -1020,7 +1035,12 @@ describe("private People adapters", () => {
           ];
         expect(input.subject).toBe(guestSubject);
         if (input.action === "inspect") return state();
-        expect(input.expectedRevision).toBe(state().revision);
+        // As in the catalog: once shut out, there is nothing left to confirm.
+        if (
+          !(input.action === "remove" && disabled) &&
+          input.expectedRevision !== state().revision
+        )
+          throw new PeoplePortRefusal("conflict");
         if (input.action === "grant") {
           if (options.failGrant) throw new Error("private-token");
           writes.push("grant");
@@ -1035,11 +1055,14 @@ describe("private People adapters", () => {
           expect(typeof input.canStartProjects).toBe("boolean");
           canStartProjects = input.canStartProjects === true;
         } else if (input.action === "remove") {
-          writes.push("remove");
+          writes.push(input.wholeAccount ? "remove" : "undo-remove");
           role = null;
           generation++;
           disabled = true;
           canStartProjects = false;
+          if (options.removal === "partial") throw new Error("private-token");
+          options.otherMemberships = 0;
+          if (options.removal === "lost") throw new Error("private-token");
         } else throw new Error("unexpected catalog action");
         return state();
       },
@@ -1049,9 +1072,25 @@ describe("private People adapters", () => {
       deployment: binding.deployment,
       operationId: "00000000-0000-4000-8000-000000000007",
     };
-    const port = (goal: Goal) =>
-      new ProviderPeoplePort(binding, transport, journal, goal);
+    const port = (goal: Goal, through = projectId, revision?: string) =>
+      new ProviderPeoplePort(
+        binding,
+        transport,
+        journal,
+        goal,
+        goal === "remove"
+          ? { through, revision: revision ?? state().revision }
+          : undefined,
+      );
     return {
+      state,
+      resetPassword: () => {
+        guest = {
+          ...guest!,
+          UserStatus: "RESET_REQUIRED",
+          UserLastModifiedDate: "reset by the person",
+        };
+      },
       binding,
       journal,
       calls,
@@ -1202,17 +1241,124 @@ describe("private People adapters", () => {
     const roster = await f.port("invite").list(projectId);
     expect(Object.values(roster.complete)).toContain(false);
   });
-  it("protects disabled untracked accounts and cross-project removal", async () => {
+  it("protects disabled untracked accounts", async () => {
     const f = adapterFixture();
     f.setGuest();
     expect(
       await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
     ).toMatchObject({ ok: false, reason: "protected" });
-    f.options.otherMemberships = 1;
-    expect(
-      await runPeopleSteps(f.port("remove"), f.journal, f.t, "remove"),
-    ).toMatchObject({ ok: false, reason: "protected" });
     expect(f.writes).toEqual([]);
+  });
+  const removing = (n = 8) => ({
+    ...target,
+    deployment: peopleBinding(env).deployment,
+    operationId: `00000000-0000-4000-8000-00000000000${n}`,
+  });
+  const invited = async () => {
+    const f = adapterFixture();
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite")).ok,
+    ).toBe(true);
+    f.options.otherMemberships = 2;
+    f.writes.length = 0;
+    return f;
+  };
+  it("lists what a removal takes over, and takes nothing when that list has changed", async () => {
+    const f = await invited();
+    const shown = (await f.port("invite").list(projectId)).rows.find(
+      (r) => r.email === guestEmail,
+    )!;
+    expect(shown.removal).toEqual({
+      revision: f.state().revision,
+      takeOver: ["Theirs 1", "Theirs 2"],
+      leave: ["Pilot"],
+    });
+    // They start one more project while the Administrator is reading.
+    f.options.otherMemberships = 3;
+    const t = removing();
+    const run = (revision: string) =>
+      runPeopleSteps(
+        f.port("remove", projectId, revision),
+        f.journal,
+        t,
+        "remove",
+      );
+    expect(await run(shown.removal!.revision)).toMatchObject({
+      ok: false,
+      reason: "conflict",
+      layer: "membership",
+    });
+    expect(f.writes).toEqual([]);
+    expect(await run("")).toMatchObject({ ok: false, reason: "conflict" });
+    expect(f.writes).toEqual([]);
+    // Retry, with the new list confirmed.
+    expect((await run(f.state().revision)).ok).toBe(true);
+    expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+  });
+  it.each(["lost", "partial"] as const)(
+    "Retry finishes a removal whose answer was %s, through another project",
+    async (removal) => {
+      const f = await invited();
+      f.options.removal = removal;
+      const t = removing();
+      const first = await runPeopleSteps(
+        f.port("remove"),
+        f.journal,
+        t,
+        "remove",
+      );
+      if (removal === "partial") {
+        expect(first).toMatchObject({
+          ok: false,
+          layer: "membership",
+          record: {
+            status: "pending",
+            steps: {
+              membership: {
+                intermediate: { state: "absent", removalConfirmed: false },
+                confirmed: null,
+              },
+            },
+          },
+        });
+        expect(f.writes).toEqual(["remove"]);
+        // Shut out of VERA, they can still change their own sign-in account.
+        f.resetPassword();
+        f.options.removal = "whole";
+        expect(
+          (
+            await runPeopleSteps(
+              f.port("remove", secondProject, "from another project"),
+              f.journal,
+              t,
+              "remove",
+            )
+          ).ok,
+        ).toBe(true);
+        expect(f.writes).toEqual([
+          "remove",
+          "remove",
+          "disable",
+          "signout",
+          "access",
+        ]);
+      } else {
+        // The lost answer is recognised in the same run.
+        expect(first.ok).toBe(true);
+        expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+      }
+      expect(f.state()).toMatchObject({ disabled: true, otherMemberships: 0 });
+      expect((await f.journal.load(t.operationId))?.status).toBe("complete");
+    },
+  );
+  it("undoing an invitation still refuses an account with other projects", async () => {
+    const f = await invited();
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite", "undo"),
+    ).toMatchObject({ ok: false, reason: "protected" });
+    f.options.otherMemberships = 0;
+    await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite", "undo");
+    expect(f.writes[0]).toBe("undo-remove");
   });
   it("records failed sign-out as partial and retries only remaining work", async () => {
     const f = adapterFixture();
@@ -1262,7 +1408,7 @@ describe("private People adapters", () => {
     expect(f.writes).toEqual([
       "access",
       "create",
-      "remove",
+      "undo-remove",
       "disable",
       "signout",
       "access",

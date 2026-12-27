@@ -174,21 +174,41 @@ Checking the invitation box records the grant in the durable invite intent.
 For an existing member, use the roster checkbox instead. Unknown account
 permission cannot be edited; refresh to obtain a verified observation.
 
-Removal fences catalog membership and browser admission first, then disables
-the account and confirms Cognito global sign-out, then removes its exact
-Access email. It retains research history and immutable account identity.
-An account with another project membership, a pending invitation, a protected
-role or an ambiguous identity is refused. The panel never revokes all
+**Remove** takes a person out of VERA, not only out of the selected project.
+Before you confirm, the panel names every project you will take over and every
+other project they will leave. You become the owner of each project they owned,
+including private and archived ones; their other memberships end, **Can start
+projects** goes off and their sign-in is disabled. Projects and research stay.
+Only the configured Administrator can do this, and never to themselves.
+
+If the person starts, joins or leaves a project while you are reading, nothing
+is removed; press **Retry** and confirm the new list. A removal that stops part
+way never leaves a project without an owner:
+
+- If it stopped before they were shut out, they keep working and you may already
+  be a Producer in their projects. You stay one until you finish or leave.
+- If it stopped after, they have no access and you own the projects. They can't
+  be invited again until **Retry** has finished.
+
+Retry works from any shared project you own. After the catalog, removal disables
+the Cognito account, confirms its global sign-out and removes the exact Access
+email. Research history and the account's identity are kept. Invitations the
+person sent are revoked. Transcriptions they queued stay in the queue, where you
+can cancel them.
+
+A pending invitation or an ambiguous identity is still refused. If somebody
+else's project has invited the person, ask its Producer to withdraw that first. The panel never revokes all
 Cloudflare application tokens or all user sessions across unrelated
 applications. An existing edge token may remain valid until expiry; the VERA
 catalog/session fence is what rejects the removed subject on its next request.
 Already admitted work is not promised to be cancelled mid-request.
 
 A failed operation stops at the recorded layer. Refresh and inspect the
-recorded operation; Retry uses the exact original target and confirmed
-baseline, and Undo reverses only the changes proven to belong to that invite.
+recorded operation. Retrying an invitation uses the exact original target and
+confirmed baseline. Retrying a removal continues from what it finds, because
+taking access away twice is harmless. Undo reverses only the changes proven to belong to that invite.
 If an account was created but grant failed, Undo first attempts the local
-admission fence. A response lost after a provider write without independent
+admission fence. For an invitation, a response lost after a provider write without independent
 ownership proof, or a concurrent external edit, requires manual reconciliation;
 never start a new invitation to circumvent an unresolved journal entry.
 Only a previously confirmed, locally fenced disabled account with matching

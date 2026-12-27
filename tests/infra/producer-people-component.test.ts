@@ -148,4 +148,38 @@ it("renders account-wide permission, protects the Owner, and confirms exact rost
   expect(confirmations[1]).toMatchObject({
     text: expect.stringContaining("account-wide permission"),
   });
+
+  // Removing somebody names every project first (#944).
+  runInContext(
+    `fixture.roster.rows[0].removal =
+      { revision: "list-1", takeOver: ["Bridges", "Tides"], leave: ["Example"] };
+     peopleEmail = "guest@example.test";`,
+    context,
+  );
+  await runInContext('peopleChange("remove")', context);
+  expect(requests[2]).toMatchObject({
+    action: "remove",
+    email: "guest@example.test",
+    removalRevision: "list-1",
+  });
+  const said = (index: number) =>
+    (confirmations[index] as { text: string }).text;
+  expect(said(2)).toContain(
+    "You become the owner of 2 projects: “Bridges”, “Tides”. They leave 1 project: “Example”.",
+  );
+  await runInContext(
+    `peopleChange("retry", { goal: "remove", target: {
+      email: "guest@example.test", role: "viewer", operationId: "op" } })`,
+    context,
+  );
+  expect(requests[3]).toMatchObject({
+    action: "retry",
+    operationId: "op",
+    removalRevision: "list-1",
+  });
+  expect(said(3)).toContain("“Tides”");
+  runInContext("delete fixture.roster.rows[0].removal", context);
+  await runInContext('peopleChange("remove")', context);
+  expect(said(4)).toContain("refresh first");
+  expect(requests[4]).not.toHaveProperty("removalRevision");
 });
