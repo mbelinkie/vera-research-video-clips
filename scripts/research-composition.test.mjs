@@ -532,6 +532,9 @@ test("receipt requires distinct, valid GitHub logins for the author and reviewer
     "  ",
     "pr-author ",
     "@pr-author",
+    "pr-author[app]",
+    "[bot]",
+    "pr-author[bot][bot]",
     {},
     42,
   ]) {
@@ -573,6 +576,14 @@ test("composition verifier CLI requires the caller to supply the PR author", (t)
   assert.match(selfReview.stderr, /must differ from the PR author/);
   const independent = run("--pr-author", prAuthor);
   assert.equal(independent.status, 0, independent.stderr);
+  for (const author of [
+    "github-actions[bot]",
+    "DEPENDABOT[BOT]",
+    "independent[bot]",
+  ]) {
+    const botAuthored = run("--pr-author", author);
+    assert.equal(botAuthored.status, 0, botAuthored.stderr);
+  }
 });
 
 test("finish-lane receipt requires exact SHA, images, every control and workflow", () => {

@@ -513,7 +513,10 @@ export function reviewFailures(
     return [
       "report and review receipt must match the exact checkout SHA and authenticated PR head/base linkage",
     ];
-  if (!isGitHubLogin(prAuthor))
+  if (
+    typeof prAuthor !== "string" ||
+    !isGitHubLogin(prAuthor.replace(/\[bot\]$/i, ""))
+  )
     return ["caller must supply a valid PR author GitHub login"];
   if (!isGitHubLogin(receipt.reviewer) || receipt.imageCapable !== true)
     errors.push(

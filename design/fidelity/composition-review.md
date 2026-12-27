@@ -125,9 +125,10 @@ explicitly; do not derive them from the supplied report or receipt. Reject
 stale run/base linkage. Legacy reports cannot be relabeled as candidate evidence.
 
 Get `AUTHOR_LOGIN` from authenticated GitHub metadata for the pull request
-under review. The verifier uses the caller's value and requires both it and
-the receipt's `reviewer` to be GitHub logins. It refuses missing or malformed
-logins and refuses matching logins regardless of letter case.
+under review. For a GitHub App author, include the `[bot]` suffix, for example
+`'dependabot[bot]'`. The verifier requires a valid author login from the caller
+and a valid user login in the receipt's `reviewer` field. It refuses missing or
+malformed logins and compares the full logins case-insensitively.
 
 Use `requiredCompositionReviewAreas` from `scripts/composition-review-scope.mjs`
 with the complete changed-file list, including old and new paths, and the file
