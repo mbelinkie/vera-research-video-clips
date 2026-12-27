@@ -652,17 +652,7 @@ export async function followRecord(
     await ctx.launchd.load(job);
   }
 }
-async function restoreTunnel(
-  ctx: SharedHostContext,
-  operation?: SharedOperation,
-) {
-  // Consent saved before the shared catalog is not consent to its first opening.
-  if (operation?.opening) {
-    ctx.log(
-      "Outside access stays off after a first opening. Run `npm run pilot -- connect` when it may start.",
-    );
-    return;
-  }
+async function restoreTunnel(ctx: SharedHostContext) {
   const { intent } = await readAccessIntent(ctx.settings.home);
   if (intent.tunnel) await enableAccessJob(ctx.launchd, "tunnel");
 }
@@ -855,7 +845,7 @@ export async function recoverShared(
       operation,
       (await buildHost(ctx, current, operation)).host,
     );
-    await restoreTunnel(ctx, operation);
+    await restoreTunnel(ctx);
     return { problems };
   }
 
@@ -984,7 +974,6 @@ async function renameOperation(
     owner: operation.owner,
     startedAt: new Date().toISOString(),
     from: record,
-    ...(operation.opening && { opening: operation.opening }),
   };
   await writeOperation(ctx.settings.home, next);
   return next;
@@ -1013,7 +1002,7 @@ async function reopen(
     };
   }
   await finishOperation(ctx, operation, run.host);
-  await restoreTunnel(ctx, operation);
+  await restoreTunnel(ctx);
   return { problems: run.started ?? [] };
 }
 

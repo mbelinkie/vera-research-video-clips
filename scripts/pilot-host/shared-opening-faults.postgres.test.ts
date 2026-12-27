@@ -1,12 +1,10 @@
 // #1256: the very first opening of the shared catalog, stopped at every step it
 // takes. Recovery finishes it or leaves everything as it was, and until then
 // nobody gets in. Starts its own throwaway PostgreSQL with invented people.
-import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { access, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { connectOperator, recoverShared } from "./shared-host.ts";
@@ -189,55 +187,48 @@ describe.skipIf(!canRehearse)("a first opening that is cut off", () => {
     });
   });
 
-  it("never lets people outside in by itself, wherever it stopped", async () => {
+  it("does not begin while people outside could come in with it", async () => {
     const fixture = await start();
     const { config } = fixture;
     const { home } = config.settings;
-    const all = steps(await fixture.cutOff("open"));
-    const recorded =
-      all.findIndex((line) => line.endsWith("shared-release.json")) + 1;
-    // Consent for the tunnel is still saved from before the shared catalog.
-    const consent = (api: boolean) =>
+    const before = await fixture.everything();
+    const refused = "outside access has to be off";
+    const begin = (host = hostFor(config), rehearse?: () => Promise<void>) =>
+      activateShared(host, {
+        database: config.database,
+        pictures: config.pictures,
+        staged: config.staged,
+        journalKey: randomBytes(32),
+        rehearse: async () => {
+          await rehearse?.();
+          return config.approved;
+        },
+      });
+    const consent = (tunnel: boolean) =>
       writeFile(
         join(home, "state/access-intent.json"),
-        JSON.stringify({ version: 1, api, tunnel: api }),
+        JSON.stringify({ version: 1, api: tunnel, tunnel }),
         { mode: 0o600 },
       );
-    const asked = async () => {
-      const seen: string[] = [];
-      await consent(true);
-      await recoverShared({ ...hostFor(config, seen), startTimeoutMs: 1 });
-      await consent(false);
-      return seen;
-    };
-    for (const at of [recorded, recorded + 1, all.length]) {
-      await fixture.startOver();
-      await fixture.cutOff("open", at);
-      const seen = await asked();
-      expect(seen, all[at - 1]).toContain("load api");
-      expect(seen.join(), all[at - 1]).not.toContain("tunnel");
-    }
-    // Also if somebody was already changing a member when it stopped.
-    await fixture.startOver();
-    await fixture.cutOff("open", all.length);
-    await promisify(execFile)(process.execPath, [
-      "--import",
-      "tsx",
-      "--input-type=module",
-      "-e",
-      `import { SharedAdmissionGate } from ${JSON.stringify(new URL("./shared-admission-fence.ts", import.meta.url).href)};
-       const gate = new SharedAdmissionGate(${JSON.stringify(config.shared.gateRoot)});
-       const { deployment, database, epoch } = await gate.current();
-       await gate.admit({ deployment, database, epoch }, "broker", "broker");`,
-    ]);
-    const seen = await asked();
-    expect(await gateOf(fixture).current()).toMatchObject({
-      mode: "open",
-      // One up when it closed for this; opening again keeps the number.
-      epoch: 2,
-    });
-    expect(seen).toContain("load api");
-    expect(seen.join()).not.toContain("tunnel");
+    // Launchd would start it at the next login, or as soon as Research answers.
+    await consent(true);
+    await expect(begin()).rejects.toThrow(refused);
+    await consent(false);
+    const host = hostFor(config);
+    await expect(
+      begin({
+        ...host,
+        launchd: {
+          ...host.launchd,
+          loaded: (job) => Promise.resolve(job === "tunnel"),
+        },
+      }),
+    ).rejects.toThrow(refused);
+    // Or if it was switched on during the minutes of the rehearsal.
+    await expect(begin(host, () => consent(true))).rejects.toThrow(refused);
+    await consent(false);
+    expect(await readOperation(home)).toBeUndefined();
+    expect(await fixture.everything()).toEqual(before);
   });
 
   it("makes each move durable before the step that relies on it", async () => {

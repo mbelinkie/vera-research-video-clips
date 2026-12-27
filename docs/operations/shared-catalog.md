@@ -115,7 +115,7 @@ Run `npm run pilot -- status`. It names the problem and the command.
   gate had opened, it finishes. Otherwise it takes everything back, and you run
   `shared-activate` again. Nobody can get in meanwhile, and the catalog's people,
   projects and scripts are not touched. What it had made is kept in folders named
-  `abandoned-…`. The tunnel stays off until you run `connect`. It must be the same
+  `abandoned-…`. It must be the same
   PostgreSQL server. Only if that server is lost for good and `state/shared-release.json`
   does not exist: move the contents of `shared/gate` and both journal folders, and
   `state/shared-operation.json`, to a folder of their own, and begin the cutover again.
@@ -149,7 +149,8 @@ the cutover (#287, #288), with the Producer present.
 6. Run each release's `npm run shared:migrate`. Compare the digests from
    `sharedReleaseDigests` with those from a rehearsal on a throwaway copy.
 7. `npm run pilot -- shared-activate` opens it for the first time. The gate folder and
-   both journal folders must be empty.
+   both journal folders must be empty, and outside access off (`disconnect`). Only
+   afterwards, when people may come in, run `connect`.
 
 ### Settings for the switch
 

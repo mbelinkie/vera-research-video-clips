@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { readAccessIntent } from "./access-intent.ts";
 import { initializeAuthorityJournal } from "./authority-journal.ts";
 import { syncDirectory } from "./files.ts";
 import {
@@ -92,8 +93,19 @@ async function readValues(
 const isEnforcedBy = (now: ProtectedValues, { deployment }: Opening) =>
   now.enabled && now.deployment === deployment && now.epoch === "1";
 
-/** Everything recovery would take away has to be this opening's own. */
-async function assertNeverOpened(ctx: SharedHostContext) {
+/** Everything recovery would take away has to be this opening's own. And nobody
+ * outside may come in with it: launchd starts the tunnel by itself while its
+ * consent is saved. `connect` is refused until the opening is finished. */
+async function assertMayOpen(ctx: SharedHostContext) {
+  const { kind, intent } = await readAccessIntent(ctx.settings.home);
+  if (
+    intent.tunnel ||
+    kind === "invalid" ||
+    (await ctx.launchd.loaded("tunnel"))
+  )
+    throw new Error(
+      "Nothing was opened: outside access has to be off first. Run `npm run pilot -- disconnect`.",
+    );
   const { gateRoot, journalPrimary, journalSecond } = ctx.shared;
   if (
     (await readRecord(ctx.settings.home)) ||
@@ -129,7 +141,7 @@ export async function activateShared(
   const { shared } = ctx;
   const { home } = ctx.settings;
   await assertNoSharedOperation(home);
-  await assertNeverOpened(ctx);
+  await assertMayOpen(ctx);
   await assertPasswordsAreChecked(shared);
   const pair = pairOf(input.staged);
   const mismatch = await versionProblems(pair);
@@ -178,7 +190,7 @@ export async function activateShared(
     });
     try {
       // The rehearsal took minutes: someone else may have opened it since.
-      await assertNeverOpened(ctx);
+      await assertMayOpen(ctx);
     } catch (error) {
       await clearOperation(home);
       throw error;
@@ -254,8 +266,7 @@ const closedFor = (
 });
 
 /** The gate is open. Write it down, then start. Repeatable until the record is
- * there; after that the ordinary recovery does the rest. It never starts the
- * tunnel: people outside come in when the Producer says so. */
+ * there; after that the ordinary recovery does the rest. */
 async function finish(
   ctx: SharedHostContext,
   operation: SharedOperation,
