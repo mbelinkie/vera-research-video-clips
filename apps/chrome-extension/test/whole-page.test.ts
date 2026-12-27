@@ -82,6 +82,23 @@ describe("a step that never answers", () => {
     expect(await outcome).toBe("slow");
   });
 
+  it("bounds an in-flight call by the whole-capture time left", async () => {
+    const photograph = vi.fn(never);
+    const outcome = captureLongPage({
+      page: {
+        call: async (name) => {
+          if (name === "wake") return never();
+          vi.setSystemTime(Date.now() + TIMES.whole! - 100);
+          return start;
+        },
+      },
+      photograph,
+    }).catch((error: LongPageStopped) => error.reason);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await outcome).toBe("slow");
+    expect(photograph).not.toHaveBeenCalled();
+  });
+
   it("stops when Chrome never returns a photograph", async () => {
     const outcome = captureLongPage({
       page: { call: async () => ({ ...start, words: [], moving: [] }) },

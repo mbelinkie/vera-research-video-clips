@@ -46,7 +46,7 @@ export class LongPageStopped extends Error {
   constructor(reason) {
     super(reason);
     this.name = "LongPageStopped";
-    /** "switched" | "changed" | "mismatch" | "slow" | "zoomed" | "failed" */
+    /** "switched" | "changed" | "mismatch" | "slow" | "timeout" | "zoomed" | "failed" */
     this.reason = reason;
   }
 }
@@ -84,7 +84,7 @@ function shiftSince(kept, words, scrollY) {
 }
 
 /** Two photographs of one place, apart from anything that never holds still. */
-function samePlace(first, second, moving, scale) {
+function samePlace(first, second, moving, scale, strict = false) {
   if (first.width !== second.width || first.height !== second.height)
     return false;
   const rows = compareRows(first, second, {
@@ -94,6 +94,7 @@ function samePlace(first, second, moving, scale) {
     to: first.height,
     skip: boxesOnPage(moving, 0, scale),
   });
+  if (strict) return rows.every((row) => row.differ === 0);
   return rows.filter((row) => row.differ > 0.02).length < rows.length * 0.1;
 }
 
@@ -211,15 +212,38 @@ export async function captureLongPage({
   onTimeLimit = () => {},
 }) {
   const deadline = Date.now() + TIMES.whole;
+  const kept = [];
+  const retaking = [];
+  function remaining() {
+    const ms = deadline - Date.now();
+    if (ms <= 0)
+      throw new LongPageStopped(
+        kept.length || retaking.length ? "timeout" : "slow",
+      );
+    return ms;
+  }
+  async function step(run, limit) {
+    const ms = remaining();
+    try {
+      return await within(
+        run(),
+        Math.min(ms, limit),
+        ms <= limit && (kept.length || retaking.length) ? "timeout" : "slow",
+      );
+    } finally {
+      remaining();
+    }
+  }
   const call = (name, input, ms = TIMES.page) =>
-    within(page.call(name, input), ms);
+    step(() => page.call(name, input), ms);
+  const pause = (ms) => step(() => sleep(ms), Infinity);
   let lastPhoto = 0;
 
   async function photo() {
     const wait = lastPhoto + TIMES.betweenPhotos - Date.now();
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) await pause(wait);
     lastPhoto = Date.now();
-    return within(photograph(), TIMES.photo);
+    return step(photograph, TIMES.photo);
   }
 
   const start = await call("start", { quote });
@@ -257,7 +281,6 @@ export async function captureLongPage({
   let strips;
   let rasterWidth;
   let rowsAllowed;
-  const kept = [];
   const steppedBack = new Set();
   const photographs = [];
   let pageHeight = start.pageHeight;
@@ -270,7 +293,7 @@ export async function captureLongPage({
     const previous = kept.at(-1);
     let differing;
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      if (attempt) await sleep(250 * attempt);
+      if (attempt) await pause(250 * attempt);
       const read = await call("at", {
         y: requested,
         first,
@@ -351,12 +374,12 @@ export async function captureLongPage({
         if (top <= previous.top) return { stopped: "end" };
         continue;
       }
-      const skip = [
+      const fixed = boxesOnPage(previous.read.fixed, previous.top, scale);
+      const moving = [
         ...boxesOnPage(read.moving, top, scale),
         ...boxesOnPage(previous.read.moving, previous.top, scale),
-        // Fixed furniture is visible on the first screen but hidden below it.
-        ...boxesOnPage(previous.read.fixed, previous.top, scale),
       ];
+      const skip = [...moving, ...fixed];
       const compare = (offset) =>
         compareRows(previous.image, image, {
           firstTop: previous.top,
@@ -404,7 +427,38 @@ export async function captureLongPage({
       const start = Math.max(from, top);
       const join = chooseJoin(rows, start, spans, scale);
       screen.from = join.row;
-      if (overlap !== "mismatch" && join.near < 0.02) return { screen };
+      if (overlap !== "mismatch" && join.near < 0.02) {
+        // A clean seam can hide disagreement under fixed furniture. When
+        // that area contains words, confirm them with the word check or a
+        // second photograph before keeping them.
+        const maskedWords = still.some((word) =>
+          fixed.some(
+            (box) =>
+              word.x * scale < box.right &&
+              (word.x + word.width) * scale > box.left &&
+              word.y * scale + top < box.bottom &&
+              (word.y + word.height) * scale + top > box.top,
+          ),
+        );
+        if (
+          !fixed.length ||
+          compared.verdict === "match" ||
+          (!maskedWords && overlap === "match")
+        )
+          return { screen };
+        const again = await photo();
+        const same = samePlace(
+          image,
+          readPixels(again),
+          read.moving,
+          scale,
+          true,
+        );
+        again.close();
+        if (same) return { screen };
+        bitmap.close();
+        continue;
+      }
       if (overlap === "unsure" && compared.verdict === "match")
         return { screen, differs: join.near >= 0.02 };
       // The words match this picture, but the one above has since changed.
@@ -418,16 +472,17 @@ export async function captureLongPage({
   let target = 0;
   let stopped;
   for (;;) {
-    if (Date.now() > deadline) {
-      if (!kept.length) throw new LongPageStopped("slow");
-      stopped = "timeout";
-      break;
-    }
     const first = kept.length === 0;
     let taken;
     try {
       taken = await takeScreen(requested, first);
+      remaining();
     } catch (error) {
+      if (error?.reason === "timeout") {
+        kept.push(...retaking.reverse());
+        stopped = "timeout";
+        break;
+      }
       // One slow step late in a long page: keep what is already checked.
       if (error?.reason === "slow" && kept.length) {
         stopped = "mismatch";
@@ -441,7 +496,7 @@ export async function captureLongPage({
       if (taken.stopped === "mismatch" && kept.length === 1 && !kept[0].sure) {
         if (steppedBack.has(0)) throw new LongPageStopped("mismatch");
         steppedBack.add(0);
-        kept.pop();
+        retaking.push(kept.pop());
         requested = 0;
         continue;
       }
@@ -455,6 +510,7 @@ export async function captureLongPage({
       if (above && !steppedBack.has(kept.length)) {
         steppedBack.add(kept.length);
         const redo = kept.pop();
+        retaking.push(redo);
         requested = redo.requested;
         continue;
       }
@@ -495,6 +551,7 @@ export async function captureLongPage({
     if (above) above.to = screen.from;
     screen.to = screen.end;
     kept.push(screen);
+    retaking.length = 0;
     // The last two can still be compared or taken again. Drop older pixels.
     if (kept.length > 2) {
       kept.at(-3).image = null;
@@ -522,8 +579,9 @@ export async function captureLongPage({
     requested = nextRow / scale;
   }
 
-  const { orders, quoteBottom } = await call("order");
-  await call("restore");
+  // Finalize the screens already checked, even after capture time runs out.
+  const { orders, quoteBottom } = await within(page.call("order"), TIMES.page);
+  await within(page.call("restore"), TIMES.page);
 
   let rows = kept.at(-1).to;
   if (stopped === "covered") warn("page_covered", rows / scale);

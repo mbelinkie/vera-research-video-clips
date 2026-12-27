@@ -277,9 +277,11 @@ export class WholePage {
   /** Says what was left out, if anything was. */
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
+    if (this.timeLimited) codes.delete("page_longer_than_capture");
+    const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited
-      ? [null, "Part of the page", ""]
-      : PARTS.find(([code]) => codes.has(code));
+      ? [null, "Part of the page", notice?.[2] ?? ""]
+      : notice;
     this.say(
       part
         ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]

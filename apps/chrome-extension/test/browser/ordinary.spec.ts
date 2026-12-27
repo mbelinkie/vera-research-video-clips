@@ -34,19 +34,36 @@ test("a tall fixed sidebar leaves a sparse page complete", async ({ lab }) => {
   await expect(page.locator("#side")).toHaveCSS("opacity", "1");
 });
 
-test("control: comparing the fixed sidebar across screens loses it on a retry", async () => {
+test("control: comparing the fixed sidebar across screens interrupts the save", async () => {
   await withFaults(
     [
       [
         "src/long-page.mjs",
-        "        ...boxesOnPage(previous.read.fixed, previous.top, scale),\n",
-        "",
+        "const skip = [...moving, ...fixed];",
+        "const skip = moving;",
       ],
     ],
     async (broken) => {
       const page = await broken.open("sparse-sidebar");
-      const saved = accepted(await broken.capture(page));
-      expect((await joined(saved)).at(30, 100)[0]).toBeGreaterThan(220);
+      expect((await broken.capture(page)).stopped).toBe("mismatch");
+    },
+  );
+});
+
+test("a first-screen retry puts the fixed sidebar back", async () => {
+  await withFaults(
+    [
+      [
+        "src/long-page.mjs",
+        "const previous = kept.at(-1);",
+        'const previous = kept.at(-1); if (previous && !steppedBack.size) { await page.call("at", { y: requested, first, wait: 0 }); return { stopped: "mismatch" }; }',
+      ],
+    ],
+    async (lab) => {
+      const page = await lab.open("sparse-sidebar");
+      const saved = accepted(await lab.capture(page));
+      expect((await joined(saved)).at(30, 100)[2]).toBeGreaterThan(190);
+      expect((await joined(saved)).at(30, 100)[0]).toBeLessThan(40);
     },
   );
 });
@@ -55,16 +72,21 @@ test("a sparse sidebar keeps its shadow without extra captures", async ({
   lab,
 }) => {
   const page = await lab.open("sparse-sidebar");
-  await page.addStyleTag({ content: "#side { box-shadow: 45px 0 0 #222; }" });
   await lab.worker.evaluate(() => {
     const env = globalThis as any;
     const real = env.chrome.tabs.captureVisibleTab.bind(env.chrome.tabs);
     env.sidebarPhotos = 0;
-    env.chrome.tabs.captureVisibleTab = (...args: unknown[]) => {
+    env.chrome.tabs.captureVisibleTab = async (...args: unknown[]) => {
+      const picture = await real(...args);
       env.sidebarPhotos++;
-      return real(...args);
+      return picture;
     };
   });
+  const photos = () =>
+    lab.worker.evaluate(() => (globalThis as any).sidebarPhotos as number);
+  accepted(await lab.capture(page));
+  const withoutShadow = await photos();
+  await page.addStyleTag({ content: "#side { box-shadow: 45px 0 0 #222; }" });
   const saved = accepted(await lab.capture(page));
   const { wrong, missing, found, raster } = await judge(
     saved,
@@ -78,9 +100,7 @@ test("a sparse sidebar keeps its shadow without extra captures", async ({
   expect(codes(saved)).toEqual([]);
   expect(raster.at(30, 100)[2]).toBeGreaterThan(190);
   expect(raster.at(Math.floor(raster.width / 4) + 15, 100)[0]).toBeLessThan(60);
-  expect(
-    await lab.worker.evaluate(() => (globalThis as any).sidebarPhotos),
-  ).toBe(5);
+  expect((await photos()) - withoutShadow).toBe(withoutShadow);
 });
 
 test("a stale picture under a transparent sidebar is taken again", async ({

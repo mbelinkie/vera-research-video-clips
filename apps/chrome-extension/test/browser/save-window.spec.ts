@@ -327,10 +327,11 @@ test("deadline expires with a page call in flight", async () => {
     engine: false,
     faults: [
       ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      ["src/long-page.mjs", "page: 15_000,", "page: 1_500,"],
       [
-        "src/long-page.mjs",
-        "within(page.call(name, input), ms);",
-        'within(name === "at" && !input.first ? new Promise(() => {}) : page.call(name, input), name === "at" && !input.first ? 250 : ms);',
+        "page-agent.js",
+        "async function at({ y, first, wait }) {",
+        "async function at({ y, first, wait }) { if (!first) await new Promise(() => {});",
       ],
       [
         "src/long-page.mjs",
@@ -345,11 +346,21 @@ test("deadline expires with a page call in flight", async () => {
     const window = await press(real, page, "page");
     await expect(window.locator("#whole-page-title")).toHaveText(
       "Part of the page ready",
-      { timeout: 15000 },
+      { timeout: 15_000 },
     );
-    await expect(window.locator("#whole-page-detail")).not.toContainText(
-      "Chrome’s picture didn’t match",
+    await window.locator("#submit").click();
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page saved",
     );
+    await expect(window.locator("#whole-page-detail")).toBeEmpty();
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(codes(saved)).toEqual(["page_longer_than_capture"]);
+    expect(saved.raster.height).toBe(await page.evaluate(() => innerHeight));
+    const { wrong, missing } = await judge(saved, await wordsOn(page));
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
   } finally {
     await real.close();
   }
@@ -381,7 +392,7 @@ test("deadline still reports the quote below the saved picture", async () => {
     const window = await press(real, page, "quote");
     await expect(window.locator("#whole-page-title")).toHaveText(
       "Part of the page ready",
-      { timeout: 15000 },
+      { timeout: 15_000 },
     );
     await window.locator("#submit").click();
     await expect(window.locator("#whole-page-title")).toHaveText(
