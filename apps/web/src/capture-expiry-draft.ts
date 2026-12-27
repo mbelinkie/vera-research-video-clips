@@ -1,4 +1,7 @@
-import type { TranscriptSelection } from "@research-video/contracts";
+import type {
+  PublishedClipEvidenceTracks,
+  TranscriptSelection,
+} from "@research-video/contracts";
 
 export type CaptureDraftIdentity = Readonly<{
   projectId: string;
@@ -9,12 +12,19 @@ export type CaptureDraftIdentity = Readonly<{
 export type CaptureDraftEvidence = CaptureDraftIdentity &
   Readonly<{
     selection: TranscriptSelection;
+    timingPublication?: PublishedClipEvidenceTracks;
     description: string;
     topics: string;
   }>;
+/** A changed publication carries historical evidence, never a ready-to-use selection. */
+export type CaptureRecoveryResult = Readonly<{
+  kind: "exact" | "changed";
+  draft: CaptureDraftEvidence;
+}>;
+
 export type CaptureRecoveryBinding = Readonly<{
   record(draft: CaptureDraftEvidence | undefined): void;
-  take(identity: CaptureDraftIdentity): CaptureDraftEvidence | undefined;
+  take(identity: CaptureDraftIdentity): CaptureRecoveryResult | undefined;
   discard(): void;
 }>;
 
@@ -119,7 +129,7 @@ export class CaptureExpiryDraft {
     userId: string,
     identity: CaptureDraftIdentity,
     admissionEpoch: number,
-  ) {
+  ): CaptureRecoveryResult | undefined {
     const pending = this.pending;
     if (!pending || pending.admittedGeneration === undefined) return undefined;
     this.pending = undefined;
@@ -129,9 +139,12 @@ export class CaptureExpiryDraft {
       pending.admissionEpoch === admissionEpoch &&
       draft.projectId === identity.projectId &&
       draft.sourceId === identity.sourceId &&
-      draft.videoId === identity.videoId &&
-      draft.publication === identity.publication
-      ? draft
+      draft.videoId === identity.videoId
+      ? {
+          kind:
+            draft.publication === identity.publication ? "exact" : "changed",
+          draft,
+        }
       : undefined;
   }
 }

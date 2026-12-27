@@ -604,13 +604,15 @@ function ScopedYouTubeSourceView({
       captureRecovery.discard();
       return;
     }
-    const restored = captureRecovery.take({
+    const recovery = captureRecovery.take({
       projectId,
       sourceId,
       videoId,
       publication,
     });
-    if (!restored) return;
+    // Changed publications will be handled by the Capture Frame recovery flow.
+    if (recovery?.kind !== "exact") return;
+    const restored = recovery.draft;
     const restoredDraft = draftFromSelection(restored.selection);
     try {
       captureSaveCommand(
