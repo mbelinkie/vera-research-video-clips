@@ -4465,6 +4465,55 @@ h1 {
   }
 }
 
+/* Narrower still, an update's date and time, which never shorten, need more
+   than a quarter of the row (#1103). The two updates share a third line. The
+   row's link comes first in a row but not in the header, so count from the end. */
+@media (max-width: 900px) {
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px !important;
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :nth-last-child(5) {
+    grid-area: 2 / 1;
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :nth-last-child(2) {
+    grid-area: 2 / 2;
+    /* Off the middle of the row, where a click must open the project. */
+    justify-self: end;
+    width: min(200px, 100%);
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :nth-last-child(1) {
+    grid-area: 2 / 3;
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :nth-last-child(3) {
+    grid-area: 3 / 2 / auto / -1;
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :nth-last-child(4) {
+    grid-area: 3 / 1;
+  }
+}
+
 /* The access check (#800): the r2 no-access card, and the buttons of "Your
    projects didn’t load". */
 .research-access-check [data-newp-btn] {
