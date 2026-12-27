@@ -10063,3 +10063,129 @@ test("611 late real Home roster and create responses cannot cross an account cha
     await newContext.close();
   }
 });
+
+test("#1072 Sources reopens read-only after an Editor becomes a Viewer during a sign-in outage", async ({
+  browser,
+}) => {
+  const p = await sharedProject(browser, ["expiry622owner", "expiry622editor"]);
+  try {
+    const [owner, editor] = p.actors as [Actor, Actor];
+    const { page } = editor;
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        owner.context,
+        `/__fixture/projects/${p.id}/transcript`,
+        "POST",
+      ),
+    );
+    await openCaptureSource(page, p.id, sourceId);
+    const sessionPath = "**/cloud-api/api/session";
+    await page.route(sessionPath, (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: { code: "signin_unavailable" } },
+      }),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const retry = page.locator("[data-sync-retry]");
+    await expect(retry).toBeVisible();
+
+    const member = (
+      await json<Member[]>(await api(owner.context, p.root + "/members"))
+    ).find(({ userId }) => userId === editor.id)!;
+    expect(
+      (
+        await api(owner.context, p.root + "/members/" + editor.id, "PATCH", {
+          role: "viewer",
+          expectedVersion: member.version,
+        })
+      ).status(),
+    ).toBe(204);
+    await page.unroute(sessionPath);
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(p.root + "/my-membership") && response.ok(),
+      ),
+      retry.click(),
+    ]);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await expect(sources.locator(`[data-srow="${sourceId}"]`)).toBeVisible();
+    await expect(
+      page
+        .locator(".research-frame-header")
+        .getByRole("status", { name: "Your role: Viewer, read only" }),
+    ).toBeVisible();
+    await expect(
+      sources.getByRole("button", { name: "+ Add source" }),
+    ).toBeDisabled();
+  } finally {
+    await p.close();
+  }
+});
+
+test("#1072 choosing the same image after signing back in confirms one saved still", async ({
+  browser,
+}) => {
+  const p = await sharedProject(browser, ["expiry772owner"]);
+  try {
+    const [actor] = p.actors as [Actor];
+    const { page, context } = actor;
+    const picture = {
+      name: "fixture.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 8;
+          return Array.from(
+            atob(canvas.toDataURL("image/png").split(",")[1]!),
+            (c) => c.charCodeAt(0),
+          );
+        }),
+      ),
+    };
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const upload = dialog.getByLabel("Image or audio file");
+    const title = dialog.getByRole("textbox", {
+      name: "Title · required",
+      exact: true,
+    });
+    const save = dialog.getByRole("button", { name: "Add file", exact: true });
+    const receipts: string[] = [];
+    await page.route(`**${p.root}/stills/from-file`, async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      receipts.push((await response.json()).id);
+      if (receipts.length === 1) {
+        await context.clearCookies();
+        await route.fulfill(unauthorized);
+      } else await route.fulfill({ response });
+    });
+
+    await page.getByRole("button", { name: "+ Add source" }).click();
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    await dialog.getByRole("button", { name: "File copy or preview" }).click();
+    await upload.setInputFiles(picture);
+    await title.fill("Synthetic still");
+    await save.click();
+    await expect(
+      page.getByRole("alertdialog", { name: "Your session has ended" }),
+    ).toBeVisible();
+    await readmitExpiredProject(context, page, "expiry772owner", actor.id);
+    await expect(dialog).toBeVisible();
+    await upload.setInputFiles({ ...picture, name: "renamed.png" });
+    await expect(title).toHaveValue("Synthetic still");
+    await save.click();
+    await expect(dialog).toHaveCount(0);
+
+    expect(receipts).toEqual([receipts[0], receipts[0]]);
+    expect(await paged<SharedItem>(actor, p.root + "/items")).toHaveLength(1);
+  } finally {
+    await p.close();
+  }
+});
