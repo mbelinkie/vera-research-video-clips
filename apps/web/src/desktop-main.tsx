@@ -622,6 +622,40 @@ function App() {
   } = languageChoices;
   const currentSourceScope = useRef(sourceScope);
   currentSourceScope.current = sourceScope;
+  const refreshSettingsProjects = () => {
+    if (currentSourceScope.current === sourceScope)
+      setProjectsRefresh((value) => value + 1);
+  };
+  async function refreshDescriptionSummary(project: ProjectSummary) {
+    const active = () => currentSourceScope.current === sourceScope;
+    if (!active()) return;
+    try {
+      const response = await apiFetch(
+        "cloud",
+        "/api/projects",
+        {},
+        authorization,
+      );
+      if (!response.ok || !active()) return;
+      const summaries = ProjectSummarySchema.array().parse(
+        await response.json(),
+      );
+      const summary = summaries.find((row) => row.id === project.id);
+      if (!summary || summary.currentUserRole !== project.currentUserRole)
+        return;
+      setProjects((current) =>
+        active()
+          ? current.map((row) =>
+              row.id === summary.id && row.version <= summary.version
+                ? summary
+                : row,
+            )
+          : current,
+      );
+    } catch {
+      // Keep the open project and last known summary if this read fails.
+    }
+  }
   const activeResearchSource =
     researchSource?.projectId === projectId &&
     researchSource.scope === sourceScope
@@ -735,15 +769,15 @@ function App() {
         settings={{
           projectId: activeProject.id,
           projectName: activeProject.name,
+          projectDescription: activeProject.description,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
-          onChanged: () => {
-            if (currentSourceScope.current === sourceScope)
-              setProjectsRefresh((value) => value + 1);
-          },
+          onChanged: refreshSettingsProjects,
+          onDescriptionOpen: () =>
+            void refreshDescriptionSummary(activeProject),
         }}
         tab={
           destination === "videos"
