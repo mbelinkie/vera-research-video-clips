@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createPostgresDatabase } from "@research-video/db-cloud";
 import {
   reconcileLedger,
@@ -12756,3 +12757,166 @@ for (const scenario of [
     }
   });
 }
+
+async function createReaderFixture(context: BrowserContext) {
+  const title = "Web reader startup fixture";
+  const content = "The saved article opens with its reader controls.";
+  const project = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Deferred readers " + randomUUID(),
+    }),
+  );
+  const source = await json<{ id: string }>(
+    await api(
+      context,
+      `/cloud-api/api/projects/${project.id}/sources`,
+      "POST",
+      {
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: { title: { value: title, state: "confirmed" } },
+        details: { extraction: { status: "ready", text: content } },
+      },
+    ),
+  );
+  return { project, source, title, content };
+}
+
+test("opens the saved web reader by link and retries a failed production chunk from Sources", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, source, title, content } =
+      await createReaderFixture(context);
+    const address = `/p/${project.id}/research`;
+    const sourceAddress = `${address}?sourceId=${source.id}`;
+    await page.goto(sourceAddress);
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route("**/assets/web-page-workspace-*.js", async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    const sourcesLoaded = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/cloud-api/api/projects/${project.id}/sources` &&
+        response.request().method() === "GET" &&
+        response.ok(),
+    );
+    await page.goto(address);
+    await sourcesLoaded;
+    const row = page.getByRole("button", { name: title, exact: true });
+    await expect(row).toBeVisible();
+    expect(requests).toBe(0);
+    await row.press("Enter");
+    await expect(
+      page.getByText("Loading web page…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await retry.press("Enter");
+    await expect(page).toHaveURL(
+      new RegExp(sourceAddress.replace("?", "\\?") + "$"),
+    );
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    await expect(
+      page.locator('[aria-label="Source workspace"] h2[tabindex="-1"]'),
+    ).toBeFocused();
+    const find = page.locator('[data-f="search"]').filter({ visible: true });
+    await find.focus();
+    await expect(find).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+  } finally {
+    await context.close();
+  }
+});
+
+test("loads Add a source only when opened and restores the dialog after a failed production chunk", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Deferred Add source " + randomUUID(),
+      }),
+    );
+    const release = deferred();
+    let requests = 0;
+    await page.route("**/assets/add-source-dialog-*.js", async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    await page.goto(`/p/${project.id}/research`);
+    const add = page.getByRole("button", { name: "+ Add source", exact: true });
+    await expect(add).toBeVisible();
+    expect(requests).toBe(0);
+    await add.press("Enter");
+    await expect(
+      page.getByText("Loading Add source…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await retry.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const link = dialog.getByLabel("Link", { exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(link).toBeFocused();
+    await expect(link).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+test("Desktop reopens the selected web page after its production chunk fails", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title, content } = await createReaderFixture(context);
+    await page.addInitScript(
+      installDesktopCatalogBridge,
+      "2027-01-01T00:00:00.000Z",
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.route(
+      "**/assets/web-page-workspace-*.js",
+      (route) => route.abort(),
+      {
+        times: 1,
+      },
+    );
+    await page.getByRole("button", { name: title, exact: true }).press("Enter");
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const reader = page.getByRole("region", { name: "Source workspace" });
+    await expect(reader.getByText(content, { exact: true })).toBeVisible();
+    await expect(reader.locator('h2[tabindex="-1"]')).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});

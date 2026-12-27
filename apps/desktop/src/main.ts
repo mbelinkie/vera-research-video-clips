@@ -412,7 +412,15 @@ function createMainWindow(): BrowserWindow {
   window.webContents.on("will-attach-webview", (event) =>
     event.preventDefault(),
   );
-  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.webContents.on("will-navigate", (event) => {
+    // A failed screen module can be retried by reloading the trusted renderer.
+    const rendererPage = `${trustedRendererOrigin}/index.html`;
+    if (
+      event.url !== rendererPage ||
+      window.webContents.getURL() !== rendererPage
+    )
+      event.preventDefault();
+  });
   window.once("ready-to-show", () => window.show());
   return window;
 }

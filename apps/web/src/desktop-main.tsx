@@ -21,6 +21,7 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import { readScreenRetry } from "./screen-retry.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -689,11 +690,28 @@ function App() {
       // Keep the open project and last known summary if this read fails.
     }
   }
+  const [pendingScreenRetry, setPendingScreenRetry] = useState(readScreenRetry);
+  const retrySourceId =
+    pendingScreenRetry?.kind === "page" &&
+    pendingScreenRetry.userId === user?.id &&
+    pendingScreenRetry.projectId === activeProject?.id
+      ? pendingScreenRetry.sourceId
+      : undefined;
+  useEffect(() => {
+    if (!user || !activeProject || !pendingScreenRetry) return;
+    setPendingScreenRetry(undefined);
+    if (retrySourceId)
+      setResearchSource({
+        projectId: activeProject.id,
+        sourceId: retrySourceId,
+        scope: sourceScope,
+      });
+  }, [user, activeProject, pendingScreenRetry, retrySourceId, sourceScope]);
   const activeResearchSource =
     researchSource?.projectId === projectId &&
     researchSource.scope === sourceScope
       ? researchSource.sourceId
-      : undefined;
+      : retrySourceId;
 
   const projectRequest = useMemo(
     () => researchRequest({ authorization }),

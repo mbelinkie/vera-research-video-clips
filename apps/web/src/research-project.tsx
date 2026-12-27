@@ -47,7 +47,8 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
-import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
+import "./source-screen-styles.ts";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
@@ -77,7 +78,6 @@ import {
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
-import { AddSourceDialog } from "./add-source-dialog.tsx";
 import "./add-source-short-window.css";
 import { useSourceReason, type PendingSourceReason } from "./source-reason.ts";
 import {
@@ -109,6 +109,12 @@ import {
   targetReviewTrack,
 } from "./video-transcript-records.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+import { deferredScreen } from "./deferred-screen.tsx";
+import {
+  readScreenRetry,
+  retryScreen,
+  clearScreenRetry,
+} from "./screen-retry.ts";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const AudioWorkspace = lazy(() =>
@@ -120,6 +126,19 @@ const PdfWorkspace = lazy(() =>
   import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
     default: PdfWorkspace,
   })),
+);
+
+const WebPageWorkspace = deferredScreen(
+  () =>
+    import("./web-page-workspace.tsx").then(
+      (module) => module.WebPageWorkspace,
+    ),
+  "web page",
+);
+const AddSourceDialog = deferredScreen(
+  () =>
+    import("./add-source-dialog.tsx").then((module) => module.AddSourceDialog),
+  "Add source",
 );
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
@@ -331,7 +350,20 @@ export function ResearchProject({
   );
   // A Page opened from Library shows its picture first (#808). The choice ends
   // when that source closes, so opening it from Sources starts on its text.
-  const [openOnPicture, setOpenOnPicture] = useState<string>();
+  const [screenRetry] = useState(() => {
+    const retry = readScreenRetry();
+    return retry && retry.projectId === projectId && retry.userId === userId
+      ? retry
+      : undefined;
+  });
+  useEffect(() => {
+    clearScreenRetry();
+  }, []);
+  const [openOnPicture, setOpenOnPicture] = useState(() =>
+    screenRetry?.kind === "page" && screenRetry.picture
+      ? screenRetry.sourceId
+      : undefined,
+  );
   useEffect(() => {
     setOpenOnPicture((id) => (id === sourceId ? id : undefined));
   }, [sourceId]);
@@ -932,8 +964,11 @@ export function ResearchProject({
           setTypedQuotes(false);
           onOpenSource(receipt.id);
         }}
+        initiallyAddOpen={screenRetry?.kind === "add"}
         renderAddDialog={(close) => (
           <AddSourceDialog
+            onLoadRetry={() => retryScreen({ kind: "add", projectId, userId })}
+            onLoadCancel={() => close()}
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
@@ -1212,6 +1247,15 @@ export function ResearchProject({
             )}
           {source?.kind === "web_page" && (
             <WebPageWorkspace
+              onLoadRetry={() =>
+                retryScreen({
+                  kind: "page",
+                  projectId,
+                  userId,
+                  sourceId: source.id,
+                  picture: openOnPicture === source.id,
+                })
+              }
               key={source.id}
               request={request}
               source={source}
