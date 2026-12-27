@@ -607,7 +607,7 @@ export function PdfPageStrip({
   unavailable: readonly number[];
   imageOnly: readonly number[];
   visible: readonly number[];
-  activePage?: number;
+  activePage: number | undefined;
   blocked: boolean;
   onPage(page: number): void;
 }) {

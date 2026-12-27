@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { SharedProjectCatalog } from "@research-video/catalog";
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   authenticateDevBearer,
@@ -28,6 +29,23 @@ async function selectText(page: Locator) {
     selection.setBaseAndExtent(first, 0, last, last.textContent!.length);
     return selection.toString();
   });
+}
+
+async function selectAcrossPdfPages(workspace: Locator, reverse: boolean) {
+  await workspace.evaluate((root, backward) => {
+    const first = root.querySelector(
+      '[data-pdf-page="1"] .pdf-text-layer span:last-of-type',
+    );
+    const second = root.querySelector(
+      '[data-pdf-page="2"] .pdf-text-layer span',
+    );
+    const a = first?.firstChild;
+    const b = second?.firstChild;
+    if (!a || !b) throw new Error("Adjacent text layers are not ready");
+    const range = window.getSelection()!;
+    if (backward) range.setBaseAndExtent(b, 7, a, 0);
+    else range.setBaseAndExtent(a, 0, b, 7);
+  }, reverse);
 }
 
 async function highlightsCoverText(page: Locator) {
@@ -64,14 +82,15 @@ async function pdfWorkspaceScenario(
   followup?: "characters" | "rectangles" | "historical" | "restricted",
   viewerCopy = false,
   longReport = false,
-  readerCheck?: "keyboard" | "review",
+  readerCheck?: "keyboard" | "review" | "cross-page",
 ) {
   const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
   const cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(
-      database,
-      new MemoryTranscriptObjectStore(),
-    ),
+    catalog,
     authenticate: authenticateDevBearer,
   });
   const userId = randomUUID();
@@ -251,6 +270,27 @@ async function pdfWorkspaceScenario(
       });
       if (url.endsWith("/quotes") && response.statusCode === 201)
         savedQuotes.push(response.json());
+      if (url.endsWith("/pdfs/from-file") && response.statusCode === 201) {
+        // This inject-only fixture has no runtime pump. Drive the actual
+        // durable catalog claim/finish path before opening the reader.
+        // The 300-page fixture's generated page contents are known; use
+        // a fixture-only metadata adapter for pages after the real thumbnail
+        // so the indexing performance scenario does not benchmark 300 workers.
+        while (
+          await catalog.library.runPdfPreparationOnce(
+            longReport
+              ? (bytes, n) =>
+                  n === 1
+                    ? preparePdfPage(bytes, n)
+                    : Promise.resolve({
+                        hasText: n % 10 !== 0,
+                        label: null,
+                        thumbnail: null,
+                      })
+              : preparePdfPage,
+          )
+        ) {}
+      }
       await route.fulfill({
         status: response.statusCode,
         body: response.rawPayload,
@@ -316,7 +356,7 @@ async function pdfWorkspaceScenario(
       mimeType: "application/pdf",
       buffer: longReport
         ? longPdfFixture()
-        : readerCheck
+        : readerCheck && readerCheck !== "cross-page"
           ? longPdfFixture(4, readerCheck === "review")
           : followup === "restricted"
             ? restrictedPdfFixture()
@@ -770,6 +810,81 @@ async function pdfWorkspaceScenario(
       firstPdfLine,
       { timeout: 30_000 },
     );
+    if (readerCheck === "cross-page") {
+      const second = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(second.locator(".pdf-text-layer span").first()).toHaveText(
+        "Rotated finding.",
+      );
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      const log = form.getByRole("button", { name: "Log quote · Q" });
+      const confirm = workspace.getByRole("dialog", {
+        name: "Selection crosses a page break",
+      });
+      const scroll = workspace.getByLabel("PDF page reader");
+      await scroll.focus();
+      await selectAcrossPdfPages(workspace, false);
+      await expect(log).toBeEnabled();
+      await page.keyboard.press("q");
+      await expect(confirm).toContainText(secondPdfLine);
+      expect(quotePosts).toBe(0);
+      await page.keyboard.press("Escape");
+      await expect(confirm).toHaveCount(0);
+      expect(await page.evaluate(() => getSelection()?.toString())).toContain(
+        "Rotated",
+      );
+      // Reverse endpoints retain the same earlier-page part.
+      await selectAcrossPdfPages(workspace, true);
+      await log.click();
+      await expect(confirm).toContainText(secondPdfLine);
+      expect(quotePosts).toBe(0);
+      await selectText(second);
+      await expect(confirm).toHaveCount(0);
+      expect(quotePosts).toBe(0);
+      await selectAcrossPdfPages(workspace, true);
+      await page.evaluate(() =>
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (text: string) =>
+              sessionStorage.setItem("fixture-pdf-copy", text),
+          },
+        }),
+      );
+      await scroll.focus();
+      await selectAcrossPdfPages(workspace, true);
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect(
+        confirm.getByRole("button", { name: "Copy the page 1 part" }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => sessionStorage.getItem("fixture-pdf-copy")),
+      ).toBeNull();
+      await confirm.getByRole("button", { name: "Change selection" }).click();
+      await expect(confirm).toHaveCount(0);
+      await log.click();
+      await confirm
+        .getByRole("button", { name: "Log the page 1 part" })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(quotePosts).toBe(1);
+      expect(savedQuotes).toMatchObject([
+        { content: { text: secondPdfLine, highlight: { page: 1 } } },
+      ]);
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      const strip = workspace.getByRole("slider", { name: "PDF page strip" });
+      await expect(strip.locator('[title="Page 1 · quotes"]')).toBeVisible();
+      await strip.focus();
+      await strip.press("End");
+      await expect(
+        workspace.getByRole("textbox", { name: /PDF page number/ }),
+      ).toHaveValue("3");
+      await expect(
+        strip.locator('[title="Page 3 · image-only"]'),
+      ).toBeVisible();
+      return;
+    }
     if (viewerCopy) {
       await expect(
         workspace.getByText("Page —", { exact: true }),
@@ -838,7 +953,11 @@ async function pdfWorkspaceScenario(
           name: "finding, 3 mentions. Jump to next",
         });
         await expect(keyword).toBeEnabled({ timeout: 30_000 });
-        await expect(reader.locator(".pdf-search-ink > canvas")).toHaveCount(1);
+        await expect(
+          reader
+            .getByRole("group", { name: "PDF page 1" })
+            .locator(".pdf-search-ink > canvas"),
+        ).toHaveCount(1);
         await expect(
           reader.locator(
             ".pdf-search-ink .pdf-text-layer, .pdf-search-ink span",
@@ -876,7 +995,11 @@ async function pdfWorkspaceScenario(
           timeout: 30_000,
         });
         await expect(reader.locator(".pdf-find-active")).toHaveCount(1);
-        await expect(reader.locator(".pdf-find-match")).toHaveCount(1);
+        await expect(
+          reader
+            .getByRole("group", { name: "PDF page 1" })
+            .locator(".pdf-find-match"),
+        ).toHaveCount(1);
         await expect(
           reader.getByText("Not searched: 1 image-only page"),
         ).toBeVisible();
@@ -926,6 +1049,44 @@ async function pdfWorkspaceScenario(
             sessionStorage.getItem("fixture-pdf-copy"),
           ),
         ).toBe("Rotated finding.\n\n— Public record.pdf, p. v (PDF page 2)");
+        expect(quotePosts).toBe(0);
+        const first = reader.getByRole("group", { name: "PDF page 1" });
+        const pageBox = reader.getByRole("textbox", {
+          name: /PDF page number/,
+        });
+        await pageBox.fill("1");
+        await pageBox.press("Enter");
+        await expect(first.locator(".pdf-text-layer span").last()).toHaveText(
+          secondPdfLine,
+        );
+        await expect(
+          rotated.locator(".pdf-text-layer span").first(),
+        ).toHaveText("Rotated finding.");
+        await reader.getByLabel("PDF page reader").focus();
+        await selectAcrossPdfPages(reader, true);
+        await reader
+          .getByRole("button", { name: "Copy with citation" })
+          .click();
+        const confirm = reader.getByRole("dialog", {
+          name: "Selection crosses a page break",
+        });
+        await expect(confirm).toContainText(secondPdfLine);
+        await viewer.keyboard.press("Escape");
+        await expect(confirm).toHaveCount(0);
+        await expect(
+          reader.getByRole("button", { name: "Copy with citation" }),
+        ).toBeEnabled();
+        await reader
+          .getByRole("button", { name: "Copy with citation" })
+          .click();
+        await confirm
+          .getByRole("button", { name: "Copy the page 1 part" })
+          .click();
+        await expect
+          .poll(() =>
+            viewer.evaluate(() => sessionStorage.getItem("fixture-pdf-copy")),
+          )
+          .toBe(secondPdfLine + "\n\n— Public record.pdf, p. iv (PDF page 1)");
         expect(quotePosts).toBe(0);
       } finally {
         await viewer.close();
@@ -1129,7 +1290,9 @@ async function pdfWorkspaceScenario(
           scroll.evaluate((element) => {
             const selection = window.getSelection()!;
             const last = [
-              ...element.querySelectorAll(".pdf-text-layer span"),
+              ...element.querySelectorAll(
+                '[data-pdf-page="1"] .pdf-text-layer span',
+              ),
             ].at(-1)!;
             if (!last.contains(selection.focusNode) || selection.isCollapsed)
               return { text: selection.toString(), visible: false };
@@ -1725,5 +1888,20 @@ test("search hits, light keywords, role-only quotes and zoom from a logged quote
     false,
     false,
     "review",
+  );
+});
+
+test("adjacent PDF ranges require confirmation for Log, Q and native copy, retain cancellation and reject replaced intent", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "cross-page",
   );
 });

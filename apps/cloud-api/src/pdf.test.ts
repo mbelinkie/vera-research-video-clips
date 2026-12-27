@@ -1896,6 +1896,29 @@ it("retains typed quote evidence without fabricated highlights, replays, and qua
     documentSha256: sha,
   });
   expect(selected.statusCode, selected.body).toBe(201);
+  // Both quote kinds contribute exactly once per physical page. Viewer
+  // readers receive the same bounded map, never another project's rows.
+  const second = await capture(path, owner, {
+    ...quoteRequest("strip-second-page", 2),
+    documentSha256: sha,
+  });
+  expect(second.statusCode, second.body).toBe(201);
+  const summary = (actor: string, root = path) =>
+    cloud.inject({
+      url: root + "/quote-pages",
+      headers: auth(actor),
+    });
+  for (const actor of [owner, viewer]) {
+    const result = await summary(actor);
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toEqual({ documentSha256: sha, pages: [1, 2] });
+  }
+  const outsider = await user("PDF strip outsider");
+  expect((await summary(outsider)).statusCode).toBe(403);
+  const other = await project(owner);
+  expect((await summary(owner, other + "/pdfs/" + sourceId)).statusCode).toBe(
+    404,
+  );
   expect(
     (
       await cloud.inject({
