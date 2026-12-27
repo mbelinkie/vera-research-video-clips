@@ -10311,6 +10311,16 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
         idempotencyKey: randomUUID(),
       }),
     );
+    // Another source, without the keyword.
+    const saved = await json<{ id: string }>(
+      await api(context, base + "/sources", "POST", {
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: {
+          title: { value: "Synthetic saved page", state: "confirmed" },
+        },
+      }),
+    );
     // No scan worker runs here: report the finished count, and let the server
     // answer the filtered list with every other filter the page sent.
     await page.route(
@@ -10344,8 +10354,11 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
       async (route) => {
         const url = new URL(route.request().url());
         url.searchParams.delete("keywordId");
+        const response = await route.fetch({ url: url.toString() });
+        const rows = (await response.json()) as { id: string }[];
         await route.fulfill({
-          response: await route.fetch({ url: url.toString() }),
+          response,
+          json: rows.filter(({ id }) => id !== saved.id),
         });
       },
     );
@@ -10379,6 +10392,50 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
     await search.fill("no such source");
     await expect(video).toHaveCount(0);
     await openCount();
+
+    const hide = async (id: string) => {
+      const { version } = await json<{ version: number }>(
+        await api(context, `${base}/sources/${id}`),
+      );
+      await json(
+        await api(context, `${base}/sources/${id}`, "PATCH", {
+          expectedVersion: version,
+          hidden: true,
+        }),
+      );
+      await page.reload();
+      await openProjectInUi(page, project.id);
+    };
+    const showHidden = (count: number) =>
+      page.getByRole("button", { name: `Show hidden (${count})` });
+    const back = page.getByRole("button", { name: "← Back to Sources" });
+    // From the hidden sources, a count still opens the source that is not.
+    await hide(saved.id);
+    await showHidden(1).click();
+    await expect(back).toBeVisible();
+    await expect(video).toHaveCount(0);
+    await openCount();
+    await expect(showHidden(1)).toBeVisible();
+
+    // When every counted source is hidden, the count opens the hidden ones,
+    // wherever it was clicked from.
+    const [{ id: videoId }] = await json<[{ id: string }]>(
+      await api(context, base + "/sources?hidden=exclude&limit=10"),
+    );
+    await hide(videoId);
+    await expect(showHidden(2)).toBeVisible();
+    await expect(video).toHaveCount(0);
+    await openCount();
+    await expect(back).toBeVisible();
+    // The way back stays the person's own choice.
+    await back.click();
+    await expect(video).toHaveCount(0);
+    await expect(showHidden(2)).toBeVisible();
+    await showHidden(2).click();
+    await openCount();
+    await page.getByRole("button", { name: "Clear keyword filter" }).click();
+    await expect(showHidden(2)).toBeVisible();
+    await expect(video).toHaveCount(0);
   } finally {
     await context.close();
   }

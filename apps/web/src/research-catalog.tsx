@@ -297,15 +297,19 @@ export function ResearchCatalog({
   const keywordFilterRef = useRef<HTMLButtonElement>(null);
   const [showHidden, setShowHidden] = useState(false);
   const previousKeyword = useRef<typeof keywordSources>(undefined);
+  // A count just opened, until its first list has loaded.
+  const openingKeyword = useRef<typeof keywordSources>(undefined);
   useLayoutEffect(() => {
     if (!sources || previousKeyword.current === keywordSources) return;
     previousKeyword.current = keywordSources;
+    openingKeyword.current = keywordSources;
+    // Clearing the keyword goes back to the normal list too.
+    setShowHidden(false);
     if (keywordSources) {
       // A count covers the whole project, so no earlier filter may hide its
       // sources. Each click on a count is a new object, even for one keyword.
       setQuery("");
       setFilters(emptyFilters);
-      setShowHidden(false);
     } else
       setFilters((current) =>
         current.page ? { ...current, page: 0 } : current,
@@ -623,6 +627,23 @@ export function ResearchCatalog({
     error,
     refused,
   } = useResearchRead(load, active && targetPageReady, refresh + retry, true);
+  // Counts include hidden sources. When a count's sources are all hidden, open
+  // those rather than an empty list. Only once: after that the person chooses.
+  const unfiltered =
+    !query && !filters.query && !filters.kind && !filters.topic;
+  useEffect(() => {
+    if (
+      !openingKeyword.current ||
+      openingKeyword.current !== keywordSources ||
+      !unfiltered ||
+      showHidden ||
+      !pageData ||
+      !counts
+    )
+      return;
+    openingKeyword.current = undefined;
+    if (!pageData.length && counts.hidden > 0) setShowHidden(true);
+  }, [counts, keywordSources, pageData, showHidden, unfiltered]);
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
   const data = emptyNew && pageData ? emptyLibraryPage : pageData;
@@ -1876,6 +1897,7 @@ export function ResearchCatalog({
                   onKind: (value) =>
                     update("kind", value === "any" ? "" : value),
                   onToggleHidden: () => {
+                    openingKeyword.current = undefined;
                     setShowHidden(!listingHidden);
                     setFilters((current) => ({ ...current, page: 0 }));
                     setFocusTarget("");
