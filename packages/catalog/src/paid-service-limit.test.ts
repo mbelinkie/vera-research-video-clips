@@ -177,7 +177,16 @@ describe("monthly project spending", () => {
         options,
         providers,
       ),
-    ).toEqual({ estimateMicros: 4 });
+    ).toEqual({ estimateMicros: 82 });
+    expect(
+      estimateBatchPaidWork(
+        [ready, { ...ready, inputIndex: 1, sourceLanguage: "en-US" }],
+        BatchOptionsSchema.parse({
+          translationConsent: options.translationConsent,
+        }),
+        providers,
+      ),
+    ).toEqual({ estimateMicros: 156 });
     expect(
       estimateBatchPaidWork([reuse, duplicate], options, providers),
     ).toBeNull();

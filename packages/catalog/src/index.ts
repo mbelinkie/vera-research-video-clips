@@ -585,7 +585,7 @@ import {
   requireRevivedHoldFits,
   type PaidStartClaim,
 } from "./paid-service-requests.ts";
-import { updateMonthlyLimit } from "./paid-service-limit.ts";
+import { isNewBatchWork, updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
@@ -14915,7 +14915,16 @@ export class SharedProjectCatalog {
       }
       let transcriptionGrantId: string | undefined;
       let translationGrantId: string | undefined;
-      const consents = batchProviderConsents(input.options);
+      const hasNewWork =
+        Boolean(input.paidStart) || input.items.some(isNewBatchWork);
+      const options = hasNewWork
+        ? input.options
+        : {
+            ...input.options,
+            transcriptionExecutionPolicy: localTranscriptionPolicy,
+            translationConsent: undefined,
+          };
+      const consents = batchProviderConsents(options);
       if (
         input.paidStart &&
         (!approvedRequest ||
@@ -14949,7 +14958,8 @@ export class SharedProjectCatalog {
               consent.service,
             );
         }
-        // Only this transaction can mint authority for its actual new batch.
+        // Lock the providers before pricing. A refused estimate rolls back
+        // these grants together with the batch.
         for (const consent of consents) {
           const grantId = await insertBatchProviderAuthority(
             tx,
@@ -14957,6 +14967,9 @@ export class SharedProjectCatalog {
             input.projectId,
             consent,
             this.now(),
+            consent.service === "translation" && !input.paidStart
+              ? input.acceptedEstimateMicros
+              : undefined,
           );
           if (consent.service === "transcription")
             transcriptionGrantId = grantId;
@@ -14984,7 +14997,7 @@ export class SharedProjectCatalog {
         actor.userId,
         input.projectId,
         input.name,
-        input.options,
+        options,
         createdAt,
         "manual",
         undefined,
@@ -15003,7 +15016,7 @@ export class SharedProjectCatalog {
           actor,
           input.projectId,
           batchId,
-          input.options,
+          options,
           item,
           createdAt,
           true,
@@ -22634,6 +22647,11 @@ export class SharedProjectCatalog {
              )
              AND coalesce(payload->'translationConsent', 'null'::jsonb)
                  = $7::jsonb
+             AND (NOT $12::boolean OR payload ? 'paidRequestId' OR EXISTS (
+               SELECT 1 FROM cloud_provider_launch_grants launch
+               WHERE launch.id = (payload->>'translationGrantId')::uuid
+                 AND launch.accepted_estimate_micros IS NOT NULL
+             ))
              AND coalesce(payload->'transcriptionExecutionPolicy',
                           '{"schemaVersion":1,"execution":"local","fallback":"local"}'::jsonb)
                  = $8::jsonb
@@ -22654,6 +22672,7 @@ export class SharedProjectCatalog {
             payload.creatorReportedLanguage ?? "",
             JSON.stringify(payload.languageDecision ?? null),
             allowMixedIntakePolicy,
+            Boolean(translationGrantId && !paidRequestId),
           ],
         );
         if (equivalent.rows[0] && paidRequestId)
@@ -22812,11 +22831,14 @@ export class SharedProjectCatalog {
     const earlier = await this.database.query<DbRow>(
       `SELECT j.id, j.idempotency_key, j.state,
               j.payload->'translationConsent'->>'provider' AS translation_provider,
+              launch.accepted_estimate_micros IS NOT NULL AS translation_estimate_accepted,
               EXISTS (
                 SELECT 1 FROM transcription_batch_items bi
                 WHERE bi.job_id = j.id AND bi.error_code = $4
               ) AS paid_translation_missed
        FROM jobs j
+       LEFT JOIN cloud_provider_launch_grants launch
+         ON launch.id = (j.payload->>'translationGrantId')::uuid
        WHERE j.project_id = $1 AND j.kind = 'transcription'
          AND j.payload->>'catalogVideoId' = $2
          AND (${stored} = ${wanted} OR starts_with(${stored}, ${wanted} || ':start-'))
@@ -22826,7 +22848,9 @@ export class SharedProjectCatalog {
     const newest = earlier.rows[0];
     if (!newest) return key;
     const active = earlier.rows.find(
-      (job) => !["failed", "canceled", "complete"].includes(String(job.state)),
+      (job) =>
+        !["failed", "canceled", "complete"].includes(String(job.state)) &&
+        (!job.translation_provider || job.translation_estimate_accepted),
     );
     if (active) return String(active.idempotency_key);
     const operationIds = (job: DbRow) => [

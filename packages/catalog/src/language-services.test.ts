@@ -18,6 +18,7 @@ import {
 
 import {
   deterministicProviderOperationId,
+  insertBatchProviderAuthority,
   LanguageServiceConflictError,
   LanguageServiceControlPlane,
   LanguageServiceIdempotencyError,
@@ -346,20 +347,7 @@ describe("language-service control plane", () => {
       expectedVersion: 1,
       idempotencyKey: "enable-operation-provider",
     });
-    const access = await insertAccessRequest(database, user);
-    const approved = await catalog.decideProviderAccess(admin, access.id, {
-      action: "approve",
-      expectedVersion: 1,
-      idempotencyKey: "approve-operation-provider",
-    });
-    const grant = await insertAccountGrant(database, user, approved.id);
-    const jobId = randomUUID();
     const batchId = randomUUID();
-    const operationId = deterministicProviderOperationId(
-      jobId,
-      "translation",
-      "fixture-translate",
-    );
     const projectId = randomUUID();
     await database.query(
       "INSERT INTO projects (id,name,created_by) VALUES ($1,'Paid fixture',$2)",
@@ -369,18 +357,43 @@ describe("language-service control plane", () => {
       "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'owner')",
       [projectId, user.userId],
     );
+    const grantId = await insertBatchProviderAuthority(
+      asCloudDatabase(database),
+      user,
+      projectId,
+      {
+        providerId: "fixture-translate",
+        service: "translation",
+        disclosureVersion: 1,
+        consentAccepted: true,
+      },
+      new Date("2026-08-26T12:00:00Z"),
+      150_000,
+    );
     await database.query(
       `INSERT INTO transcription_batches
          (id,project_id,name,execution_location,created_by,translation_provider,
           translation_disclosure_version,translation_consent_accepted_at,translation_grant_id)
        VALUES ($1,$2,'Claimed fixture','local',$3,'fixture-translate',1,now(),$4)`,
-      [batchId, projectId, user.userId, grant.id],
+      [batchId, projectId, user.userId, grantId],
     );
-    await database.query(
-      `INSERT INTO jobs (id,project_id,kind,state,idempotency_key,attempt,payload)
-       VALUES ($1,$2,'transcription','claimed',$3,1,$4)`,
-      [jobId, projectId, `fixture:${jobId}`, JSON.stringify({ batchId })],
-    );
+    const newJob = async () => {
+      const jobId = randomUUID();
+      await database.query(
+        `INSERT INTO jobs (id,project_id,kind,state,idempotency_key,attempt,payload)
+         VALUES ($1,$2,'transcription','claimed',$3,1,$4)`,
+        [jobId, projectId, `fixture:${jobId}`, JSON.stringify({ batchId })],
+      );
+      return {
+        jobId,
+        operationId: deterministicProviderOperationId(
+          jobId,
+          "translation",
+          "fixture-translate",
+        ),
+      };
+    };
+    const { jobId, operationId } = await newJob();
     await database.query(
       `INSERT INTO worker_leases (job_id,worker_id,attempt,claimed_at,heartbeat_at,expires_at)
        VALUES ($1,$2,1,'2026-08-26T15:00:00Z','2026-08-26T15:00:00Z','2026-08-26T16:00:00Z')`,
@@ -398,7 +411,7 @@ describe("language-service control plane", () => {
         1,
         "fixture-translate",
       ),
-    ).resolves.toEqual({ grantId: grant.id, projectId });
+    ).resolves.toEqual({ grantId: grantId, projectId });
     await expect(
       projectCatalog.requireClaimedTranslationGrant(
         user,
@@ -413,7 +426,7 @@ describe("language-service control plane", () => {
       projectId,
       providerId: "fixture-translate",
       service: "translation" as const,
-      grantId: grant.id,
+      grantId: grantId,
       attempt: 1,
       policySnapshot: {
         schemaVersion: 1,
@@ -477,8 +490,7 @@ describe("language-service control plane", () => {
         projectId: otherProjectId,
       }),
     ).rejects.toMatchObject({
-      code: "paid_service_not_allowed",
-      decision: "not_for_viewers",
+      code: "paid_terms_changed",
     });
     const db = asCloudDatabase(database);
     const now = new Date("2026-08-26T15:00:00.000Z");
@@ -581,12 +593,18 @@ describe("language-service control plane", () => {
       [projectId],
     );
     await catalog.beginProviderOperation(operation);
+    // Valid job authority cannot reclaim an operation from another project.
+    await database.query(
+      "UPDATE cloud_provider_operations SET project_id=$2 WHERE id=$1",
+      [operationId, otherProjectId],
+    );
     await expect(
-      catalog.beginProviderOperation({
-        ...operation,
-        projectId: otherProjectId,
-      }),
+      catalog.beginProviderOperation(operation),
     ).rejects.toBeInstanceOf(LanguageServiceConflictError);
+    await database.query(
+      "UPDATE cloud_provider_operations SET project_id=$2 WHERE id=$1",
+      [operationId, projectId],
+    );
     await expect(
       catalog.beginProviderOperation({
         ...operation,
@@ -615,7 +633,7 @@ describe("language-service control plane", () => {
     );
     await expect(
       catalog.beginProviderOperation({ ...operation, jobId: randomUUID() }),
-    ).rejects.toBeInstanceOf(LanguageServiceConflictError);
+    ).rejects.toMatchObject({ code: "paid_terms_changed" });
     await catalog.beginProviderOperation(operation);
     expect(
       (
@@ -690,11 +708,9 @@ describe("language-service control plane", () => {
       { limitMicros: null, expectedVersion: 3 },
       now.toISOString(),
     );
-    const failedId = randomUUID();
-    await catalog.beginProviderOperation({
-      ...operation,
-      operationId: failedId,
-    });
+    const failed = await newJob();
+    const failedId = failed.operationId;
+    await catalog.beginProviderOperation({ ...operation, ...failed });
     expect((await readSpending(db, projectId, now)).heldMicros).toBe(150_000);
     await catalog.finishProviderOperation({
       operationId: failedId,
@@ -717,11 +733,9 @@ describe("language-service control plane", () => {
     ).toEqual({ state: "failed", cleanup_state: "failed" });
 
     // Canceled work frees its hold too, and what Amazon charges is spent.
-    const canceledId = randomUUID();
-    await catalog.beginProviderOperation({
-      ...operation,
-      operationId: canceledId,
-    });
+    const canceled = await newJob();
+    const canceledId = canceled.operationId;
+    await catalog.beginProviderOperation({ ...operation, ...canceled });
     expect((await readSpending(db, projectId, now)).heldMicros).toBe(150_000);
     await catalog.finishProviderOperation({
       operationId: canceledId,
@@ -742,11 +756,9 @@ describe("language-service control plane", () => {
       cleanup: "failed",
       billed: true,
     } as const;
-    const unmeasuredId = randomUUID();
-    await catalog.beginProviderOperation({
-      ...operation,
-      operationId: unmeasuredId,
-    });
+    const unmeasuredJob = await newJob();
+    const unmeasuredId = unmeasuredJob.operationId;
+    await catalog.beginProviderOperation({ ...operation, ...unmeasuredJob });
     await catalog.finishProviderOperation({
       ...unmeasured,
       operationId: unmeasuredId,
@@ -758,11 +770,9 @@ describe("language-service control plane", () => {
     });
 
     // Not even an estimate: it stays open as uncertain, never as free.
-    const unknownId = randomUUID();
-    await catalog.beginProviderOperation({
-      ...operation,
-      operationId: unknownId,
-    });
+    const unknown = await newJob();
+    const unknownId = unknown.operationId;
+    await catalog.beginProviderOperation({ ...operation, ...unknown });
     await database.query(
       "UPDATE cloud_provider_operations SET hold_micros = NULL WHERE id = $1",
       [unknownId],
