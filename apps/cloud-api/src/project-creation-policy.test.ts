@@ -92,6 +92,17 @@ test("Research access distinguishes configured Administrator from actual members
     const project = await local.createProject(owner, {
       name: "Research access fixture",
     });
+    const ownProject = await local.createProject(administrator, {
+      name: "Administrator's own fixture",
+    });
+    const list = (actor: typeof administrator, server = app) =>
+      server.inject({
+        method: "GET",
+        url: "/api/projects",
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+      });
     const get = (
       actor: typeof administrator,
       suffix = "research-access",
@@ -118,6 +129,44 @@ test("Research access distinguishes configured Administrator from actual members
       (await get(administrator, "research-access", localApp)).statusCode,
     ).toBe(403);
     expect((await get(outsider)).statusCode).toBe(403);
+    const listed = await list(administrator);
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toMatchObject([
+      {
+        id: ownProject.id,
+        currentUserRole: "owner",
+        administratorAccess: { membershipRole: "owner" },
+      },
+      {
+        id: project.id,
+        currentUserRole: "owner",
+        administratorAccess: { membershipRole: null },
+        ownerDisplayName: "Owner",
+        memberCount: 1,
+      },
+    ]);
+    expect((await list(outsider)).json()).toEqual([]);
+    const ownerList = (await list(owner)).json();
+    expect(ownerList).toHaveLength(1);
+    expect(ownerList[0]).not.toHaveProperty("administratorAccess");
+    expect(
+      (await list(administrator, localApp))
+        .json()
+        .map((row: { id: string }) => row.id),
+    ).toEqual([ownProject.id]);
+    expect((await get(administrator, "release")).json()).toMatchObject({
+      id: project.id,
+      currentUserRole: "owner",
+      administratorAccess: { membershipRole: null },
+      ownerDisplayName: "Owner",
+    });
+    const roster = await get(administrator, "members");
+    expect(roster.statusCode).toBe(200);
+    expect(roster.json()).toMatchObject([
+      { userId: owner.userId, role: "owner" },
+    ]);
+    expect((await get(outsider, "members")).statusCode).toBe(403);
+    expect((await get(outsider, "release")).statusCode).toBe(403);
     expect((await get(owner)).json()).toMatchObject({
       kind: "member",
       effectiveRole: "owner",
@@ -137,11 +186,22 @@ test("Research access distinguishes configured Administrator from actual members
       effectiveRole: "owner",
       membership: member.json().membership,
     });
+    expect((await get(administrator, "release")).json()).toMatchObject({
+      currentUserRole: "owner",
+      administratorAccess: { membershipRole: "viewer" },
+      memberCount: 2,
+    });
+    expect((await get(administrator, "members")).json()).toMatchObject([
+      { userId: owner.userId, role: "owner" },
+      { userId: administrator.userId, role: "viewer" },
+    ]);
     await database.query(
       "UPDATE users SET admission_disabled=true WHERE id=$1",
       [administrator.userId],
     );
     expect((await get(administrator)).statusCode).toBe(403);
+    expect((await get(administrator, "members")).statusCode).toBe(403);
+    expect((await list(administrator)).statusCode).not.toBe(200);
   } finally {
     await app.close();
     await localApp.close();

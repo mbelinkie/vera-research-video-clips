@@ -1129,6 +1129,11 @@ export const ProjectSummarySchema = z
     archivedByDisplayName: UserSchema.shape.displayName.optional(),
     archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
+    /** Present only for the configured VERA Administrator. The effective
+     * role above governs project actions; this is their real membership. */
+    administratorAccess: z
+      .strictObject({ membershipRole: ProjectRoleSchema.nullable() })
+      .optional(),
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);

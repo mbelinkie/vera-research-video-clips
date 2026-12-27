@@ -602,7 +602,10 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
-import { readResearchProjectAccess } from "./project-authority.ts";
+import {
+  isVeraAdministrator,
+  readResearchProjectAccess,
+} from "./project-authority.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import {
@@ -4445,22 +4448,39 @@ export class SharedProjectCatalog {
     writableOnly = false,
     /** The home page's main list leaves archived projects out (#286). */
     state: "active" | "archived" = "active",
+    /** Account-personal views are not widened by project authority. */
+    membersOnly = false,
   ): Promise<ProjectSummary[]> {
     await this.requireRegistered(actor);
+    const administrator =
+      !membersOnly &&
+      (await isVeraAdministrator(this.sql, actor, this.hostedProjectCreation));
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
-              p.state, p.created_at, p.updated_at, pm.role AS current_user_role,
+              p.state, p.created_at, p.updated_at,
+              CASE WHEN $5::boolean THEN 'owner' ELSE pm.role END AS current_user_role,
+              pm.role AS membership_role, $5::boolean AS administrator_access,
               (SELECT count(*)::integer FROM project_members members
                WHERE members.project_id = p.id) AS member_count,
               ${RELEASE_SUMMARY_COLUMNS}
        FROM projects p
-       JOIN project_members pm ON pm.project_id = p.id
+       JOIN users account ON account.id = $1 AND account.external_subject = $6
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
-       WHERE pm.user_id = $1 AND p.state = $3
+       WHERE (pm.user_id IS NOT NULL OR $5::boolean) AND p.state = $3
          AND (NOT $2::boolean
+              OR $5::boolean
               OR pm.role IN ('owner','administrator','editor','researcher'))
-       ORDER BY p.updated_at DESC`,
-      [actor.userId, writableOnly, state, this.now().toISOString()],
+       ORDER BY (pm.user_id IS NULL), p.updated_at DESC`,
+      [
+        actor.userId,
+        writableOnly,
+        state,
+        this.now().toISOString(),
+        administrator,
+        actor.externalSubject,
+      ],
     );
     return result.rows.map((row) => mapProjectSummary(row));
   }
@@ -4868,7 +4888,7 @@ export class SharedProjectCatalog {
   ): Promise<AccountPaidServices> {
     return this.transaction(
       async () => {
-        const projects = await this.listProjects(actor);
+        const projects = await this.listProjects(actor, false, "active", true);
         const store = new PaidServiceStore(this.database);
         const result = [];
         for (const project of projects) {
@@ -4928,20 +4948,37 @@ export class SharedProjectCatalog {
     projectId: string,
     includeRelease = true,
   ): Promise<ProjectSummary> {
-    await this.authorize(actor, projectId, "read");
+    await this.requireRegistered(actor);
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
-              p.state, p.created_at, p.updated_at, pm.role AS current_user_role,
+              p.state, p.created_at, p.updated_at,
+              CASE WHEN $4::boolean THEN 'owner' ELSE pm.role END AS current_user_role,
+              pm.role AS membership_role, $4::boolean AS administrator_access,
               (SELECT count(*)::integer FROM project_members members
                WHERE members.project_id = p.id) AS member_count,
               ${RELEASE_SUMMARY_COLUMNS.replaceAll("$4", "$3")}
        FROM projects p
-       JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
+       JOIN users account ON account.id = $2 AND account.external_subject = $5
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
-       WHERE p.id = $1 AND p.state <> 'closed'`,
-      [projectId, actor.userId, this.now().toISOString()],
+       WHERE p.id = $1 AND p.state <> 'closed'
+         AND (pm.user_id IS NOT NULL OR $4::boolean)`,
+      [
+        projectId,
+        actor.userId,
+        this.now().toISOString(),
+        administrator,
+        actor.externalSubject,
+      ],
     );
-    if (!result.rows[0]) throw new CatalogNotFoundError();
+    if (!result.rows[0])
+      throw new AuthorizationError("You do not have access to this project.");
     return mapProjectSummary(result.rows[0], includeRelease);
   }
 
@@ -8946,19 +8983,27 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
   ): Promise<ProjectMemberRosterEntry[]> {
-    // Bind the roster and contact disclosure to the same live membership query.
+    // Bind the roster and contact disclosure to the same live account query.
+    // Only actual membership rows are returned, even for the Administrator.
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const result = await this.database.query<DbRow>(
       `SELECT pm.project_id, pm.user_id, pm.role, pm.version,
               pm.created_at, pm.updated_at, u.handle,
               COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name,
-              requester.role AS requester_role,
-              CASE WHEN requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
+              CASE WHEN $5::boolean THEN 'owner' ELSE requester.role END AS requester_role,
+              CASE WHEN $5::boolean OR requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
        FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id AND p.state <> 'closed'
        JOIN users u ON u.id = pm.user_id
-       JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = $3
-       JOIN users account ON account.id = requester.user_id AND account.external_subject = $4 AND NOT account.admission_disabled
+       JOIN users account ON account.id = $3 AND account.external_subject = $4
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       LEFT JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = account.id
        LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id AND e.observed_at > $2
-       WHERE pm.project_id = $1
+       WHERE pm.project_id = $1 AND (requester.user_id IS NOT NULL OR $5::boolean)
        ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'administrator' THEN 1 ELSE 2 END,
                 u.normalized_handle, u.id`,
       [
@@ -8966,6 +9011,7 @@ export class SharedProjectCatalog {
         this.memberEmailCutoff(),
         actor.userId,
         actor.externalSubject,
+        administrator,
       ],
     );
     if (!result.rows.length)
@@ -26365,6 +26411,9 @@ function mapProjectSummary(row: DbRow, includeRelease = true): ProjectSummary {
     ...mapProject(row),
     ...(row.state !== "active" && { state: row.state }),
     currentUserRole: row.current_user_role,
+    ...(row.administrator_access === true && {
+      administratorAccess: { membershipRole: row.membership_role ?? null },
+    }),
     memberCount: Number(row.member_count),
     ...(includeRelease &&
       row.release_revision != null && {
