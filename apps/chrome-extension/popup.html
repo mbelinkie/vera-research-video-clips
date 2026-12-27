@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>VERA Research Capture</title>
+    <title>VERA</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -38,15 +38,17 @@
     </style>
   </head>
   <body>
-    <h1>Send to VERA Research</h1>
-    <button type="button" data-kind="quote" hidden disabled>
-      Log selected quote
-    </button>
-    <button type="button" data-kind="page" hidden disabled>
-      Save current page
+    <h1>VERA</h1>
+    <button type="button" data-kind="quote" hidden disabled>Log quote</button>
+    <button type="button" data-kind="page" hidden disabled>Save page</button>
+    <p id="source-title"></p>
+    <p id="selected-words" hidden></p>
+    <p id="shortcuts"></p>
+    <button type="button" data-kind="youtube-moment" hidden disabled>
+      Save this moment
     </button>
     <button type="button" data-kind="youtube" hidden disabled>
-      Send YouTube video
+      Save whole video
     </button>
     <button type="button" data-kind="pdf" hidden disabled>Save PDF</button>
     <p id="status" role="status" aria-live="polite">

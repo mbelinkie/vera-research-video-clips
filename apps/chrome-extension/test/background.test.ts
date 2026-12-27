@@ -70,6 +70,7 @@ function createFixture(
     missingDocumentId?: boolean;
     documentType?: string;
     rejectDocumentType?: boolean;
+    toolbarSelection?: string;
   } = {},
 ) {
   const runtimeOnMessage = event();
@@ -199,6 +200,16 @@ function createFixture(
       executeScript: vi.fn(async (input: { func?: Function }) => {
         if (input.func) {
           if (options.rejectDocumentType) throw new Error("Restricted viewer");
+          if (input.func.toString().includes("getSelection"))
+            return [
+              {
+                frameId: 0,
+                result: {
+                  title: "Fixture article",
+                  selection: options.toolbarSelection ?? "",
+                },
+              },
+            ];
           return [{ frameId: 0, result: options.documentType ?? "text/html" }];
         }
         return options.missingDocumentId
@@ -521,6 +532,70 @@ describe("PDF capture", () => {
       ).toEqual({ ok: true, pdf: false });
     },
   );
+});
+
+describe("toolbar state", () => {
+  it.each([
+    { url: source.url, toolbarSelection: "", kind: "page" },
+    { url: source.url, toolbarSelection: "Exact quote", kind: "quote" },
+    {
+      url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      toolbarSelection: "",
+      kind: "youtube",
+    },
+    { url: "chrome://settings/", toolbarSelection: "", kind: "restricted" },
+    { url: "file:///test.pdf", toolbarSelection: "", kind: "local-pdf" },
+  ])(
+    "classifies $kind without capturing",
+    async ({ url, toolbarSelection, kind }) => {
+      const fixture = createFixture({
+        activeTab: { ...source, url },
+        toolbarSelection,
+      });
+      await loadWorker(fixture.chrome);
+      const message = { type: "vera.capture.toolbar-state" };
+      expect(
+        await runtimeMessage(fixture, message, {
+          url: fixture.chrome.runtime.getURL("popup.html"),
+        }),
+      ).toMatchObject({ ok: true, kind });
+      expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+      expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
+      expect(
+        await runtimeMessage(fixture, message, { url: source.url }),
+      ).toEqual({ ok: false });
+    },
+  );
+  it("does not offer dead buttons on an HTTP page Chrome refuses to read", async () => {
+    const fixture = createFixture({ rejectDocumentType: true });
+    await loadWorker(fixture.chrome);
+    expect(
+      await runtimeMessage(
+        fixture,
+        { type: "vera.capture.toolbar-state" },
+        { url: fixture.chrome.runtime.getURL("popup.html") },
+      ),
+    ).toEqual({ ok: true, kind: "restricted" });
+  });
+  it("opens the ordinary verified YouTube capture in moment mode", async () => {
+    const fixture = createFixture({
+      activeTab: {
+        ...source,
+        url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      },
+    });
+    await loadWorker(fixture.chrome);
+    const result = await runtimeMessage(
+      fixture,
+      { type: "vera.capture.start", kind: "youtube-moment" },
+      { url: fixture.chrome.runtime.getURL("popup.html") },
+    );
+    expect(result.ok).toBe(true);
+    expect(await readDraft(fixture, result, 100)).toMatchObject({
+      kind: "youtube",
+      initialMoment: true,
+    });
+  });
 });
 
 describe("capture worker", () => {

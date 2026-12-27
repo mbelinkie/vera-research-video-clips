@@ -395,6 +395,10 @@ async function load() {
         time.disabled = false;
         timeText.textContent = "Capture current time";
         youtubeMode(false);
+        if (draft.initialMoment) {
+          time.checked = true;
+          void probeYouTubeTime();
+        }
       }
       if (draft.kind === "quote") {
         byId("quote-fields").hidden = false;

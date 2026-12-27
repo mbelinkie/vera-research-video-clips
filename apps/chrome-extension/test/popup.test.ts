@@ -2,9 +2,20 @@ import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 
-it.each([true, false])(
-  "offers only the appropriate toolbar actions (PDF: %s)",
-  async (pdf) => {
+it.each([
+  { kind: "pdf", actions: ["pdf"], message: "" },
+  { kind: "page", actions: ["page"], message: "" },
+  { kind: "quote", actions: ["quote"], message: "" },
+  { kind: "youtube", actions: ["youtube-moment", "youtube"], message: "" },
+  {
+    kind: "restricted",
+    actions: [],
+    message: "Chrome won't let VERA read this page.",
+  },
+  { kind: "local-pdf", actions: [], message: "Add this file in Research." },
+])(
+  "offers only actions for $kind and actual shortcuts",
+  async ({ kind, actions, message }) => {
     const html = await readFile(
       new URL("../popup.html", import.meta.url),
       "utf8",
@@ -21,27 +32,47 @@ it.each([true, false])(
       disabled: tag.includes("disabled"),
       addEventListener: vi.fn(),
     }));
-    const sendMessage = vi.fn(async () => ({ ok: true, pdf }));
+    const nodes = new Map<string, { textContent: string; hidden: boolean }>();
+    const node = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, { textContent: "", hidden: true });
+      return nodes.get(id)!;
+    };
+    const sendMessage = vi.fn(async () => ({
+      ok: true,
+      kind,
+      title: "Fixture article",
+      selection: "Selected words",
+    }));
     runInNewContext(script, {
-      document: {
-        querySelector: () => ({ textContent: "" }),
-        querySelectorAll: () => buttons,
+      document: { querySelector: node, querySelectorAll: () => buttons },
+      chrome: {
+        runtime: { sendMessage },
+        commands: {
+          getAll: async () => [
+            { name: "log-quote", shortcut: "Ctrl+Shift+L" },
+            { name: "save-page", shortcut: "" },
+          ],
+        },
       },
-      chrome: { runtime: { sendMessage } },
     });
     await vi.waitFor(() =>
-      expect(
-        buttons
-          .filter((button) => !button.hidden)
-          .map((button) => button.dataset.kind),
-      ).toEqual(pdf ? ["pdf"] : ["quote", "page", "youtube"]),
+      expect(node("#shortcuts").textContent).toBe(
+        "Log quote: Ctrl+Shift+L · Save page: Not set",
+      ),
     );
+    expect(
+      buttons
+        .filter((button) => !button.hidden)
+        .map((button) => button.dataset.kind),
+    ).toEqual(actions);
     expect(buttons.every((button) => button.disabled === button.hidden)).toBe(
       true,
     );
+    expect(node("#status").textContent).toBe(message);
+    expect(node("#source-title").textContent).toBe("Fixture article");
+    expect(node("#selected-words").hidden).toBe(kind !== "quote");
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
-      type: "vera.capture.tab-kind",
+      type: "vera.capture.toolbar-state",
     });
-    if (pdf) expect(html).toContain("Save PDF</button>");
   },
 );

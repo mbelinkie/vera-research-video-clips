@@ -394,6 +394,7 @@ function youtubeSessionValue(record) {
   return {
     requestId: record.payload.requestId,
     url: record.payload.url,
+    ...(record.payload.initialMoment === true && { initialMoment: true }),
     expiresAt: record.expiresAt,
     expectedUrl: record.expectedUrl,
     confirmTabId: record.confirmTabId,
@@ -468,6 +469,7 @@ async function restoreYouTubeRecord(requestIdValue) {
       kind: "youtube",
       requestId: requestIdValue,
       url: stored.url,
+      ...(stored.initialMoment === true && { initialMoment: true }),
     },
     sampleContext: stored.sampleContext,
     expiresAt: stored.expiresAt,
@@ -742,6 +744,49 @@ async function isPdfTab(tab) {
   return /\.pdf$/i.test(address.pathname);
 }
 
+async function toolbarState() {
+  const tab = await activeTab(undefined, true);
+  if (await isPdfTab(tab)) {
+    if ((await activeTab(tab.id, true)).url !== tab.url)
+      return { kind: "restricted" };
+    return {
+      kind: tab.url.startsWith("file:") ? "local-pdf" : "pdf",
+      title: textField(tab.title, 500) || "PDF",
+    };
+  }
+  if (!supportedPage(tab)) return { kind: "restricted" };
+  try {
+    const [main] = await chromeApi().scripting.executeScript({
+      target: { tabId: tab.id },
+      injectImmediately: true,
+      func: () => ({
+        selection: window.getSelection()?.toString().trim().slice(0, 500) ?? "",
+        title: document.title.slice(0, 500),
+      }),
+    });
+    const current = await activeTab(tab.id, true);
+    if (
+      current.url !== tab.url ||
+      !main?.result ||
+      typeof main.result.selection !== "string" ||
+      typeof main.result.title !== "string"
+    )
+      return { kind: "restricted" };
+    const youtube = Boolean(normalizeYouTubeUrl(tab.url));
+    const selection = youtube
+      ? ""
+      : textField(main.result.selection, 500) || "";
+    return {
+      kind: youtube ? "youtube" : selection ? "quote" : "page",
+      title:
+        textField(main.result.title, 500) || textField(tab.title, 500) || "",
+      selection,
+    };
+  } catch {
+    return { kind: "restricted" };
+  }
+}
+
 async function pdfDraft(tab) {
   if (tab.url?.startsWith("file:")) throw new Error(LOCAL_PDF_MESSAGE);
   const url = safePageUrl(tab.url);
@@ -771,6 +816,8 @@ async function pdfDraft(tab) {
 }
 
 async function startCapture({ kind, tabId, sourceUrl, title }) {
+  const initialMoment = kind === "youtube-moment";
+  if (initialMoment) kind = "youtube";
   if (kind === "page" || kind === "pdf") {
     const tab = await activeTab(tabId, true);
     if (await isPdfTab(tab)) {
@@ -791,8 +838,10 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   else if (kind === "page") payload = await capturePage(context);
   else if (kind === "still") payload = await captureStill(context, sourceUrl);
   else if (kind === "audio") payload = captureAudio(context, sourceUrl, title);
-  else if (kind === "youtube") payload = await captureYouTube(context);
-  else throw new Error("Unknown capture action");
+  else if (kind === "youtube") {
+    payload = await captureYouTube(context);
+    if (initialMoment) payload.initialMoment = true;
+  } else throw new Error("Unknown capture action");
   if (kind === "quote" || kind === "page")
     payload = { ...payload, ...(await longPageTarget(context, kind)) };
   await openConfirmation(
@@ -833,27 +882,37 @@ function createContextMenus() {
   const menus = [
     {
       id: "vera-log-quote",
-      title: "Log quote in VERA",
+      title: "Log quote",
       contexts: ["selection"],
     },
-    { id: "vera-save-page", title: "Save page in VERA", contexts: ["page"] },
+    { id: "vera-save-page", title: "Save page", contexts: ["page"] },
     {
       id: "vera-save-still",
-      title: "Save image as still in VERA",
+      title: "Save still",
       contexts: ["image"],
     },
-    { id: "vera-save-audio", title: "Save audio in VERA", contexts: ["link"] },
+    { id: "vera-save-audio", title: "Save audio", contexts: ["link"] },
     {
       id: "vera-send-youtube",
-      title: "Send YouTube video to VERA",
+      title: "Save whole video",
       contexts: ["page"],
-      targetUrlPatterns: [
+      documentUrlPatterns: [
         "*://youtube.com/*",
         "*://*.youtube.com/*",
         "*://youtu.be/*",
       ],
     },
   ];
+  menus.push({
+    id: "vera-save-moment",
+    title: "Save this moment",
+    contexts: ["page"],
+    documentUrlPatterns: [
+      "*://youtube.com/*",
+      "*://*.youtube.com/*",
+      "*://youtu.be/*",
+    ],
+  });
   chromeApi().contextMenus.removeAll(() => {
     for (const menu of menus) chromeApi().contextMenus.create(menu);
   });
@@ -876,6 +935,7 @@ chromeApi().contextMenus.onClicked.addListener((info, tab) => {
     "vera-save-still": "still",
     "vera-save-audio": "audio",
     "vera-send-youtube": "youtube",
+    "vera-save-moment": "youtube-moment",
   }[info.menuItemId];
   if (!kind) return;
   void invokeCapture(kind, tabId, sourceUrl, tab?.title);
@@ -983,6 +1043,17 @@ async function sampleYouTube(requestIdValue, sender) {
 
 chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return undefined;
+  if (message.type === "vera.capture.toolbar-state") {
+    if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void toolbarState().then(
+      (state) => sendResponse({ ok: true, ...state }),
+      () => sendResponse({ ok: false }),
+    );
+    return true;
+  }
   if (message.type === "vera.capture.tab-kind") {
     if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
       sendResponse({ ok: false });
@@ -1008,7 +1079,15 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     const kind = message.kind === "auto" ? null : message.kind;
     if (
       kind !== null &&
-      !["quote", "page", "still", "audio", "youtube", "pdf"].includes(kind)
+      ![
+        "quote",
+        "page",
+        "still",
+        "audio",
+        "youtube",
+        "youtube-moment",
+        "pdf",
+      ].includes(kind)
     ) {
       sendResponse({ ok: false, error: "Unknown capture action" });
       return false;
