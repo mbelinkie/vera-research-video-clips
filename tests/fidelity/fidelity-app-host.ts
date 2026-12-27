@@ -42,6 +42,7 @@ import {
   seedHomeFixture,
   HOME_FIXTURE_MODES,
 } from "./shell-fixture.ts";
+import { seedSounds } from "./sound-fixture.ts";
 import { seedLocalVideo } from "./local-video-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
@@ -59,6 +60,7 @@ if (
   mode !== "library-export" &&
   mode !== "library-extra-details" &&
   mode !== "local-video" &&
+  mode !== "sound" &&
   mode !== "transcript-pending" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
@@ -160,7 +162,7 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   observedAt: new Date(FIXED_TIME),
 });
 const actor = { userId: user.id, externalSubject: user.externalSubject };
-const { project, pageSourceId } = await seedSampleProject(
+const { project, pageSourceId, creators } = await seedSampleProject(
   catalog,
   actor,
   pinClock,
@@ -176,6 +178,10 @@ const releaseTranscript = await seedSampleTranscript(
   mode === "transcript-pending",
 );
 
+const transcribePublicAudio =
+  mode === "sound"
+    ? await seedSounds(catalog, project.id, actor, creators.maya, pinClock)
+    : undefined;
 if (mode === "local-video") await seedLocalVideo(catalog, actor, project.id);
 
 // Local export is a synthetic bridge receipt, never a real download/render.
@@ -270,6 +276,7 @@ const pageFixture =
   mode === "library-export" ||
   mode === "library-extra-details" ||
   mode === "local-video" ||
+  mode === "sound" ||
   mode === "transcript-pending"
     ? undefined
     : await seedPageFixture(
@@ -320,12 +327,20 @@ const app = createCloudApi({
   // The accepted Members design has Alex, the project's owner, create accounts.
   accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
+  ...(transcribePublicAudio ? { transcribePublicAudio } : {}),
 });
 if (releaseTranscript)
   app.post("/api/fixture/release-transcript", async (request, reply) => {
     if ((await auth.authenticate(request)).userId !== actor.userId)
       return reply.code(403).send();
-    await releaseTranscript();
+    // The fixture clock jumps a minute per catalog read. Concurrent browser
+    // polling must not spend the synthetic worker's lease during publication.
+    pinClock(catalogNow().toISOString());
+    try {
+      await releaseTranscript();
+    } finally {
+      pinClock(null);
+    }
     return reply.code(204).send();
   });
 // As in production, so a reload of an open project works (#287).

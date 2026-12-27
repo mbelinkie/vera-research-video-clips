@@ -393,6 +393,8 @@ Avoid overriding browser/operating-system shortcuts and provide a shortcut refer
 
 A project is a named, access-controlled research collection, not merely a tag. Let the user create a project with a required name and optional description, members/roles, output directory override, and optional external catalog bindings.
 
+On a hosted VERA, starting a project needs an account permission, "Can start projects" (#944). It is off by default and is not a project role. The one configured VERA Administrator (`PILOT_PEOPLE_PRODUCER_SUBJECT`; in code never `administrator`, which is the Producer role) always has it, gives and takes it, and takes over the projects of anyone removed from VERA. Local, desktop and managed-local installs are unrestricted.
+
 - Show the current target project in the workspace toolbar and again in the selection action bar.
 - Permit browsing a video without choosing a project.
 - Require a project before `Queue / log only` or `Export + log` can complete.
@@ -504,17 +506,28 @@ project workspace, but it must not move or mutate the canonical package.
 ### 5.10 Library audio
 
 Add an audio file or a public audio URL in the selected project's Sources tab.
-Open the source to play its waveform and log named in/out selections, with
-optional role and Topics. The Library shows saved selections and plays their
-ranges where the audio is available.
+Open the source to play it on its waveform and log named in/out ranges with a
+speaker, Topics and a note, as for a video clip. Sounds have no role; roles saved
+earlier are kept and still shown. The Library shows saved ranges, plays them where
+the audio is available, and Open source returns to the exact range.
 
 File imports share a waveform and up to 15 seconds of low-resolution audio.
-Relink the matching original on the workstation for full playback. URL imports
-keep a verified project asset. Mark a source Speech and request transcription
-to share the transcript with project members. Private files use the connected
-workstation's local Whisper. Kept URL assets can use workstation or Research
-host Whisper. Transcript selections retain their excerpt and cue-level timing
-and can be trimmed before saving.
+Without the matching original, the shared part still plays but no clip can be
+logged until the file is found. URL imports keep a verified project asset. The
+manifest is a strict shape with 256 peaks that installed apps parse, so finer
+waveform detail is optional, stored in its own column and read from its own route.
+
+A transcript starts by itself when someone who can add sources adds or first
+opens a sound, unless the project's local processing is paused. It uses only
+local Whisper: the workstation that has a private file, or a workstation or the
+Research host for a kept URL asset. One device at a time holds a renewable
+two-minute claim in the catalog, and only the current claimant can publish words,
+"no speech" or a failure. Leaving Research, or opening Authoring, does not stop a
+transcript that has started. The original of a private file is never uploaded, so a
+file added in a browser without the Mac app has no transcript until someone opens
+it in the Mac app and finds the file. The first transcript is never replaced. A failure is
+retried only when someone presses Try again. Transcript selections retain their
+excerpt and cue-level timing and can be trimmed before saving.
 
 ## 6. Transcript acquisition and normalization
 
@@ -1214,7 +1227,7 @@ unchanged. The negotiated exact-read contract, qualification limits and
 private authorization are documented in
 [Native Research PDF exact-page producer](docs/plans/research-pdf-exact-page-exporter-v1.md).
 
-Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
+Delete a clip, quote, still or audio item with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library. Research first asks Authoring, over the signed front door, whether any script uses the item (#1058). It refuses with 409 `library_item_in_use` if one does, 503 `library_item_use_unknown` if Authoring cannot say, and 409 `library_item_exported` for a clip with an export on record. Only a quote deletes unchecked, and only where Authoring is not connected. Hide always works.
 
 Saved Pages are not items, and no list returns them unless asked, so older clients keep working. The Library asks with `includePages=true` on `GET .../items` (with `known`), `.../items/snapshot`, `.../items/:itemId` (with `known` or `locate`) and `.../item-count`. Pages then share one order, paging, search and count with the items. `kind=page` lists only them, and search also matches the group names of the current revision. A Page row carries its current revision, that revision's hash and what each group holds; the Page itself is read at `.../pages/:pageId`. Pages can be hidden like items. A source's logged counts leave them out.
 
@@ -1254,7 +1267,7 @@ The authenticated still routes share the base `/api/projects/:projectId/stills`:
 - POST `/from-url` accepts JSON with the public image URL, a title and an idempotency key. The server downloads anonymously through the same public URL guard as web-page imports.
 - POST `/from-file` and `/from-page-picture` accept multipart with one `metadata` JSON field and one `image` file. A page picture also supplies the web-page `sourceId` and a crop measured from 0 to 1 on the oriented image.
 - POST `/from-capture-picture` accepts JSON metadata, `sourceId`, `captureId`, `role` (top or passage), the exact `revisionId` and a normalized crop. The service reads the verified pinned capture PNG and publishes a new kept still on the original page source, recording the saved page URL, capture lineage and input checksum. It never alters the capture or quote.
-- POST `/:itemId/crop` crops the saved image into a new item. Each creation uses the project, actor, request and submitted bytes to detect mismatched replays.
+- POST `/:itemId/crop` crops the saved image into a new item. File and crop creation use the project, actor, request and submitted bytes to detect mismatched replays. Ordinary PDF and still URL imports instead replay the committed result for the original submitted link and metadata under the same project, actor and key, without contacting the origin again. A different request under that key conflicts; a new key downloads and validates a new copy. Current write permission is required for either path.
 - GET `/:itemId/assets` returns version IDs, checksums, sizes, dimensions, MIME types and provenance. GET `/:itemId/assets/:role` returns the verified bytes for `original`, `display` or `thumbnail`. Build consumers should use `original` and the matching checksum. The original keeps exact source bytes for direct imports and the full cropped raster for crops. The display derivative applies orientation and strips metadata. The thumbnail fits within 320 × 320 pixels.
 
 Image ingress is limited to 20 MiB and 25 megapixels. Storage uses the existing private, versioned object store. Publication makes the image and thumbnail reachable only after each asset verifies. A missing or corrupt kept object is unavailable even if the source URL still works. Older still items remain readable and report that they have no kept copy.

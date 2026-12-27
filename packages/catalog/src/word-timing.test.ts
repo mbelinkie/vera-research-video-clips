@@ -409,7 +409,16 @@ describe("word timing after captions", () => {
     );
     // An open page keeps the captions it has already validated.
     expect(await current()).toBe(true);
+    // Timing words is the worker's doing, so Home's last change stays (#1103).
+    const home = () => f.catalog.getOwnHomeState(f.worker, true);
+    const before = await home();
+    expect(before.projects[0]!.researchLastChange).toMatchObject({
+      who: "you",
+      at: logged.createdAt,
+    });
+    f.advance(60_000);
     expect(await time(f)).toEqual({ outcome: "published" });
+    expect(await home()).toEqual(before);
     // The page is told to read again, and the clip it logged is tightened.
     expect(await current()).toBe(false);
     expect((await clip(f, logged.id)).selection).toMatchObject({

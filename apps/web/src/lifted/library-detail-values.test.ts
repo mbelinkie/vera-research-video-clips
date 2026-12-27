@@ -385,6 +385,21 @@ describe("Library detail values (r14 detail panel)", () => {
       qpText: "None recorded",
       qpEditLabel: "Add quoted person",
     });
+    // A role can be recorded without a name.
+    expect(
+      liftedLibraryDetailValues(
+        state({
+          item: {
+            ...quote,
+            content: { text: "Agreed.", speakerTitle: "Committee chair" },
+          } as LibraryItem,
+        }),
+      ).d,
+    ).toMatchObject({
+      qpText: "Committee chair",
+      qpEditLabel: "Edit",
+      qpStyle: expect.not.stringContaining("italic"),
+    });
     expect(nobody.qpStyle).toContain("font-style:italic");
   });
 
@@ -507,7 +522,7 @@ describe("Library detail values (r14 detail panel)", () => {
     expect(liftedLibraryDetailValues(viewer).menuAttr).toBe("false");
   });
 
-  it("offers delete only for writable quotes and invokes the delete action", () => {
+  it("offers delete for every item a person may change, but not a saved page (#1058)", () => {
     const onDelete = vi.fn();
     const menu = {
       open: true,
@@ -518,12 +533,14 @@ describe("Library detail values (r14 detail panel)", () => {
       onDelete,
     };
     libraryItemMenuValues(state({ item: quote, menu })).menuDelete();
-    expect(onDelete).toHaveBeenCalledTimes(1);
     libraryItemMenuValues(state({ item: clip, menu })).menuDelete();
+    expect(onDelete).toHaveBeenCalledTimes(2);
+    const page = { ...clip, kind: "page" } as unknown as LibraryEntry;
+    libraryItemMenuValues(state({ item: page, menu })).menuDelete();
     libraryItemMenuValues(
       state({ item: quote, menu: { ...menu, canHide: false } }),
     ).menuDelete();
-    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledTimes(2);
   });
 
   it("moves between menu items with the arrows and closes on Escape", () => {

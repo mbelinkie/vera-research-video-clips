@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { INVITATION_NAMES, invitedName } from "./invitation-names.ts";
+import { MANAGED_INVITATION_NAMES, invitedName } from "./invitation-names.ts";
 import {
   CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberRosterEntrySchema,
@@ -129,7 +129,7 @@ export function ProjectMembersPanel({
         }),
         isProducer(ownMembership.role)
           ? request(
-              `/api/projects/${projectId}/invitations${INVITATION_NAMES}`,
+              `/api/projects/${projectId}/invitations${MANAGED_INVITATION_NAMES}`,
               {
                 signal: controller.signal,
               },
