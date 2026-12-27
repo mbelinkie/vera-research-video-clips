@@ -148,6 +148,44 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
   );
 }
 
+// Exercise the mounted button and the real server login/callback, without
+// following the external authorization redirect. The synthetic IdP is just
+// the selected callback result; preserve the server's browser-binding cookie.
+async function clickFakeDiscord(page: Page, result: string) {
+  const login = /\/cloud-api\/auth\/discord\/login(?:\?|$)/u;
+  await page
+    .context()
+    .route("https://discord.com/**", (route) => route.abort());
+  await page.route(login, async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    expect(response.status()).toBe(303);
+    const url = new URL(response.headers().location!);
+    expect(url.origin).toBe("https://discord.com");
+    expect(url.pathname).toBe("/oauth2/authorize");
+    expect(url.searchParams.get("scope")).toBe("identify");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(url.searchParams.get("state")?.length).toBe(43);
+    const callback = new URL(url.searchParams.get("redirect_uri")!);
+    expect(callback.origin).toBe("https://127.0.0.1:43177");
+    expect(callback.pathname).toBe("/cloud-api/auth/discord/callback");
+    callback.search = `state=${encodeURIComponent(url.searchParams.get("state")!)}&${result}`;
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), location: callback.href },
+    });
+  });
+  try {
+    const callback = page.waitForResponse((response) =>
+      response.url().includes("/cloud-api/auth/discord/callback?"),
+    );
+    await page.getByRole("button", { name: "Continue with Discord" }).click();
+    expect((await callback).status()).toBe(303);
+  } finally {
+    await page.unroute(login);
+  }
+}
+
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
   browser,
 }) => {
@@ -208,6 +246,19 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
     await expect(
       unknownPage.getByRole("button", { name: "Use email and password" }),
     ).toBeVisible();
+    await clickFakeDiscord(unknownPage, "error=access_denied");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in was cancelled.",
+    );
+    await clickFakeDiscord(unknownPage, "error=temporarily_unavailable");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in is unavailable. Try again later.",
+    );
+    await clickFakeDiscord(unknownPage, "code=unknown");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord account approval is required.",
+    );
+    await expect(unknownPage).not.toHaveURL(/signin=|state=|code=/u);
     const rejected = await unknown.request.get(
       (await beginFakeDiscord(unknown)) + "&code=unknown",
       { maxRedirects: 0, headers: { accept: "application/json" } },
@@ -246,7 +297,8 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
     expect(privateProject).toBeDefined();
 
     const guestPage = await guest.newPage();
-    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await guestPage.goto("/");
+    await clickFakeDiscord(guestPage, "code=approved");
     await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
     const identity = await session(guest);
     expect(identity).toMatchObject({
