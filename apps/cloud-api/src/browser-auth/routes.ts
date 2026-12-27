@@ -89,7 +89,10 @@ export interface BrowserAuth {
   /** Live admitted account, including before profile registration. */
   verifiedSubject(request: FastifyRequest): Promise<string | undefined>;
   /** Public login admission, before a shared durable request lease. */
-  admitPublicLogin(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+  admitPublicLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | void>;
 }
 export type BrowserAuthOptions = {
   publicOrigin: string;
@@ -370,10 +373,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       // Preserve Host, proxy and bearer refusals before counting an attempt.
       await this.onRequest(request);
       const wait = publicSignIns.take(options.publicClientKey(request));
-      if (wait) {
-        refuseLogin(request, reply, wait);
-        return;
-      }
+      if (wait) return refuseLogin(request, reply, wait);
       publicAdmitted.add(request);
     },
     async verifiedSubject(request) {
