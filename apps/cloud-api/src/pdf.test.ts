@@ -1967,3 +1967,72 @@ it("publishes scoped PDF stills from canonical page bytes and rejects tampered o
     crop: payload.crop,
   });
 }, 30_000);
+
+it("removes only confirmed unused stalled PDFs, retaining shared or captured evidence", async () => {
+  const owner = await user("Remove PDF owner");
+  const viewer = await user("Remove PDF viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const created = await upload(base, owner, "remove-pdf");
+  expect(created.statusCode, created.body).toBe(201);
+  const id = created.json().id;
+  const path = base + "/pdfs/" + id;
+  const body = { confirmed: true, documentSha256, expectedVersion: 1 };
+  const remove = (actor = owner, payload: unknown = body) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/remove-unused",
+      headers: auth(actor),
+      payload: payload as object,
+    });
+  expect((await remove()).statusCode).toBe(409);
+  await database.query(
+    "UPDATE library_pdf_preparation SET queued_at=clock_timestamp()-interval '61 seconds' WHERE source_id=$1",
+    [id],
+  );
+  expect((await remove(viewer)).statusCode).toBe(403);
+  expect((await remove(owner, { ...body, confirmed: false })).statusCode).toBe(
+    400,
+  );
+  expect(
+    (await remove(owner, { ...body, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  const saved = await remove();
+  expect(saved.statusCode, saved.body).toBe(200);
+  expect(saved.json()).toEqual({ sourceId: id });
+  expect(
+    (
+      await database.query(
+        "SELECT 1 FROM library_pdf_preparation WHERE source_id=$1",
+        [id],
+      )
+    ).rows,
+  ).toEqual([]);
+  const used = await upload(base, owner, "used-pdf");
+  const usedId = used.json().id;
+  const usedPath = base + "/pdfs/" + usedId;
+  expect(
+    (await capture(usedPath, owner, quoteRequest("kept-quote"))).statusCode,
+  ).toBe(201);
+  await database.query(
+    "UPDATE library_pdf_preparation SET queued_at=clock_timestamp()-interval '61 seconds' WHERE source_id=$1",
+    [usedId],
+  );
+  expect(
+    (
+      await cloud.inject({
+        method: "POST",
+        url: usedPath + "/remove-unused",
+        headers: auth(owner),
+        payload: body,
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect((await picture(usedPath, owner)).statusCode).toBe(200);
+}, 30_000);
