@@ -61,6 +61,31 @@ async function approved(db: CloudDatabase, id: string, name = "jordan.okafor") {
 }
 
 describe("canonical Discord identity", () => {
+  it("starts a hosted project only once the account is permitted (#944)", async () => {
+    const { db } = await fixture();
+    const hosted = new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+      () => new Date(later),
+      undefined,
+      undefined,
+      undefined,
+      { ownerSubject: "cognito:fixture#owner" },
+    );
+    const guest = await approved(db, "42");
+    await hosted.resolveDiscordIdentity(observation("42"), 0);
+    expect(await hosted.canStartProjects(guest)).toBe(false);
+    await expect(
+      hosted.createProject(guest, { name: "Denied" }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await db.query("SELECT 1 FROM projects")).rows).toEqual([]);
+    await db.query("UPDATE users SET can_start_projects = true WHERE id = $1", [
+      guest.userId,
+    ]);
+    expect(await hosted.canStartProjects(guest)).toBe(true);
+    await hosted.createProject(guest, { name: "Allowed" });
+  });
+
   it("refuses unknown, unpaired and malformed identities without granting anything", async () => {
     const { db, catalog } = await fixture();
     const unknown = actor("discord:9007199254740992");

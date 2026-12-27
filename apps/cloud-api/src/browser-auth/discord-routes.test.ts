@@ -97,6 +97,7 @@ function fixture(enabled = true, standalone = false) {
             }
           : undefined,
     ),
+    canStartProjects: async () => false,
     revokeBrowserSession: async (key: string) => {
       revoked.add(key);
     },

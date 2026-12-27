@@ -1,5 +1,76 @@
 # Whole-screen recheck: sources that are not a video (#795)
 
+## December 27 recheck
+
+App commit `0b811c2779d0d5e5c897c1d85beb7db487ed6c40`. The synthetic catalog ran
+on Web and in the Desktop renderer with its test bridge. The window matrix
+and the updated walkthroughs used headless Chromium 151.0.7922.34. The
+builder reviewed the full-window captures.
+
+The image, typed book, typed article and failed page were opened at 1280×800,
+1024×768, 1600×900, 760×768 and 760×768 at 125% in each renderer and role.
+The image preview appeared above the collapsed citation. At 760×768 the
+saved-stills list stacks above the picture, and the rest of the picture is
+reachable by scrolling. The typed sources showed the first saved quote and,
+for writers, **Type a quote** ahead of Citation. The failed-page message and
+writer actions fit. The Viewer could read the source and had no enabled
+writing controls. These checks passed at all five sizes.
+
+**Viewer wording, FAIL.** The Viewer still sees the failed-page suggestion to add a typed quote or send
+the page from the browser. Only **Open original** is offered. The read-only
+wording is part of the [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267)
+control handoff.
+
+| Renderer | Producer                            | Editor                            | Researcher                            | Viewer                            |
+| -------- | ----------------------------------- | --------------------------------- | ------------------------------------- | --------------------------------- |
+| Web      | [Windows](795/web-producer.jpg)     | [Windows](795/web-editor.jpg)     | [Windows](795/web-researcher.jpg)     | [Windows](795/web-viewer.jpg)     |
+| Desktop  | [Windows](795/desktop-producer.jpg) | [Windows](795/desktop-editor.jpg) | [Windows](795/desktop-researcher.jpg) | [Windows](795/desktop-viewer.jpg) |
+
+The Editor and Researcher walkthroughs exercised both renderers. The typed
+and failed-page saves ran at 1280×800. The crop saves ran at all five sizes.
+
+| Row                                        | Action and expectation                                                                                                                     | Observed                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #805 image and typed citation              | Open each source on its picture or quotes, edit Citation, reload                                                                           | PASS. The reopened original still showed exactly **City survey** in its Credit metadata. The citation separately showed **City Survey Office**. The book publisher and article publication were also retained.                                                                                                                                                                |
+| #806 typed Page, Section, Paragraph, Other | Save one quote at each location, add the quoted person to the Page quote, reload, open it from Library, and copy with citation             | PASS. The reopened quote cards showed **p. 12**, **Section: 13**, **Paragraph: 14** and **Other: 15** on their respective quotes. Library and the copied citation also showed **p. 12**. The screen kept focus behavior for Escape on an empty Type a quote dialog. [Reopened book](795/reopened-typed-book-locations.jpg), [Library book and article](795/typed-library.jpg) |
+| Failed page                                | Save Why this?, close it with Escape, type a quote instead, reload and find it in Library                                                  | PASS. Focus returned to Why this? and both the reason and the quote persisted. [Saved quote](795/failed-library.jpg)                                                                                                                                                                                                                                                          |
+| Image crop with coordinates                | Tab to Crop this still, open it, use Left/Top/Width/Height, then tab to Save and press Enter. Reload and open the saved crop from Library  | PASS. The 600×400 result matched the selected center of the original pixel for pixel. Its manifest retained the exact coordinates and Open source selected the saved crop. [Saved crop](795/crop-library.jpg)                                                                                                                                                                 |
+| Image crop with visual handles             | Tab from the opener to the crop controls and press inward keys on both axes of each corner and check that the opposite edges stay anchored | FAIL. At all five sizes, Tab skipped the four handles and focused Left (x). No corner could be resized with the keyboard. [Desktop Researcher at 125%](795/crop-handles-desktop-researcher-125.jpg). Owner [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267) covers keyboard access on this screen.                                                   |
+
+```sh
+npm run build:web
+node --test scripts/capture-crop-edges.test.mjs
+node --import tsx scripts/capture-other-sources.mjs --remainder look/
+for lane in web-editor web-researcher desktop-editor desktop-researcher; do
+  node --import tsx scripts/capture-other-sources.mjs --remainder "save/$lane"
+done
+```
+
+The keyboard coordinate save and Library reopen passed at each size. Library
+shows the source dimensions in its citation. The pixel check measures the
+decoded crop itself.
+
+| Renderer and role  | 1280×800 | 1024×768 | 1600×900 | 760×768 | 760×768 at 125% | Library windows                                     |
+| ------------------ | -------- | -------- | -------- | ------- | --------------- | --------------------------------------------------- |
+| Web Editor         | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-web-editor.jpg)         |
+| Web Researcher     | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-web-researcher.jpg)     |
+| Desktop Editor     | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-desktop-editor.jpg)     |
+| Desktop Researcher | PASS     | PASS     | PASS     | PASS    | PASS            | [Pictures](795/crop-library-desktop-researcher.jpg) |
+
+At narrow sizes the selected Library row stays in the DOM behind the item
+detail. The walkthrough reads that row's ID for the crop manifest. At
+760×768 and 125% zoom, the Desktop Researcher reached the saved crop before
+the earlier row lookup timed out.
+
+Each run writes its individual windows and replaces the report in
+`out/other-sources`. The save commands exit 1 for the known #267 handle failures.
+The coordinate-based crop runs still report their own results. The prior crop
+Escape reproduction remains with #267. PDF, audio and saved web page rechecks are deferred to the work in
+#1068, #1075 and #1085. Native Electron, the packaged app and independent
+visual acceptance remain open.
+
+## Original recheck
+
 - **App commit:** `a2dc50dd143f4a6a1d732bfe2004c7481fd8c871`. Later commits on this branch add only pictures and documents.
 - **Date:** December 22, 2026. Synthetic data on this machine only.
 - **Web** is the built hosted app, signed in through the fake identity provider, with the real cloud API and an in-memory catalog.

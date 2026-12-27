@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthoringLibraryClipSchema } from "./authoring-library-clip.js";
 import {
   AudioMimeSchema,
   ClipExportStatusSchema,
@@ -9,6 +10,7 @@ import {
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
+export * from "./authoring-library-clip.js";
 export * from "./library.js";
 export * from "./library-import.js";
 export * from "./pdf.js";
@@ -939,6 +941,7 @@ export const UserSchema = z.object({
 });
 
 export const SessionProfileSchema = UserSchema.extend({
+  canStartProjects: z.boolean().optional(),
   platformAdministrator: z.boolean(),
 });
 
@@ -1166,7 +1169,22 @@ export const ObservedShellModeSchema = z.strictObject({
   admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   revision: ShellActivityRevisionSchema.nullable(),
 });
-/** The person's own home (#306). Null means the mode reports nothing yet. */
+/** Who last changed one side of a project, for one person's home (#1103). Only
+ * a current member is named. `unknown` is an old source that names nobody. */
+export const HomeLastChangeSchema = z.discriminatedUnion("who", [
+  z.strictObject({
+    who: z.literal("member"),
+    name: UserSchema.shape.displayName,
+    at: UtcTimestampSchema,
+  }),
+  z.strictObject({
+    who: z.enum(["you", "former", "unknown"]),
+    at: UtcTimestampSchema,
+  }),
+]);
+/** The person's own home (#306). A null last change means nobody has changed
+ * that side. What Authoring did not say, or may not be told to this person, has
+ * a null `authoringUpdated` and no `authoringLastChange` at all. */
 export const OwnHomeStateSchema = z.strictObject({
   authoringGated: z.boolean(),
   /** What the creator's next project can't be called. Advisory: the server decides. */
@@ -1177,7 +1195,9 @@ export const OwnHomeStateSchema = z.strictObject({
       lastMode: ShellModeSchema.nullable(),
       opensIn: ShellModeSchema,
       researchUpdated: z.boolean(),
+      researchLastChange: HomeLastChangeSchema.nullable(),
       authoringUpdated: z.boolean().nullable(),
+      authoringLastChange: HomeLastChangeSchema.nullable().optional(),
     }),
   ),
 });
@@ -1186,6 +1206,7 @@ export const ProjectOpenedRequestSchema = z.strictObject({
   mode: z.literal("research"),
   admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
 });
+export type HomeLastChange = z.infer<typeof HomeLastChangeSchema>;
 export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
 export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
 export type ShellMode = z.infer<typeof ShellModeSchema>;
@@ -4575,32 +4596,49 @@ export const AuthoringClipCatalogQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(50).default(50),
     cursor: AuthoringClipCatalogCursorSchema.optional(),
+    /** Also list clips stored only as Library items. Older apps never ask. */
+    includeLibraryClips: z.literal("true").optional(),
   })
   .strict();
-export const AuthoringClipCatalogPageSchema = z
-  .object({
-    projectId: IdSchema,
-    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
-    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
-    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
-  })
-  .strict()
-  .superRefine((page, ctx) => {
-    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["clips"],
-        message: "Authoring catalog clips must belong to the requested project",
-      });
-    }
-    if (page.nextCursor !== null && page.clips.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["nextCursor"],
-        message: "Empty continuing page",
-      });
-    }
-  });
+const authoringClipCatalogPage = <Row extends z.ZodType<{ projectId: string }>>(
+  row: Row,
+) =>
+  z
+    .object({
+      projectId: IdSchema,
+      clips: z.array(row).max(50),
+      nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+      syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+    })
+    .strict()
+    .superRefine((page, ctx) => {
+      if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["clips"],
+          message:
+            "Authoring catalog clips must belong to the requested project",
+        });
+      }
+      if (page.nextCursor !== null && page.clips.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["nextCursor"],
+          message: "Empty continuing page",
+        });
+      }
+    });
+export const AuthoringClipCatalogPageSchema = authoringClipCatalogPage(
+  AuthoringClipCatalogRowSchema,
+);
+/** The page an opted-in reader gets: both forms, newest first. */
+export const AuthoringClipCatalogWithLibraryPageSchema =
+  authoringClipCatalogPage(
+    z.union([AuthoringLibraryClipSchema, AuthoringClipCatalogRowSchema]),
+  );
+export type AuthoringClipCatalogWithLibraryPage = z.infer<
+  typeof AuthoringClipCatalogWithLibraryPageSchema
+>;
 export type AuthoringClipCatalogRow = z.infer<
   typeof AuthoringClipCatalogRowSchema
 >;

@@ -9766,10 +9766,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    await expect(row(bob).locator("[data-rnew]")).toContainText(
-      "New since you last opened it",
+    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    await expect(row(bob).locator("[data-rnew]")).toHaveText(
+      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
+    await expect(row(alice)).toContainText(
+      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+    );
 
     const opened = bob.waitForResponse((response) =>
       response.url().endsWith(`/api/projects/${project.id}/opened`),
@@ -9779,7 +9783,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.locator('[data-mode="authoring"]').hover();
     await expect(bob.getByRole("tooltip")).toHaveText("Not available yet");
     await bob.locator("[data-vera-home]").click();
-    await expect(row(bob)).toBeVisible();
+    await expect(row(bob)).toContainText(/shell306owner\s·\s/u);
     await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
 
     // Losing only these requests costs the markers, never the page.
@@ -9793,6 +9797,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.reload();
     await lost;
     await expect(row(bob)).toContainText("Opens in Research");
+    await expect(row(bob)).toContainText("Last update unavailable");
     const unreported = bob.waitForEvent("requestfailed", (request) =>
       request.url().endsWith("/opened"),
     );
@@ -10473,7 +10478,7 @@ for (const [width, height] of [
       ).toBe(200);
       await viewer.reload();
       await expect(viewerRow).toContainText("Viewer");
-      await expect(viewerRow).toContainText("Last update unavailable");
+      await expect(viewerRow).toContainText("Nothing logged yet");
       const members = viewerRow.getByRole("button", {
         name: /Members of .*1 can write, 1 more/,
       });
@@ -10540,14 +10545,32 @@ test("801 narrow Home keeps project names readable and draws no text over other 
     const names = ["Explainer", "Extended cut"].map(
       (end) => `Harbor Lights ${end} ${mark}`,
     );
-    for (const name of names)
-      await api(context, accessListPath, "POST", {
-        name,
-        description: "How the harbor got its lights",
-      });
+    for (const name of names) {
+      const { id } = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", {
+          name,
+          description: "How the harbor got its lights",
+        }),
+      );
+      // A project with a last update, whose time is never shortened (#1103).
+      const source = await api(
+        context,
+        `${accessListPath}/${id}/sources`,
+        "POST",
+        {
+          kind: "offline",
+          bibliography: { title: confirmed274("Interview") },
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(source.status()).toBe(201);
+    }
     const page = await context.newPage();
-    // 760×768, and what the browser's own 125% zoom makes of it.
+    // 760×768, what the browser's own 125% zoom makes of it, and both sides of
+    // the width where the updates move to a line of their own.
     for (const viewport of [
+      { width: 901, height: 768 },
+      { width: 900, height: 768 },
       { width: 760, height: 768 },
       { width: 608, height: 614 },
     ]) {
@@ -10562,6 +10585,9 @@ test("801 narrow Home keeps project names readable and draws no text over other 
           `${name} is cut at ${viewport.width}`,
         ).toBeLessThanOrEqual(0);
       }
+      await expect(
+        table.getByText(/^(?:Today|Yesterday) /u).first(),
+      ).toBeVisible();
       // What a reader sees of each run of text, less what its own cell or an
       // ellipsis hides, against every other run in the same row.
       const overlaps = await table.evaluate((node) => {
@@ -10612,6 +10638,21 @@ test("801 narrow Home keeps project names readable and draws no text over other 
         return [...new Set(found)];
       });
       expect(overlaps, `at ${viewport.width}`).toEqual([]);
+      expect(
+        await table.locator("[data-popen]").evaluateAll((links) =>
+          links
+            .filter((link) => {
+              const box = link.getBoundingClientRect();
+              const y = box.y + box.height / 2;
+              return (
+                y < innerHeight &&
+                document.elementFromPoint(box.x + box.width / 2, y) !== link
+              );
+            })
+            .map((link) => link.getAttribute("aria-label")),
+        ),
+        `not opened from its middle at ${viewport.width}`,
+      ).toEqual([]);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth - window.innerWidth,

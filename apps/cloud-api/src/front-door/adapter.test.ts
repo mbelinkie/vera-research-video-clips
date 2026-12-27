@@ -268,6 +268,7 @@ function fakeCatalog() {
       disabled: state.disabled,
       generation: state.generation,
     }),
+    canStartProjects: async () => true,
     // As in the database: a person's subject is the one that was asked for.
     findUserByVerifiedSubject: async (subject: string) => ({
       ...(subject.endsWith("#two") ? someoneElse : user),

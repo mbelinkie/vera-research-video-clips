@@ -171,10 +171,9 @@ export function liftedLibraryRowValues(
     },
     textStyle: design.textStyle({ k: item.kind }),
     text,
-    hasWho: !!quote?.speaker,
-    who: quote?.speaker
-      ? quote.speaker + (quote.speakerTitle ? `, ${quote.speakerTitle}` : "")
-      : "",
+    // A role can be recorded without a name.
+    hasWho: !!(quote?.speaker || quote?.speakerTitle),
+    who: [quote?.speaker, quote?.speakerTitle].filter(Boolean).join(", "),
     srcTitle: options.sourceTitle,
     // New is a scoped live arrival, not a durable unread state.
     // Authoring uses and item comments are not in the catalog yet.
