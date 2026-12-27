@@ -959,9 +959,13 @@ export function WebPageWorkspace({
         picture={
           showWords
             ? "words"
-            : (showPageWorkspace && page.data) || asset
-              ? "picture"
-              : "unconfirmed"
+            : showPageWorkspace
+              ? page.data || retainedPage
+                ? "picture"
+                : "unconfirmed"
+              : asset && !findingWords
+                ? asset.role
+                : "unconfirmed"
         }
         onView={(next) => {
           if (next === view) return;

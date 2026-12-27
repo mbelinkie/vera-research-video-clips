@@ -43,9 +43,24 @@ describe("saved web page Source view", () => {
       "Select words to log quotes",
     );
     expect(sourceViewNote("picture", "picture")).not.toContain("Select words");
+    expect(sourceViewNote("picture", "picture")).toContain(
+      "Highlights are drawn here",
+    );
     expect(sourceViewNote("picture", "unconfirmed")).toContain(
       "when a picture is available",
     );
+  });
+
+  it("does not offer drawing or words on the Chrome extension's pictures", () => {
+    for (const [picture, shows] of [
+      ["passage", "The quoted passage as captured"],
+      ["top", "The top of the page as captured"],
+    ] as const) {
+      const note = sourceViewNote("picture", picture);
+      expect(note).toContain(shows);
+      expect(note).toContain("for viewing only");
+      expect(note).not.toMatch(/drawn|Select words/);
+    }
   });
 
   for (const view of ["text", "picture"] as const) {

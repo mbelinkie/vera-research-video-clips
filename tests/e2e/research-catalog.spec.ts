@@ -16354,7 +16354,16 @@ test.describe("saved Chrome picture crop (#97)", () => {
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((role) => role === "top")).toBe(true);
     const initialTopReads = reads.length;
+    // Neither picture has Draw box, so neither explanation offers drawing.
+    const note = page.locator(".web-page-source-note");
+    await expect(note).toHaveText(
+      "The top of the page as captured, for viewing only. Quotes can be logged in Text.",
+    );
     await selectPassage();
+    await expect(note).toHaveText(
+      "The quoted passage as captured, for viewing only. Quotes can be logged in Text.",
+    );
+    await expect(page.getByRole("button", { name: "Draw box" })).toHaveCount(0);
     expect(topReceiptRequests).toEqual(["?role=top"]);
     expect(passageReceiptRequests).toEqual([
       `${prefix}/items/${quoteId}/extension-capture`,

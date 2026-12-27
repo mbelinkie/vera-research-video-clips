@@ -31,9 +31,14 @@ export function readingViewOf(
   return view === "picture" ? "picture" : "text";
 }
 
+/** What Page picture is showing: the page with its words, the page to draw on,
+ * one of the Chrome extension's view-only pictures, or nothing yet. */
+export type SourcePicture =
+  "words" | "picture" | "passage" | "top" | "unconfirmed";
+
 export function sourceViewNote(
   view: SourceReadingView,
-  picture: "words" | "picture" | "unconfirmed",
+  picture: SourcePicture,
 ): string {
   if (view === "text")
     return "Clean article text. Quotes are logged here. Highlights are drawn on the page picture.";
@@ -41,6 +46,10 @@ export function sourceViewNote(
     return "The page as captured. Select words to log quotes, or use Text to read the clean article.";
   if (picture === "picture")
     return "The page as captured. Highlights are drawn here; quotes can be logged in Text.";
+  if (picture === "passage")
+    return "The quoted passage as captured, for viewing only. Quotes can be logged in Text.";
+  if (picture === "top")
+    return "The top of the page as captured, for viewing only. Quotes can be logged in Text.";
   return "View the saved page as captured when a picture is available. Quotes can be logged in Text.";
 }
 
@@ -56,7 +65,7 @@ export function WebPageSourceView({
   comments,
 }: {
   view: SourceReadingView;
-  picture: "words" | "picture" | "unconfirmed";
+  picture: SourcePicture;
   onView(view: SourceReadingView): void;
   detailsOpen: boolean;
   onDetails(open: boolean): void;
