@@ -249,7 +249,7 @@ function fakeDiscordToken(
 }
 const fakeDiscord: IdentityProvider<DiscordVerifiedTokens> = {
   authorizeUrl({ state, challenge }) {
-    const url = new URL("https://discord-idp.example/oauth2/authorize");
+    const url = new URL("https://discord.com/oauth2/authorize");
     url.search = new URLSearchParams({
       state,
       scope: "identify",

@@ -1,3 +1,4 @@
+import { memberContact } from "../discord-account-values.ts";
 /**
  * The lifted Project settings panel's values (RS-DF-10, #253): TL1104 VERA
  * shell r2 opens it from the gear on Members (lines 86–140; values built at
@@ -66,6 +67,7 @@ export type SettingsMember = {
   role: ProjectRole;
   displayName: string;
   verifiedEmail?: string | null | undefined;
+  discordUsername?: string | undefined;
 };
 
 export type ProjectSettingsUi = {
@@ -110,8 +112,6 @@ export type ProjectSettingsInput = {
 };
 
 const noop = () => {};
-/** What the app shows when the server has no current verified email. */
-const NO_EMAIL = "Verified email unavailable";
 
 export function projectSettingsValues(
   input: ProjectSettingsInput,
@@ -200,7 +200,7 @@ export function projectSettingsValues(
       k: x.userId,
       i: initials(n),
       n: n + (self ? " (you)" : ""),
-      e: canManage ? (x.verifiedEmail ?? NO_EMAIL) : "",
+      e: memberContact(x, canManage),
       pending: false,
       joined: false,
       joinedText: "",

@@ -1,3 +1,5 @@
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
@@ -3242,6 +3244,47 @@ function App() {
   );
   const activeProjectActionScope = useRef(projectActionScope);
   activeProjectActionScope.current = projectActionScope;
+  const discordSettings: DiscordSettingsSource | undefined =
+    browserMode &&
+    !explicitFixture &&
+    !ownerEntry &&
+    !signInPaused &&
+    discordEnabled &&
+    session?.authenticated &&
+    session.registered &&
+    session.ownSignInMethods
+      ? {
+          scopeKey: String(generation),
+          methods: session.ownSignInMethods,
+          connect: async (signal, isCurrent) => {
+            const active = () => {
+              const confirmed = previousSession.current;
+              return (
+                isCurrent() &&
+                accountScope.current(generation) &&
+                !accountOperation.current &&
+                confirmed?.authenticated === true &&
+                confirmed.registered &&
+                confirmed.discordSignInEnabled === true &&
+                confirmed.ownSignInMethods?.emailPassword === true &&
+                confirmed.ownSignInMethods.discordUsername === null
+              );
+            };
+            const url = await startDiscordLink(
+              {
+                authorization,
+                csrfToken,
+                isCurrent: active,
+                onUnavailable: (reason) => {
+                  if (active()) loseSession(reason);
+                },
+              },
+              signal,
+            );
+            if (active()) window.location.assign(url);
+          },
+        }
+      : undefined;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
@@ -3280,6 +3323,7 @@ function App() {
           projectName: activeProject.name,
           projectDescription: activeProject.description,
           selfUserId: session.user.id,
+          discordContact: Boolean(discordSettings),
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
           archived: activeProject.state === "archived",
@@ -3313,6 +3357,7 @@ function App() {
             void refreshDescriptionSummary(activeProject),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
+        discordSettings={discordSettings}
         account={{
           name: session.user.displayName,
         }}
@@ -3675,6 +3720,7 @@ function App() {
         key={generation}
         name={session.user.displayName}
         userId={sessionUserId}
+        discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
         onCreate={(command) =>
@@ -3733,6 +3779,7 @@ function App() {
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
+        discordSettings={discordSettings}
         failed={projectAccess !== "pending"}
         accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
@@ -3753,6 +3800,7 @@ function App() {
     return (
       <ResearchNoAccessPage
         account={{ name: session.user.displayName }}
+        discordSettings={discordSettings}
         accountNotice={
           browserMode ? (
             <>

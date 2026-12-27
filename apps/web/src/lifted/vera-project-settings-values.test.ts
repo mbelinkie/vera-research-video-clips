@@ -45,7 +45,10 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
   it("renders a Discord-only member's name with truthful contact visibility", () => {
     const members = [
       ...HARBOR,
-      member("discord", "new.name", "researcher", null),
+      {
+        ...member("discord", "new.name", "researcher", null),
+        discordUsername: "verified.discord",
+      },
     ];
     const row = (selfUserId: string) =>
       projectSettingsValues(input({ members, selfUserId }))
@@ -53,7 +56,7 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
         .find((r) => r.k === "discord");
     expect(row("alex")).toMatchObject({
       n: "new.name",
-      e: "Verified email unavailable",
+      e: "verified.discord on Discord",
       roleAria: "Role for new.name",
     });
     expect(row("wren")).toMatchObject({ n: "new.name", e: "" });
