@@ -23,6 +23,7 @@ import { pdfProcessor } from "@research-video/media/pdf-documents";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   pdfFixture,
+  restrictedPdfFixture,
   scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
@@ -271,6 +272,50 @@ it("refuses an oversized scanned page before publishing a PDF source", async () 
     error: {
       code: "invalid_pdf",
       message: expect.stringMatching(/page 2.*image/i),
+      retryable: false,
+    },
+  });
+  const sources = await cloud.inject({
+    url: `${base}/sources`,
+    headers: auth(owner),
+  });
+  expect(sources.statusCode, sources.body).toBe(200);
+  expect(sources.json()).toEqual([]);
+});
+
+it("publishes and retains an owner-password-only PDF with object streams", async () => {
+  const owner = await user("Restricted PDF owner");
+  const base = await project(owner);
+  const bytes = restrictedPdfFixture();
+  const imported = await upload(base, owner, "restricted-pdf", bytes);
+  expect(imported.statusCode, imported.body).toBe(201);
+  const source = imported.json<{ id: string }>();
+  expect(source).toMatchObject({ kind: "pdf", details: { pageCount: 3 } });
+  const document = await cloud.inject({
+    url: `${base}/pdfs/${source.id}/document`,
+    headers: auth(owner),
+  });
+  expect(document.statusCode, document.body).toBe(200);
+  expect(document.rawPayload).toEqual(bytes);
+  expect(document.headers.etag).toBe(
+    `"${createHash("sha256").update(bytes).digest("hex")}"`,
+  );
+}, 30_000);
+
+it("refuses a PDF requiring a user password before publishing a source", async () => {
+  const owner = await user("Password PDF owner");
+  const base = await project(owner);
+  const rejected = await upload(
+    base,
+    owner,
+    "password-pdf",
+    restrictedPdfFixture("user-password"),
+  );
+  expect(rejected.statusCode, rejected.body).toBe(422);
+  expect(rejected.json()).toMatchObject({
+    error: {
+      code: "invalid_pdf",
+      message: "Password-protected PDFs cannot be imported.",
       retryable: false,
     },
   });
