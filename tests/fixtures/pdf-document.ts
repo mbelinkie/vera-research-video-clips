@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 
 export const firstPdfLine = "The record includes the first finding.";
@@ -125,4 +126,11 @@ export function scannedPdfFixture(
     `${pdf}xref\n0 ${xref.length}\n${xref.join("\n")}\ntrailer\n<< /Size ${xref.length} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`,
     "latin1",
   );
+}
+
+/** Synthetic encrypted PDFs with compressed objects (see pdf-restricted/README.md). */
+export function restrictedPdfFixture(
+  kind: "owner-only" | "user-password" = "owner-only",
+) {
+  return readFileSync(new URL(`./pdf-restricted/${kind}.pdf`, import.meta.url));
 }

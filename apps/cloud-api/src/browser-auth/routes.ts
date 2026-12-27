@@ -46,6 +46,11 @@ export type FrontDoorSession = Readonly<{
   active(): void;
 }>;
 /** The one sign-in authority. Both listeners provide it; neither checks a second time elsewhere. */
+export type SignOutHandler = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+) => Promise<{ logoutUrl: string }>;
+
 export interface FrontDoorSessions {
   readonly origin: string;
   /** The Mac-only listener, which a tunnel can never reach. */
@@ -62,10 +67,7 @@ export interface FrontDoorSessions {
     | undefined;
   onEnd(listener: (key: string) => void): void;
   /** Ends this browser's session and clears its cookies. */
-  signOut(
-    request: FastifyRequest,
-    reply: FastifyReply,
-  ): Promise<{ logoutUrl: string }>;
+  signOut: SignOutHandler;
 }
 
 export interface BrowserAuth {
@@ -75,6 +77,7 @@ export interface BrowserAuth {
     downtime?: PlannedDowntime,
     /** Whether Authoring is closed to whoever asks (#306). */
     authoringGated?: (request: FastifyRequest) => boolean,
+    sharedSignOut?: SignOutHandler,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
@@ -340,7 +343,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime, authoringGated) {
+    routes(app, downtime, authoringGated, sharedSignOut) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
         if (
@@ -534,7 +537,11 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           return noticeFor(downtime, actor);
         });
       }
-      app.post("/auth/logout", signOut);
+      app.post(
+        "/auth/logout",
+        { ...(sharedSignOut && { config: { sharedSignOut: true } }) },
+        sharedSignOut ?? signOut,
+      );
     },
   };
 }

@@ -21,6 +21,7 @@ import {
   PaidEstimateRoseError,
   PaidServiceDeniedError,
   PaidTermsChangedError,
+  RightsBasisRequiredError,
   type ClaimedTranslationClient,
 } from "./pipeline.ts";
 
@@ -77,6 +78,8 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
     );
     if (!response.ok) {
       const parsed = ApiErrorSchema.safeParse(payload);
+      if (parsed.success && parsed.data.error.code === "rights_basis_required")
+        throw new RightsBasisRequiredError();
       if (
         parsed.success &&
         parsed.data.error.code === "paid_service_not_allowed"

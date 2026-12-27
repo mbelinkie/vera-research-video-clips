@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { SharedProjectCatalog } from "./index.ts";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import {
   deterministicProviderOperationId,
   LanguageServiceControlPlane,
@@ -745,6 +748,11 @@ async function withTwoServers(
     await db.query(
       "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'owner')",
       [projectId, user],
+    );
+    await confirmRightsBasis(
+      new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+      { userId: user, externalSubject: "fixture:calls" },
+      projectId,
     );
     for (const service of ["translation", "transcription"] as const) {
       await db.query(

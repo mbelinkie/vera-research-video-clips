@@ -11,6 +11,8 @@ import {
   firstPdfLine,
   longPdfFixture,
   pdfFixture,
+  restrictedPdfFixture,
+  scannedPdfFixture,
   secondPdfLine,
 } from "../fixtures/pdf-document.ts";
 
@@ -59,7 +61,7 @@ async function pdfWorkspaceScenario(
   page: Page,
   boundaryRegression: boolean,
   tallPageHeight?: 8000 | 14400,
-  followup?: "characters" | "rectangles" | "historical",
+  followup?: "characters" | "rectangles" | "historical" | "restricted",
   viewerCopy = false,
   longReport = false,
   readerCheck?: "keyboard" | "review",
@@ -316,14 +318,16 @@ async function pdfWorkspaceScenario(
         ? longPdfFixture()
         : readerCheck
           ? longPdfFixture(4, readerCheck === "review")
-          : pdfFixture(
-              firstPdfLine,
-              false,
-              tallPageHeight,
-              followup,
-              undefined,
-              viewerCopy,
-            ),
+          : followup === "restricted"
+            ? restrictedPdfFixture()
+            : pdfFixture(
+                firstPdfLine,
+                false,
+                tallPageHeight,
+                followup,
+                undefined,
+                viewerCopy,
+              ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
@@ -926,6 +930,101 @@ async function pdfWorkspaceScenario(
       } finally {
         await viewer.close();
       }
+      return;
+    }
+    if (followup === "restricted") {
+      const openPage = async (number: string) => {
+        const box = workspace.getByRole("textbox", {
+          name: "PDF page number, 1 to 3",
+        });
+        await box.fill(number);
+        await box.press("Enter");
+      };
+      const sources = async () => {
+        const result = await cloud.inject({
+          url: `/api/projects/${research}/sources`,
+          headers,
+        });
+        expect(result.statusCode, result.body).toBe(200);
+        return result.json<unknown[]>();
+      };
+      expect(await sources()).toMatchObject([
+        { kind: "pdf", details: { pageCount: 3 } },
+      ]);
+      await expect(page1.locator(".pdf-text-layer span").last()).toHaveText(
+        secondPdfLine,
+      );
+      expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
+      await expect(
+        workspace.getByRole("button", { name: "Log quote · Q" }),
+      ).toBeEnabled();
+      await workspace.getByRole("button", { name: "Next page" }).click();
+      await expect(
+        workspace
+          .getByRole("group", { name: "PDF page 2" })
+          .locator(".pdf-text-layer span")
+          .first(),
+      ).toHaveText("Rotated finding.");
+      await openPage("3");
+      await expect(
+        workspace.getByText("This page has no selectable text."),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "Back to Sources", exact: true })
+        .click();
+      // A new browser document must read the retained encrypted file, not the
+      // upload buffer or the previous viewer's in-memory PDF.js document.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(research);
+      await page
+        .getByRole("button", { name: "Public record.pdf", exact: true })
+        .click();
+      await openPage("1");
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        firstPdfLine,
+      );
+      await page
+        .getByRole("button", { name: "Back to Sources", exact: true })
+        .click();
+      await page.getByRole("button", { name: "+ Add source" }).click();
+      await page.getByRole("tab", { name: "PDF", exact: true }).click();
+      const uploadFile = async (name: string, buffer: Buffer) => {
+        await page
+          .getByLabel("PDF file")
+          .setInputFiles({ name, mimeType: "application/pdf", buffer });
+        await page
+          .getByRole("button", { name: "Add source", exact: true })
+          .click();
+      };
+      await uploadFile(
+        "Password required.pdf",
+        restrictedPdfFixture("user-password"),
+      );
+      await expect(
+        page
+          .getByRole("alert")
+          .filter({ hasText: "Password-protected PDFs cannot be imported." }),
+      ).toBeVisible();
+      expect(await sources()).toHaveLength(1);
+      await uploadFile(
+        "Oversized scan.pdf",
+        scannedPdfFixture(600, { leadingBlank: true }),
+      );
+      await expect(
+        page.getByRole("alert").filter({
+          hasText: /Page 2 contains an image resource that is too large/,
+        }),
+      ).toBeVisible();
+      expect(await sources()).toHaveLength(1);
+      await uploadFile("Ordinary scan.pdf", scannedPdfFixture(300));
+      await expect(
+        workspace.getByRole("group", { name: "PDF page 1" }),
+      ).toBeVisible();
+      expect(await sources()).toHaveLength(2);
       return;
     }
     if (followup) {
@@ -1567,6 +1666,13 @@ test("adds a file in Sources, logs an exact multiline selection at zoom, and reo
 }) => {
   test.setTimeout(120_000);
   await pdfWorkspaceScenario(page, false);
+});
+
+test("imports and reopens a restricted PDF and refuses password-required and oversized files", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, false, undefined, "restricted");
 });
 
 for (const height of [8000, 14400] as const) {

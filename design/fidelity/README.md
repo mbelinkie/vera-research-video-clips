@@ -495,6 +495,21 @@ Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
 yet; RS-DF-02 adds it.
 
+### Saved web-page body frame (#1009)
+
+The article and failed web-page bodies stay locked to r14 at both nominal
+viewports. Approved r5 adds the shared Source view strip above that same
+body. Only these two locks use `design.frameHeight`: 737.9375 px for 1280 × 800
+and 701.9375 px for 1024 × 768. The gate reflows the sized child of the r14 review
+frame before pixel alignment, then moves the aligned frame down by the difference
+between the rounded and fractional height (0.0625 px) so the body starts on a
+whole pixel, as it does in the app. Both sides are captured inside the window:
+the app now fits it exactly, and Chromium's capture beyond the viewport, which
+the tall review page would otherwise use alone, picks another monospace font and
+re-rasters rounded corners one level apart. The real app viewport, body selectors
+and comparison rules are unchanged. The existing 9 × 9 bottom-corner allowances
+move with the body edge; no allowance grows and none is added.
+
 ### Frame size versus browser content (RS-DF-22, #537)
 
 A nominal viewport key names the design's outer frame, not necessarily its

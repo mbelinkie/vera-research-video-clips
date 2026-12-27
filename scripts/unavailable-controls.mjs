@@ -23,6 +23,7 @@ export const WORDINGS = [
   /configured outside this sheet/iu,
   /extraction retry is available/iu,
   /directly to add local files/iu,
+  /Text regions cannot be edited with Draw box\./u,
 ];
 /** A control with no condition for being on, whatever it says. */
 const ALWAYS_OFF =
