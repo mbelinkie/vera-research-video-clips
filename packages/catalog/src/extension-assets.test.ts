@@ -232,7 +232,7 @@ it("inserts and reads real scoped receipts, pins bytes and fails closed on broke
   const a = await catalog.createProject(actor, { name: "Capture A" });
   const b = await catalog.createProject(actor, { name: "Capture B" });
   const pdfUrl = "https://example.test/scope.pdf";
-  const keptPdf = await catalog.library.publishPdfWithDisposition(
+  const keptPdf = await catalog.library.publishPdf(
     actor,
     a.id,
     {
@@ -249,7 +249,7 @@ it("inserts and reads real scoped receipts, pins bytes and fails closed on broke
   );
   expect(
     await catalog.library.lookupCaptureSource(actor, a.id, "pdf", pdfUrl),
-  ).toEqual({ sourceId: keptPdf.source.id, quoteCount: 0 });
+  ).toEqual({ sourceId: keptPdf.id, quoteCount: 0 });
   expect(
     await catalog.library.lookupCaptureSource(actor, b.id, "pdf", pdfUrl),
   ).toEqual({ sourceId: null, quoteCount: 0 });
