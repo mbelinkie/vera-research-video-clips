@@ -4185,7 +4185,36 @@ describe("project local processing policy", () => {
          FROM generate_series(1, 201) AS n`,
         [project.id, researcher.userId, owner.userId],
       );
+      const otherProject = await catalog.createProject(owner, {
+        name: "Other suggestion history",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        otherProject.id,
+        researcher.userId,
+        "researcher",
+      );
+      // Membership in another project must not reveal a former member's identity.
+      if (action !== "withdraw") {
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, researcher.userId],
+        );
+      }
       const before = await catalog.listProjectKeywords(owner, project.id);
+      const projectedProposer = {
+        userId: researcher.userId,
+        handle: action === "withdraw" ? "history_researcher" : "former_member",
+        displayName:
+          action === "withdraw"
+            ? "History Researcher"
+            : "Former project member",
+      };
+      expect(before.suggestions[0]?.proposedBy).toEqual(projectedProposer);
+      expect(
+        (await catalog.listProjectKeywords(owner, otherProject.id)).suggestions,
+      ).toEqual([]);
       expect(before.suggestions).toHaveLength(200);
       expect(before.suggestions[0]?.id).toBe(id);
       const key = "1033-resolve-old";
@@ -4195,19 +4224,44 @@ describe("project local processing policy", () => {
         reason,
         idempotencyKey: key,
       };
-      const run = (service: SharedProjectCatalog) =>
+      const run = (
+        service: SharedProjectCatalog,
+        targetProject = project.id,
+        request = base,
+        acting = action === "withdraw" ? researcher : owner,
+      ) =>
         action === "withdraw"
           ? service.withdrawProjectKeywordSuggestion(
-              researcher,
-              project.id,
+              acting,
+              targetProject,
               id,
-              base,
+              request,
             )
-          : service.reviewProjectKeywordSuggestion(owner, project.id, id, {
-              ...base,
+          : service.reviewProjectKeywordSuggestion(acting, targetProject, id, {
+              ...request,
               action,
               expectedKeywordSetVersion: before.keywordSetVersion,
             });
+      await expect(run(catalog, otherProject.id)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      await expect(
+        run(catalog, project.id, {
+          ...base,
+          expectedSuggestionVersion: 2,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        run(
+          catalog,
+          project.id,
+          base,
+          action === "withdraw" ? owner : researcher,
+        ),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+      expect(
+        (await catalog.listProjectKeywords(owner, project.id)).suggestions[0],
+      ).toMatchObject({ id, state: "pending", version: 1 });
       const result = await run(catalog);
       const state =
         action === "approve"
@@ -4226,10 +4280,7 @@ describe("project local processing policy", () => {
           version: 2,
           normalizedPhrase: "old coast",
           rationale: "Retained context",
-          proposedBy: {
-            userId: researcher.userId,
-            handle: "history_researcher",
-          },
+          proposedBy: projectedProposer,
           ...(action === "withdraw"
             ? {
                 withdrawnBy: { userId: researcher.userId },
@@ -4264,6 +4315,24 @@ describe("project local processing policy", () => {
       expect(await run(new SharedProjectCatalog(database, store))).toEqual(
         result,
       );
+      await expect(
+        run(catalog, project.id, { ...base, reason: "Different decision" }),
+      ).rejects.toMatchObject({ code: "idempotency_conflict" });
+      await expect(
+        run(catalog, project.id, {
+          ...base,
+          idempotencyKey: "1033-stale-new-key",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      if (action === "withdraw") {
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, researcher.userId],
+        );
+        await expect(run(catalog)).rejects.toMatchObject({
+          code: "project_access_denied",
+        });
+      }
       const receipts = await database.query(
         "SELECT response_json FROM project_keyword_commands WHERE project_id = $1 AND actor_id = $2 AND idempotency_key = $3",
         [
