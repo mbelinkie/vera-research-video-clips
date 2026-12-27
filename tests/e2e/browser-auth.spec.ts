@@ -12345,8 +12345,10 @@ for (const [state, preferred] of [
       batch: { sourcePolicy: policy },
     });
 
-    await page.reload();
-    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .locator('[data-f="back"]')
+      .click();
     const addList = async (inputs: string, override?: "prefer-existing") => {
       await openAdd();
       const settingRead = responseFor(settings, "GET");
