@@ -12,7 +12,6 @@ import {
   youtubeCommentReader,
 } from "./youtube-comments.ts";
 import { searchQuotaDay } from "./youtube-search-budget.ts";
-import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
 const A = "M7lc1UVf-VE";
 const B = "dQw4w9WgXcQ";
@@ -343,6 +342,7 @@ describe("durable comment polling and delivery", () => {
   });
 
   it("binds every HTTP operation to the authenticated registered account", async () => {
+    const { authenticateDevBearer, createCloudApi } = await import("./app.ts");
     const f = await fixture();
     await f.project(f.owner, "First", A);
     const service = new YouTubeComments(
