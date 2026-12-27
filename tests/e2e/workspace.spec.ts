@@ -1296,8 +1296,8 @@ for (const source of ["caption", "asr", "failed"] as const) {
           inputs: [url],
           targetLanguage: "en",
           executionLocation: "local",
-          sourcePolicy: "prefer-existing",
         });
+        expect(body).not.toHaveProperty("sourcePolicy");
         rows.push(
           scopedVideo(liveProject, liveVideo, catalogVideo, "Admitted video"),
         );
