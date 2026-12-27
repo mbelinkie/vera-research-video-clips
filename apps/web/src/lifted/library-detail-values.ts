@@ -392,6 +392,7 @@ export type LibraryDetailExportValuesState = {
   canStart: boolean;
   status: string;
   onToggle(): void;
+  onDestinationPicker?: (() => void) | undefined;
   onPresetPicker(): void;
   onPreset(key: string): void;
   onStart(): void;
@@ -402,6 +403,7 @@ export function libraryDetailExportValues(
   state: LibraryDetailExportValuesState,
 ) {
   const enabled = state.open && !state.unavailable && !state.busy;
+  const destinationEnabled = enabled && !!state.onDestinationPicker;
   const preset =
     state.presets.find((option) => option.key === state.presetKey)?.label ??
     "Unavailable";
@@ -419,11 +421,10 @@ export function libraryDetailExportValues(
         ? `${at(state.range[0])} – ${at(state.range[1])} · ${((state.range[1] - state.range[0]) / 1000).toFixed(1)} s`
         : "Unavailable",
       exDest: state.destination,
-      exDestDisabled: true,
-      exDestReason:
-        "The local export location is configured outside this sheet.",
-      exPickDest: () => {},
-      exDestAttr: "false",
+      exDestDisabled: !destinationEnabled,
+      exPickDest: () => {
+        if (destinationEnabled) state.onDestinationPicker?.();
+      },
       exDestPicking: false,
       exDests: [],
       exPreset: preset,

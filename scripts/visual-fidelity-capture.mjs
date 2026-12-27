@@ -2036,6 +2036,9 @@ export const APP_STATE_OPENERS = {
               activeComponents: [],
             };
           },
+          async chooseSetupTarget() {
+            return this.getSetup();
+          },
           async getReadiness() {
             return {
               schemaVersion: 1,
