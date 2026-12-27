@@ -21,6 +21,7 @@ import {
   enableAccessJob,
   initializeAccessIntent,
   readAccessIntent,
+  requirePublicResponse,
   supervisorPermission,
   withAccessLock,
   writeAccessIntent,
@@ -1809,7 +1810,17 @@ export async function main(argv: string[]): Promise<number> {
         let changed = false;
         let connectRejected = false;
         try {
-          if (command === "connect") await writeTunnelConfig(env, settings);
+          if (command === "connect") {
+            await writeTunnelConfig(env, settings);
+            // Do not carry a prior connection's positive sample into a new open.
+            await recordReachability(settings.home, {
+              mode: "vera",
+              origin: settings.publicOrigin!,
+              at: new Date().toISOString(),
+              positive: false,
+              assertion: false,
+            });
+          }
           await changeAccess(
             settings.home,
             isShared(loaded) ? sharedLaunchd : accessLaunchd,
@@ -1825,23 +1836,22 @@ export async function main(argv: string[]): Promise<number> {
             else await disableAccessJob(accessLaunchd, "worker");
           }
           if (command === "connect") {
-            const observed = await awaitPublicSession(
-              async () =>
-                (await tunnelReady(settings.metricsPort)) &&
-                (await exactOrigin(env)) &&
-                (await databaseHealthy(settings.operatorPort)) &&
-                (await publicSessionResponse(settings.publicOrigin)),
-            ).catch(() => false);
-            if (!observed) {
-              connectRejected = true;
-              await changeAccess(
+            try {
+              await requirePublicResponse(
                 settings.home,
                 isShared(loaded) ? sharedLaunchd : accessLaunchd,
-                "disconnect",
+                () =>
+                  awaitPublicSession(
+                    async () =>
+                      (await tunnelReady(settings.metricsPort)) &&
+                      (await exactOrigin(env)) &&
+                      (await databaseHealthy(settings.operatorPort)) &&
+                      (await publicSessionResponse(settings.publicOrigin)),
+                  ),
               );
-              throw new Error(
-                "Public VERA session check did not pass; outside access has been paused. Check the tunnel and cache configuration before explicitly reopening.",
-              );
+            } catch (error) {
+              connectRejected = true;
+              throw error;
             }
           }
           changed = true;

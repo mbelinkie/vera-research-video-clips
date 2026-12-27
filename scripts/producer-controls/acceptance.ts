@@ -88,7 +88,7 @@ export const STAGES: Stage[] = [
     title: "Before you invite anyone",
     gate: "#48 live step 1",
     intro:
-      "VERA proves the setup from this Mac: FileVault, local PostgreSQL, the exact HTTPS address, VERA sign-in boundary, and Cognito sign-in and sign-out.",
+      "VERA checks local readiness: FileVault, PostgreSQL, exact HTTPS address and Cognito URLs. The Producer confirms the reviewed VERA sign-in boundary; public response is checked after opening.",
     items: [
       {
         id: "setup-complete",
@@ -107,7 +107,8 @@ export const STAGES: Stage[] = [
         text: "In the last hour, Cognito accepted the exact sign-in and sign-out URLs. Public reachability is verified separately after opening.",
         how: "Press Check again on the Overview to re-run the address checks.",
         check: (s, _r, now) => {
-          const fresh = hoursAgo(s.edge.checkedAt, now) <= 1;
+          const age = hoursAgo(s.edge.checkedAt, now);
+          const fresh = age >= 0 && age <= 1;
           const ok =
             fresh &&
             s.edge.mode === "vera" &&
@@ -182,13 +183,18 @@ export const STAGES: Stage[] = [
       {
         id: "access-open",
         kind: "check",
-        text: "Remote access is on and Cloudflare is connected.",
-        check: (s) => ({
-          ok: s.service.reachableByFriends,
-          evidence: s.service.reachableByFriends
-            ? `Reachable at ${s.settings.publicOrigin}.`
-            : "Open access for testing first.",
-        }),
+        text: "Remote access is on and a fresh anonymous VERA public response was observed.",
+        check: (s) => {
+          const ok =
+            s.service.reachableByFriends &&
+            s.service.monitoring?.publicProof === true;
+          return {
+            ok,
+            evidence: ok
+              ? `Fresh anonymous session response observed at ${s.settings.publicOrigin}; individual sign-in not verified.`
+              : "Open access for testing and wait for a fresh public response.",
+          };
+        },
       },
       {
         id: "accounts-provisioned",

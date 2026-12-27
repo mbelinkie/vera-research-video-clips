@@ -542,6 +542,22 @@ describe("#48 walkthrough record", () => {
     reachableByFriends: true,
   });
 
+  it("does not record public reachability from local tunnel readiness alone", () => {
+    expect(() => recordItem(on, newRecord(now), "access-open", now)).toThrow(
+      /fresh public response/u,
+    );
+    const passed = live({
+      remoteLoaded: true,
+      remoteConnected: true,
+      reachableByFriends: true,
+      monitoring: { ...on.service.monitoring!, publicProof: true },
+    });
+    expect(
+      recordItem(passed, newRecord(now), "access-open", now).items[
+        "access-open"
+      ]?.evidence,
+    ).toMatch(/individual sign-in not verified/u);
+  });
   it("needs remote access on for tester observations", () => {
     expect(() => recordItem(live(), newRecord(now), "tester-a", now)).toThrow(
       /remote access on/u,

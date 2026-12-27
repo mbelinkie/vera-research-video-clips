@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -294,6 +294,44 @@ describe("independent monitor protocol", () => {
     await expectProof(false, new Date(now.getTime() + 121_000));
   });
 
+  it("rejects old Access samples and proof from another origin", async () => {
+    const root = await home();
+    const now = new Date("2026-12-09T12:00:00Z");
+    const origin = "https://research.example.test";
+    await mkdir(join(root, "state"));
+    await writeFile(
+      join(root, "state", "reachability.json"),
+      JSON.stringify({
+        at: now.toISOString(),
+        positive: true,
+        assertion: true,
+      }),
+      { mode: 0o600 },
+    );
+    expect(
+      (await readMonitorStatus(root, settings, now, origin)).publicProof,
+    ).toBe(false);
+    await recordReachability(root, {
+      mode: "vera",
+      origin,
+      at: now.toISOString(),
+      positive: true,
+      assertion: true,
+    });
+    expect(
+      (await readMonitorStatus(root, undefined, now, origin)).publicProof,
+    ).toBe(true);
+    expect(
+      (
+        await readMonitorStatus(
+          root,
+          settings,
+          now,
+          "https://other.example.test",
+        )
+      ).publicProof,
+    ).toBe(false);
+  });
   it("validates config and does not conflate the two checks", () => {
     expect(settings.invalid).toBe(false);
     expect(

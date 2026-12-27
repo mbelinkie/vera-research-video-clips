@@ -10,6 +10,7 @@ import {
   createPermissionGuard,
   initializeAccessIntent,
   readAccessIntent,
+  requirePublicResponse,
   supervisorPermission,
   withAccessLock,
   writeAccessIntent,
@@ -173,6 +174,39 @@ describe("durable pilot access", () => {
     await f.migrate();
     await f.login();
     expect([...f.loaded]).toEqual(["api"]);
+  });
+
+  it("requires an observed public response and closes durable intent on failed or thrown probes", async () => {
+    const f = await fixture();
+    await f.command("start");
+    for (const observe of [
+      async () => false,
+      async () => {
+        throw new Error("provider unavailable");
+      },
+    ]) {
+      await f.command("connect");
+      await expect(
+        withAccessLock(f.home, () =>
+          requirePublicResponse(f.home, f.launchd, observe),
+        ),
+      ).rejects.toThrow("outside access has been paused");
+      expect((await f.state()).intent).toEqual({
+        version: 1,
+        api: true,
+        tunnel: false,
+      });
+      expect(f.loaded.has("tunnel")).toBe(false);
+      expect(f.enabled.has("tunnel")).toBe(false);
+      await f.login();
+      expect([...f.loaded]).toEqual(["api"]);
+    }
+    await f.command("connect");
+    await withAccessLock(f.home, () =>
+      requirePublicResponse(f.home, f.launchd, async () => true),
+    );
+    expect((await f.state()).intent.tunnel).toBe(true);
+    expect(f.loaded.has("tunnel")).toBe(true);
   });
 
   it("rolls failed open back and keeps a failed close closed at login", async () => {
@@ -356,6 +390,7 @@ describe("durable pilot access", () => {
         "api",
         async () => output,
         readAccessIntent,
+        requirePublicResponse,
         (detail) => seen.push(detail),
       );
     const key = labelFor("api");

@@ -737,8 +737,8 @@ Matthew's explicit approval and the #278 review of the new boundary.
    root; replace the example absolute paths with the private files. The
    pilot home must be the real journal's home.
 
-   ```ts
-   // Run using the repository's tsx runtime in a private operator session.
+   ```sh
+   node --import tsx --input-type=module <<'TS'
    import { join } from "node:path";
    import { readPrivateEnvFile } from "./scripts/pilot-host/files.ts";
    import { FilePeopleJournal } from "./scripts/producer-controls/people-journal.ts";
@@ -751,6 +751,7 @@ Matthew's explicit approval and the #278 review of the new boundary.
      oldEnv,
      newEnv,
    );
+   TS
    ```
 
    Only completed/undone v1 records with matching deployment and receipts

@@ -368,3 +368,18 @@ export async function changeAccess(
     throw error;
   }
 }
+
+/** Called under the access lock after an explicit connect. Local readiness
+ * alone cannot establish a public response. A failed observation (including
+ * a thrown probe) closes both the durable consent and loaded tunnel. */
+export async function requirePublicResponse(
+  home: string,
+  launchd: AccessLaunchd,
+  observe: () => Promise<boolean>,
+): Promise<void> {
+  if (await observe().catch(() => false)) return;
+  await changeAccess(home, launchd, "disconnect");
+  throw new Error(
+    "Public VERA session check did not pass; outside access has been paused. Check the tunnel and cache configuration before explicitly reopening.",
+  );
+}
