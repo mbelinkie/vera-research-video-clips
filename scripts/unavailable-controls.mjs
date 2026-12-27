@@ -49,7 +49,7 @@ const NOT_A_CONTROL = [
   // The parts every settings card is drawn from. Each card is found by itself.
   { file: SETTINGS, text: "const notYet =", times: 1 },
   { file: SETTINGS, text: '["images", "Images"', times: 1 }, // only a heading
-  { file: SETTINGS, text: "disabled", times: 7 },
+  { file: SETTINGS, text: "disabled", times: 6 },
 ];
 
 /** Places in the app where a control is off because it is not built. */
