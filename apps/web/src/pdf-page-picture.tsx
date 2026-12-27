@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LibraryItem } from "@research-video/contracts";
+import { requireCurrentResponse } from "./browser-api.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
 import "./pdf-reader.css";
@@ -18,8 +19,9 @@ export function usePdfPagePicture(request: ResearchRequest, quote: Quote) {
   const [result, setResult] = useState<{
     identity: typeof identity;
     url?: string;
+    ratio?: number;
   }>();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!path) return;
     const controller = new AbortController();
     let url: string | undefined;
@@ -28,6 +30,7 @@ export function usePdfPagePicture(request: ResearchRequest, quote: Quote) {
         signal: controller.signal,
         cache: "no-store",
       });
+      requireCurrentResponse(response);
       if (
         !response.ok ||
         response.headers.get("content-type")?.split(";")[0] !== "image/png"
@@ -40,7 +43,12 @@ export function usePdfPagePicture(request: ResearchRequest, quote: Quote) {
       raster.src = url;
       await raster.decode();
       controller.signal.throwIfAborted();
-      setResult({ identity, url });
+      requireCurrentResponse(response);
+      setResult({
+        identity,
+        url,
+        ratio: raster.naturalWidth / raster.naturalHeight,
+      });
     })().catch(() => {
       if (url) URL.revokeObjectURL(url);
       url = undefined;
@@ -54,6 +62,7 @@ export function usePdfPagePicture(request: ResearchRequest, quote: Quote) {
   return {
     page,
     url: result?.identity === identity ? result.url : undefined,
+    ratio: result?.identity === identity ? result.ratio : undefined,
     missing: !path || (result?.identity === identity && !result.url),
   };
 }
@@ -62,15 +71,22 @@ export function PdfPicture({
   quote,
   url,
   imageRef,
+  fitRatio,
 }: {
   quote: Quote;
   url: string;
   imageRef?: React.Ref<HTMLImageElement>;
+  fitRatio?: number;
 }) {
   const page =
     quote.content.highlight?.page ?? quote.content.pdfTypedPage?.page;
   return (
-    <div className="pdf-page pdf-saved-page">
+    <div
+      className="pdf-page pdf-saved-page"
+      style={
+        fitRatio ? { width: `min(100%, ${100 * fitRatio}cqh)` } : undefined
+      }
+    >
       <img ref={imageRef} src={url} alt={`Saved picture of PDF page ${page}`} />
       <PdfHighlights highlight={quote.content.highlight} />
     </div>
@@ -108,7 +124,12 @@ export function LibraryPdfPicture({
             ? ` · ${quote.content.highlight.rectangles.length} marked fragments`
             : " · Typed quote, no highlight"}
         </span>
-        <button type="button" ref={button} onClick={() => setLarger(true)}>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          ref={button}
+          onClick={() => setLarger(true)}
+        >
           View larger
         </button>
       </div>
@@ -123,7 +144,11 @@ export function LibraryPdfPicture({
           }}
         >
           <div className="library-pdf-larger-frame">
-            <PdfPicture quote={quote} url={picture.url} />
+            <PdfPicture
+              quote={quote}
+              url={picture.url}
+              fitRatio={picture.ratio}
+            />
           </div>
           <div className="research-toolbar">
             <span>Full page · Fit to frame</span>

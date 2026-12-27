@@ -2575,6 +2575,10 @@ function LibraryDetail({
     source?.version,
   ]);
   async function openSource() {
+    if (!source && pdfQuotePage(item)) {
+      setOpenNotice("The saved PDF source is not available yet.");
+      return;
+    }
     if (
       source?.kind === "pdf" &&
       (pdfQuotePage(item) || item.kind === "still")

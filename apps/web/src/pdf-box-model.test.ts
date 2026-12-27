@@ -1,7 +1,12 @@
 import { expect, it } from "vitest";
-import { LibraryItemSchema, StillCropSchema } from "@research-video/contracts";
+import {
+  LibraryItemSchema,
+  StillCropSchema,
+  PdfPreparationStatusSchema,
+} from "@research-video/contracts";
 import {
   initialPdfBox,
+  pdfCaptureAllowed,
   matchesPdfCropReceipt,
   matchesTypedPdfReceipt,
   nudgePdfBox,
@@ -22,6 +27,36 @@ it("normalizes reverse drags at arbitrary zoom, clips to the page and refuses ti
   expect(
     pdfBoxBetween({ x: 0.5, y: 0.5 }, { x: 0.501, y: 0.501 }),
   ).toBeUndefined();
+});
+
+it("admits only writers on the exact prepared page, with typed quotes limited to scans", () => {
+  const digest = "a".repeat(64);
+  const prep = PdfPreparationStatusSchema.parse({
+    documentSha256: digest,
+    ready: 2,
+    skipped: 1,
+    failed: 0,
+    open: true,
+    stalled: false,
+    thumbnailSha256: digest,
+    pages: [
+      { page: 1, state: "ready-text", label: null },
+      { page: 2, state: "ready-no-text", label: "i" },
+      { page: 3, state: "skipped", label: null },
+    ],
+  });
+  expect(pdfCaptureAllowed(true, digest, prep, 1, "box")).toBe(true);
+  expect(pdfCaptureAllowed(true, digest, prep, 1, "typed")).toBe(false);
+  expect(pdfCaptureAllowed(true, digest, prep, 2, "box")).toBe(true);
+  expect(pdfCaptureAllowed(true, digest, prep, 2, "typed")).toBe(true);
+  expect(pdfCaptureAllowed(false, digest, prep, 2, "typed")).toBe(false);
+  expect(pdfCaptureAllowed(false, digest, prep, 1, "box")).toBe(false);
+  expect(pdfCaptureAllowed(true, "b".repeat(64), prep, 2, "box")).toBe(false);
+  expect(pdfCaptureAllowed(true, digest, prep, 3, "box")).toBe(false);
+  expect(pdfCaptureAllowed(true, digest, prep, 4, "box")).toBe(false);
+  expect(
+    pdfCaptureAllowed(true, digest, { ...prep, open: false }, 2, "typed"),
+  ).toBe(false);
 });
 
 it("keeps keyboard movement and resizing positive and within the page", () => {

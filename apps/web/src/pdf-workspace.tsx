@@ -36,6 +36,7 @@ import { isDesktopRuntime } from "./api-client.ts";
 import { PdfPicture, usePdfPagePicture } from "./pdf-page-picture.tsx";
 import {
   PdfReaderControls,
+  PdfCaptureControls,
   PdfPageStrip,
   pdfFitZoom,
   PdfKeywordRow,
@@ -49,7 +50,7 @@ import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
 import type { PdfMatch } from "./pdf-search-index.ts";
 import { PdfBoxOverlay, PdfCaptureForm } from "./pdf-box-tools.tsx";
 import { readExactPdfTarget, type PdfSourceTarget } from "./source-route.ts";
-import type { PdfBox } from "./pdf-box-model.ts";
+import { pdfCaptureAllowed, type PdfBox } from "./pdf-box-model.ts";
 import { PdfPage } from "./pdf-page.tsx";
 import {
   copyPdfCitation,
@@ -325,8 +326,13 @@ export function PdfWorkspace({
   const [captureBusy, setCaptureBusy] = useState(false);
   const captureButton = useRef<HTMLButtonElement>(null);
   const capturePanel = useRef<HTMLDivElement>(null);
-  const [savedStill, setSavedStill] =
-    useState<Extract<LibraryItem, { kind: "still" }>>();
+  const [savedStill, setSavedStill] = useState<{
+    item: Extract<LibraryItem, { kind: "still" }>;
+    page: number;
+    box: PdfBox;
+    digest: string;
+    scope: string;
+  }>();
   function cancelCapture() {
     setCapture(undefined);
     setBox(undefined);
@@ -535,7 +541,7 @@ export function PdfWorkspace({
     capture &&
     capture.digest === sha256 &&
     capture.scope === pdfKey &&
-    preparation?.pages[capture.page - 1]?.state?.startsWith("ready-")
+    pdfCaptureAllowed(canWrite, sha256, preparation, capture.page, capture.mode)
       ? capture
       : undefined;
   useEffect(() => {
@@ -665,25 +671,23 @@ export function PdfWorkspace({
       : (visible[0] ?? page);
   const scanPage =
     preparation?.pages[controlPage - 1]?.state === "ready-no-text";
-  const preparedPage = preparation?.pages[controlPage - 1]?.state;
-  function beginCapture(mode: "box" | "typed") {
+  function beginCapture(mode: "box" | "typed", targetPage = controlPage) {
     if (
       !canWrite ||
       !sha256 ||
       pending ||
       activeCapture ||
-      !(preparedPage === "ready-text" || preparedPage === "ready-no-text") ||
-      (mode === "typed" && !scanPage)
+      !pdfCaptureAllowed(canWrite, sha256, preparation, targetPage, mode)
     )
       return;
     clearTransientSelection();
     setJump(undefined);
     setSaved(undefined);
     setSavedStill(undefined);
-    setPage(controlPage);
+    setPage(targetPage);
     setVisible([]);
     setBox(undefined);
-    setCapture({ mode, page: controlPage, digest: sha256, scope: pdfKey });
+    setCapture({ mode, page: targetPage, digest: sha256, scope: pdfKey });
   }
   useEffect(() => {
     if (activeCapture?.mode === "typed")
@@ -1328,43 +1332,39 @@ export function PdfWorkspace({
                 );
               }}
             />
-            <div className="pdf-reader-tools">
-              {canWrite && (
-                <>
-                  <button
-                    ref={captureButton}
-                    type="button"
-                    disabled={Boolean(
-                      pending ||
-                      activeCapture ||
-                      !sha256 ||
-                      !preparedPage?.startsWith("ready-"),
-                    )}
-                    onClick={() => beginCapture("box")}
-                  >
-                    Box a still
-                  </button>
-                  {scanPage && (
-                    <button
-                      type="button"
-                      disabled={Boolean(pending || activeCapture)}
-                      onClick={() => beginCapture("typed")}
-                    >
-                      Type a quote
-                    </button>
-                  )}
-                </>
+            <PdfCaptureControls
+              canWrite={canWrite}
+              scan={scanPage}
+              allScanned={Boolean(
+                preparation?.pages.length &&
+                preparation.pages.every((p) => p.state === "ready-no-text"),
               )}
-              {scanPage && (
-                <span
-                  tabIndex={0}
-                  title="Not available yet"
-                  aria-description="Not available yet"
-                >
-                  Recognize text (not available yet)
-                </span>
-              )}
-            </div>
+              canBox={
+                !pending &&
+                !activeCapture &&
+                pdfCaptureAllowed(
+                  canWrite,
+                  sha256,
+                  preparation,
+                  controlPage,
+                  "box",
+                )
+              }
+              canType={
+                !pending &&
+                !activeCapture &&
+                pdfCaptureAllowed(
+                  canWrite,
+                  sha256,
+                  preparation,
+                  controlPage,
+                  "typed",
+                )
+              }
+              buttonRef={captureButton}
+              onBox={() => beginCapture("box")}
+              onType={() => beginCapture("typed")}
+            />
             {query.trim() &&
               index &&
               (index.noTextPages.length > 0 ||
@@ -1531,6 +1531,35 @@ export function PdfWorkspace({
                       onNavigate={(step) => openPage(number + step)}
                       onFitZoom={reportFit}
                       navigationBlocked={Boolean(pending || activeCapture)}
+                      scanActions={
+                        canWrite &&
+                        pdfCaptureAllowed(
+                          canWrite,
+                          sha256,
+                          preparation,
+                          number,
+                          "typed",
+                        ) ? (
+                          <span className="pdf-scan-actions">
+                            <button
+                              type="button"
+                              aria-label={`Type a quote on PDF page ${number}`}
+                              disabled={Boolean(pending || activeCapture)}
+                              onClick={() => beginCapture("typed", number)}
+                            >
+                              Type a quote
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Box a still on PDF page ${number}`}
+                              disabled={Boolean(pending || activeCapture)}
+                              onClick={() => beginCapture("box", number)}
+                            >
+                              Box a still
+                            </button>
+                          </span>
+                        ) : undefined
+                      }
                       boxTool={
                         activeCapture?.mode === "box" &&
                         activeCapture.page === number ? (
@@ -1558,6 +1587,18 @@ export function PdfWorkspace({
                               onCancel={cancelCapture}
                             />
                           )
+                        ) : savedStill?.page === number &&
+                          savedStill.digest === sha256 &&
+                          savedStill.scope === pdfKey ? (
+                          <span
+                            className="pdf-box-outline"
+                            style={{
+                              left: `${savedStill.box.x * 100}%`,
+                              top: `${savedStill.box.y * 100}%`,
+                              width: `${savedStill.box.width * 100}%`,
+                              height: `${savedStill.box.height * 100}%`,
+                            }}
+                          />
                         ) : undefined
                       }
                       highlight={
@@ -1635,21 +1676,34 @@ export function PdfWorkspace({
                   if (item.kind === "quote") {
                     setSaved(item);
                     setQuotePage(0);
-                  } else if (item.kind === "still") setSavedStill(item);
+                  } else if (item.kind === "still" && box)
+                    setSavedStill({
+                      item,
+                      page: activeCapture.page,
+                      box,
+                      digest: sha256,
+                      scope: pdfKey,
+                    });
                   cancelCapture();
                   onLogged();
                 }}
               />
             </div>
           )}
-          {savedStill && !activeCapture && (
-            <p role="status" className="pdf-rail-quote">
-              Still saved.{" "}
-              <button type="button" onClick={() => onLibrary(savedStill)}>
-                View in Library
-              </button>
-            </p>
-          )}
+          {savedStill &&
+            savedStill.digest === sha256 &&
+            savedStill.scope === pdfKey &&
+            !activeCapture && (
+              <p role="status" className="pdf-rail-quote">
+                Still saved.{" "}
+                <button
+                  type="button"
+                  onClick={() => onLibrary(savedStill.item)}
+                >
+                  View in Library
+                </button>
+              </p>
+            )}
           {pdf && !view?.error && !activeCapture && (
             <section className="pdf-rail-quote" aria-label="Quote">
               {!(canWrite && sha256) && (

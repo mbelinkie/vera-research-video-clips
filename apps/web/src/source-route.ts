@@ -157,7 +157,9 @@ export function matchesPdfTarget(
     digest === target.documentSha256 &&
     Number.isSafeInteger(target.page) &&
     target.page >= 1 &&
-    target.page <= (source.details.pageCount ?? 1000) &&
+    target.page <=
+      (("pageCount" in source.details ? source.details.pageCount : undefined) ??
+        1000) &&
     (item.kind === "still" || pdfQuotePage(item) === target.page)
   );
 }

@@ -1209,7 +1209,9 @@ async function pdfWorkspaceScenario(
         workspace.getByRole("group", { name: "PDF page 1" }),
       ).toBeVisible();
       expect(await sources()).toHaveLength(2);
-      await workspace.getByRole("button", { name: "Box a still" }).click();
+      await workspace
+        .getByRole("button", { name: "Box a still", exact: true })
+        .click();
       const overlay = workspace.getByRole("group", {
         name: "Draw a PDF still box",
       });
@@ -1229,7 +1231,9 @@ async function pdfWorkspaceScenario(
         .fill("Fixture archive");
       await workspace.getByRole("button", { name: "Save still" }).click();
       await expect(workspace.getByText("Still saved.")).toBeVisible();
-      await workspace.getByRole("button", { name: "Box a still" }).click();
+      await workspace
+        .getByRole("button", { name: "Box a still", exact: true })
+        .click();
       await overlay.click({ position: { x: 20, y: 20 } });
       await overlay.click({ position: { x: 80, y: 80 } });
       await expect(
@@ -1237,7 +1241,9 @@ async function pdfWorkspaceScenario(
       ).toBeVisible();
       await overlay.press("Escape");
       await expect(overlay).toHaveCount(0);
-      await workspace.getByRole("button", { name: "Type a quote" }).click();
+      await workspace
+        .getByRole("button", { name: "Type a quote", exact: true })
+        .click();
       await workspace
         .getByLabel("Quote", { exact: true })
         .fill("Words typed from the scan.");

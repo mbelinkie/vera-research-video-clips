@@ -674,3 +674,61 @@ export function PdfPageStrip({
     </div>
   );
 }
+
+/** Capture controls describe image-only pages without implying OCR support. */
+export function PdfCaptureControls({
+  canWrite,
+  scan,
+  allScanned,
+  canBox,
+  canType,
+  buttonRef,
+  onBox,
+  onType,
+}: {
+  canWrite: boolean;
+  scan: boolean;
+  allScanned: boolean;
+  canBox: boolean;
+  canType: boolean;
+  buttonRef: React.Ref<HTMLButtonElement>;
+  onBox(): void;
+  onType(): void;
+}) {
+  return (
+    <div
+      className="pdf-reader-tools"
+      role="group"
+      aria-label="PDF capture tools"
+    >
+      {allScanned && <span>Scanned PDF · No selectable text</span>}
+      {canWrite && (
+        <>
+          <button
+            ref={buttonRef}
+            type="button"
+            disabled={!canBox}
+            onClick={onBox}
+          >
+            Box a still
+          </button>
+          {scan && (
+            <button type="button" disabled={!canType} onClick={onType}>
+              Type a quote
+            </button>
+          )}
+        </>
+      )}
+      {scan && (
+        <span
+          tabIndex={0}
+          aria-disabled="true"
+          title="Not available yet"
+          aria-description="Not available yet"
+        >
+          Recognize text (not available yet)
+        </span>
+      )}
+    </div>
+  );
+}

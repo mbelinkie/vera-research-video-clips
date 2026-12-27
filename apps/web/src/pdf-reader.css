@@ -582,6 +582,11 @@
   padding: 6px 0;
   font-size: 12px;
 }
+.pdf-scan-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .pdf-box-overlay {
   position: absolute;
   inset: 0;
@@ -646,6 +651,8 @@
   background: rgb(0 0 0 / 70%);
 }
 .library-pdf-larger-frame {
+  container-type: size;
+  width: 100%;
   aspect-ratio: 16 / 9;
   background: black;
   display: grid;
@@ -653,13 +660,9 @@
   overflow: hidden;
 }
 .library-pdf-larger-frame .pdf-page {
-  width: auto;
-  height: 100%;
   max-width: 100%;
 }
 .library-pdf-larger-frame .pdf-page img {
-  width: auto;
-  height: 100%;
-  max-width: 100%;
-  object-fit: contain;
+  width: 100%;
+  height: auto;
 }

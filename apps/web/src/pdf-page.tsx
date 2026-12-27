@@ -53,6 +53,7 @@ export function PdfPage({
   navigationBlocked,
   embedded = false,
   boxTool,
+  scanActions,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
@@ -69,6 +70,7 @@ export function PdfPage({
   navigationBlocked: boolean;
   embedded?: boolean;
   boxTool?: ReactNode;
+  scanActions?: ReactNode;
   highlight: Highlight | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
@@ -478,7 +480,10 @@ export function PdfPage({
     <>
       {!current && !currentError && <p role="status">Rendering page…</p>}
       {current && status === "image" && (
-        <p>This page has no selectable text.</p>
+        <div className="pdf-scan-note">
+          <p>This page has no selectable text.</p>
+          {scanActions}
+        </div>
       )}
       {currentError && (
         <p role="alert">This PDF page could not be displayed.</p>

@@ -3,6 +3,7 @@ import {
   type PdfCropRequest,
   type LibraryItem,
   type StillAssetManifest,
+  type PdfPreparationStatus,
 } from "@research-video/contracts";
 
 export type PdfBox = PdfCropRequest["crop"];
@@ -82,5 +83,31 @@ export function matchesPdfCropReceipt(
     (["x", "y", "width", "height"] as const).every(
       (key) => p.crop![key] === crop[key],
     )
+  );
+}
+
+/** A capture belongs only to the current, successfully prepared page. */
+export function pdfCaptureAllowed(
+  canWrite: boolean,
+  digest: string | undefined,
+  preparation: PdfPreparationStatus | null | undefined,
+  page: number,
+  mode: "box" | "typed",
+): boolean {
+  if (
+    !canWrite ||
+    !digest ||
+    !preparation ||
+    preparation.documentSha256 !== digest ||
+    !preparation.open ||
+    !Number.isSafeInteger(page) ||
+    page < 1
+  )
+    return false;
+  const entry = preparation.pages[page - 1];
+  return (
+    entry?.page === page &&
+    (entry.state === "ready-no-text" ||
+      (mode === "box" && entry.state === "ready-text"))
   );
 }
