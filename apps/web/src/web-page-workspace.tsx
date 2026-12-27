@@ -1287,11 +1287,8 @@ export function WebPageWorkspace({
                 New quote
               </button>
             )}
-            {canWrite && selectedQuote && (
-              <button
-                type="button"
-                onClick={() => onManualQuote(selectedQuote)}
-              >
+            {canWrite && openQuote && (
+              <button type="button" onClick={() => onManualQuote(openQuote)}>
                 Edit selected quote
               </button>
             )}
