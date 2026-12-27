@@ -1,3 +1,5 @@
+import { createPendingPdfLinks } from "./pending-pdf-links.ts";
+import { addPdf } from "./add-source-intake.ts";
 import { liftedAddSourceValues } from "./lifted/add-source-values.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -81,6 +83,31 @@ function options(request: ResearchRequest) {
 }
 
 describe("Add source controller", () => {
+  it("refuses a non-PDF or foreign project URL receipt before confirmation", async () => {
+    const request = vi.fn<ResearchRequest>();
+    const write = {
+      request,
+      projectId,
+      key: "pdf-intent",
+      signal: new AbortController().signal,
+    };
+    const pdf = { ...source, kind: "pdf", details: { pageCount: 1 } };
+    request.mockResolvedValueOnce(Response.json(source, { status: 201 }));
+    await expect(
+      addPdf(write, "https://example.org/report.pdf"),
+    ).rejects.toThrow("saved PDF could not be verified");
+    request.mockResolvedValueOnce(
+      Response.json({ ...pdf, projectId: otherProject }, { status: 201 }),
+    );
+    await expect(
+      addPdf(write, "https://example.org/report.pdf"),
+    ).rejects.toThrow("Source does not belong");
+    request.mockResolvedValueOnce(Response.json(pdf, { status: 201 }));
+    await expect(
+      addPdf(write, "https://example.org/report.pdf"),
+    ).resolves.toEqual({ id: sourceId });
+  });
+
   it("offers the alternate source chooser only before a typed draft or source receipt exists", () => {
     const draft = emptyOfflineDraft();
     const quote = emptyTypedQuoteDraft();
@@ -108,6 +135,7 @@ describe("Add source controller", () => {
       onSaved = vi.fn();
     const markup = renderToStaticMarkup(
       createElement(AddSourceDialog, {
+        pendingPdfLinks: createPendingPdfLinks(),
         request,
         projectId,
         canWrite: true,
@@ -153,6 +181,7 @@ describe("Add source controller", () => {
   it("saves nothing without permission to add, whatever is ready", () => {
     const markup = renderToStaticMarkup(
       createElement(AddSourceDialog, {
+        pendingPdfLinks: createPendingPdfLinks(),
         request: vi.fn<ResearchRequest>(),
         projectId,
         canWrite: false,

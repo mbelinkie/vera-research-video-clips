@@ -98,6 +98,7 @@ import {
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
 import { researchError } from "./research-refresh.ts";
+import type { PendingPdfLinks } from "./pending-pdf-links.ts";
 import {
   getResearchSource,
   jsonWrite,
@@ -563,6 +564,7 @@ export async function openSingleYouTube({
 
 export function AddSourceDialog({
   request,
+  pendingPdfLinks,
   projectId,
   canWrite,
   pilot,
@@ -579,6 +581,7 @@ export function AddSourceDialog({
   onSaved,
 }: {
   request: ResearchRequest;
+  pendingPdfLinks: PendingPdfLinks;
   projectId: string;
   canWrite: boolean;
   pilot: boolean;
@@ -1009,6 +1012,7 @@ export function AddSourceDialog({
     file: File | undefined,
     fallback: string,
     add: (write: AddWrite) => Promise<AddedSource>,
+    pdfUrl?: string,
   ) {
     if (!canWrite || busy || operation.current) return;
     const controller = new AbortController();
@@ -1016,13 +1020,20 @@ export function AddSourceDialog({
     startBusy();
     setError("");
     try {
+      const key =
+        pdfUrl === undefined
+          ? intentKey(JSON.stringify(entry), file)
+          : pendingPdfLinks.keyFor(pdfUrl);
       const added = await add({
         request,
         projectId,
-        key: intentKey(JSON.stringify(entry), file),
+        key,
         signal: controller.signal,
       });
-      if (!controller.signal.aborted) onAdded(added);
+      if (!controller.signal.aborted) {
+        if (pdfUrl !== undefined) pendingPdfLinks.confirm(pdfUrl, key);
+        onAdded(added);
+      }
     } catch (cause) {
       if (!controller.signal.aborted) setError(researchError(cause, fallback));
     } finally {
@@ -1031,6 +1042,15 @@ export function AddSourceDialog({
         setBusy(false);
       }
     }
+  }
+  function addPdfUrl(link: string) {
+    return runAdd(
+      ["pdf", link],
+      undefined,
+      "The PDF could not be added.",
+      (write) => addPdf(write, link),
+      link,
+    );
   }
   function addLink(action: Exclude<LinkAction, "youtube" | "search">) {
     const link = linkHandoffUrl(action, url);
@@ -1041,10 +1061,7 @@ export function AddSourceDialog({
         addWebPage(write, link, note, localImport),
       );
     }
-    if (action === "pdf")
-      return runAdd(entry, undefined, "The PDF could not be added.", (write) =>
-        addPdf(write, link),
-      );
+    if (action === "pdf") return addPdfUrl(link);
     return action === "image"
       ? runAdd(
           [...entry, linkDetails],
@@ -1116,9 +1133,10 @@ export function AddSourceDialog({
   function addPdfTab() {
     const pdf = pdfMode === "file" ? pdfFile : pdfUrl;
     if (!pdf) return;
+    if (typeof pdf === "string") return addPdfUrl(pdf);
     return runAdd(
-      ["pdf", pdfMode, pdfMode === "url" ? pdfUrl : ""],
-      pdfMode === "file" ? pdfFile : undefined,
+      ["pdf", "file", ""],
+      pdf,
       "The PDF could not be added.",
       (write) => addPdf(write, pdf),
     );

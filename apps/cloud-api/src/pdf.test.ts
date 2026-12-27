@@ -507,6 +507,26 @@ it("authorizes URL import before downloading and reads the retained PDF without 
   const replay = await add(owner);
   expect(replay.statusCode, replay.body).toBe(201);
   expect(replay.json()).toMatchObject({ id: source.id });
+  const deliberate = await cloud.inject({
+    method: "POST",
+    url: `${base}/pdfs/from-url`,
+    headers: auth(owner),
+    payload: { ...payload, idempotencyKey: "pdf-url-deliberate-repeat" },
+  });
+  expect(deliberate.statusCode, deliberate.body).toBe(201);
+  const repeated = deliberate.json<{ id: string }>();
+  expect(repeated.id).not.toBe(source.id);
+  const rows = await cloud.inject({
+    url: `${base}/sources`,
+    headers: auth(owner),
+  });
+  expect(rows.statusCode, rows.body).toBe(200);
+  expect(
+    rows
+      .json<{ id: string }[]>()
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual([source.id, repeated.id].sort());
 });
 
 async function pairedPdfClient(owner: string) {
