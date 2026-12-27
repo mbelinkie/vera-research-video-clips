@@ -4135,6 +4135,35 @@ describe("project local processing policy", () => {
     ).toBe("1");
   });
 
+  it("#1033 exact-ID readback refuses a real suggestion from another project", async () => {
+    const { catalog } = await authorityCatalog();
+    const owner = authorityActor("1033-boundary-owner");
+    await catalog.registerUser(owner, "Boundary Owner", "boundary_owner");
+    const project = await catalog.createProject(owner, {
+      name: "Local project",
+    });
+    const foreign = await catalog.createProject(owner, {
+      name: "Foreign project",
+    });
+    const pending = await catalog.suggestProjectKeyword(owner, foreign.id, {
+      proposedLabel: "Foreign coast",
+      language: "en",
+      phrase: "Foreign coast",
+      idempotencyKey: "1033-boundary-suggestion",
+    });
+    if (pending.resolution === "already_approved")
+      throw new Error("Expected pending");
+    const id = pending.suggestion.id;
+    // Exercise the private query boundary directly: the public write path's
+    // earlier project-scoped lock would otherwise mask a readback scope mutant.
+    await expect(
+      catalog["loadProjectKeywordSuggestion"](foreign.id, id),
+    ).resolves.toMatchObject({ id, projectId: foreign.id });
+    await expect(
+      catalog["loadProjectKeywordSuggestion"](project.id, id),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it.each(["approve", "reject", "withdraw"] as const)(
     "#1033 resolves an old suggestion by ID when reviewed history exceeds the catalog limit (%s)",
     async (action) => {
