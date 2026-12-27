@@ -261,6 +261,14 @@ test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
     await clickFakeDiscord(guestPage, "code=approved");
     await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
     const ownerPage = await signIn(owner, "alice");
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(owner, "/cloud-api/api/projects"),
+    );
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    );
+    expect(shared).toBeDefined();
+    await openProjectInUi(ownerPage, shared!.id);
     await ownerPage.locator("[data-acct-btn]").click();
     await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
     const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
@@ -278,14 +286,6 @@ test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
     await capture(ownerPage, "Discord-7");
     await settings.getByRole("button", { name: "Close Your settings" }).click();
 
-    const projects = await json<Array<{ id: string; name: string }>>(
-      await api(owner, "/cloud-api/api/projects"),
-    );
-    const shared = projects.find(
-      (project) => project.name === "RS1047 invited",
-    );
-    expect(shared).toBeDefined();
-    await openProjectInUi(ownerPage, shared!.id);
     const members = await openMembers(ownerPage);
     await expect(
       members.getByText("approved.discord on Discord", { exact: true }),
