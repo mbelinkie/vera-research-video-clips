@@ -730,6 +730,8 @@ async function isPdfTab(tab) {
     try {
       const [main] = await chromeApi().scripting.executeScript({
         target: { tabId: tab.id },
+        // The type is known at once; don't wait for a slow page to load.
+        injectImmediately: true,
         func: () => document.contentType,
       });
       if (main?.result) return main.result === "application/pdf";

@@ -364,29 +364,104 @@ describe("PDF capture", () => {
     });
     expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
   });
-  it("keeps page saving available for HTML at a PDF-suffixed address", async () => {
-    const fixture = createFixture({
-      activeTab: {
+  it.each(["toolbar", "shortcut", "right-click entry"])(
+    "saves an HTML page at a .pdf address as a page from the %s",
+    async (entry) => {
+      const tab = {
         ...source,
         url: "https://example.test/wiki/File:Report.pdf",
-      },
+      };
+      const fixture = createFixture({
+        activeTab: tab,
+        documentType: "text/html",
+      });
+      await loadWorker(fixture.chrome);
+      const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+      if (entry === "toolbar") {
+        expect(
+          await runtimeMessage(
+            fixture,
+            { type: "vera.capture.tab-kind" },
+            sender,
+          ),
+        ).toEqual({ ok: true, pdf: false });
+        const start = await runtimeMessage(
+          fixture,
+          { type: "vera.capture.start", kind: "page" },
+          sender,
+        );
+        expect(start.ok).toBe(true);
+      } else if (entry === "shortcut")
+        fixture.chrome.commands.onCommand.dispatch("save-page");
+      else
+        fixture.contextMenusOnClicked.dispatch(
+          { menuItemId: "vera-save-page" },
+          tab,
+        );
+      await vi.waitFor(
+        () => expect(fixture.chrome.windows.create).toHaveBeenCalledOnce(),
+        { timeout: 5_000 },
+      );
+      const { url } = fixture.chrome.windows.create.mock.calls[0][0];
+      const requestId = new URL(url).hash.slice(1);
+      expect(await readDraft(fixture, { requestId }, 100)).toMatchObject({
+        kind: "page",
+        articleText: "Article text only",
+      });
+    },
+  );
+  it("still offers quote capture from an HTML page at a .pdf address", async () => {
+    const fixture = createFixture({
+      activeTab: { ...source, url: "https://example.test/blob/report.pdf" },
       documentType: "text/html",
     });
     await loadWorker(fixture.chrome);
-    const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
-    expect(
-      await runtimeMessage(fixture, { type: "vera.capture.tab-kind" }, sender),
-    ).toEqual({ ok: true, pdf: false });
     const start = await runtimeMessage(
       fixture,
-      { type: "vera.capture.start", kind: "page" },
-      sender,
+      { type: "vera.capture.start", kind: "auto" },
+      { url: fixture.chrome.runtime.getURL("popup.html") },
     );
     expect(start.ok).toBe(true);
     expect(await readDraft(fixture, start, 100)).toMatchObject({
-      kind: "page",
-      articleText: "Article text only",
+      kind: "quote",
     });
+  });
+  it("routes the right-click page entry to a PDF draft on a PDF", async () => {
+    const tab = { ...source, url: "https://example.test/download?edition=2" };
+    const fixture = createFixture({
+      activeTab: tab,
+      documentType: "application/pdf",
+    });
+    await loadWorker(fixture.chrome);
+    fixture.contextMenusOnClicked.dispatch(
+      { menuItemId: "vera-save-page" },
+      tab,
+    );
+    await vi.waitFor(() =>
+      expect(fixture.chrome.windows.create).toHaveBeenCalledOnce(),
+    );
+    const { url } = fixture.chrome.windows.create.mock.calls[0][0];
+    const requestId = new URL(url).hash.slice(1);
+    expect(await readDraft(fixture, { requestId }, 100)).toMatchObject({
+      kind: "pdf",
+      url: tab.url,
+    });
+    expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  });
+  it("reads the document type without waiting for the page to load", async () => {
+    const fixture = createFixture();
+    await loadWorker(fixture.chrome);
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.tab-kind" },
+      { url: fixture.chrome.runtime.getURL("popup.html") },
+    );
+    expect(fixture.chrome.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: { tabId: source.id },
+        injectImmediately: true,
+      }),
+    );
   });
   it("does not transmit a local PDF and gives the Research instruction", async () => {
     const fixture = createFixture({
