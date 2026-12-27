@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ProjectRightsBasisSchema,
   RightsBasisSchema,
@@ -55,6 +55,7 @@ export function ProjectRightsBasisCard({
   const lifetime = useRef<AbortController>(null);
   const operation = useRef(false);
   const card = useRef<HTMLElement>(null);
+  const focusAfterCommit = useRef<string>(null);
   const [current, setCurrent] = useState<ProjectRightsBasis>();
   const [changing, setChanging] = useState(false);
   const [choice, setChoice] = useState<Basis>();
@@ -64,6 +65,14 @@ export function ProjectRightsBasisCard({
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<string>();
   const producer = !source.archived && canEditSourceCaptions(role);
+
+  useLayoutEffect(() => {
+    const selector = focusAfterCommit.current;
+    if (selector) {
+      focusAfterCommit.current = null;
+      card.current?.querySelector<HTMLElement>(selector)?.focus();
+    }
+  });
 
   function active(controller: AbortController) {
     const now = latest.current;
@@ -256,10 +265,9 @@ export function ProjectRightsBasisCard({
     : pending
       ? "Try again to check the last save."
       : undefined;
-  const focus = (selector: string) =>
-    requestAnimationFrame(() =>
-      card.current?.querySelector<HTMLElement>(selector)?.focus(),
-    );
+  const focus = (selector: string) => {
+    focusAfterCommit.current = selector;
+  };
 
   return (
     <section ref={card} className="ps-card" data-sub="rights" tabIndex={-1}>

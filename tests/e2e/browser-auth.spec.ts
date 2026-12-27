@@ -3749,7 +3749,7 @@ test("RS335 rights settings Escape cancels the draft and returns focus without w
   await change.focus();
   await project.page.keyboard.press("Enter");
   const proposed = card.getByRole("radio", { name: /^Permission on file/ });
-  // Opening moves focus to the first choice, a frame after the choices show.
+  // Opening moves focus to the first available choice.
   await expect(
     card.getByRole("radio", { name: /^Licensed or public domain/ }),
   ).toBeFocused();
