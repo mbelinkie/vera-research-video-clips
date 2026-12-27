@@ -792,7 +792,12 @@ export class ProviderPeoplePort implements PeoplePort {
                     ? "takenOver"
                     : "leave";
               const names = (which: ReturnType<typeof what>) =>
-                inventory.filter((p) => what(p) === which).map((p) => p.name);
+                inventory
+                  .filter((p) => what(p) === which)
+                  .map((p) => ({
+                    name: p.name,
+                    private: p.kind === "personal",
+                  }));
               const takenOver = names("takenOver");
               row = {
                 ...row,
@@ -1682,7 +1687,9 @@ export function demoPeoplePanel(): PeoplePanel {
             removal: {
               revision: people.get(r.email)!.membership.revision,
               takeOver: [],
-              leave: r.membershipRole ? ["Example project"] : [],
+              leave: r.membershipRole
+                ? [{ name: "Example project", private: false }]
+                : [],
             },
           };
         }),

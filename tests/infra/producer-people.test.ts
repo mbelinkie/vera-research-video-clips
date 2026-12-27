@@ -895,10 +895,11 @@ describe("private People adapters", () => {
       unknownField: false,
       mutatePolicy: false,
     };
+    // "Theirs 2" is private (#1114).
     const inventory = (name: string, memberRole: string) => ({
       projectId,
       name,
-      kind: "shared",
+      kind: name === "Theirs 2" ? "personal" : "shared",
       state: "active",
       role: memberRole,
       version: 1,
@@ -1277,8 +1278,11 @@ describe("private People adapters", () => {
     )!;
     expect(shown.removal).toEqual({
       revision: f.state().revision,
-      takeOver: ["Theirs 1", "Theirs 2"],
-      leave: ["Pilot"],
+      takeOver: [
+        { name: "Theirs 1", private: false },
+        { name: "Theirs 2", private: true },
+      ],
+      leave: [{ name: "Pilot", private: false }],
     });
     // They start one more project while the Administrator is reading.
     f.options.otherMemberships = 3;
@@ -1346,7 +1350,10 @@ describe("private People adapters", () => {
         )!;
         expect(shown.removal).toMatchObject({
           takeOver: [],
-          takenOver: ["Theirs 1", "Theirs 2"],
+          takenOver: [
+            { name: "Theirs 1", private: false },
+            { name: "Theirs 2", private: true },
+          ],
           leave: [],
         });
         // Shut out of VERA, they can still change their own sign-in account.

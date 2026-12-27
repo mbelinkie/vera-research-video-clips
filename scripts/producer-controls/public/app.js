@@ -1379,9 +1379,11 @@ async function peopleRequest(input) {
 
 /** Everything an account removal does, by name, before it is confirmed. */
 function removalEffect(row) {
-  const list = (names) =>
-    (names.length === 1 ? "1 project: " : names.length + " projects: ") +
-    names.map((name) => "“" + name + "”").join(", ") +
+  const list = (projects) =>
+    (projects.length === 1 ? "1 project: " : projects.length + " projects: ") +
+    projects
+      .map((p) => "“" + p.name + "”" + (p.private ? " (private)" : ""))
+      .join(", ") +
     ".";
   const ends =
     "This removes them from VERA: sign-in is disabled, their Access entry is removed and they can no longer start projects. Projects and research stay.";
