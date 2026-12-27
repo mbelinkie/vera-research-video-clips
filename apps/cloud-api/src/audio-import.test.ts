@@ -894,6 +894,42 @@ async function claimLease(
   return lease!;
 }
 
+it("keeps the words an older app already recognized, without replacing any", async () => {
+  const imported = await urlSpeech("older-app-words");
+  const path = `${audioPath}/${imported.json<{ id: string }>().id}/transcript`;
+  const words = transcriptFor(playbackHash(fullAudio));
+  const post = (payload: object, user = owner, suffix = "") =>
+    cloud.inject({
+      method: "POST",
+      url: path + suffix,
+      headers: auth(user),
+      payload,
+    });
+  const older = { mode: "kept_audio", transcript: words };
+  expect((await post(older, viewer)).statusCode).toBe(403);
+  expect((await post({ ...older, mode: "file" })).statusCode).toBe(409);
+  // Another device is already writing the words out.
+  const claimed = await post(
+    { origin: "url", audioSha256: words.audioSha256, durationMs },
+    owner,
+    "/claim",
+  );
+  const { lease } = claimed.json();
+  expect((await post(older)).statusCode).toBe(409);
+  expect(
+    (await post({ ...lease, outcome: "unavailable" }, owner, "/complete"))
+      .statusCode,
+  ).toBe(200);
+  const kept = await post(older);
+  expect(kept.statusCode, kept.body).toBe(200);
+  expect(kept.json()).toEqual(words);
+  const again = await post({
+    ...older,
+    transcript: { ...words, model: "another-model" },
+  });
+  expect(again.json()).toEqual(words);
+});
+
 it.each(["file", "kept_audio", "url"] as const)(
   "binds %s transcript mode to verified speech and preserves the first transcript",
   async (mode) => {
@@ -1152,7 +1188,8 @@ it("refuses remote transcription of a file and missing transcriber", async () =>
       expect(response.statusCode, response.body).toBe(status);
       expect(response.json()).toEqual({
         error: {
-          code: "audio_import_failed",
+          // The Sound screen tells this apart from a recognizer that failed.
+          code: status === 503 ? "no_recognizer" : "audio_import_failed",
           message,
           retryable: status === 503,
         },
@@ -1268,10 +1305,10 @@ it("claims before host recognition, does not run it twice, and durably distingui
     (
       await post("", {
         mode: "kept_audio",
-        transcript: transcriptFor(identity.audioSha256),
+        transcript: transcriptFor("a".repeat(64)),
       })
     ).statusCode,
-  ).toBe(400);
+  ).toBe(409);
   publicTranscriber.mockClear();
   let started!: () => void;
   const entered = new Promise<void>((resolve) => {

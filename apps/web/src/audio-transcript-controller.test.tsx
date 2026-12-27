@@ -1,9 +1,13 @@
+import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AudioAssetManifestSchema } from "@research-video/contracts";
 import {
   audioTranscriptEligible,
   startAudioTranscript,
+  useAudioTranscriptController,
+  type AudioTranscriptController,
 } from "./audio-transcript-controller.ts";
+import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -180,5 +184,93 @@ describe("automatic Sound runner", () => {
       ),
     ).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("several sounds in one project", () => {
+  async function mount(request: ResearchRequest) {
+    let controller!: AudioTranscriptController;
+    function Runner() {
+      controller = useAudioTranscriptController(
+        request,
+        projectId,
+        "user",
+        true,
+        false,
+      );
+      return null;
+    }
+    const panel = await renderPanel(<Runner />);
+    return { panel, controller: () => controller };
+  }
+  const sound = (name: string) => ({ ...target, sourceId: name });
+  const posted = (request: ReturnType<typeof vi.fn<ResearchRequest>>) =>
+    request.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([path]) => path.split("/").at(-2));
+  it("starts every sound added in a row, one after another", async () => {
+    const first = deferredResponse();
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      path.endsWith("local-processing")
+        ? Response.json(policy("automatic"))
+        : path.includes("/A/")
+          ? first.promise
+          : Response.json(pending),
+    );
+    const { panel, controller } = await mount(request);
+    try {
+      await act(async () => {
+        for (const name of ["A", "B", "C", "A", "B"])
+          controller().start(sound(name));
+      });
+      expect(posted(request)).toEqual(["A"]);
+      expect(controller().working("C")).toBe(true);
+      await act(async () => first.resolve(Response.json(pending)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(posted(request)).toEqual(["A", "B", "C"]);
+      });
+      expect(controller().working("C")).toBe(false);
+    } finally {
+      await panel.unmount();
+    }
+  });
+  it("waits for a busy recognizer and says when none is here", async () => {
+    vi.useFakeTimers();
+    let busy = 5;
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      path.endsWith("local-processing")
+        ? Response.json(policy("automatic"))
+        : path.includes("/B/")
+          ? Response.json(
+              {
+                error: {
+                  code: "no_recognizer",
+                  message: "None here.",
+                  retryable: true,
+                },
+              },
+              { status: 503 },
+            )
+          : busy-- > 0
+            ? Response.json({}, { status: 429 })
+            : Response.json(pending),
+    );
+    const { panel, controller } = await mount(request);
+    try {
+      await act(async () => controller().start(sound("A")));
+      for (let turn = 0; turn < 5; turn++) {
+        expect(controller().errorFor("A")).toBeUndefined();
+        await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      }
+      expect(posted(request)).toHaveLength(6);
+      expect(controller().working("A")).toBe(false);
+      await act(async () => controller().start(sound("B")));
+      expect(controller().holdFor(sound("B"))).toBe("elsewhere");
+      expect(controller().errorFor("B")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await panel.unmount();
+    }
   });
 });

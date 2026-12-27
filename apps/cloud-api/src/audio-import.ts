@@ -8,6 +8,7 @@ import {
   AudioTranscriptClaimRequestSchema,
   AudioTranscriptRenewIntervalMs,
   AudioTranscriptLeaseSchema,
+  audioLeaseLost,
   AudioTranscriptCompletionSchema,
   type AudioTranscriptCompletion,
   AudioUrlImportSchema,
@@ -50,11 +51,10 @@ export type PublicAudioReader = (
 export type PublicAudioPreparation = typeof preparePublicAudio;
 
 class AudioImportError extends Error {
-  readonly code = "audio_import_failed";
-
   constructor(
     readonly statusCode: number,
     message: string,
+    readonly code = "audio_import_failed",
   ) {
     super(message);
   }
@@ -146,7 +146,14 @@ export function registerAudioRoutes(
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (!enterSlot(request, actor.userId, projectId))
+    // Transcript bookkeeping is a short database write. Refusing it while files
+    // are importing could throw away a long recognition.
+    if (
+      !/\/transcript\/(?:claim|renew|complete)$/u.test(
+        request.routeOptions.url ?? "",
+      ) &&
+      !enterSlot(request, actor.userId, projectId)
+    )
       throw new AudioImportError(
         429,
         "Other audio is being imported. Try again shortly.",
@@ -393,7 +400,8 @@ export function registerAudioRoutes(
           z.strictObject({
             mode: z.enum(["file", "kept_audio"]),
             transcript: AudioSpeechTranscriptSchema,
-            lease: AudioTranscriptLeaseSchema,
+            // Absent from apps installed before leases existed.
+            lease: AudioTranscriptLeaseSchema.optional(),
           }),
           z.strictObject({
             mode: z.literal("url"),
@@ -402,8 +410,40 @@ export function registerAudioRoutes(
         ])
         .parse(request.body);
       if (action.mode !== "url") {
-        // Older direct-publication clients cannot bypass the claim protocol.
-        if (action.lease.origin !== (action.mode === "file" ? "file" : "url"))
+        const origin = action.mode === "file" ? "file" : "url";
+        let lease = action.lease;
+        if (!lease) {
+          // An older app has already recognized the words. Claim for it now, so
+          // the same checks apply and an existing transcript or claim still wins.
+          const manifest = await catalog.library.getAudioManifest(
+            actor,
+            projectId,
+            sourceId,
+          );
+          const claim = await catalog.library.claimAudioTranscript(
+            actor,
+            projectId,
+            sourceId,
+            {
+              origin,
+              audioSha256: action.transcript.audioSha256,
+              durationMs: manifest.durationMs,
+              retry: true,
+            },
+          );
+          if (claim.status.state === "ready")
+            return catalog.library.getAudioTranscript(
+              actor,
+              projectId,
+              sourceId,
+            );
+          if (!claim.lease)
+            throw new CatalogConflictError(
+              "This sound is already being transcribed, or transcripts are paused.",
+            );
+          lease = claim.lease;
+        }
+        if (lease.origin !== origin)
           throw new CatalogConflictError(
             "The transcript does not match this audio source.",
           );
@@ -412,7 +452,7 @@ export function registerAudioRoutes(
           projectId,
           sourceId,
           {
-            ...action.lease,
+            ...lease,
             outcome: "ready",
             transcript: action.transcript,
           },
@@ -445,6 +485,7 @@ export function registerAudioRoutes(
         throw new AudioImportError(
           503,
           "Local Whisper is unavailable on the Research host.",
+          "no_recognizer",
         );
       const claim = await catalog.library.claimAudioTranscript(
         actor,
@@ -469,11 +510,17 @@ export function registerAudioRoutes(
       reply.raw.once("close", cancel);
       if (reply.raw.destroyed || request.raw.aborted) cancel();
       let renewal: Promise<unknown> | undefined;
+      let renewedAt = Date.now();
       const heartbeat = setInterval(() => {
         if (renewal || abort.signal.aborted) return;
         renewal = catalog.library
           .renewAudioTranscript(actor, projectId, sourceId, lease)
-          .catch(() => abort.abort())
+          .then(() => {
+            renewedAt = Date.now();
+          })
+          .catch((error: unknown) => {
+            if (audioLeaseLost(error, renewedAt)) abort.abort();
+          })
           .finally(() => {
             renewal = undefined;
           });

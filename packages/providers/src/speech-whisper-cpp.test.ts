@@ -515,6 +515,17 @@ it("distinguishes valid empty Library recognition from failed and ordinary video
         scratchDirectory: folder,
       });
     await expect(recognize()).rejects.toBeInstanceOf(WhisperLibraryNoSpeech);
+    const heard = (...texts: string[]) => ({
+      result: { language: "en" },
+      transcription: texts.map((text, index) => ({
+        offsets: { from: index * 1000, to: index * 1000 + 900 },
+        text,
+      })),
+    });
+    output = heard(" [BLANK_AUDIO]", "(birds chirping)", "♪ ♪", "*wind*");
+    await expect(recognize()).rejects.toBeInstanceOf(WhisperLibraryNoSpeech);
+    output = heard("[Music]", "(laughs) We walked the block.");
+    expect((await recognize()).segments).toHaveLength(2);
     for (const invalid of [
       { result: {}, transcription: [] },
       { result: { language: "en" } },

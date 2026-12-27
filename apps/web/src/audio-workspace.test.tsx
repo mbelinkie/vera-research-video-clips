@@ -187,6 +187,23 @@ describe("approved Sound layout values", () => {
     expect(pending).toContain("Transcript pending");
     expect(pending).not.toContain("Try again");
     expect(pending).not.toContain("audio-speech");
+    // Never "VERA is writing" while nothing here is.
+    for (const [hold, words] of [
+      ["paused", "are paused for this project"],
+      ["elsewhere", "Open this sound there"],
+      ["original", "needs the original file"],
+    ] as const) {
+      const waiting = renderToStaticMarkup(
+        <AudioTranscriptStatus
+          error={undefined}
+          hold={hold}
+          onRetry={vi.fn()}
+        />,
+      );
+      expect(waiting).toContain("Transcript pending");
+      expect(waiting).toContain(words);
+      expect(waiting).not.toContain("is writing");
+    }
     const failed = renderToStaticMarkup(
       <AudioTranscriptStatus error="read failed" onRetry={vi.fn()} />,
     );

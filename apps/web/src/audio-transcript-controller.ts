@@ -119,6 +119,15 @@ export async function startAudioTranscript(
   });
 }
 
+export type AudioTranscriptHold = "paused" | "elsewhere";
+const busyWaitMs = 30_000;
+const attemptKey = ({ sourceId, manifest }: AudioTranscriptTarget) =>
+  sourceId +
+  ":" +
+  (manifest.origin.kind === "file"
+    ? manifest.origin.originalSha256
+    : manifest.playbackSha256);
+
 // One project/session-scoped runner, independent of the currently open Sound
 // and the clip form. Server claims remain the cross-device authority.
 export function useAudioTranscriptController(
@@ -131,40 +140,45 @@ export function useAudioTranscriptController(
   const scope = useMemo(
     () => ({
       controller: undefined as AbortController | undefined,
+      running: undefined as string | undefined,
+      closed: false,
+      timer: undefined as ReturnType<typeof setTimeout> | undefined,
+      /** Sounds added or opened while another one is being written out. */
+      waiting: new Map<
+        string,
+        { target: AudioTranscriptTarget; retry: boolean }
+      >(),
+      /** Why nothing here is writing out a sound's words. */
+      held: new Map<string, AudioTranscriptHold>(),
       attempts: new Map<string, { count: number; at: number }>(),
       errors: new Map<string, string>(),
     }),
     [request, projectId, userId, canWrite, local],
   );
   const [revision, setRevision] = useState(0);
-  useEffect(() => () => scope.controller?.abort(), [scope]);
-  const start = useCallback(
-    (target: AudioTranscriptTarget, retry = false) => {
-      if (
-        !canWrite ||
-        scope.controller ||
-        !audioTranscriptEligible(target, local)
-      )
-        return;
-      const identity =
-        target.manifest.origin.kind === "file"
-          ? target.manifest.origin.originalSha256
-          : target.manifest.playbackSha256;
-      const key = target.sourceId + ":" + identity;
+  useEffect(() => {
+    scope.closed = false;
+    return () => {
+      scope.closed = true;
+      scope.waiting.clear();
+      clearTimeout(scope.timer);
+      scope.controller?.abort();
+    };
+  }, [scope]);
+  const begin = useCallback(
+    (target: AudioTranscriptTarget, retry: boolean) => {
+      const key = attemptKey(target);
       const previous = scope.attempts.get(key);
-      if (
-        !retry &&
-        previous &&
-        (previous.count >= 3 || Date.now() - previous.at < 30_000)
-      )
-        return;
+      let pause = 0;
       scope.attempts.set(key, {
         count: retry ? 1 : (previous?.count ?? 0) + 1,
         at: Date.now(),
       });
       scope.errors.delete(target.sourceId);
+      scope.waiting.delete(target.sourceId);
       const controller = new AbortController();
       scope.controller = controller;
+      scope.running = target.sourceId;
       setRevision((n) => n + 1);
       void startAudioTranscript(
         request,
@@ -177,14 +191,31 @@ export function useAudioTranscriptController(
         .then((result) => {
           // A paused project made no recognition request. Recheck policy on
           // later conditional status reads without using the attempt budget.
-          if (result === undefined && !controller.signal.aborted)
+          if (controller.signal.aborted) return;
+          if (result === undefined) {
+            scope.held.set(target.sourceId, "paused");
             scope.attempts.set(key, {
               count: previous?.count ?? 0,
               at: Date.now(),
             });
+          } else scope.held.delete(target.sourceId);
         })
         .catch((error) => {
-          if (!controller.signal.aborted)
+          if (controller.signal.aborted) return;
+          if (error instanceof ResearchRequestError && error.status === 429) {
+            // Another sound or video is using the recognizer. Wait our turn.
+            scope.attempts.set(key, {
+              count: previous?.count ?? 0,
+              at: Date.now(),
+            });
+            scope.waiting.set(target.sourceId, { target, retry });
+            pause = busyWaitMs;
+          } else if (
+            error instanceof ResearchRequestError &&
+            error.code === "no_recognizer"
+          )
+            scope.held.set(target.sourceId, "elsewhere");
+          else
             scope.errors.set(
               target.sourceId,
               error instanceof ResearchRequestError
@@ -193,15 +224,56 @@ export function useAudioTranscriptController(
             );
         })
         .finally(() => {
-          if (scope.controller === controller) scope.controller = undefined;
-          if (!controller.signal.aborted) setRevision((n) => n + 1);
+          if (scope.controller === controller) {
+            scope.controller = undefined;
+            scope.running = undefined;
+          }
+          if (controller.signal.aborted || scope.closed) return;
+          setRevision((n) => n + 1);
+          clearTimeout(scope.timer);
+          const next = () => {
+            const [waiting] = scope.waiting.values();
+            if (!waiting || scope.controller || scope.closed) return;
+            scope.waiting.delete(waiting.target.sourceId);
+            begin(waiting.target, waiting.retry);
+          };
+          if (pause) scope.timer = setTimeout(next, pause);
+          else next();
         });
     },
-    [canWrite, local, projectId, request, scope],
+    [local, projectId, request, scope],
+  );
+  const start = useCallback(
+    (target: AudioTranscriptTarget, retry = false) => {
+      if (!canWrite || !audioTranscriptEligible(target, local)) return;
+      const previous = scope.attempts.get(attemptKey(target));
+      if (!retry && previous && previous.count >= 3) return;
+      if (scope.controller) {
+        const waiting = scope.waiting.get(target.sourceId);
+        if (scope.running !== target.sourceId && (!waiting || retry)) {
+          scope.waiting.set(target.sourceId, {
+            target,
+            retry: retry || Boolean(waiting?.retry),
+          });
+          setRevision((n) => n + 1);
+        }
+        return;
+      }
+      if (!retry && previous && Date.now() - previous.at < 30_000) return;
+      begin(target, retry);
+    },
+    [begin, canWrite, local, scope],
   );
   return {
     start,
     revision,
+    holdFor: (target: AudioTranscriptTarget) =>
+      audioTranscriptEligible(target, local)
+        ? scope.held.get(target.sourceId)
+        : ("elsewhere" as const),
+    /** Being written out by this app, or next in line. */
+    working: (sourceId: string) =>
+      scope.running === sourceId || scope.waiting.has(sourceId),
     errorFor: (sourceId: string) => scope.errors.get(sourceId),
     active: Boolean(scope.controller),
   };

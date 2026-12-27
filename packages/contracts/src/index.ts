@@ -3429,6 +3429,14 @@ export type AudioSpeechTranscript = z.infer<typeof AudioSpeechTranscriptSchema>;
 // Recognition leases are opaque capabilities returned only to the claimant.
 // Renew every 30 seconds; the catalog's lease is valid for two minutes.
 export const AudioTranscriptRenewIntervalMs = 30_000;
+/** A refusal ends the claim; a passing outage does not until it could lapse. */
+export function audioLeaseLost(error: unknown, renewedAt: number) {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return (
+    (typeof status === "number" && [401, 403, 404, 409].includes(status)) ||
+    Date.now() - renewedAt >= 120_000 - AudioTranscriptRenewIntervalMs
+  );
+}
 
 export const AudioTranscriptIdentitySchema = z.strictObject({
   origin: z.enum(["file", "url"]),

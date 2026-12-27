@@ -139,6 +139,51 @@ describe("local fenced audio runner", () => {
     await expect(canceled.run()).rejects.toThrow();
     expect(canceled.complete[0]).toEqual({ ...lease, outcome: "deferred" });
   });
+  it("keeps finished words through a short outage, but not past a refusal", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [status, sends] of [
+        [503, 3],
+        [429, 3],
+        [403, 1],
+      ] as const) {
+        let sent = 0;
+        let renewals = 0;
+        const result = runAudioTranscriptJob({
+          identity,
+          retry: false,
+          signal: new AbortController().signal,
+          verify: async () => {},
+          recognize: async (signal) => {
+            // Long enough for two renewals; a passing failure must not cancel.
+            await new Promise((resolve) => setTimeout(resolve, 65_000));
+            signal.throwIfAborted();
+            return speech;
+          },
+          cloud: async (path, schema) => {
+            if (path === "/claim")
+              return schema.parse({
+                status: { ...pending, active: true },
+                lease,
+              });
+            if (path === "/renew" && ++renewals === 1)
+              throw Object.assign(new Error("outage"), { statusCode: 503 });
+            if (path === "/complete" && ++sent < 3)
+              throw Object.assign(new Error("outage"), { statusCode: status });
+            return schema.parse({ ...pending, state: "ready" });
+          },
+        }).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(120_000);
+        const outcome = await result;
+        expect(renewals).toBe(2);
+        expect(sent).toBe(sends);
+        if (sends === 1) expect(outcome).toBeInstanceOf(Error);
+        else expect(outcome).toMatchObject({ state: "ready" });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("distinguishes retryable capacity from genuine recognition failure", async () => {
     const f = fixture();
     f.recognize.mockRejectedValueOnce(new LibraryAudioSpeechError(429, "busy"));

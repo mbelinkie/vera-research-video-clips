@@ -3,9 +3,11 @@ import {
   AudioTranscriptClaimSchema,
   AudioTranscriptStatusSchema,
   AudioTranscriptRenewIntervalMs,
+  audioLeaseLost,
   type AudioTranscriptIdentity,
   type AudioTranscriptCompletion,
   type AudioSpeechTranscript,
+  type AudioTranscriptStatus,
 } from "@research-video/contracts";
 import {
   LibraryAudioNoSpeech,
@@ -54,6 +56,7 @@ export async function runAudioTranscriptJob(input: {
   const abort = new AbortController();
   const workSignal = AbortSignal.any([signal, abort.signal]);
   let renewal: Promise<unknown> | undefined;
+  let renewedAt = Date.now();
   const timer = setInterval(() => {
     if (renewal || workSignal.aborted) return;
     renewal = cloud(
@@ -63,7 +66,12 @@ export async function runAudioTranscriptJob(input: {
       "POST",
       lease,
     )
-      .catch(() => abort.abort())
+      .then(() => {
+        renewedAt = Date.now();
+      })
+      .catch((error: unknown) => {
+        if (audioLeaseLost(error, renewedAt)) abort.abort();
+      })
       .finally(() => {
         renewal = undefined;
       });
@@ -124,13 +132,24 @@ export async function runAudioTranscriptJob(input: {
   if (workSignal.aborted) result = { ...lease, outcome: "deferred" };
   // Cancellation cannot prevent a best-effort fenced release. Cloud still
   // checks current authorization and the exact lease on every completion.
-  const completed = await cloud(
-    "/complete",
-    AudioTranscriptStatusSchema,
-    AbortSignal.timeout(10_000),
-    "POST",
-    result,
-  ).catch(async (error) => {
+  const complete = async (tries: number): Promise<AudioTranscriptStatus> => {
+    try {
+      return await cloud(
+        "/complete",
+        AudioTranscriptStatusSchema,
+        AbortSignal.timeout(10_000),
+        "POST",
+        result,
+      );
+    } catch (error) {
+      // Finished words are worth waiting out a short outage for.
+      if (tries === 0 || workSignal.aborted || audioLeaseLost(error, renewedAt))
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      return complete(tries - 1);
+    }
+  };
+  const completed = await complete(5).catch(async (error) => {
     if ((error as { statusCode?: number }).statusCode !== 409) throw error;
     return cloud(
       "/status",

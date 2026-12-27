@@ -71,7 +71,10 @@ import {
   matchesAudioTarget,
   type AudioSelectionTarget,
 } from "./source-route.ts";
-import { type AudioTranscriptController } from "./audio-transcript-controller.ts";
+import {
+  type AudioTranscriptController,
+  type AudioTranscriptHold,
+} from "./audio-transcript-controller.ts";
 import "./audio-workspace.css";
 
 export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
@@ -111,11 +114,14 @@ export function audioKeywordHits(
 export function AudioTranscriptStatus({
   error,
   status,
+  hold,
   canWrite = true,
   onRetry,
 }: {
   error: string | undefined;
   status?: TranscriptJobStatus | undefined;
+  /** Why this app is not writing out the words itself. */
+  hold?: AudioTranscriptHold | "original" | undefined;
   canWrite?: boolean;
   onRetry(): void;
 }) {
@@ -138,7 +144,16 @@ export function AudioTranscriptStatus({
           ? "VERA didn’t hear anyone speaking. You can still log any part of this sound."
           : unavailable
             ? "VERA couldn’t write out the words. You can still listen and log clips."
-            : "VERA is writing out the words. They’ll appear here when they’re ready. You can listen and log clips now."}
+            : hold && !status?.active
+              ? {
+                  paused:
+                    "Automatic transcripts are paused for this project. You can listen and log clips now.",
+                  elsewhere:
+                    "VERA writes out the words in the Mac app. Open this sound there and they’ll appear here for everyone.",
+                  original:
+                    "VERA needs the original file to write out the words. Open this sound in the Mac app that has the file and they’ll appear here for everyone.",
+                }[hold]
+              : "VERA is writing out the words. They’ll appear here when they’re ready. You can listen and log clips now."}
       </p>
       {unavailable && (error || canWrite) && (
         <button type="button" onClick={onRetry}>
@@ -801,11 +816,25 @@ export function AudioWorkspace({
   const formRef = useRef<HTMLFormElement>(null);
   const [selectionActionTarget, setSelectionActionTarget] =
     useState<HTMLSpanElement | null>(null);
+  // This Mac is still looking at the file. Say nothing is wrong until it is.
+  const checkingOriginal = Boolean(
+    reference && original.path && original.status === undefined,
+  );
   const missingOriginal = Boolean(
     manifest?.origin.kind === "file" &&
     (originalPlaybackFallback ||
-      !(reference ? original.status === "available" : file)),
+      !(reference
+        ? original.status === "available" || checkingOriginal
+        : file)),
   );
+  const held =
+    canWrite && jobTarget && !checkingOriginal
+      ? transcriptController?.holdFor(jobTarget)
+      : undefined;
+  const hold =
+    held === "elsewhere" && manifest?.origin.kind === "file"
+      ? "original"
+      : held;
   const findOriginal = () =>
     reference ? void original.relink() : filePicker.current?.click();
   const canFindOriginal = canWrite && (!reference || Boolean(original.path));
@@ -1077,7 +1106,13 @@ export function AudioWorkspace({
                 ? transcriptController?.errorFor(id)
                 : undefined)
             }
-            status={job.data}
+            status={
+              job.data?.state === "unavailable" &&
+              transcriptController?.working(id)
+                ? { ...job.data, state: "pending" }
+                : job.data
+            }
+            hold={hold}
             canWrite={canWrite}
             onRetry={retryTranscript}
           />

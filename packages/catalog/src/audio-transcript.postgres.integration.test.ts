@@ -186,6 +186,35 @@ it.skipIf(!enabled)(
         await right.library.getAudioWaveform(editor, project.id, detailed.id),
       ).toEqual({ detail: waveformDetail });
       await expect(create("AAAA")).rejects.toThrow();
+      // A rolled-back server saves words over a dead claim or "no speech"
+      // without knowing these columns. Its save must work, and then win.
+      for (const outcome of ["claimed", "no_speech"] as const) {
+        const rolledBack = await create();
+        const { lease: held } = await left.library.claimAudioTranscript(
+          owner,
+          project.id,
+          rolledBack.id,
+          identity,
+        );
+        if (outcome === "no_speech")
+          await left.library.completeAudioTranscript(
+            owner,
+            project.id,
+            rolledBack.id,
+            { ...held!, outcome },
+          );
+        await a.query(
+          "UPDATE library_audio_assets SET speech_transcript=COALESCE(speech_transcript, $3::jsonb) WHERE project_id=$1 AND source_id=$2",
+          [project.id, rolledBack.id, JSON.stringify(transcript)],
+        );
+        expect(
+          await right.library.getAudioTranscriptStatus(
+            editor,
+            project.id,
+            rolledBack.id,
+          ),
+        ).toMatchObject({ state: "ready", active: false });
+      }
 
       const claim = (
         catalog: SharedProjectCatalog,
