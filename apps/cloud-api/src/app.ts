@@ -262,6 +262,7 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
+import { askLastChanges } from "./front-door/last-changes.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
@@ -271,7 +272,6 @@ import {
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
 } from "./front-door/adapter.ts";
-import { askLastChanges } from "./front-door/last-changes.ts";
 import {
   PilotWriteGate,
   PilotWritesPausedError,
