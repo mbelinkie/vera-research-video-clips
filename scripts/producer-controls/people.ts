@@ -640,7 +640,13 @@ export type RosterRow = {
   canStartProjects?: boolean;
   permissionRevision?: string | undefined;
   /** What removing this account would do, as of `revision` (#944). */
-  removal?: { revision: string; takeOver: string[]; leave: string[] };
+  removal?: {
+    revision: string;
+    takeOver: string[];
+    /** Already the Administrator's, from a removal that stopped part way. */
+    takenOver?: string[];
+    leave: string[];
+  };
   /** Why there is no `removal`: an invitation they haven't answered (#1114). */
   pendingInvitation?: true;
 };

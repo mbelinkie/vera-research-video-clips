@@ -1340,6 +1340,15 @@ describe("private People adapters", () => {
           },
         });
         expect(f.writes).toEqual(["remove"]);
+        // They are already the Administrator's, not projects to leave (#1114).
+        const shown = (await f.port("invite").list(projectId)).rows.find(
+          (r) => r.email === guestEmail,
+        )!;
+        expect(shown.removal).toMatchObject({
+          takeOver: [],
+          takenOver: ["Theirs 1", "Theirs 2"],
+          leave: [],
+        });
         // Shut out of VERA, they can still change their own sign-in account.
         f.resetPassword();
         f.options.removal = "whole";

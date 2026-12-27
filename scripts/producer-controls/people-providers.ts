@@ -783,16 +783,24 @@ export class ProviderPeoplePort implements PeoplePort {
             )
               row = { ...row, pendingInvitation: true };
             if (inventory && !state.pending && this.binding.soleWriter) {
-              const names = (owned: boolean) =>
-                inventory
-                  .filter((p) => (p.role === "owner") === owned)
-                  .map((p) => p.name);
+              // Shutting them out leaves them an administrator of exactly the
+              // projects that changed hands, until those rows are cleared.
+              const what = (p: (typeof inventory)[number]) =>
+                p.role === "owner"
+                  ? "takeOver"
+                  : state.disabled && p.role === "administrator"
+                    ? "takenOver"
+                    : "leave";
+              const names = (which: ReturnType<typeof what>) =>
+                inventory.filter((p) => what(p) === which).map((p) => p.name);
+              const takenOver = names("takenOver");
               row = {
                 ...row,
                 removal: {
                   revision: state.revision,
-                  takeOver: names(true),
-                  leave: names(false),
+                  takeOver: names("takeOver"),
+                  ...(takenOver.length ? { takenOver } : {}),
+                  leave: names("leave"),
                 },
               };
             }

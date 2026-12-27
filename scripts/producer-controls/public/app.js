@@ -1392,11 +1392,16 @@ function removalEffect(row) {
       ends +
       " VERA couldn’t list any projects for this person. If they have some, nothing is removed: refresh first."
     );
-  const { takeOver, leave } = row.removal;
+  const { takeOver, takenOver = [], leave } = row.removal;
   return [
-    takeOver.length
-      ? "You become the owner of " + list(takeOver)
-      : "They own no projects.",
+    ...(takenOver.length
+      ? ["You have already taken over " + list(takenOver)]
+      : []),
+    ...(takeOver.length
+      ? ["You become the owner of " + list(takeOver)]
+      : takenOver.length
+        ? []
+        : ["They own no projects."]),
     leave.length
       ? "They leave " + list(leave)
       : "They are in no other projects.",
