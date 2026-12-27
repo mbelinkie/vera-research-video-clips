@@ -107,6 +107,7 @@ import {
   AuthoringBuildSnapshotSchema,
   AuthoringClipCatalogQuerySchema,
   AuthoringClipCatalogPageSchema,
+  AuthoringClipCatalogWithLibraryPageSchema,
   CreateAuthoringBuildSnapshotRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
@@ -319,6 +320,9 @@ import {
   type AuthoringBuildSnapshot,
   type AuthoringClipCatalogQuery,
   type AuthoringClipCatalogPage,
+  type AuthoringClipCatalogWithLibraryPage,
+  type AuthoringLibraryClip,
+  type AuthoringLibraryClipQuery,
   type ClipCommentListQuery,
   type ClipCommentPage,
   type ClipLibraryPage,
@@ -597,6 +601,12 @@ import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
+import {
+  libraryClipBasis,
+  lockLibraryClipForBuild,
+  readAuthoringLibraryClips,
+  readExactAuthoringLibraryClip,
+} from "./authoring-library-clips.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 import {
@@ -5068,9 +5078,29 @@ export class SharedProjectCatalog {
   async listAuthoringClipCatalog(
     actor: AuthenticatedActor,
     projectId: string,
+    query: AuthoringClipCatalogQuery & { includeLibraryClips: "true" },
+  ): Promise<AuthoringClipCatalogWithLibraryPage>;
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: AuthoringClipCatalogQuery & { includeLibraryClips?: undefined },
+  ): Promise<AuthoringClipCatalogPage>;
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
     query: AuthoringClipCatalogQuery,
-  ): Promise<AuthoringClipCatalogPage> {
+  ): Promise<AuthoringClipCatalogPage | AuthoringClipCatalogWithLibraryPage>;
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: AuthoringClipCatalogQuery,
+  ): Promise<AuthoringClipCatalogPage | AuthoringClipCatalogWithLibraryPage> {
     const parsed = AuthoringClipCatalogQuerySchema.parse(query);
+    const withLibrary = parsed.includeLibraryClips === "true";
+    // The view spans both stores; a Library-only row then carries just its ID.
+    const clipIndex = withLibrary
+      ? "(SELECT id, project_id, created_at FROM project_library_items WHERE kind = 'clip')"
+      : "clip_candidates";
     projectId = projectId.toLowerCase();
     return this.transaction(
       async () => {
@@ -5090,6 +5120,10 @@ export class SharedProjectCatalog {
           kind: "authoring-clip-catalog-v1",
           syncCursor,
           count: sync.rows[0]!.count,
+          // Library-only edits write no sync event.
+          ...(withLibrary
+            ? { library: await libraryClipBasis(this.database, projectId) }
+            : {}),
         });
         let cursorCreatedAt: string | null = null;
         let cursorId: string | null = null;
@@ -5104,7 +5138,7 @@ export class SharedProjectCatalog {
             );
           }
           const boundary = await this.database.query<DbRow>(
-            `SELECT id FROM clip_candidates
+            `SELECT id FROM ${clipIndex} c
              WHERE project_id = $1 AND id = $2
                AND to_char(created_at AT TIME ZONE 'UTC',
                  'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') = $3`,
@@ -5119,9 +5153,10 @@ export class SharedProjectCatalog {
           cursorId = cursor.id;
         }
         const result = await this.database.query<DbRow>(
-          `SELECT c.*, to_char(c.created_at AT TIME ZONE 'UTC',
+          `SELECT ${withLibrary ? "logged.*" : "c.*"}, c.id AS listed_id, to_char(c.created_at AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
-           FROM clip_candidates c
+           FROM ${clipIndex} c
+           ${withLibrary ? "LEFT JOIN clip_candidates logged ON logged.project_id = c.project_id AND logged.id = c.id" : ""}
            WHERE c.project_id = $1
              AND ($2::timestamptz IS NULL OR
                   (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -5142,7 +5177,7 @@ export class SharedProjectCatalog {
              JOIN clip_candidates c ON c.id = ct.clip_id AND c.project_id = $1
              WHERE ct.clip_id = ANY($2::uuid[])
              ORDER BY ct.clip_id, t.normalized_name, t.id`,
-            [projectId, rows.map((row) => String(row.id))],
+            [projectId, rows.map((row) => String(row.listed_id))],
           );
           for (const tag of tags.rows) {
             const names = tagsByClip.get(tag.clip_id) ?? [];
@@ -5150,17 +5185,29 @@ export class SharedProjectCatalog {
             tagsByClip.set(tag.clip_id, names);
           }
         }
+        const libraryClips = withLibrary
+          ? await readAuthoringLibraryClips(
+              this.database,
+              projectId,
+              rows.filter((row) => !row.id).map((row) => String(row.listed_id)),
+            )
+          : null;
         const last = rows[rows.length - 1];
-        return AuthoringClipCatalogPageSchema.parse({
+        const pageSchema = withLibrary
+          ? AuthoringClipCatalogWithLibraryPageSchema
+          : AuthoringClipCatalogPageSchema;
+        return pageSchema.parse({
           projectId,
-          clips: rows.map((row) =>
-            mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+          clips: rows.map(
+            (row) =>
+              libraryClips?.get(String(row.listed_id)) ??
+              mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
           ),
           nextCursor:
             result.rows.length > parsed.limit && last
               ? makeClipLibraryCursor({
                   projectId,
-                  id: String(last.id),
+                  id: String(last.listed_id),
                   createdAt: String(last.cursor_created_at),
                   filterFingerprint,
                 })
@@ -5169,6 +5216,22 @@ export class SharedProjectCatalog {
         });
       },
       { repeatableRead: true },
+    );
+  }
+
+  /** One Library-only clip at the exact version a script saved. */
+  async getAuthoringLibraryClip(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+    query: AuthoringLibraryClipQuery,
+  ): Promise<AuthoringLibraryClip> {
+    await this.authorize(actor, projectId, "read");
+    return readExactAuthoringLibraryClip(
+      this.database,
+      projectId,
+      clipId,
+      query.version,
     );
   }
 
@@ -6930,11 +6993,13 @@ export class SharedProjectCatalog {
       }
       const clips = [];
       for (const requested of parsed.clips) {
-        const clip = await this.readClipCandidate(
-          projectId,
-          requested.clipId,
-          true,
-        );
+        const clip =
+          (await lockLibraryClipForBuild(
+            this.database,
+            projectId,
+            requested.clipId,
+          )) ??
+          (await this.readClipCandidate(projectId, requested.clipId, true));
         if (clip.version !== requested.expectedClipVersion) {
           throw new CatalogConflictError(
             "A selected clip changed before the authoring snapshot was created.",
