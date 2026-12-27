@@ -3,13 +3,16 @@ import {
   gateway,
   rememberedProject,
   rememberProject,
+  verifiedConnection,
+  captureBinding,
+  sameCaptureAccount,
 } from "./connect.js";
 
 const byId = (id) => document.getElementById(id);
 const names = {
-  quote: "Save quote",
+  quote: "Log quote",
   page: "Save page",
-  still: "Save as still",
+  still: "Save still",
   audio: "Save audio",
   youtube: "Save video",
   pdf: "Save PDF",
@@ -20,9 +23,11 @@ const reason = byId("reason");
 const note = byId("note");
 const time = byId("time");
 const timeText = byId("time-text");
+const wholeVideo = byId("whole-video");
 const requestId = location.hash.slice(1);
 let draft;
 let paired;
+let boundAccount;
 let busy = false;
 let complete = false;
 let writeRequestId = requestId;
@@ -65,6 +70,7 @@ function persistForm() {
       formKey,
       JSON.stringify({
         projectId: projects.value,
+        boundAccount,
         fields: Object.fromEntries(
           formFields.map((id) => [id, byId(id).value]),
         ),
@@ -81,6 +87,7 @@ function restoreForm() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(formKey) || "null");
     if (!saved) return "";
+    if (saved.boundAccount) boundAccount = saved.boundAccount;
     for (const id of formFields) {
       if (typeof saved.fields?.[id] === "string")
         byId(id).value = saved.fields[id];
@@ -144,6 +151,18 @@ byId("cancel").onclick = async () => {
 };
 byId("settings").onclick = () => chrome.runtime.openOptionsPage();
 
+byId("view-pictures").onclick = () => {
+  byId("capture-form").hidden = true;
+  byId("picture-view").hidden = false;
+  byId("submit").disabled = true;
+  byId("back-pictures").focus();
+};
+byId("back-pictures").onclick = () => {
+  byId("capture-form").hidden = false;
+  byId("picture-view").hidden = true;
+  byId("submit").disabled = complete || !projects.value;
+  byId("view-pictures").focus();
+};
 function picture(title, src) {
   const figure = document.createElement("figure");
   const caption = document.createElement("figcaption");
@@ -200,6 +219,7 @@ function syncYouTubeSubmit() {
 
 function youtubeMode(isMoment) {
   if (!draft || draft.kind !== "youtube") return;
+  wholeVideo.checked = !isMoment;
   byId("video-reason").hidden = isMoment;
   byId("moment-note-field").hidden = !isMoment;
   byId("submit").textContent = isMoment
@@ -308,7 +328,7 @@ async function probeYouTubeTime() {
     if (Number.isSafeInteger(playheadMs) && playheadMs >= 0) {
       sampledPlayheadMs = playheadMs;
       time.disabled = false;
-      timeText.textContent = "Include " + formatTime(playheadMs);
+      timeText.textContent = "Moment at " + formatTime(playheadMs);
       if (time.checked && generation === timeModeGeneration) youtubeMode(true);
       return;
     }
@@ -329,6 +349,10 @@ time.onchange = () => {
   if (Number.isSafeInteger(sampledPlayheadMs)) youtubeMode(false);
   return undefined;
 };
+wholeVideo.onchange = () => {
+  time.checked = false;
+  return time.onchange();
+};
 reason.oninput = () => {
   reasonRevision++;
   if (activeProjectId) {
@@ -343,6 +367,7 @@ note.oninput = () => {
 projects.onchange = () => {
   if (paired && projects.value) void rememberProject(paired, projects.value);
   if (draft?.kind !== "youtube") {
+    byId("submit").disabled = !projects.value;
     persistForm();
     return;
   }
@@ -355,6 +380,8 @@ projects.onchange = () => {
 async function load() {
   prefillGeneration++;
   byId("fields").disabled = true;
+  byId("submit").disabled = true;
+  projects.disabled = true;
   let previousProject = projects.value || activeProjectId || restoredProjectId;
   const previousReason = reason.value;
   const previousNote = note.value;
@@ -375,6 +402,8 @@ async function load() {
           "This capture expired. Return to the source and capture it again.",
         );
       }
+      boundAccount = draft.captureBinding;
+      delete draft.captureBinding;
       if (draft.kind !== "youtube") {
         previousProject = restoredProjectId = restoreForm();
         keepCaptureAlive();
@@ -391,15 +420,15 @@ async function load() {
       byId("heading").textContent = byId("submit").textContent =
         names[draft.kind];
       byId("source").textContent =
-        draft.kind === "pdf"
-          ? draft.title + " — " + new URL(draft.url).hostname
-          : (draft.metadata?.title || draft.title || "") + " " + draft.url;
+        (draft.metadata?.title || draft.title || "") +
+        " · " +
+        new URL(draft.url).hostname;
       if (draft.kind === "youtube") {
         byId("video-reason").hidden = false;
         byId("time-label").hidden = false;
         time.checked = false;
         time.disabled = false;
-        timeText.textContent = "Capture current time";
+        timeText.textContent = "Moment";
         youtubeMode(false);
         if (draft.initialMoment) {
           time.checked = true;
@@ -412,7 +441,9 @@ async function load() {
         byId("excerpt").textContent = draft.quote.text;
       }
       if (draft.kind === "quote" || draft.kind === "page") {
-        byId("repair").hidden = false;
+        byId("picture-row").hidden = false;
+        byId("view-pictures").hidden =
+          draft.kind !== "quote" || (!draft.top && !draft.passage);
         const missing = [];
         for (const [key, label] of [
           ["top", "Top of article"],
@@ -420,7 +451,7 @@ async function load() {
         ]) {
           if (draft[key])
             picture(label, "data:image/png;base64," + draft[key].data);
-          else missing.push(label);
+          else if (key === "top" || draft.kind === "quote") missing.push(label);
         }
         if (draft.kind === "quote" && !draft.quote.highlight)
           missing.push("Highlight position");
@@ -429,25 +460,32 @@ async function load() {
             "Unavailable in this capture: " +
             missing.join(", ") +
             ". You can still save the text.";
+        else if (!wholePage)
+          byId("capture-warning").textContent = "✓ Page pictures captured";
+        if (missing.length) byId("capture-warning").classList?.add("warning");
       }
-      if (draft.kind === "still")
+      if (draft.kind === "still") {
+        byId("picture-view").hidden = false;
+        byId("back-pictures").hidden = true;
         picture(
           "Kept image",
           "data:" + draft.mimeType + ";base64," + draft.data,
         );
+      }
     }
     const connected = await connection();
-    if (
-      paired &&
-      connected &&
-      (connected.origin !== paired.origin || connected.key !== paired.key)
-    )
-      throw new Error(
-        "The connection changed. Reopen the capture to use a different account.",
-      );
     if (!connected)
-      throw new Error("Connect to VERA in Settings, then refresh projects.");
-    paired = connected;
+      throw new Error(
+        "Connect Chrome to VERA again. Your capture and notes are kept.",
+      );
+    const verified = await verifiedConnection(connected);
+    if (!(await sameCaptureAccount(boundAccount, verified)))
+      throw new Error(
+        "This capture belongs to a different account. Connect to the original account.",
+      );
+    // A formerly unpaired capture is now bound to the first verified account.
+    boundAccount = await captureBinding(verified);
+    paired = verified;
     const list = await gateway(paired.origin, "projects", {}, paired.key);
     projects.replaceChildren(new Option("Choose a project", ""));
     for (const project of list)
@@ -470,14 +508,18 @@ async function load() {
     }
     persistForm();
     byId("fields").disabled = false;
+    projects.disabled = false;
+    byId("submit").disabled = !preferred;
     byId("retry").hidden = true;
-    status.textContent = "Connected to " + paired.origin;
+    status.textContent = "Connected";
     projects.focus();
     syncYouTubeSubmit();
     void prefillYouTubeReason(preferred);
   } catch (error) {
     status.textContent = error.message;
     byId("retry").hidden = false;
+    if (error.status === 401 || !paired)
+      byId("settings").textContent = "Connect…";
   }
 }
 
@@ -535,6 +577,8 @@ byId("save").onsubmit = async (event) => {
   if (busy || complete || !draft || !projects.value) return;
   busy = true;
   byId("fields").disabled = true;
+  byId("submit").disabled = true;
+  projects.disabled = true;
   const projectId = projects.value;
   const projectName = projects.selectedOptions[0].text;
   byId("retry").hidden = true;
@@ -717,13 +761,28 @@ byId("save").onsubmit = async (event) => {
     byId("cancel").textContent = "Close";
     byId("settings").hidden = true;
     byId("cancel").focus();
-    if (body.kind === "quote" && !reused && !receipt.missingPictures?.length) {
+    if (
+      !receipt.missingPictures?.length &&
+      !(
+        body.kind === "youtube" &&
+        ["needs_language_confirmation", "blocked", "canceled"].includes(
+          receipt.status,
+        )
+      )
+    ) {
       // Closing now would lose the rest of the page.
       if (wholePage) wholePage.whenSaved(() => window.close());
       else setTimeout(() => window.close(), 900);
     }
   } catch (error) {
     status.textContent = error.message;
+    if (error.status === 401) byId("settings").textContent = "Connect…";
+    if (error.status === 403) {
+      status.textContent =
+        "This project is no longer open to you. Pick another project.";
+      await load();
+      status.textContent = "Pick another project for this capture.";
+    }
     if (
       draft?.kind === "youtube" &&
       !time.checked &&
@@ -741,6 +800,32 @@ byId("save").onsubmit = async (event) => {
     busy = false;
     byId("cancel").disabled = false;
     byId("fields").disabled = complete;
+    projects.disabled = complete;
+    byId("submit").disabled = complete || !projects.value;
+    if (!complete) syncYouTubeSubmit();
+  }
+};
+
+function hasTypedText() {
+  return (
+    formFields.some((id) => byId(id).value.trim()) ||
+    [...reasonDirty.values()].some(Boolean) ||
+    [...noteDrafts.values()].some((value) => value.trim())
+  );
+}
+document.onkeydown = (event) => {
+  if (event.key === "Escape" && !busy) {
+    event.preventDefault();
+    if (
+      !complete &&
+      hasTypedText() &&
+      !window.confirm("Discard what you typed?")
+    )
+      return;
+    void byId("cancel").onclick();
+  } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    if (!byId("submit").disabled) byId("save").requestSubmit();
   }
 };
 

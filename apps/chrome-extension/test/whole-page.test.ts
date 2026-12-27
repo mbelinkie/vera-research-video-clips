@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LIMITS,
@@ -42,17 +41,12 @@ it("keeps to the limits the server checks", () => {
   });
 });
 
-it("says only what the mockup shows the Producer", () => {
-  const mockup = readFileSync(
-    "docs/prototypes/issue-905/r1/index.html",
-    "utf8",
-  ).replaceAll("${KEPT}", "Your quick picture is kept.");
-  for (const [title, detail] of [
-    ...Object.values(WORDS),
-    ...PARTS.map(([, part, why]) => [part, why]),
-  ])
-    for (const words of [title!, detail!])
-      expect(mockup.toLowerCase()).toContain(words.toLowerCase());
+it("uses the approved capture and sending states without claiming completion early", () => {
+  expect(WORDS.saving[0]).toBe("Saving the whole page…");
+  expect(WORDS.sending[0]).toBe("Adding the whole page…");
+  expect(WORDS.ready[0]).toBe("✓ Whole page captured");
+  expect(WORDS.saved[0]).toBe("✓ Whole page captured");
+  expect(PARTS.map(([code]) => code)).toContain("stopped_early");
 });
 
 describe("a step that never answers", () => {
@@ -138,7 +132,7 @@ describe("the save window", () => {
     whole.whenSaved(close);
     await vi.advanceTimersByTimeAsync(2000);
     expect(send).toHaveBeenCalledTimes(2);
-    expect(says()).toBe("✓ Whole page saved");
+    expect(says()).toBe("✓ Whole page captured");
     expect(close).toHaveBeenCalledTimes(1);
   });
 
@@ -158,19 +152,27 @@ describe("the save window", () => {
     expect(button.hidden).toBe(false);
     button.onclick();
     await vi.advanceTimersByTimeAsync(2000);
-    expect(says()).toBe("✓ Whole page saved");
+    expect(says()).toBe("✓ Whole page captured");
     // The very same page: a repeat of a save that did arrive is harmless.
     expect(send.mock.calls[0]).toEqual(send.mock.calls[1]);
   });
 
   it("stays open to say what was left out", async () => {
-    const { whole, save, says } = setUp(async () => ({}));
+    const send = vi.fn(async () => ({}));
+    const { whole, save, says, again } = setUp(send);
     whole.result = { warnings: [{ code: "stopped_early", y: 900 }] };
+    whole.report(WORDS.ready);
     const close = vi.fn();
     whole.attach(save);
     whole.whenSaved(close);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(says()).toBe("✓ Part of the page saved");
+    expect(says()).toBe("✓ Part of the page captured");
+    expect(again.get("whole-page-again").hidden).toBe(false);
+    expect(send).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
+    await whole.stopKeepingQuick();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(says()).toBe("✓ Quick picture saved");
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

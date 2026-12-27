@@ -77,7 +77,7 @@ export async function gateway(origin, path, body, key) {
 // Scope this convenience preference to the paired server and installation key.
 // Never copy the key itself into preferences, and never trust a preference as
 // authorization: callers must resolve the ID in the current writable list.
-async function preferenceScope(paired) {
+export async function preferenceScope(paired) {
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(paired.key)),
   );
@@ -114,4 +114,54 @@ export async function rememberProject(paired, id) {
   } catch {
     // Do not prevent a save if preferences cannot be written.
   }
+}
+
+export async function verifiedConnection(paired) {
+  const info = await gateway(paired.origin, "connection-info", {}, paired.key);
+  if (
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(
+      info?.accountId ?? "",
+    ) ||
+    typeof info.account !== "string" ||
+    !Number.isFinite(Date.parse(info.expiresAt))
+  )
+    throw new Error("The connected account could not be verified.");
+  const current = await connection();
+  if (current?.origin !== paired.origin || current?.key !== paired.key)
+    throw new Error("The connection changed. Try again.");
+  // Preserve the last known verified identity for an expired connection.
+  const updated = {
+    ...paired,
+    accountId: info.accountId,
+    account: info.account,
+    expiresAt: info.expiresAt,
+  };
+  // Do not rewrite the actual credential after an asynchronous response:
+  // disconnect or another pairing may already have replaced it.
+  const scope = await preferenceScope(paired);
+  await chrome.storage.local.set({
+    captureAccount: { scope, accountId: info.accountId },
+  });
+  return updated;
+}
+
+export async function captureBinding(paired) {
+  if (!paired) return null;
+  const keyScope = await preferenceScope(paired);
+  const { captureAccount } = await chrome.storage.local.get("captureAccount");
+  return {
+    origin: paired.origin,
+    keyScope,
+    accountId:
+      paired.accountId ||
+      (captureAccount?.scope === keyScope ? captureAccount.accountId : null),
+  };
+}
+
+export async function sameCaptureAccount(binding, verified) {
+  if (!binding) return true;
+  if (binding.origin !== verified.origin) return false;
+  return binding.accountId
+    ? binding.accountId === verified.accountId
+    : binding.keyScope === (await preferenceScope(verified));
 }

@@ -147,6 +147,9 @@ async function runConfirmation(
         },
       },
       connection: async () => paired,
+      verifiedConnection: async () => paired,
+      captureBinding: async () => null,
+      sameCaptureAccount: async () => true,
       rememberedProject: async (
         _paired: unknown,
         list: Array<{ id: string }>,
@@ -221,11 +224,11 @@ it("waits for the selected project's reason before enabling an untouched general
 it("samples a frozen time once and sends a separate moment note", async () => {
   const fixture = await runConfirmation({ sourceReason: null });
   expect(fixture.byId("time").checked).toBe(false);
-  expect(fixture.byId("time-text").textContent).toBe("Capture current time");
+  expect(fixture.byId("time-text").textContent).toBe("Moment");
   fixture.byId("time").checked = true;
   await fixture.byId("time").onchange!();
   await vi.waitFor(() =>
-    expect(fixture.byId("time-text").textContent).toBe("Include 3:13"),
+    expect(fixture.byId("time-text").textContent).toBe("Moment at 3:13"),
   );
   expect(fixture.byId("video-reason").hidden).toBe(true);
   expect(fixture.byId("moment-note-field").hidden).toBe(false);
@@ -614,7 +617,7 @@ it.each(["created", "reused"])(
     });
     expect(fixture.byId("heading").textContent).toBe("Save PDF");
     expect(fixture.byId("source").textContent).toBe(
-      "report.pdf — example.test",
+      "report.pdf · example.test",
     );
     expect(fixture.byId("quote-fields").hidden).toBe(true);
     expect(fixture.byId("video-reason").hidden).toBe(true);

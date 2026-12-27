@@ -292,6 +292,13 @@ it("restricts keys to the originating extension and writable projects, refusing 
     [viewer.id, alice.id],
   );
   const { client } = await connect(alice.headers);
+  const info = await post(gateway + "/connection-info", client);
+  expect(info.statusCode, info.body).toBe(200);
+  expect(info.json()).toMatchObject({ accountId: alice.id });
+  expect(Date.parse(info.json().expiresAt)).toBeGreaterThan(Date.now());
+  expect(
+    (await post(gateway + "/connection-info", { origin })).statusCode,
+  ).toBe(401);
   await projects(client, [owned]);
   gatewayError(
     await post(gateway + "/projects", { origin }),
@@ -345,6 +352,44 @@ it("restricts keys to the originating extension and writable projects, refusing 
     reasonVersion: 0,
     reason: null,
   });
+  const pageAddress = "https://fixture.example/article";
+  const pageLookup = (id: string, kind = "page") =>
+    post(gateway + "/projects/" + id + "/capture-source", client, {
+      kind,
+      url: pageAddress,
+    });
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const created = await post(
+    gateway + "/projects/" + owned.id + "/captures",
+    client,
+    {
+      kind: "quote",
+      requestId: randomUUID(),
+      url: pageAddress,
+      metadata: {},
+      quote: { text: "Synthetic quote" },
+    },
+  );
+  expect(created.statusCode, created.body).toBe(201);
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: created.json().sourceId,
+    quoteCount: 1,
+  });
+  expect((await pageLookup(owned.id, "pdf")).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  for (const { id } of [viewer, foreign]) {
+    gatewayError(
+      await pageLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+  }
   for (const { id } of [viewer, foreign]) {
     gatewayError(
       await post(gateway + "/projects/" + id + "/youtube-source", client, {

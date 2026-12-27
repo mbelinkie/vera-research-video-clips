@@ -556,6 +556,38 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return lookupLibraryYouTubeSources(this.db, projectId, videoId);
   }
+  // Same write admission as the capture itself; this lookup never creates a
+  // source or receipt and returns only identifiers and the project's quote count.
+  async lookupCaptureSource(
+    actor: Actor,
+    projectId: string,
+    kind: "page" | "pdf",
+    url: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const sourceId =
+        kind === "page"
+          ? await findArticle(tx, projectId, articleIdentity(url))
+          : (
+              await tx.query<{ id: string }>(
+                `SELECT s.id FROM library_sources s
+             JOIN library_pdf_documents d ON (d.project_id,d.source_id)=(s.project_id,s.id)
+             WHERE s.project_id=$1 AND s.kind='pdf' AND s.bibliography->'url'->>'value'=$2
+             ORDER BY s.created_at,s.id LIMIT 1`,
+                [projectId, url],
+              )
+            ).rows[0]?.id;
+      const quoteCount = sourceId
+        ? ((
+            await tx.query<{ count: number }>(
+              "SELECT count(*)::integer AS count FROM library_items WHERE project_id=$1 AND source_id=$2 AND kind='quote'",
+              [projectId, sourceId],
+            )
+          ).rows[0]?.count ?? 0)
+        : 0;
+      return { sourceId: sourceId ?? null, quoteCount };
+    });
+  }
   async sourceChanges(
     actor: Actor,
     projectId: string,

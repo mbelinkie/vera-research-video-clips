@@ -154,6 +154,17 @@ export function registerChromeConnection(
           fail(401, "This connection has expired or was disconnected.");
         return { actor, digest };
       }
+      gateway.post("/connection-info", async (request) => {
+        const { actor, digest } = await authenticate(request);
+        const info = await catalog.chromeConnectionInfo(
+          actor,
+          String(request.headers.origin),
+          digest,
+        );
+        if (!info)
+          fail(401, "This connection has expired or was disconnected.");
+        return info;
+      });
       gateway.post("/projects", async (request) => {
         const { actor } = await authenticate(request);
         return (await catalog.listProjects(actor, true)).map(
@@ -183,6 +194,33 @@ export function registerChromeConnection(
             projectId,
             videoId,
             reasonScope,
+          );
+        },
+      );
+      gateway.post(
+        "/projects/:projectId/capture-source",
+        { bodyLimit: 8 * 1024 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          const { kind, url } = z
+            .strictObject({
+              kind: z.enum(["page", "pdf"]),
+              url: z.url().max(4096),
+            })
+            .parse(request.body);
+          const address = new URL(url);
+          if (
+            !["http:", "https:"].includes(address.protocol) ||
+            address.username ||
+            address.password
+          )
+            fail(400, "Select a public web address.");
+          return catalog.library.lookupCaptureSource(
+            actor,
+            projectId,
+            kind,
+            url,
           );
         },
       );

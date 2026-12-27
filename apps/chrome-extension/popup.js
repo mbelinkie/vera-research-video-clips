@@ -15,10 +15,76 @@ const project = document.querySelector("#project");
 let paired;
 let writable = [];
 let applicable = [];
+let tabState;
+let lookupGeneration = 0;
+let savedSource;
+function sourceLink(sourceId, projectId) {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+  if (!uuid.test(sourceId ?? "") || !uuid.test(projectId)) return;
+  const url = new URL("/", paired.origin);
+  url.search = new URLSearchParams({ projectId, sourceId });
+  return url.href;
+}
+async function refreshSource() {
+  const generation = ++lookupGeneration;
+  const projectId = project.value;
+  savedSource = undefined;
+  renderActions();
+  if (!projectId || !paired || !tabState?.url) return;
+  try {
+    const youtube = tabState.kind === "youtube";
+    const result = await gateway(
+      paired.origin,
+      "projects/" +
+        encodeURIComponent(projectId) +
+        (youtube ? "/youtube-source" : "/capture-source"),
+      youtube
+        ? { url: tabState.url, reasonScope: "author" }
+        : {
+            kind: tabState.kind === "pdf" ? "pdf" : "page",
+            url: tabState.canonical || tabState.url,
+          },
+      paired.key,
+    );
+    const current = await connection();
+    if (
+      generation !== lookupGeneration ||
+      projectId !== project.value ||
+      current?.origin !== paired.origin ||
+      current?.key !== paired.key
+    )
+      return;
+    const href = sourceLink(result?.sourceId, projectId);
+    if (href) savedSource = { href, quoteCount: result.quoteCount };
+    renderActions();
+  } catch {
+    // The save itself remains available; it reauthorizes and resolves identity.
+  }
+}
 function renderActions() {
   for (const button of buttons) {
-    button.hidden = !project.value || !applicable.includes(button.dataset.kind);
+    button.hidden =
+      !project.value ||
+      !applicable.includes(button.dataset.kind) ||
+      Boolean(savedSource && ["page", "pdf"].includes(button.dataset.kind));
+    if (tabState?.adPlaying && button.dataset.kind === "youtube-moment") {
+      button.disabled = true;
+      continue;
+    }
     button.disabled = button.hidden;
+  }
+  const open = document.querySelector("#open-source");
+  const saved = document.querySelector("#saved-source");
+  saved.hidden = !savedSource;
+  open.hidden = !savedSource || tabState?.kind === "quote";
+  if (savedSource) {
+    open.href = savedSource.href;
+    const count = savedSource.quoteCount;
+    saved.textContent =
+      "✓ In this project" +
+      (Number.isSafeInteger(count)
+        ? " — " + count + (count === 1 ? " quote" : " quotes")
+        : "");
   }
 }
 const buttons = [...document.querySelectorAll("button[data-kind]")];
@@ -28,6 +94,11 @@ void (async () => {
       type: "vera.capture.toolbar-state",
     });
     if (!result?.ok) throw new Error("The current tab could not be read.");
+    tabState = result;
+    if (result.url)
+      document.querySelector("#source-host").textContent = new URL(
+        result.url,
+      ).hostname;
     document.querySelector("#source-title").textContent = result.title ?? "";
     const selected = document.querySelector("#selected-words");
     selected.textContent =
@@ -43,7 +114,15 @@ void (async () => {
       );
     } else {
       paired = await connection();
-      if (!paired) throw new Error("Connect to VERA in Settings.");
+      if (!paired) {
+        document.querySelector("#connect-link").hidden = false;
+        throw new Error(
+          "Connect Chrome to VERA. You do this once. It lasts 30 days.",
+        );
+      }
+      const home = document.querySelector("#open-vera");
+      home.href = new URL("/", paired.origin).href;
+      home.hidden = false;
       writable = await gateway(paired.origin, "projects", {}, paired.key);
       if (!writable.length) {
         show("You don't have a project to save to yet");
@@ -59,7 +138,14 @@ void (async () => {
           (writable.length === 1 ? writable[0].id : "");
         document.querySelector("#project-field").hidden = false;
         renderActions();
-        show(project.value ? "" : "Choose a project.");
+        show(
+          project.value
+            ? result.adPlaying
+              ? "Moment unavailable while an ad is playing."
+              : ""
+            : "Choose a project.",
+        );
+        void refreshSource();
       }
     }
   } catch (error) {
@@ -68,6 +154,19 @@ void (async () => {
         ? error.message
         : "The current tab could not be read.",
     );
+  }
+  try {
+    const failure = await chrome.runtime.sendMessage({
+      type: "vera.capture.status",
+    });
+    if (failure?.status?.ok === false) {
+      document.querySelector("#last-failure").hidden = false;
+      document.querySelector("#failure-message").textContent =
+        failure.status.message;
+      document.querySelector("#retry-capture").hidden = false;
+    }
+  } catch {
+    // An unavailable status must not hide the ordinary capture controls.
   }
   try {
     const commands = await chrome.commands.getAll();
@@ -88,8 +187,14 @@ void (async () => {
 project.onchange = async () => {
   if (paired && writable.some((entry) => entry.id === project.value))
     await rememberProject(paired, project.value);
-  renderActions();
-  show(project.value ? "" : "Choose a project.");
+  void refreshSource();
+  show(
+    project.value
+      ? tabState?.adPlaying
+        ? "Moment unavailable while an ad is playing."
+        : ""
+      : "Choose a project.",
+  );
 };
 for (const button of buttons) {
   button.addEventListener("click", async () => {
@@ -126,3 +231,13 @@ for (const button of buttons) {
     }
   });
 }
+
+document.querySelector("#retry-capture").onclick = async () => {
+  const result = await chrome.runtime.sendMessage({
+    type: "vera.capture.retry",
+  });
+  if (result?.ok) window.close();
+  else
+    document.querySelector("#failure-message").textContent =
+      result?.error || "Return to the source and save again.";
+};

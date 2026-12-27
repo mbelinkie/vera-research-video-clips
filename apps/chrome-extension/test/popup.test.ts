@@ -112,8 +112,9 @@ it.each([
     expect(node("#source-title").textContent).toBe("Fixture article");
     expect(node("#new-project").hidden).toBe(projects?.length !== 0);
     expect(node("#selected-words").hidden).toBe(kind !== "quote");
-    expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
+    expect(sendMessage).toHaveBeenCalledWith({
       type: "vera.capture.toolbar-state",
     });
+    expect(sendMessage).toHaveBeenCalledWith({ type: "vera.capture.status" });
   },
 );

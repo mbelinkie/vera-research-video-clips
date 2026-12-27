@@ -225,6 +225,7 @@ function createFixture(
     commands: { onCommand: event() },
     storage: {
       local: {
+        setAccessLevel: vi.fn(async () => undefined),
         set: vi.fn(async () => undefined),
         get: vi.fn(async () => ({})),
       },

@@ -5,11 +5,11 @@ import { LongPageStopped, captureLongPage, within } from "./long-page.mjs";
 export const WORDS = {
   saving: [
     "Saving the whole page…",
-    "Keep the page in front. You can fill in the rest and save.",
+    "Keep the page in front. You can fill in the rest and save now.",
   ],
-  sending: ["Sending the whole page…", "Keep this window open."],
-  ready: ["Whole page ready", "It’s added when you save."],
-  saved: ["✓ Whole page saved", ""],
+  sending: ["Adding the whole page…", "Keep this window open."],
+  ready: ["✓ Whole page captured", ""],
+  saved: ["✓ Whole page captured", ""],
   switched: [
     "The whole page wasn’t saved",
     "You switched tabs or covered the window. Your quick picture is kept.",
@@ -191,6 +191,8 @@ export class WholePage {
     this.progress = byId("whole-page-progress");
     this.detail = byId("whole-page-detail");
     this.again = byId("whole-page-again");
+    this.stop = byId("whole-page-stop");
+    this.stop.onclick = () => void this.stopKeepingQuick();
     this.section.hidden = false;
     this.closers = [];
     // A new save of the same page needs it back as the reader left it.
@@ -221,20 +223,33 @@ export class WholePage {
   }
 
   async capture() {
+    if (this.capturing || this.uploading || this.stopped) return;
+    this.capturing = true;
     this.result = undefined;
-    this.say(WORDS.saving, { progress: 0 });
+    this.stop.hidden = !this.save;
+    this.say(this.save ? WORDS.sending : WORDS.saving, { progress: 0 });
     let opened;
     this.released = false;
     try {
       opened = await this.open(this.target);
       this.opened = opened;
-      this.result = await captureLongPage({
+      if (this.stopped) {
+        await opened.release();
+        return;
+      }
+      const result = await captureLongPage({
         page: opened.page,
         photograph: () => opened.photograph(),
         quote: this.target.quote,
-        onProgress: (progress) => this.say(WORDS.saving, { progress }),
+        onProgress: (progress) => {
+          if (!this.stopped)
+            this.say(this.save ? WORDS.sending : WORDS.saving, { progress });
+        },
       });
+      if (this.stopped) return;
+      this.result = result;
     } catch (error) {
+      if (this.stopped) return;
       const reason = this.released
         ? "again"
         : error instanceof LongPageStopped
@@ -246,18 +261,36 @@ export class WholePage {
       });
       return;
     } finally {
+      this.capturing = false;
       this.opened = undefined;
+      this.stop.hidden = true;
       opened?.close();
     }
+    if (!this.result || this.stopped) return;
+    // Saved-page representations are immutable. A partial result stays local
+    // until the reader retries; do not make an incomplete result permanent.
+    if (!this.report(WORDS.ready)) return;
     if (this.save) await this.upload();
-    else this.report(WORDS.ready);
   }
 
   /** The quick picture is saved: the whole page can be added to it. */
   attach(save) {
     if (!save.captureId) return;
     this.save = save;
-    if (this.result) void this.upload();
+    this.stop.hidden = !this.capturing;
+    if (this.capturing) this.say(WORDS.sending, { progress: null });
+    if (this.result && !this.result.warnings.length) void this.upload();
+  }
+
+  async stopKeepingQuick() {
+    if (!this.save || this.uploading || this.stopped) return;
+    this.stopped = true;
+    this.result = undefined;
+    this.stop.hidden = true;
+    this.say(["✓ Quick picture saved", ""]);
+    if (this.opened) await this.opened.release();
+    this.finished = true;
+    if (this.closers.length) this.closeSoon();
   }
 
   /** Runs `close` once the whole page is safely saved with nothing to add. */
@@ -278,13 +311,16 @@ export class WholePage {
       part
         ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]
         : [title, detail],
-      { careful: part !== undefined },
+      {
+        careful: part !== undefined,
+        again: part ? () => void this.capture() : undefined,
+      },
     );
     return part === undefined;
   }
 
   async upload() {
-    if (this.uploading) return;
+    if (this.uploading || this.stopped) return;
     this.uploading = true;
     this.say(WORDS.sending, { progress: null });
     const { origin, key, projectId, captureId } = this.save;

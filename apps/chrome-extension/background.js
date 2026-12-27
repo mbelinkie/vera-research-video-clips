@@ -1,3 +1,4 @@
+import { connection, captureBinding } from "./connect.js";
 import {
   PENDING_CAPTURE_TTL_MS,
   base64Payload,
@@ -15,6 +16,7 @@ import { stitchTallTop } from "./src/tall-top.mjs";
 
 const pending = new Map();
 const statuses = new Map();
+let failedAction;
 const activationEpoch = new Map();
 const screenshotTail = new Map();
 const lastScreenshotAt = new Map();
@@ -328,12 +330,13 @@ function quotePayload(request, core, top, passage) {
   return result;
 }
 
-async function openConfirmation(payload, sampleContext) {
+async function openConfirmation(payload, sampleContext, binding) {
   const id = payload.requestId;
   const url = chromeApi().runtime.getURL(`confirm.html#${id}`);
   const expiresAt = Date.now() + PENDING_CAPTURE_TTL_MS;
   const record = {
     payload,
+    binding,
     sampleContext,
     expiresAt,
     expectedUrl: url,
@@ -395,6 +398,7 @@ function youtubeSessionValue(record) {
     requestId: record.payload.requestId,
     url: record.payload.url,
     ...(record.payload.initialMoment === true && { initialMoment: true }),
+    binding: record.binding,
     expiresAt: record.expiresAt,
     expectedUrl: record.expectedUrl,
     confirmTabId: record.confirmTabId,
@@ -471,6 +475,7 @@ async function restoreYouTubeRecord(requestIdValue) {
       url: stored.url,
       ...(stored.initialMoment === true && { initialMoment: true }),
     },
+    binding: stored.binding,
     sampleContext: stored.sampleContext,
     expiresAt: stored.expiresAt,
     expectedUrl: stored.expectedUrl,
@@ -752,6 +757,7 @@ async function toolbarState() {
     return {
       kind: tab.url.startsWith("file:") ? "local-pdf" : "pdf",
       title: textField(tab.title, 500) || "PDF",
+      url: tab.url.startsWith("file:") ? undefined : safePageUrl(tab.url),
     };
   }
   if (!supportedPage(tab)) return { kind: "restricted" };
@@ -762,6 +768,10 @@ async function toolbarState() {
       func: () => ({
         selection: window.getSelection()?.toString().trim().slice(0, 500) ?? "",
         title: document.title.slice(0, 500),
+        canonical: document.querySelector('link[rel="canonical"]')?.href,
+        adPlaying: Boolean(
+          document.querySelector(".html5-video-player.ad-showing"),
+        ),
       }),
     });
     const current = await activeTab(tab.id, true);
@@ -781,6 +791,17 @@ async function toolbarState() {
       title:
         textField(main.result.title, 500) || textField(tab.title, 500) || "",
       selection,
+      url: safePageUrl(tab.url),
+      canonical:
+        !youtube &&
+        safePageUrl(main.result.canonical) &&
+        new URL(main.result.canonical).hostname
+          .replace(/^www\./u, "")
+          .toLowerCase() ===
+          new URL(tab.url).hostname.replace(/^www\./u, "").toLowerCase()
+          ? safePageUrl(main.result.canonical)
+          : undefined,
+      adPlaying: youtube && main.result.adPlaying === true,
     };
   } catch {
     return { kind: "restricted" };
@@ -816,13 +837,14 @@ async function pdfDraft(tab) {
 }
 
 async function startCapture({ kind, tabId, sourceUrl, title }) {
+  const binding = await captureBinding(await connection());
   const initialMoment = kind === "youtube-moment";
   if (initialMoment) kind = "youtube";
   if (kind === "page" || kind === "pdf") {
     const tab = await activeTab(tabId, true);
     if (await isPdfTab(tab)) {
       const payload = await pdfDraft(tab);
-      await openConfirmation(payload);
+      await openConfirmation(payload, undefined, binding);
       return payload.requestId;
     }
     if (kind === "pdf") throw new Error(PDF_UNAVAILABLE_MESSAGE);
@@ -847,6 +869,7 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
   await openConfirmation(
     payload,
     kind === "youtube" && context.youtubeIdentity ? context : undefined,
+    binding,
   );
   rememberStatus({
     scope: "global",
@@ -863,10 +886,18 @@ async function actionKindForTab(tab) {
 }
 
 async function invokeCapture(kind, tabId, sourceUrl, title) {
+  const original = await chromeApi()
+    .tabs.get(tabId)
+    .catch(() => null);
   try {
-    return await startCapture({ kind, tabId, sourceUrl, title });
+    const result = await startCapture({ kind, tabId, sourceUrl, title });
+    failedAction = undefined;
+    return result;
   } catch (error) {
     const message = statusError(error);
+    failedAction = original
+      ? { kind, tabId, sourceUrl, title, url: original.url }
+      : undefined;
     rememberStatus({ scope: "global", ok: false, error: message, message });
     try {
       await chromeApi().action.setBadgeText({ text: "!" });
@@ -918,7 +949,14 @@ function createContextMenus() {
   });
 }
 
-chromeApi().runtime.onInstalled.addListener(createContextMenus);
+chromeApi().runtime.onInstalled.addListener((details) => {
+  createContextMenus();
+  if (details?.reason === "install") {
+    void chromeApi().tabs.create({
+      url: chromeApi().runtime.getURL("welcome.html"),
+    });
+  }
+});
 chromeApi().runtime.onStartup?.addListener(createContextMenus);
 chromeApi().tabs.onActivated?.addListener(({ windowId }) => {
   activationEpoch.set(windowId, (activationEpoch.get(windowId) ?? 0) + 1);
@@ -938,7 +976,7 @@ chromeApi().contextMenus.onClicked.addListener((info, tab) => {
     "vera-save-moment": "youtube-moment",
   }[info.menuItemId];
   if (!kind) return;
-  void invokeCapture(kind, tabId, sourceUrl, tab?.title);
+  void invokeCapture(kind, tabId, sourceUrl, tab?.title).catch(() => {});
 });
 
 chromeApi().commands.onCommand.addListener((command) => {
@@ -1102,17 +1140,52 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
+  if (message.type === "vera.capture.retry") {
+    if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      const action = failedAction;
+      if (!action) throw new Error("Return to the source and save again.");
+      const current = await activeTab(action.tabId, true);
+      if (current.url !== action.url)
+        throw new Error(
+          "The capture page changed. Save again from the source.",
+        );
+      return invokeCapture(
+        action.kind,
+        action.tabId,
+        action.sourceUrl,
+        action.title,
+      );
+    })().then(
+      (value) => sendResponse({ ok: true, requestId: value }),
+      (error) => sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
   if (message.type === "vera.capture.status") {
+    if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void chromeApi().action?.setBadgeText?.({ text: "" });
     const read = chromeApi().storage?.local?.get?.("veraCaptureStatus");
     if (read && typeof read.then === "function") {
       void read.then((stored) => {
         sendResponse({
           ok: true,
           status: stored?.veraCaptureStatus ?? statuses.get("global") ?? null,
+          retryable: Boolean(failedAction),
         });
       });
     } else {
-      sendResponse({ ok: true, status: statuses.get("global") ?? null });
+      sendResponse({
+        ok: true,
+        status: statuses.get("global") ?? null,
+        retryable: Boolean(failedAction),
+      });
     }
     return true;
   }
@@ -1148,7 +1221,10 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     if (record.sampleContext) void persistYouTubeRecord(record);
-    sendResponse(record.payload);
+    sendResponse({
+      ...record.payload,
+      ...(record.binding && { captureBinding: record.binding }),
+    });
   })();
   return true;
 });
@@ -1162,5 +1238,3 @@ chromeApi().tabs.onRemoved?.addListener((tabId) => {
     }
   }
 });
-
-chromeApi().action?.setBadgeText?.({ text: "" });

@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Extension modules are plain JavaScript.
-import { rememberedProject, rememberProject } from "../connect.js";
+import {
+  rememberedProject,
+  rememberProject,
+  captureBinding,
+  sameCaptureAccount,
+} from "../connect.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -32,4 +37,38 @@ it("remembers only a still-writable project within the same pairing", async () =
   store.connection = { ...paired, key: "other" };
   await rememberProject(paired, "one");
   expect(await rememberedProject(paired, list)).toBe("two");
+});
+
+it("only permits reconnecting a capture to its original verified account and origin", async () => {
+  const paired = {
+    origin: "https://vera.example",
+    key: "first-key",
+    accountId: "account-a",
+  };
+  vi.stubGlobal("chrome", {
+    storage: { local: { get: async () => ({}) } },
+  });
+  const bound = await captureBinding(paired);
+  expect(JSON.stringify(bound)).not.toContain(paired.key);
+  expect(
+    await sameCaptureAccount(bound, { ...paired, key: "second-key" }),
+  ).toBe(true);
+  expect(
+    await sameCaptureAccount(bound, {
+      ...paired,
+      key: "second-key",
+      accountId: "account-b",
+    }),
+  ).toBe(false);
+  expect(
+    await sameCaptureAccount(bound, {
+      ...paired,
+      origin: "https://other.example",
+    }),
+  ).toBe(false);
+  const old = await captureBinding({ origin: paired.origin, key: paired.key });
+  expect(await sameCaptureAccount(old, paired)).toBe(true);
+  expect(await sameCaptureAccount(old, { ...paired, key: "second-key" })).toBe(
+    false,
+  );
 });
