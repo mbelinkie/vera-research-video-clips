@@ -1465,10 +1465,20 @@ export function createCloudApi(
     },
   );
 
+  // The authenticated actor always keeps the real canonical subject on the
+  // server. The historical profile wire field is not an authentication proof;
+  // do not expose a standalone Discord snowflake to the browser.
+  const publicSessionProfile = (
+    user: Awaited<ReturnType<typeof catalog.getCurrentUser>>,
+  ) =>
+    user.externalSubject.startsWith("discord:")
+      ? { ...user, externalSubject: `account:${user.id}` }
+      : user;
+
   app.get("/api/session/profile", async (request) => {
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
-      ...(await catalog.getCurrentUser(actor)),
+      ...publicSessionProfile(await catalog.getCurrentUser(actor)),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1486,7 +1496,9 @@ export function createCloudApi(
       throw parsed.error;
     }
     return SessionProfileSchema.parse({
-      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      ...publicSessionProfile(
+        await catalog.updateSessionProfile(actor, parsed.data),
+      ),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1923,10 +1935,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/invitations", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const { names, inviteeNames } = ProjectInvitationListQuerySchema.parse(
+      request.query,
+    );
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
-      ...askedForNames(request.query),
+      ...(inviteeNames
+        ? ([names === "1", true] as const)
+        : askedForNames(request.query)),
     );
   });
 

@@ -5172,7 +5172,30 @@ describe("cloud API", () => {
         retryable: false,
       },
     });
-    for (const invalidHandle of ["ab", "a".repeat(34), "bad-handle", null]) {
+    for (const acceptedHandle of ["ab", "jordan.okafor"]) {
+      const accepted = await patch({ handle: acceptedHandle });
+      expect(accepted.statusCode).toBe(200);
+      expect(accepted.json()).toMatchObject({
+        id: first,
+        handle: acceptedHandle,
+        displayName: "Final Name",
+        platformAdministrator: false,
+      });
+    }
+    const restored = await patch({ handle: "new_name" });
+    expect(restored.statusCode).toBe(200);
+    const restoredProfile = SessionProfileSchema.parse(restored.json());
+    expect(restoredProfile).toEqual({
+      ...language.json(),
+      updatedAt: restoredProfile.updatedAt,
+    });
+    for (const invalidHandle of [
+      "a",
+      "a..b",
+      "a".repeat(34),
+      "bad-handle",
+      null,
+    ]) {
       const invalid = await patch({ handle: invalidHandle });
       expect(invalid.statusCode).toBe(400);
       expect(invalid.json()).toMatchObject({
@@ -5203,7 +5226,7 @@ describe("cloud API", () => {
         )
       ).statusCode,
     ).toBe(404);
-    expect((await get()).json()).toEqual(language.json());
+    expect((await get()).json()).toEqual(restoredProfile);
     expect((await get(otherHeaders)).json()).toEqual(otherProfile);
     const ordinary = await patch(
       { displayName: "Other Updated" },

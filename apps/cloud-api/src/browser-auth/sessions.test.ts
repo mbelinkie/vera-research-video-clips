@@ -5,9 +5,17 @@ import {
   SESSION_COOKIE,
   MemorySessionStore,
 } from "./sessions.ts";
-import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
+import type {
+  IdentityProvider,
+  CognitoVerifiedTokens,
+  DiscordVerifiedTokens,
+  VerifiedTokens,
+} from "./provider.ts";
 
-const token = (subject: string, expiresAtMs: number): VerifiedTokens => ({
+const token = (
+  subject: string,
+  expiresAtMs: number,
+): CognitoVerifiedTokens => ({
   subject,
   accessToken: "server-only",
   refreshToken: "server-only-refresh",
@@ -185,4 +193,52 @@ it("revokes every older session of one subject, including a refresh in flight, n
   expect(await store.get(second.id)).toBeUndefined();
   expect(await store.get(bob.id)).toBeDefined();
   expect(await store.get(fresh.id)).toBeDefined();
+});
+
+it("uses one canonical account quota across providers and refuses a swapped Discord refresh identity", async () => {
+  const actor = {
+    userId: "f530c136-7fdc-4f8d-9ff4-f73464171b31",
+    externalSubject: "cognito:alice",
+  };
+  let now = 0;
+  const revokedCognito: string[] = [],
+    revokedDiscord: string[] = [];
+  const discordToken = (expiresAtMs: number): DiscordVerifiedTokens => ({
+    provider: "discord",
+    subject: "discord:123",
+    username: "alice.discord",
+    accessToken: "private",
+    refreshToken: "discord-refresh",
+    expiresAtMs,
+  });
+  const discord = provider(async (_refresh, subject) => {
+    expect(subject).toBe("discord:123");
+    return { ...discordToken(100000), subject: "discord:456" };
+  }, revokedDiscord);
+  const store = new MemorySessionStore(
+    provider(async () => token("cognito:alice", 100000), revokedCognito),
+    () => now,
+    100000,
+    200000,
+    4,
+    undefined,
+    2,
+    discord,
+  );
+  const first = store.create({
+    ...token("cognito:alice", 100000),
+    verifiedEmail: "alice@example.test",
+  });
+  now++;
+  const second = store.create(discordToken(100000), now, 0, actor);
+  expect(first.session.memberEmail.email).toBe("alice@example.test");
+  expect(second.session.memberEmail.email).toBeNull();
+  now++;
+  const third = store.create(discordToken(1000), now, 0, actor);
+  expect(await store.get(first.id)).toBeUndefined();
+  expect(revokedCognito).toEqual(["server-only-refresh"]);
+  expect(await store.get(second.id)).toBeDefined();
+  expect(await store.get(third.id)).toBeUndefined();
+  await store.invalidate(second.id);
+  expect(revokedDiscord).toEqual(["discord-refresh"]);
 });
