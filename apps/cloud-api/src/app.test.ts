@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AuthorizationError } from "@research-video/auth";
-import { asCloudDatabase } from "@research-video/db-cloud";
+import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { SourceSearchProviderError } from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
@@ -9098,7 +9098,7 @@ describe("logged export delivery API", () => {
     });
   });
 
-  it("returns the current role changer's name only to the affected member", async () => {
+  async function createRoleAttributionFixture() {
     const database = await createApiTestDatabase();
     let now = new Date("2026-12-26T12:00:00Z");
     const catalog = new SharedProjectCatalog(
@@ -9122,7 +9122,6 @@ describe("logged export delivery API", () => {
     const owner = await register("Mira Chen");
     const producer = await register("Ravi Shah");
     const target = await register("Sam Villanueva");
-    const outsider = await register("Lou Vega");
     const { id } = await catalog.createProject(owner, { name: "Role notices" });
     await inviteAndAcceptFixtureMember(
       catalog,
@@ -9162,18 +9161,44 @@ describe("logged export delivery API", () => {
       expect(response.headers["cache-control"]).toBe("private, no-store");
       expect(response.json()).toEqual({ roleChangedBy });
     };
+    return {
+      database,
+      catalog,
+      register,
+      owner,
+      producer,
+      target,
+      id,
+      version,
+      read,
+      expectName,
+      setTime: (time: string) => {
+        now = new Date(time);
+      },
+    };
+  }
+
+  it("returns the current role changer's name only to the affected member", async () => {
+    const {
+      database,
+      catalog,
+      register,
+      owner,
+      producer,
+      target,
+      id,
+      version,
+      read,
+      expectName,
+      setTime,
+    } = await createRoleAttributionFixture();
+    const outsider = await register("Lou Vega");
     const initial = await version();
     await expectName(initial, null);
 
-    now = new Date("2026-12-26T12:01:00Z");
+    setTime("2026-12-26T12:01:00Z");
     await catalog.changeMemberRole(owner, id, target.userId, "viewer", initial);
     const first = await version();
-    await expectName(first, "Mira Chen");
-    // Events written before the migration still have their original timestamp.
-    await database.query(
-      "UPDATE project_governance_audit_events SET target_member_version = NULL WHERE project_id = $1 AND event_type = 'member_role_changed'",
-      [id],
-    );
     await expectName(first, "Mira Chen");
 
     const setRole = async (role: "viewer" | "researcher", key: string) =>
@@ -9189,13 +9214,19 @@ describe("logged export delivery API", () => {
       });
     await setRole("viewer", "same-role-no-op");
     await expectName(first, "Mira Chen");
-    await database.query(
-      "UPDATE project_governance_audit_events SET target_member_version = $2 WHERE project_id = $1 AND event_type = 'member_role_changed'",
-      [id, first],
-    );
     // The second change happens at the same timestamp as the first.
     await setRole("researcher", "second-role-change");
     const second = await version();
+    const { rows: changes } = await database.query(
+      `SELECT actor_user_id, target_member_version FROM project_governance_audit_events
+       WHERE project_id = $1 AND target_user_id = $2 AND event_type = 'member_role_changed'
+       ORDER BY target_member_version`,
+      [id, target.userId],
+    );
+    expect(changes).toEqual([
+      { actor_user_id: owner.userId, target_member_version: first },
+      { actor_user_id: producer.userId, target_member_version: second },
+    ]);
     await expectName(second, "Ravi Shah");
     await expectName(first, null);
 
@@ -9242,6 +9273,85 @@ describe("logged export delivery API", () => {
     );
     await expectName(await version(), null);
   });
+
+  it.each(["active", "archived", "restored", "tied", "transferred"] as const)(
+    "backfills legacy role attribution when %s",
+    async (scenario) => {
+      const {
+        database,
+        catalog,
+        owner,
+        producer,
+        target,
+        id,
+        version,
+        expectName,
+        setTime,
+      } = await createRoleAttributionFixture();
+      setTime("2026-12-26T12:01:00Z");
+      await catalog.changeMemberRole(
+        owner,
+        id,
+        target.userId,
+        "viewer",
+        await version(),
+      );
+      if (scenario !== "tied") setTime("2026-12-26T12:02:00Z");
+      await catalog.changeMemberRole(
+        producer,
+        id,
+        target.userId,
+        "administrator",
+        await version(),
+      );
+      if (scenario === "transferred") {
+        setTime("2026-12-26T12:03:00Z");
+        await catalog.transferOwnership(
+          owner,
+          id,
+          target.userId,
+          await version(owner),
+          await version(),
+        );
+      }
+      const beforeLifecycle = await catalog.getOwnMembership(target, id);
+      const manager = scenario === "transferred" ? target : owner;
+      const changeState = async (
+        command: "archive" | "restore",
+        time: string,
+      ) => {
+        setTime(time);
+        await catalog.changeProjectState(manager, id, command, {
+          expectedVersion: (await catalog.getProject(manager, id)).version,
+          idempotencyKey: command,
+        });
+      };
+      if (scenario !== "active") {
+        await changeState("archive", "2026-12-26T12:04:00Z");
+        if (scenario !== "archived") {
+          await changeState("restore", "2026-12-26T12:05:00Z");
+        }
+      }
+      const membership = await catalog.getOwnMembership(target, id);
+      expect(membership.version).toBe(beforeLifecycle.version);
+      expect(membership.role).toBe(beforeLifecycle.role);
+      if (scenario !== "active")
+        expect(membership.updatedAt).not.toBe(beforeLifecycle.updatedAt);
+
+      // Recreate the pre-0118 schema with its populated audit history intact.
+      await database.exec(`
+        ALTER TABLE project_governance_audit_events DROP COLUMN target_member_version;
+        DELETE FROM schema_migrations WHERE version = '0118_role_change_member_version';
+      `);
+      expect(await runCloudMigrations(database)).toEqual([
+        "0118_role_change_member_version",
+      ]);
+      await expectName(
+        membership.version,
+        scenario === "tied" || scenario === "transferred" ? null : "Ravi Shah",
+      );
+    },
+  );
 
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
     const database = await createApiTestDatabase();

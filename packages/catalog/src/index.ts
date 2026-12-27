@@ -9527,8 +9527,6 @@ export class SharedProjectCatalog {
     projectId: string,
     membershipVersion: number,
   ): Promise<{ roleChangedBy: string | null }> {
-    // Legacy events have only a timestamp. Accept an unambiguous match to
-    // this membership's update, and never tie-break on a random event UUID.
     const { rows } = await this.database.query<{ display_name: string | null }>(
       `SELECT changer.display_name
        FROM project_members member
@@ -9539,20 +9537,7 @@ export class SharedProjectCatalog {
          WHERE member.version = $4
            AND e.project_id = member.project_id AND e.target_user_id = member.user_id
            AND e.event_type = 'member_role_changed'
-           AND (e.target_member_version = member.version OR (
-             e.target_member_version IS NULL AND e.created_at = member.updated_at
-             AND member.created_at < e.created_at
-             AND NOT EXISTS (
-               SELECT 1 FROM project_governance_audit_events transfer
-               WHERE transfer.project_id = member.project_id
-                 AND transfer.event_type = 'ownership_transferred'
-                 AND transfer.created_at = e.created_at
-                 AND member.user_id IN (transfer.actor_user_id, transfer.target_user_id)
-             )
-           ))
-         GROUP BY (e.target_member_version IS NOT NULL)
-         ORDER BY (e.target_member_version IS NOT NULL) DESC
-         LIMIT 1
+           AND e.target_member_version = member.version
        ) event ON true
        LEFT JOIN project_members changer_member
          ON changer_member.project_id = member.project_id
