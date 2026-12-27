@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   collectPdfPages,
   currentPdfSearchResult,
+  groupKeywordMatches,
   scanPdfMatches,
   type PdfIndex,
   type PdfIndexProgress,
+  type PdfKeyword,
   type PdfMatch,
   type PdfSearchIdentity,
   type PdfSearchMode,
@@ -29,7 +31,7 @@ type Scoped<T> = {
 
 export type PdfKeywordCatalog =
   | { state: "loading" | "error" }
-  | { state: "ready"; labels: readonly string[] };
+  | { state: "ready"; keywords: readonly PdfKeyword[] };
 
 function useMatches(
   identity: PdfSearchIdentity | undefined,
@@ -55,13 +57,24 @@ function useMatches(
     // restarts the document index or invalidates the independent keyword scan.
     const timer = setTimeout(
       () => {
+        const wanted =
+          mode === "keyword" ? (JSON.parse(revision) as PdfKeyword[]) : [];
         void scanPdfMatches(
           index,
-          JSON.parse(revision) as string[],
+          mode === "keyword"
+            ? wanted.flatMap(({ phrases }) => phrases)
+            : (JSON.parse(revision) as string[]),
           mode,
           controller.signal,
         ).then(
-          (matches) => publish({ state: "ready", matches }),
+          (matches) =>
+            publish({
+              state: "ready",
+              matches:
+                mode === "keyword"
+                  ? groupKeywordMatches(matches, wanted)
+                  : matches,
+            }),
           () => publish({ state: "error" }),
         );
       },
@@ -150,7 +163,7 @@ export function usePdfSearch(
   const keywords = useMatches(
     identity,
     index,
-    catalog.state === "ready" ? JSON.stringify(catalog.labels) : undefined,
+    catalog.state === "ready" ? JSON.stringify(catalog.keywords) : undefined,
     "keyword",
   );
   return { state, find, keywords, catalogState: catalog.state };

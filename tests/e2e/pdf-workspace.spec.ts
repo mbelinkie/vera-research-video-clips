@@ -103,12 +103,24 @@ async function pdfWorkspaceScenario(
         "storm surge",
         "tidal flood",
         "infrastructure policy",
+        "coastal flooding",
       ]) {
         const keyword = await cloud.inject({
           method: "POST",
           url: `/api/projects/${research}/keywords`,
           headers,
-          payload: { label, idempotencyKey: randomUUID() },
+          payload: {
+            label,
+            idempotencyKey: randomUUID(),
+            ...(label === "coastal flooding"
+              ? {
+                  aliases: [
+                    { phrase: "report page", language: "mul" },
+                    { phrase: "supporting details", language: "es" },
+                  ],
+                }
+              : {}),
+          },
         });
         expect(keyword.statusCode, keyword.body).toBe(201);
       }
@@ -581,6 +593,31 @@ async function pdfWorkspaceScenario(
       await expect.poll(() => reader.evaluate((el) => el.scrollTop)).toBe(0);
       await page.keyboard.press("Shift+ArrowRight");
       expect((await selected()).line).toBe("Report page 2: finding");
+
+      // A keyword's other phrases count under the keyword itself. A phrase set
+      // to one language does not, as a PDF records none.
+      await workspace
+        .getByRole("button", {
+          name: "coastal flooding, 4 mentions. Jump to next",
+        })
+        .click();
+      const second = workspace.getByRole("button", {
+        name: "coastal flooding, mention 1 of 4 mentions. Jump to next",
+      });
+      await expect(second).toBeVisible();
+      await expect(page1).toBeVisible();
+      await second.click();
+      await expect(page2).toBeVisible();
+      await expect(
+        workspace.getByRole("button", {
+          name: "coastal flooding, mention 2 of 4 mentions. Jump to next",
+        }),
+      ).toBeVisible();
+      await expect(
+        workspace.getByRole("button", {
+          name: /^(report page|supporting details),/,
+        }),
+      ).toHaveCount(0);
 
       // Bold adds to the ink of light words as well as dark ones, and leaves
       // the colour behind them alone.

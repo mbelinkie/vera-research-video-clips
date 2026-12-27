@@ -5,6 +5,7 @@ import {
   advanceMatch,
   collectPdfPages,
   currentPdfSearchResult,
+  groupKeywordMatches,
   indexPage,
   matchItemRanges,
   pageMatches,
@@ -80,6 +81,45 @@ describe("PDF search index", () => {
     expect(found("e")).toEqual([]);
     // Keywords stay whole words.
     expect(pageMatches(pages, "level rise", "keyword")).toEqual([]);
+  });
+
+  it("counts a keyword's other phrases under the keyword, once for each place", async () => {
+    const index = {
+      pages: [
+        page(1, "Storm surge, then a surge. Storm surge"),
+        page(2, "Tidal flood"),
+      ],
+      noTextPages: [],
+      unavailablePages: [],
+    };
+    const keywords = [
+      {
+        label: "Coastal flooding",
+        phrases: ["Coastal flooding", "Storm surge"],
+      },
+      { label: "Surge", phrases: ["Surge", "Storm surge", "Tidal flood"] },
+      { label: "Heat", phrases: ["Heat", "Hot day"] },
+    ];
+    const found = await scanPdfMatches(
+      index,
+      keywords.flatMap(({ phrases }) => phrases),
+      "keyword",
+      new AbortController().signal,
+      immediate,
+    );
+    const grouped = groupKeywordMatches(found, keywords);
+    expect([...grouped.keys()]).toEqual(["Coastal flooding", "Surge", "Heat"]);
+    expect(grouped.get("Coastal flooding")).toEqual([
+      { page: 1, start: 0, end: 12 },
+      { page: 1, start: 27, end: 38 },
+    ]);
+    expect(grouped.get("Surge")).toEqual([
+      { page: 1, start: 0, end: 12 },
+      { page: 1, start: 20, end: 26 },
+      { page: 1, start: 27, end: 38 },
+      { page: 2, start: 0, end: 11 },
+    ]);
+    expect(grouped.get("Heat")).toEqual([]);
   });
 
   it("maps split words, marked content, empty items, EOL and partial item offsets", () => {

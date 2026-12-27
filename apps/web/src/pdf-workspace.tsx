@@ -418,7 +418,10 @@ export function PdfWorkspace({
         ? {
             state: "ready",
             // Like a saved web page, a PDF records no language.
-            labels: keywordPhrasesFor(keywordRead.data, undefined),
+            keywords: keywordRead.data.keywords.map(({ label, phrases }) => ({
+              label,
+              phrases: keywordPhrasesFor(phrases, undefined),
+            })),
           }
         : { state: "loading" },
   );

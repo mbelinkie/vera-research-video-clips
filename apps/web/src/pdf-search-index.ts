@@ -336,6 +336,38 @@ export async function scanPdfMatches(
   return new Map(prepared.map(({ label, matches }) => [label, matches]));
 }
 
+/** A project keyword and every phrase that counts as a mention of it. */
+export type PdfKeyword = { label: string; phrases: readonly string[] };
+
+/** Every mention of each keyword, whichever of its phrases was used, in page
+ * order. Phrases that overlap in the text are one mention. */
+export function groupKeywordMatches(
+  found: ReadonlyMap<string, PdfMatch[]>,
+  keywords: readonly PdfKeyword[],
+): Map<string, PdfMatch[]> {
+  return new Map(
+    keywords.map(({ label, phrases }) => {
+      const lists = phrases.flatMap((phrase) => {
+        const list = found.get(phrase);
+        return list?.length ? [list] : [];
+      });
+      if (lists.length < 2) return [label, lists[0] ?? []];
+      const mentions: PdfMatch[] = [];
+      for (const match of lists
+        .flat()
+        .sort(
+          (a, b) => a.page - b.page || a.start - b.start || b.end - a.end,
+        )) {
+        const last = mentions.at(-1);
+        if (last?.page === match.page && match.start < last.end)
+          last.end = Math.max(last.end, match.end);
+        else mentions.push({ ...match });
+      }
+      return [label, mentions];
+    }),
+  );
+}
+
 export type PdfSearchIdentity = {
   document: PdfTextDocument;
   /** Caller includes project, source version, digest and current access scope. */
