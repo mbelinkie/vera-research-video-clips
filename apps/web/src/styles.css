@@ -5378,6 +5378,15 @@ h1 {
   color: #e8cf95;
 }
 
+.research-sources-keyword-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
 /* Pages Spotlight Page workspace r5: one natural-height strip for both views. */
 .video-source-view > .web-page-source-view {
   position: relative;

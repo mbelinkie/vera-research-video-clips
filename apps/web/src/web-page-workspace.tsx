@@ -62,6 +62,7 @@ import {
   type SourceReasonHead,
 } from "./source-reason.ts";
 import { useMemberNames } from "./video-rail-records.ts";
+import { keywordPhrasesFor } from "./project-keyword-phrases.ts";
 import { useProjectKeywords } from "./video-transcript-records.ts";
 import { LiftedWebPageFailed } from "./lifted/web-page-failed.generated.tsx";
 import {
@@ -464,7 +465,11 @@ export function WebPageWorkspace({
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
   const compact = useCompact();
-  const keywords = useProjectKeywords(request, projectId, !!text, refresh);
+  const phrases = useProjectKeywords(request, projectId, !!text, refresh);
+  const keywords = useMemo(
+    () => keywordPhrasesFor(phrases, undefined),
+    [phrases],
+  );
   const { memberName } = useMemberNames(request, projectId, true, refresh);
   const failedView = view === "text" && !text;
 

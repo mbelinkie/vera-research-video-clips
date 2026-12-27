@@ -1018,7 +1018,29 @@ test("#980 archived owner can delete without bringing the project back", async (
   const row = page.locator(`[data-archived="${id}"]`);
   await expect(row).toContainText("Archived by Mira Chen");
   await expect(row).toContainText("Bring back");
-  await openClosure(page, id, "delete");
+  // Put the row below the viewport even when this test runs by itself. Make
+  // the scroll into view and the keyboard opening happen in the same task.
+  await page.addStyleTag({ content: ".archived-body { margin-top: 100vh; }" });
+  const trigger = menuTrigger(page, id);
+  const before = await trigger.evaluate((button: HTMLButtonElement) => {
+    const before = button.getBoundingClientRect().top;
+    button.focus({ preventScroll: true });
+    button.addEventListener("keydown", () => button.scrollIntoView(), {
+      once: true,
+    });
+    return before;
+  });
+  await page.keyboard.press("Enter");
+  const after = await trigger.evaluate(async (button) => {
+    // Scroll events run before animation-frame callbacks.
+    await new Promise(requestAnimationFrame);
+    return button.getBoundingClientRect().top;
+  });
+  expect(after).toBeLessThan(before);
+  await expect(
+    page.getByRole("menuitem", { name: "Delete project…" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(dialog(page)).toContainText("Deleted for everyone");
   await expect(dialog(page)).not.toContainText("The video on YouTube");
   await page.locator("[data-closure-name]").fill(name + " ");
