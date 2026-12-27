@@ -663,18 +663,6 @@
       ]
     },
     {
-      "id": "settings.desc",
-      "area": "settings",
-      "control": "Project settings: Description",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"desc\", \"Description\""
-        }
-      ]
-    },
-    {
       "id": "settings.rights",
       "area": "settings",
       "control": "Project settings: Rights basis",
