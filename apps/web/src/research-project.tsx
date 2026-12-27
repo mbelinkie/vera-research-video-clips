@@ -40,6 +40,7 @@ import {
   projectPath,
   readResearch,
   researchRequest,
+  setSourceHidden,
   ResearchScopeError,
   ResearchRequestError,
   type ResearchAuth,
@@ -59,7 +60,10 @@ import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
-import { AudioWorkspace } from "./audio-workspace.tsx";
+import {
+  useAudioTranscriptController,
+  type AudioTranscriptController,
+} from "./audio-transcript-controller.ts";
 import { desktopBridge } from "./api-client.ts";
 import {
   offlineVideoTarget,
@@ -114,6 +118,11 @@ import {
 import { VeraLoading } from "./vera-logo.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
+const AudioWorkspace = lazy(() =>
+  import("./audio-workspace.tsx").then(({ AudioWorkspace }) => ({
+    default: AudioWorkspace,
+  })),
+);
 const PdfWorkspace = lazy(() =>
   import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
     default: PdfWorkspace,
@@ -133,6 +142,7 @@ export function ResearchProject({
   localImport,
   canWrite,
   viewer = false,
+  audioTranscriptRunner,
   canHide = false,
   tab,
   sourceId,
@@ -166,6 +176,8 @@ export function ResearchProject({
   canWrite: boolean;
   /** The member's role is Viewer, not merely unconfirmed yet. */
   viewer?: boolean;
+  /** The Mac app's own runner, which keeps going while Authoring is open. */
+  audioTranscriptRunner?: AudioTranscriptController | undefined;
   /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
@@ -212,6 +224,7 @@ export function ResearchProject({
     scopedTarget &&
     scopedTarget.kind !== "clip" &&
     scopedTarget.kind !== "local_clip" &&
+    scopedTarget.kind !== "audio_selection" &&
     scopedTarget.resolution;
   const [checkedTarget, setCheckedTarget] = useState<{
     request: ResearchRequest;
@@ -223,6 +236,7 @@ export function ResearchProject({
       !scopedTarget ||
       scopedTarget.kind === "clip" ||
       scopedTarget.kind === "local_clip" ||
+      scopedTarget.kind === "audio_selection" ||
       !scopedTarget.resolution
     )
       return;
@@ -252,9 +266,20 @@ export function ResearchProject({
     admittedTarget &&
     admittedTarget.kind !== "clip" &&
     admittedTarget.kind !== "keyword" &&
-    admittedTarget.kind !== "local_clip"
+    admittedTarget.kind !== "local_clip" &&
+    admittedTarget.kind !== "audio_selection"
       ? admittedTarget
       : undefined;
+  const audioTarget =
+    admittedTarget?.kind === "audio_selection" ? admittedTarget : undefined;
+  const ownTranscripts = useAudioTranscriptController(
+    request,
+    projectId,
+    userId,
+    canWrite && !audioTranscriptRunner,
+    localImport,
+  );
+  const audioTranscripts = audioTranscriptRunner ?? ownTranscripts;
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
   const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
@@ -1103,7 +1128,9 @@ export function ResearchProject({
           className={
             framed || earlyPlayback
               ? "research-source-workspace research-source-workspace--video"
-              : "research-source-workspace"
+              : source?.kind === "audio"
+                ? "research-source-workspace research-source-workspace--audio"
+                : "research-source-workspace"
           }
           aria-label="Source workspace"
         >
@@ -1141,7 +1168,7 @@ export function ResearchProject({
                 />
               )}
             </>
-          ) : (
+          ) : source?.kind !== "audio" ? (
             <div className="section-heading research-source-heading">
               <button type="button" onClick={onCloseSource}>
                 Back to Sources
@@ -1171,7 +1198,7 @@ export function ResearchProject({
               )}
               {textSizeControl}
             </div>
-          )}
+          ) : null}
           {(sourceState.error || refusedDetails) && (
             <p role="alert">
               {refusedDetails ?? sourceState.error}{" "}
@@ -1474,24 +1501,39 @@ export function ResearchProject({
             </>
           )}
           {source?.kind === "audio" && (
-            <AudioWorkspace
-              key={source.id}
-              request={request}
-              source={source}
-              canWrite={canWrite}
-              userId={userId}
-              refreshFromProject={refresh}
-              localSpeech={localImport}
-              keywordTarget={keywordTarget}
-              file={
-                localAudio?.sourceId === source.id ? localAudio.file : undefined
-              }
-              onRelinked={(file) =>
-                setLocalAudio({ sourceId: source.id, file })
-              }
-              onSourceChange={sourceChanged}
-              onLogged={bump}
-            />
+            <Suspense fallback={<VeraLoading>Loading sound…</VeraLoading>}>
+              <AudioWorkspace
+                key={source.id}
+                onBack={onCloseSource}
+                headingRef={sourceHeading}
+                onHide={
+                  canHide
+                    ? async (signal) => {
+                        await setSourceHidden(request, source, true, signal);
+                        bump();
+                        onCloseSource();
+                      }
+                    : undefined
+                }
+                openSelection={audioTarget}
+                keywordTarget={keywordTarget}
+                transcriptController={audioTranscripts}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                userId={userId}
+                refreshFromProject={refresh}
+                file={
+                  localAudio?.sourceId === source.id
+                    ? localAudio.file
+                    : undefined
+                }
+                onRelinked={(file) =>
+                  setLocalAudio({ sourceId: source.id, file })
+                }
+                onLogged={bump}
+              />
+            </Suspense>
           )}
           {source &&
             (source.kind === "image" || source.kind === "local_video") &&

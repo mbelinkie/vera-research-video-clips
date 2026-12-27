@@ -121,11 +121,17 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
       },
       audioBytes,
     );
-    await catalog.library.publishAudioTranscript(
+    const { lease } = await catalog.library.claimAudioTranscript(
       owner,
       id,
       speech.id,
-      {
+      { origin: "url", audioSha256: playbackSha256, durationMs: 1000 },
+    );
+    expect(lease).not.toBeNull();
+    await catalog.library.completeAudioTranscript(owner, id, speech.id, {
+      ...lease!,
+      outcome: "ready",
+      transcript: {
         audioSha256: playbackSha256,
         language: "en",
         model: "fixture",
@@ -134,8 +140,7 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
           { startMs: 500, endMs: 900, text: "finding" },
         ],
       },
-      "url",
-    );
+    });
     const ambience = await catalog.library.createSource(
       owner,
       id,

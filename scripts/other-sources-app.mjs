@@ -1,7 +1,6 @@
 // The running app for the non-video source recheck (#795): the same isolated
 // host as capture-research-composition.mjs (real cloud API and catalog on
 // synthetic records, loopback only), plus a Viewer and the Desktop renderer.
-import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
 import { desktopReturnsBytes } from "../apps/desktop/src/byte-responses.ts";
 import {
@@ -9,6 +8,8 @@ import {
   newAppContext,
   startAppHost,
 } from "./visual-fidelity-capture.mjs";
+
+import { inviteFixtureMembers } from "./video-recheck-app.mjs";
 
 export const WAIT = { state: "visible", timeout: 30_000 };
 export const launch = () =>
@@ -37,35 +38,16 @@ export async function api(context, app) {
   };
 }
 
-/** Start the host and let a second synthetic account read the sample project. */
-export async function startOtherSources(browser, mode) {
+/** Start the host with the readers and writers used by the capture. */
+export async function startOtherSources(browser, mode, roles = ["viewer"]) {
   const app = await startAppHost(mode);
-  const owner = await newAppContext(browser, app);
-  const viewer = await newAppContext(browser, app, "shell-viewer");
   try {
-    const invite = await api(owner, app);
-    const accept = await api(viewer, app);
-    const { handle } = await accept("GET", "/session/profile");
-    const invitation = await invite(
-      "POST",
-      `/projects/${app.sampleProject}/invitations`,
-      {
-        handle,
-        role: "viewer",
-        idempotencyKey: randomUUID(),
-        expiresInDays: 7,
-      },
-    );
-    await accept("PATCH", `/project-invitations/${invitation.id}`, {
-      decision: "accept",
-      expectedVersion: invitation.version,
-      idempotencyKey: randomUUID(),
-    });
-  } finally {
-    await owner.close();
-    await viewer.close();
+    await inviteFixtureMembers(browser, app, roles);
+    return app;
+  } catch (error) {
+    await app.stop();
+    throw error;
   }
-  return app;
 }
 
 /**
@@ -76,12 +58,16 @@ export async function startOtherSources(browser, mode) {
 export async function openAppPage(
   browser,
   app,
-  { viewer = false, desktop = false } = {},
+  {
+    viewer = false,
+    role = viewer ? "viewer" : "producer",
+    desktop = false,
+  } = {},
 ) {
   const context = await newAppContext(
     browser,
     app,
-    viewer ? "shell-viewer" : app.code,
+    role === "producer" ? app.code : `shell-${role}`,
   );
   const page = await context.newPage();
   if (desktop) {

@@ -269,6 +269,7 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
+import { askLastChanges } from "./front-door/last-changes.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
@@ -1582,7 +1583,16 @@ export function createCloudApi(
   app.get("/api/home", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const actor = await authenticate(request);
-    return catalog.getOwnHomeState(actor, authoringGated(request));
+    const gated = authoringGated(request);
+    const { authoring } = dependencies;
+    return catalog.getOwnHomeState(
+      actor,
+      gated,
+      // Nobody asks Authoring anything for a person it is closed to.
+      gated || !authoring
+        ? undefined
+        : await askLastChanges(authoring, actor.userId),
+    );
   });
 
   app.post("/api/projects/:projectId/opened", async (request, reply) => {

@@ -196,7 +196,11 @@ export function ResearchProjectSettings(
       }
       if (command.kind === "invite") {
         ProjectInvitationSchema.parse(payload);
-        setUiState((current) => ({ ...current, invEmail: "" }));
+        setUiState((current) =>
+          current.invEmail === command.email
+            ? { ...current, invEmail: "" }
+            : current,
+        );
       }
       if (command.kind === "remove" && command.userId === props.selfUserId) {
         latest.current.onChanged?.();

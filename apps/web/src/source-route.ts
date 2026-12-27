@@ -1,3 +1,4 @@
+import { validAudioRange } from "./audio-range.ts";
 import {
   ClipSelectionSchema,
   SourceKeywordTargetSchema,
@@ -121,13 +122,39 @@ export type LocalClipTarget = Readonly<{
   endMs: number;
 }>;
 
+export type AudioSelectionTarget = Readonly<{
+  kind: "audio_selection";
+  intentId: string;
+  projectId: string;
+  sourceId: string;
+  itemId: string;
+  startMs: number;
+  endMs: number;
+}>;
+
+export function matchesAudioTarget(
+  target: AudioSelectionTarget,
+  source: LibrarySource,
+  durationMs: number,
+) {
+  return (
+    source.kind === "audio" &&
+    source.id === target.sourceId &&
+    source.projectId === target.projectId &&
+    validAudioRange(target, durationMs)
+  );
+}
+
 /** Where opening a source from elsewhere in the project should go. */
 export type RetainedKeywordTarget = Exclude<
   SourceKeywordTarget,
   { kind: "keyword" }
 > & { intentId: string; resolution?: SourceKeywordResolveRequest | undefined };
 export type SourceOpenTarget =
-  RebuiltSourceTarget | LocalClipTarget | RetainedKeywordTarget;
+  | RebuiltSourceTarget
+  | LocalClipTarget
+  | RetainedKeywordTarget
+  | AudioSelectionTarget;
 
 export function matchesRetainedKeywordTarget(
   target: RetainedKeywordTarget,
@@ -147,7 +174,7 @@ export async function readFirstKeywordTarget(
   projectId: string,
   input: SourceKeywordResolveRequest,
   signal: AbortSignal,
-): Promise<SourceOpenTarget | null> {
+): Promise<RebuiltSourceTarget | RetainedKeywordTarget | null> {
   signal.throwIfAborted();
   const { target } = await readResearch(
     request,
@@ -182,8 +209,7 @@ export async function revalidateFirstKeywordTarget(
     target.resolution,
     signal,
   );
-  if (!current || current.kind === "clip" || current.kind === "local_clip")
-    return false;
+  if (!current || current.kind === "clip") return false;
   const { intentId: _old, resolution: _input, ...oldEvidence } = target;
   const { intentId: _new, resolution: _current, ...newEvidence } = current;
   return JSON.stringify(oldEvidence) === JSON.stringify(newEvidence);

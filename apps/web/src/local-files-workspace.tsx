@@ -18,7 +18,7 @@ import {
   normalizeGeneratedTranscript,
   type TranscriptSelectionBoundary,
 } from "@research-video/transcript";
-import { audioTime } from "./audio-player.tsx";
+import { audioTime } from "./audio-range.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,

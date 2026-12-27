@@ -418,8 +418,7 @@ describe("exact Sources keyword target", () => {
       signal,
     );
     expect(accepted).toMatchObject({ ...target, resolution: input });
-    if (!accepted || accepted.kind === "local_clip")
-      throw new Error("Missing hit");
+    if (!accepted || accepted.kind === "clip") throw new Error("Missing hit");
     await expect(
       revalidateFirstKeywordTarget(request, accepted, signal),
     ).resolves.toBe(false);
