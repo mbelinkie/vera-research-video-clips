@@ -274,12 +274,12 @@ export function BatchWorkspace({
   const projectRefreshGeneration = useRef(0);
   const lastAppliedRefreshGeneration = useRef(0);
   const batchRequestGeneration = useRef(0);
+  const lastAppliedBatchGeneration = useRef(0);
   const createBatchInFlight = useRef(false);
   const batchSubmission = useRef<BatchSubmission | undefined>(undefined);
-  // Batch reads (including same-batch polling) have their own generation.
-  // Only a real batch selection change retires all local timed imports.
-  const timedImportBatchId = useRef("");
-  const timedImportSelectionGeneration = useRef(0);
+  // The requested batch can change before its detail is shown.
+  const requestedBatchId = useRef("");
+  const batchSelectionGeneration = useRef(0);
   const timedImportOperations = useRef(
     new Map<string, { generation: number; pending: boolean }>(),
   );
@@ -300,9 +300,9 @@ export function BatchWorkspace({
   }
 
   function scopeTimedImports(batchId: string) {
-    if (timedImportBatchId.current === batchId) return;
-    timedImportBatchId.current = batchId;
-    timedImportSelectionGeneration.current += 1;
+    if (requestedBatchId.current === batchId) return;
+    requestedBatchId.current = batchId;
+    batchSelectionGeneration.current += 1;
     timedImportOperations.current.clear();
     setTimedImportDrafts({});
   }
@@ -359,7 +359,6 @@ export function BatchWorkspace({
 
   useEffect(() => {
     requestGeneration.current += 1;
-    batchRequestGeneration.current += 1;
     clearProjectState();
   }, [projectId, authorization]);
 
@@ -521,12 +520,12 @@ export function BatchWorkspace({
 
   async function refreshProject(
     targetProjectId = projectId,
-    preferredBatchId = selectedBatchId,
+    preferredBatchId = requestedBatchId.current,
   ) {
     if (!targetProjectId || !authorization) return;
     const generation = requestGeneration.current;
     const refreshGeneration = ++projectRefreshGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     try {
       const [
         listed,
@@ -596,7 +595,7 @@ export function BatchWorkspace({
       );
       // A manual batch choice made while this refresh was in flight wins over
       // the older preferred ID captured by the polling callback.
-      if (selectionGeneration !== batchRequestGeneration.current) return;
+      if (selectionGeneration !== batchSelectionGeneration.current) return;
       const selectedId = selectTranscriptionBatchId(
         showBatchHistory
           ? parsedList.batches
@@ -611,8 +610,6 @@ export function BatchWorkspace({
       if (selectedId) await loadBatch(targetProjectId, selectedId, generation);
       else {
         if (!isCurrentRequest(generation, targetProjectId)) return;
-        // Discard a pending hidden-batch detail after its action is resolved.
-        batchRequestGeneration.current += 1;
         setSelectedBatch(undefined);
         selectBatchId("");
       }
@@ -632,13 +629,17 @@ export function BatchWorkspace({
   ) {
     const batchGeneration = ++batchRequestGeneration.current;
     scopeTimedImports(batchId);
+    const selectionGeneration = batchSelectionGeneration.current;
+    const isCurrentSelection = () =>
+      isCurrentRequest(generation, targetProjectId) &&
+      selectionGeneration === batchSelectionGeneration.current;
     try {
       const payload = await request(
         `/api/projects/${targetProjectId}/transcription-batches/${batchId}`,
       );
       if (
-        !isCurrentRequest(generation, targetProjectId) ||
-        batchGeneration !== batchRequestGeneration.current
+        !isCurrentSelection() ||
+        batchGeneration < lastAppliedBatchGeneration.current
       )
         return;
       const parsed = CreateTranscriptionBatchResponseSchema.parse(payload);
@@ -649,6 +650,8 @@ export function BatchWorkspace({
         throw new Error(
           "Batch does not match the selected project or request.",
         );
+      // A newer poll may still be pending on a slow connection.
+      lastAppliedBatchGeneration.current = batchGeneration;
       setSelectedBatch(parsed);
       selectBatchId(batchId);
       void refreshTimedImportStatuses(
@@ -659,12 +662,11 @@ export function BatchWorkspace({
       );
     } catch (error) {
       if (
-        isCurrentRequest(generation, targetProjectId) &&
-        batchGeneration === batchRequestGeneration.current &&
-        timedImportBatchId.current === batchId
-      ) {
-        scopeTimedImports(selectedBatchId);
-      }
+        !isCurrentSelection() ||
+        batchGeneration !== batchRequestGeneration.current
+      )
+        return;
+      scopeTimedImports(selectedBatchId);
       throw error;
     }
   }
@@ -877,10 +879,12 @@ export function BatchWorkspace({
     action: TranscriptionBatchControlRequest["action"],
   ) {
     if (!projectId || !selectedBatch) return;
+    const generation = requestGeneration.current;
+    const batchId = selectedBatch.batch.id;
     setBusy(true);
     try {
       const payload = await request(
-        `/api/projects/${projectId}/transcription-batches/${selectedBatch.batch.id}/control`,
+        `/api/projects/${projectId}/transcription-batches/${batchId}/control`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -895,12 +899,18 @@ export function BatchWorkspace({
         controlled.items.every((item) => item.state === "canceled")
       ) {
         await requestBatchArchive(controlled);
-        setSelectedBatch(undefined);
-        selectBatchId("");
+        if (!isCurrentRequest(generation, projectId)) return;
+        if (requestedBatchId.current === batchId) {
+          setSelectedBatch(undefined);
+          selectBatchId("");
+        }
         setMessage("Batch canceled and removed from the list.");
-        await refreshProject(projectId, "");
       } else {
-        setSelectedBatch(controlled);
+        if (!isCurrentRequest(generation, projectId)) return;
+        if (requestedBatchId.current === batchId) {
+          lastAppliedBatchGeneration.current = ++batchRequestGeneration.current;
+          setSelectedBatch(controlled);
+        }
         setMessage(
           action === "cancel_all"
             ? controlled.items.some(
@@ -911,9 +921,10 @@ export function BatchWorkspace({
               : "Cancellation requested. Remove the batch after active work reaches a safe checkpoint."
             : "Batch control applied.",
         );
-        await refreshProject(projectId);
       }
+      await refreshProject(projectId);
     } catch (error) {
+      if (!isCurrentRequest(generation, projectId)) return;
       setMessage(errorMessage(error));
       await refreshProject(projectId);
     } finally {
@@ -1680,7 +1691,7 @@ export function BatchWorkspace({
     if (!resolvedLanguage) return;
     const idempotencyKey = draft?.idempotencyKey ?? crypto.randomUUID();
     const generation = requestGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     setLanguageDecisionDrafts((current) => ({
       ...current,
       [key]: { resolvedLanguage, busy: true, idempotencyKey },
@@ -1723,7 +1734,7 @@ export function BatchWorkspace({
     } finally {
       if (
         isCurrentRequest(generation, projectId) &&
-        selectionGeneration === batchRequestGeneration.current
+        selectionGeneration === batchSelectionGeneration.current
       )
         await refreshProject(projectId, selectedBatchId);
     }
@@ -1745,10 +1756,10 @@ export function BatchWorkspace({
     targetProjectId: string,
     batch: CreateTranscriptionBatchResponse,
     generation: number,
-    selectionGeneration: number,
+    batchGeneration: number,
   ) {
     const candidates = batch.items.filter((item) => item.catalogVideoId);
-    const timedSelectionGeneration = timedImportSelectionGeneration.current;
+    const timedSelectionGeneration = batchSelectionGeneration.current;
     await Promise.all(
       candidates.map(async (item) => {
         const key = timedImportKey(
@@ -1761,7 +1772,7 @@ export function BatchWorkspace({
         if (timedImportOperations.current.get(key)?.pending) return;
         const operationGeneration = currentTimedImportGeneration(key);
         const isCurrentRead = () =>
-          selectionGeneration === batchRequestGeneration.current &&
+          batchGeneration === lastAppliedBatchGeneration.current &&
           isCurrentTimedImport(
             generation,
             timedSelectionGeneration,
@@ -1825,7 +1836,7 @@ export function BatchWorkspace({
     if (
       !projectId ||
       !item.catalogVideoId ||
-      item.batchId !== timedImportBatchId.current
+      item.batchId !== requestedBatchId.current
     )
       return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
@@ -1860,7 +1871,7 @@ export function BatchWorkspace({
       !projectId ||
       !item.catalogVideoId ||
       !gate.decision ||
-      item.batchId !== timedImportBatchId.current
+      item.batchId !== requestedBatchId.current
     )
       return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
@@ -1869,7 +1880,7 @@ export function BatchWorkspace({
     const draft = retryTimedImportDraft(savedDraft);
     if (!draft.original || !draft.english) return;
     const generation = requestGeneration.current;
-    const selectionGeneration = timedImportSelectionGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     const operationGeneration = beginTimedImport(key);
     if (draft.importId && draft.originalReceipt && draft.englishReceipt) {
       await finalizeTimedImport({
@@ -2230,7 +2241,7 @@ export function BatchWorkspace({
   ) {
     return (
       isCurrentRequest(generation, targetProjectId) &&
-      selectionGeneration === timedImportSelectionGeneration.current &&
+      selectionGeneration === batchSelectionGeneration.current &&
       operationGeneration === currentTimedImportGeneration(key)
     );
   }
@@ -2242,7 +2253,7 @@ export function BatchWorkspace({
     if (
       !projectId ||
       !item.catalogVideoId ||
-      item.batchId !== timedImportBatchId.current
+      item.batchId !== requestedBatchId.current
     )
       return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
@@ -2250,7 +2261,7 @@ export function BatchWorkspace({
     const candidateId = draft?.status?.candidate?.candidateId;
     if (!candidateId) return;
     const generation = requestGeneration.current;
-    const selectionGeneration = timedImportSelectionGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     const operationGeneration = beginTimedImport(key);
     setTimedImportDrafts((current) => ({
       ...current,
@@ -2308,7 +2319,7 @@ export function BatchWorkspace({
     if (
       !projectId ||
       !item.catalogVideoId ||
-      item.batchId !== timedImportBatchId.current
+      item.batchId !== requestedBatchId.current
     )
       return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
@@ -2318,7 +2329,7 @@ export function BatchWorkspace({
     const idempotencyKey =
       draft.activationIdempotencyKey ?? crypto.randomUUID();
     const generation = requestGeneration.current;
-    const selectionGeneration = timedImportSelectionGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     const operationGeneration = beginTimedImport(key);
     setTimedImportDrafts((current) => ({
       ...current,
