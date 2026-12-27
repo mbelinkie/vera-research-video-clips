@@ -18,7 +18,7 @@ function database({
 }: {
   enabled?: boolean;
   exists?: boolean;
-  role?: ProjectRole;
+  role?: ProjectRole | undefined;
 } = {}) {
   const query = vi.fn(async (sql: string, args?: unknown[]) => {
     if (sql.includes("FROM users")) {
