@@ -120,11 +120,12 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
     menuOpen: !!menu?.canHide && menu.open,
     menuAria: `Actions for this ${libraryKindName[item.kind].toLowerCase()}`,
     menuHideLabel: hidden ? "Unhide" : "Hide",
-    // The catalog records no script uses yet, so never "Keeps its script use".
+    // Research learns of a script use only when an item is deleted (#1058), so
+    // never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
     menuHide: () => menu?.onHide(!hidden),
     menuDelete: () => {
-      if (menu?.canHide && item.kind === "quote") menu.onDelete?.();
+      if (menu?.canHide && item.kind !== "page") menu.onDelete?.();
     },
     menuKey: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {

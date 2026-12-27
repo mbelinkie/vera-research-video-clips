@@ -1,6 +1,12 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { languageName, translationProgress } from "./translation-offer.tsx";
+import {
+  languageName,
+  translationProgress,
+  TranslationStrip,
+} from "./translation-offer.tsx";
 
 const tenMinutes = 600_000;
 
@@ -9,6 +15,37 @@ describe("the translation strip", () => {
     expect(languageName("ko")).toBe("Korean");
     expect(languageName("pt-BR")).toBe("Portuguese");
   });
+
+  it.each([true, false])(
+    "shows a static paused strip (canWrite=%s)",
+    (canWrite) => {
+      const markup = renderToStaticMarkup(
+        createElement(TranslationStrip, {
+          lengthMs: tenMinutes,
+          offer: {
+            status: {
+              language: "ko",
+              languageName: "Korean",
+              state: "paused",
+              // Even if a response contains old progress, do not display it.
+              progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+            },
+            canWrite,
+            busy: false,
+            error: "",
+            start() {},
+            cancel() {},
+            addSubtitles() {},
+          },
+        }),
+      );
+      expect(markup).toContain("Translation is paused");
+      expect(markup).not.toMatch(/progressbar|Translating to English|min left/);
+      expect(markup).not.toMatch(/Translate to English|Add English subtitles/);
+      if (canWrite) expect(markup).toContain(">Cancel</button>");
+      else expect(markup).not.toContain("<button");
+    },
+  );
 
   const at = (percent: number, reachedMs: number, elapsedMs = reachedMs) =>
     translationProgress({ percent, reachedMs, elapsedMs }, tenMinutes);

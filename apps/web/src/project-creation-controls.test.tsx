@@ -1,5 +1,5 @@
 // #944: only someone allowed to start projects sees the controls that do.
-import type { ComponentProps } from "react";
+import { act, useState, type ComponentProps } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { BatchWorkspace } from "./batch-workspace.tsx";
 import { DesktopSetup } from "./desktop-setup.tsx";
@@ -48,6 +48,56 @@ test.each([true, false])(
         panel.host.querySelectorAll('[aria-label="New project name"]'),
       ).toHaveLength(canStartProjects ? 1 : 0);
       expect(panel.host.textContent?.includes(ask)).toBe(!canStartProjects);
+    } finally {
+      await panel.unmount();
+    }
+  },
+);
+
+// #1114: the permission arrives with the new profile, not before it.
+test.each([true, false])(
+  "desktop setup says a new profile can create a project only with permission (%s)",
+  async (canStartProjects) => {
+    const registered = vi.fn(async () => {});
+    function Setup() {
+      const [ready, setReady] = useState(false);
+      return (
+        <DesktopSetup
+          {...({
+            authorization: "session",
+            profileState: ready ? "ready" : "registration_required",
+            canStartProjects: ready && canStartProjects,
+            projects: [],
+            projectId: "",
+            onProjectsChange: vi.fn(),
+            onProjectChange: vi.fn(),
+            onRegisterProfile: async () => {
+              await registered();
+              setReady(true);
+            },
+            onSignIn: vi.fn(async () => {}),
+            onSignOut: vi.fn(async () => {}),
+          } satisfies ComponentProps<typeof DesktopSetup>)}
+        />
+      );
+    }
+    const panel = await renderPanel(<Setup />);
+    try {
+      await act(async () =>
+        panel.type(
+          panel.find<HTMLInputElement>('[aria-label="Account display name"]'),
+          "Synthetic Person",
+        ),
+      );
+      await act(async () =>
+        panel.click(panel.button("Create account profile")),
+      );
+      expect(registered).toHaveBeenCalledOnce();
+      expect(panel.find("p.form-message").textContent).toBe(
+        canStartProjects
+          ? "Account profile created. You can now create a project."
+          : "Account profile created.",
+      );
     } finally {
       await panel.unmount();
     }

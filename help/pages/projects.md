@@ -29,6 +29,11 @@ Use the ⋯ menu at the right of a project row to mark a project as released, ar
 
 Archiving takes the project off the open projects list and makes it read-only for everyone. Use Undo immediately after archiving, or open Archived and choose Bring back as a Producer. The owner can delete an open or archived project permanently after typing its exact name. Deleting removes access for everyone; existing Resolve timelines, rendered MP4s, uploads and research imported into other projects stay where they are.
 
+A translation that was waiting or running shows **Translation is paused**
+while its project is archived. You can still read the original transcript.
+After a Producer brings the project back, translation progress returns when
+the work resumes.
+
 In Archived, you can tab to a project’s ⋯ button and press Enter to open its menu.
 
 ## Confirm a project’s rights basis

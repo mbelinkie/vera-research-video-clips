@@ -619,18 +619,6 @@
       ]
     },
     {
-      "id": "library-detail.delete",
-      "area": "library-detail",
-      "control": "⋯ menu: Delete…, for a clip, still or audio item",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1058",
-      "sites": [
-        {
-          "file": "lifted/library-view-values.ts",
-          "text": "Deleting this item type is not supported."
-        }
-      ]
-    },
-    {
       "id": "library-detail.export-destination",
       "area": "library-detail",
       "control": "Export on Desktop: Change…, beside the destination",

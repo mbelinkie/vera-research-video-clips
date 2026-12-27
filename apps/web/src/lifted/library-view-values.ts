@@ -101,7 +101,7 @@ export function libraryUnavailableReason(
   if (!canWrite)
     return "Read-only — you cannot change Library items in this project.";
   return control === "delete"
-    ? "Deleting this item type is not supported."
+    ? "A saved page can’t be deleted. You can hide it."
     : "This Library action is unavailable for the selected item.";
 }
 
