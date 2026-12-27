@@ -190,7 +190,8 @@ describe("mounted Sources keyword controls", () => {
       expect(panel.host.textContent).toContain("1 of 3 sources mention Canopy");
       hold = true;
       await click(panel.find(".source-keyword-hit-link"));
-      expect(release).toBeDefined();
+      // The code that opens a hit loads on the first click.
+      await vi.waitFor(() => expect(release).toBeDefined());
       await click(chip("Council"));
       await act(async () => release!(Response.json({})));
       expect(props.onOpenSource).not.toHaveBeenCalled();
