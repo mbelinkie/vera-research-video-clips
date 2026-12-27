@@ -1,9 +1,9 @@
+import { PGlite } from "@electric-sql/pglite";
 import { createHmac, randomUUID } from "node:crypto";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { asCloudDatabase } from "@research-video/db-cloud";
+import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import { createCloudApi } from "./app.ts";
 import { createAuthoringResearchApi } from "./authoring-research.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
@@ -30,7 +30,9 @@ describe("private Research access for Authoring", () => {
   let now = Date.now();
 
   beforeAll(async () => {
-    database = asCloudDatabase(await createMigratedCloudTestDatabase());
+    // This suite shares one database, so it needs no archive for later copies.
+    database = asCloudDatabase(new PGlite());
+    await runCloudMigrations(database);
     catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -75,7 +77,7 @@ describe("private Research access for Authoring", () => {
       browserAuth: auth,
       authenticate: auth.authenticate,
     });
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await app?.close();
