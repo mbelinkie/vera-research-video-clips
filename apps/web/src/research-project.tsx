@@ -57,7 +57,6 @@ import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
-import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { AudioWorkspace } from "./audio-workspace.tsx";
@@ -1115,30 +1114,32 @@ export function ResearchProject({
               <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
                 {sourceTitle(framed)}
               </h2>
-              <FramedSourceHead
-                request={request}
-                projectId={projectId}
-                source={framed}
-                canWrite={canWrite}
-                pending={pendingReasonFor(
-                  pendingWhy,
-                  request,
-                  projectId,
-                  framed.id,
-                )}
-                onBack={onCloseSource}
-                onSaved={bump}
-                onResolved={() =>
-                  setPendingWhy((current) =>
-                    resolvePendingReason(
-                      current,
-                      request,
-                      projectId,
-                      framed.id,
-                    ),
-                  )
-                }
-              />
+              {framed.kind !== "web_page" && (
+                <FramedSourceHead
+                  request={request}
+                  projectId={projectId}
+                  source={framed}
+                  canWrite={canWrite}
+                  pending={pendingReasonFor(
+                    pendingWhy,
+                    request,
+                    projectId,
+                    framed.id,
+                  )}
+                  onBack={onCloseSource}
+                  onSaved={bump}
+                  onResolved={() =>
+                    setPendingWhy((current) =>
+                      resolvePendingReason(
+                        current,
+                        request,
+                        projectId,
+                        framed.id,
+                      ),
+                    )
+                  }
+                />
+              )}
             </>
           ) : (
             <div className="section-heading research-source-heading">
@@ -1235,8 +1236,8 @@ export function ResearchProject({
                   />
                 </label>
                 <p>
-                  Copy your address or apply it in Details after reviewing the
-                  saved citation.
+                  Copy your address or apply it in Source details after
+                  reviewing the saved citation.
                 </p>
                 <button
                   type="button"
@@ -1261,6 +1262,17 @@ export function ResearchProject({
               canWrite={canWrite}
               refresh={refresh}
               onSourceChange={sourceChanged}
+              pendingReason={pendingReasonFor(
+                pendingWhy,
+                request,
+                projectId,
+                source.id,
+              )}
+              onReasonResolved={() =>
+                setPendingWhy((current) =>
+                  resolvePendingReason(current, request, projectId, source.id),
+                )
+              }
               onBackToSources={onCloseSource}
               onLogged={bump}
               onCaptureCrop={chooseCaptureCrop}
@@ -1295,7 +1307,7 @@ export function ResearchProject({
                   : undefined
               }
               records={sourceRecords}
-              comments={
+              comments={(onOpen) => (
                 <div className="research-toolbar">
                   <SourceDiscussion
                     key={JSON.stringify([projectId, source.id, userId])}
@@ -1305,10 +1317,11 @@ export function ResearchProject({
                     sourceId={source.id}
                     refresh={refresh}
                     onChanged={bump}
+                    onOpen={onOpen}
                   />
                   {textSizeControl}
                 </div>
-              }
+              )}
             />
           )}
           {needsRecheck && checked === false && (
@@ -1647,21 +1660,6 @@ function FramedSourceHead({
     onSaved,
     onResolved,
   );
-  if (
-    source.kind === "web_page" &&
-    !(
-      "extraction" in source.details &&
-      source.details.extraction?.status === "ready"
-    )
-  )
-    return (
-      <WebPageFailedHead
-        title={sourceTitle(source)}
-        kind={sourceKinds[source.kind]}
-        onBack={onBack}
-        head={head}
-      />
-    );
   return (
     <VideoSourceHead
       title={sourceTitle(source)}

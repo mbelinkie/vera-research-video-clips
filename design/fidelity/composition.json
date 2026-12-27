@@ -598,7 +598,7 @@
       "sites": [
         {
           "file": "page-picture-workspace.tsx",
-          "text": "Editing text regions is not available yet."
+          "text": "Text regions cannot be edited with Draw box."
         }
       ]
     },
@@ -659,18 +659,6 @@
         {
           "file": "lifted/library-detail-values.ts",
           "text": "exDestDisabled: true"
-        }
-      ]
-    },
-    {
-      "id": "settings.rights",
-      "area": "settings",
-      "control": "Project settings: Rights basis",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/335",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"rights\", \"Rights basis\""
         }
       ]
     },

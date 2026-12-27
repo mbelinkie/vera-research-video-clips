@@ -194,6 +194,7 @@ export function SavedPageView({
   keywordReveal,
   locked,
   focusTurn,
+  hidden = false,
   onSelect,
 }: {
   request: ResearchRequest;
@@ -209,6 +210,7 @@ export function SavedPageView({
   locked: boolean;
   /** Goes up when the page should take the keyboard back from a closed form. */
   focusTurn: number;
+  hidden?: boolean;
   onSelect(selection: WordSelection | undefined): void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -242,6 +244,7 @@ export function SavedPageView({
   useLayoutEffect(() => {
     const element = scroller.current!;
     const by = scale / drawn.current;
+    if (hidden) return;
     if (scale && drawn.current && by !== 1) {
       const { clientHeight, clientWidth } = element;
       const top = (element.scrollTop + clientHeight / 2) * by;
@@ -250,10 +253,10 @@ export function SavedPageView({
       element.scrollLeft = left - clientWidth / 2;
     }
     if (scale) drawn.current = scale;
-  }, [scale]);
+  }, [scale, hidden]);
 
   useEffect(() => {
-    if (focusTurn) surface.current?.focus({ preventScroll: true });
+    if (focusTurn && !hidden) surface.current?.focus({ preventScroll: true });
   }, [focusTurn]);
   // The selection stays when focus moves to a control, so copying does too.
   useEffect(() => {
@@ -262,6 +265,7 @@ export function SavedPageView({
       const native = window.getSelection();
       const target = event.target instanceof Element ? event.target : null;
       if (
+        hidden ||
         !now ||
         !surface.current?.offsetParent ||
         target?.closest("input, textarea, [contenteditable]") ||
@@ -278,7 +282,7 @@ export function SavedPageView({
     };
     document.addEventListener("copy", copy);
     return () => document.removeEventListener("copy", copy);
-  }, [index]);
+  }, [index, hidden]);
 
   const reveal = useCallback(
     (at: number, margin = 24) => {
@@ -303,13 +307,11 @@ export function SavedPageView({
   const markStart = mark?.start;
   const shown = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
-    if (markStart === shown.current || !scale) return;
+    if (hidden || markStart === shown.current || !scale) return;
     shown.current = markStart;
     if (markStart === undefined) return;
     reveal(markStart, scroller.current!.clientHeight / 4);
-    // The list it was opened from is below the page.
-    scroller.current!.scrollIntoView({ block: "nearest" });
-  }, [markStart, reveal, scale]);
+  }, [hidden, markStart, reveal, scale]);
 
   const shownKeyword = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
@@ -358,7 +360,7 @@ export function SavedPageView({
   // A selection made by touch, a screen reader or the browser's menu.
   const dragging = useRef(false);
   useEffect(() => {
-    if (locked) return;
+    if (locked || hidden) return;
     const adopt = () => {
       const native = window.getSelection();
       const root = layer.current;
@@ -395,7 +397,7 @@ export function SavedPageView({
     };
     document.addEventListener("selectionchange", adopt);
     return () => document.removeEventListener("selectionchange", adopt);
-  }, [index, lines, locked, onSelect]);
+  }, [index, lines, locked, hidden, onSelect]);
 
   const pointed = (clientX: number, clientY: number) => {
     const box = surface.current!.getBoundingClientRect();
@@ -408,8 +410,8 @@ export function SavedPageView({
   const stopDrag = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stopDrag.current?.(), []);
   useEffect(() => {
-    if (locked) stopDrag.current?.();
-  }, [locked]);
+    if (locked || hidden) stopDrag.current?.();
+  }, [locked, hidden]);
 
   function press(event: MouseEvent<HTMLDivElement>) {
     if (event.button !== 0 || event.ctrlKey) return;

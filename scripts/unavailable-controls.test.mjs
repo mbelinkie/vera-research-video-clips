@@ -44,6 +44,7 @@ test("every known wording, and a button that is always off, is caught", () => {
     '"Deleting this item type is not supported."',
     '"The folder is configured outside this sheet."',
     '"No same-source extraction retry is available."',
+    '"Text regions cannot be edited with Draw box."',
     '"Open VERA Desktop directly to add local files."',
     "<button disabled>Go</button>",
     '<input type="radio" disabled aria-label="Go" />',
