@@ -10548,6 +10548,75 @@ for (const compact of [false, true]) {
   });
 }
 
+test("Research #1031 hiding an off-page notification clip closes it and focuses Undo", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { items } = await research(page, { desktop: true, countFixture: true });
+  const clip = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(2300),
+    content: { startMs: 1000, endMs: 2000, text: "Off-page notification clip" },
+  });
+  items.push(clip);
+  await page.evaluate(
+    (target) => {
+      const notify = Reflect.get(window, "desktopCatalogNotify");
+      if (typeof notify !== "function")
+        throw new Error("Notification listener not installed.");
+      notify(target);
+    },
+    {
+      kind: "logged_export",
+      projectId,
+      clipId: clip.id,
+      requestId: id(2301),
+    },
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(rows).toHaveCount(libraryPageSize);
+  await expect(rows.and(page.locator(`[data-row="${clip.id}"]`))).toHaveCount(
+    0,
+  );
+  await expect(detail).toContainText("Off-page notification clip");
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toBeVisible();
+  await detail.locator('[data-f="item-menu"]').click();
+  const hideRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  expect((await hideRequest).postDataJSON()).toEqual({
+    hidden: true,
+    includeHideReceipt: true,
+  });
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(detail).toHaveCount(0);
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toHaveCount(0);
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await undo.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
+  });
+  await expect(undo).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect.poll(() => clip.hidden).toBe(false);
+});
+
 test("the Library item menu closes on a press or a Tab outside it (#793)", async ({
   page,
 }) => {
