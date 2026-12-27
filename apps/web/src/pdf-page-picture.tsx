@@ -76,7 +76,7 @@ export function PdfPicture({
   quote: Quote;
   url: string;
   imageRef?: React.Ref<HTMLImageElement>;
-  fitRatio?: number;
+  fitRatio?: number | undefined;
 }) {
   const page =
     quote.content.highlight?.page ?? quote.content.pdfTypedPage?.page;
