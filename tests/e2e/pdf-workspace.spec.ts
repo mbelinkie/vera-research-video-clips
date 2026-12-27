@@ -313,6 +313,14 @@ async function pdfWorkspaceScenario(
       await page
         .getByRole("button", { name: "Back to Sources", exact: true })
         .click();
+      // A new browser document must read the retained encrypted file, not the
+      // upload buffer or the previous viewer's in-memory PDF.js document.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(research);
       await page
         .getByRole("button", { name: "Public record.pdf", exact: true })
         .click();
