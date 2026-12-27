@@ -198,6 +198,61 @@ test("286 someone whose projects are all archived is told they have no open ones
   }
 });
 
+test.each([false, true])(
+  "944 denies creation after the archived-project lookup (archived=%s)",
+  async (hasArchived) => {
+    const onCreate = vi.fn(async () => {});
+    const panel = await renderPanel(
+      <FirstProjectPage
+        name="Wren"
+        busy={false}
+        canStartProjects={false}
+        onSignOut={vi.fn()}
+        onCreate={onCreate}
+        request={async (path) =>
+          path === "/api/projects?state=archived" && hasArchived
+            ? [
+                {
+                  id: "11111111-1111-4111-8111-111111111111",
+                  name: "Archived",
+                  description: "",
+                  kind: "shared",
+                  visibility: "invitation_only",
+                  version: 2,
+                  createdAt: "2026-12-01T00:00:00.000Z",
+                  updatedAt: "2026-12-02T00:00:00.000Z",
+                  state: "archived",
+                  currentUserRole: "viewer",
+                  memberCount: 2,
+                },
+              ]
+            : []
+        }
+        onRefresh={vi.fn(async () => {})}
+      />,
+    );
+    try {
+      const card = panel.find("[data-home-empty]");
+      expect(card.querySelector("h2")?.textContent).toBe(
+        hasArchived
+          ? "You have no open projects"
+          : "You haven’t been added to a project yet",
+      );
+      expect(card.textContent).toContain(
+        "Ask the VERA administrator to add you to a project.",
+      );
+      expect(card.querySelector("button")).toBeNull();
+      expect(panel.host.querySelector("[data-newp-btn]")).toBeNull();
+      expect(card.textContent).not.toContain(
+        "You can invite people once the project exists.",
+      );
+      expect(onCreate).not.toHaveBeenCalled();
+    } finally {
+      await panel.unmount();
+    }
+  },
+);
+
 test("611 Home lists admitted projects, opens the chosen row and creates through the existing command", async () => {
   const onOpen = vi.fn();
   const onCreate = vi.fn(async () => {});

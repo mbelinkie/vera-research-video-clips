@@ -13,6 +13,7 @@ type AudioReference = {
   manifest: AudioAssetManifest;
   versionId: string;
   byteCount: number;
+  waveformDetail?: string | undefined;
   publication?: { projectId: string; ownerId: string };
 };
 
@@ -116,6 +117,7 @@ export async function keepAudioAsset(
   sourceId: string,
   manifest: AudioAssetManifest,
   bytes: Uint8Array,
+  waveformDetail?: string,
 ) {
   const { playbackSha256: sha256, mimeType: contentType } = manifest;
   const key = libraryAudioObjectKey(projectId, sourceId, sha256);
@@ -128,6 +130,7 @@ export async function keepAudioAsset(
     manifest,
     versionId: stored.versionId,
     byteCount: bytes.byteLength,
+    waveformDetail,
   };
   await readAudioPlayback(store, projectId, sourceId, ref);
   return ref;
@@ -153,4 +156,10 @@ export async function insertAudioReference(
       JSON.stringify(ref.manifest),
     ],
   );
+  if (ref.waveformDetail)
+    await tx.query(
+      `UPDATE library_audio_assets SET waveform_detail=$3
+       WHERE project_id=$1 AND source_id=$2`,
+      [projectId, sourceId, ref.waveformDetail],
+    );
 }

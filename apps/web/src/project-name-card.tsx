@@ -6,6 +6,7 @@ import {
   ProjectNameSchema,
   ProjectSummarySchema,
   type ProjectRole,
+  type ProjectSummary,
   type RenameProjectRequest,
 } from "@research-video/contracts";
 import { canEditSourceCaptions } from "./project-source-captions-settings.ts";
@@ -22,14 +23,17 @@ const field = (error: unknown, key: "status" | "code") =>
 export function ProjectNameCard({
   source,
   role,
+  onSaved,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
+  onSaved?: (summary: ProjectSummary) => void;
 }) {
   const latest = useRef({ source, role });
   latest.current = { source, role };
   const input = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState<string>();
+  // Keep the version the Producer started editing, even when the list refreshes.
+  const [draft, setDraft] = useState<{ text: string; version: number }>();
   // Sent, and not yet answered for certain: asked again with the same key.
   const [sent, setSent] = useState<RenameProjectRequest>();
   const [busy, setBusy] = useState(false);
@@ -44,7 +48,7 @@ export function ProjectNameCard({
     answered && answered.version > (listed.version ?? 0) ? answered : listed;
   const producer = canEditSourceCaptions(role);
   const writable = producer && current.version !== undefined;
-  const typed = draft ?? current.name;
+  const typed = draft?.text ?? current.name;
   const name = typed.trim();
   const changed = name !== current.name;
 
@@ -81,6 +85,7 @@ export function ProjectNameCard({
       setDraft(undefined);
       setSaved(true);
       setAnswered({ name: answer.name, version: answer.version });
+      onSaved?.(answer);
       latest.current.source.onChanged?.();
     } catch (cause) {
       if (!active()) return;
@@ -103,8 +108,9 @@ export function ProjectNameCard({
       if (active()) setBusy(false);
     }
   }
-  function save() {
-    if (!writable || busy || sent) return;
+  function save(expectedVersion: number | undefined) {
+    if (!writable || busy || sent || !draft || expectedVersion === undefined)
+      return;
     if (!ProjectNameSchema.safeParse(name).success) {
       setError("Enter a name for the project.");
       input.current?.focus();
@@ -112,11 +118,14 @@ export function ProjectNameCard({
     }
     if (!changed) {
       setDraft(undefined);
+      setConflict(false);
       return;
     }
+    // Only an explicit Apply again can advance the draft's baseline.
+    setDraft({ text: draft.text, version: expectedVersion });
     void send({
       name,
-      expectedVersion: current.version!,
+      expectedVersion,
       idempotencyKey: crypto.randomUUID(),
     });
   }
@@ -149,19 +158,31 @@ export function ProjectNameCard({
         )}
         readOnly={busy || sent !== undefined}
         onChange={(event) => {
-          setDraft(event.currentTarget.value);
+          if (!writable || current.version === undefined || busy || sent)
+            return;
+          const text = event.currentTarget.value;
+          const version = current.version;
+          setDraft((previous) =>
+            text === current.name && !conflict
+              ? undefined
+              : { text, version: previous?.version ?? version },
+          );
           setError(undefined);
           setSaved(false);
         }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          if (!conflict) save();
+          if (!conflict) save(draft?.version);
         }}
       />
       {writable && !conflict && !sent && draft !== undefined && changed && (
         <div className="ps-actions">
-          <button type="button" className="ps-btn ps-btn-gold" onClick={save}>
+          <button
+            type="button"
+            className="ps-btn ps-btn-gold"
+            onClick={() => save(draft?.version)}
+          >
             Save name
           </button>
           <button type="button" className="ps-btn" onClick={cancel}>
@@ -210,10 +231,7 @@ export function ProjectNameCard({
             <button
               type="button"
               className="ps-btn ps-btn-gold"
-              onClick={() => {
-                setConflict(false);
-                save();
-              }}
+              onClick={() => save(current.version)}
             >
               Apply again
             </button>

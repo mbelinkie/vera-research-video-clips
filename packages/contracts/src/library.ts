@@ -460,6 +460,30 @@ export const MaxSpeechWavBytes =
   44 + (MaxAudioDurationMs / 1000) * 16_000 * 2 + 1024 * 1024;
 export const AudioPreviewLimitMs = 15_000;
 export const AudioPeakCount = 256;
+/** One byte per peak: at most 0.11 s of a 30-minute sound per point. */
+export const AudioWaveformDetailCount = 16_384;
+/**
+ * Fine waveform peaks, stored and served beside the manifest. The manifest is a
+ * strict shape that installed apps already parse, so it keeps its 256 peaks.
+ */
+export const AudioWaveformDetailSchema = z
+  .base64()
+  .length(Math.ceil(AudioWaveformDetailCount / 3) * 4);
+export const AudioWaveformSchema = z.object({
+  detail: AudioWaveformDetailSchema.nullable(),
+});
+/** Expects AudioWaveformDetailCount peaks from 0 to 1. */
+export function encodeAudioWaveformDetail(peaks: readonly number[]) {
+  let bytes = "";
+  for (const peak of peaks)
+    bytes += String.fromCharCode(
+      Math.round(Math.min(1, Math.max(0, peak || 0)) * 255),
+    );
+  return AudioWaveformDetailSchema.parse(btoa(bytes));
+}
+export function decodeAudioWaveformDetail(detail: string) {
+  return Array.from(atob(detail), (byte) => byte.charCodeAt(0) / 255);
+}
 
 const AudioChecksumSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const AudioAnalysisSchema = z.strictObject({
@@ -477,6 +501,8 @@ export const AudioFileImportSchema = AudioAnalysisSchema.extend({
   originalSha256: AudioChecksumSchema,
   localFile: LocalFileDetailsSchema.optional(),
   previewBase64: z.base64().max(321_000),
+  // Absent from apps installed before the Sound screen drew fine detail.
+  waveformDetail: AudioWaveformDetailSchema.optional(),
 });
 export const AudioUrlImportSchema = z.strictObject({
   ...AudioImportFields,

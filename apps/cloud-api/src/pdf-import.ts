@@ -167,23 +167,34 @@ export function createPdfImporter({
     const pageCount = PdfPageNumberSchema.parse(
       await processor.validate(bytes),
     );
+    if (url !== undefined)
+      return catalog.library.publishPdfUrl(
+        actor,
+        projectId,
+        url,
+        idempotencyKey,
+        pageCount,
+        bytes,
+        reuseUrl,
+      );
     const source = CreateSourceRequestSchema.parse({
       kind: "pdf",
       idempotencyKey,
       bibliography: {
         ...(title ? { title: { value: title, state: "automatic" } } : {}),
-        ...(url ? { url: { value: url, state: "automatic" } } : {}),
       },
       details: { pageCount },
     });
-    return catalog.library.publishPdfWithDisposition(
-      actor,
-      projectId,
-      source,
-      pageCount,
-      bytes,
-      reuseUrl,
-    );
+    return {
+      source: await catalog.library.publishPdf(
+        actor,
+        projectId,
+        source,
+        pageCount,
+        bytes,
+      ),
+      disposition: "created" as const,
+    };
   }
 
   async function fromUrl(
@@ -200,15 +211,20 @@ export function createPdfImporter({
         "Use a public PDF URL without credentials.",
       );
     address.hash = "";
-    if (reuseUrl) {
-      const existing = await catalog.library.reusePdfUrl(
-        actor,
-        projectId,
-        address.href,
-        idempotencyKey,
-      );
-      if (existing) return existing;
-    }
+    const existing = reuseUrl
+      ? await catalog.library.reusePdfUrl(
+          actor,
+          projectId,
+          address.href,
+          idempotencyKey,
+        )
+      : await catalog.library.replayPdfUrlImport(
+          actor,
+          projectId,
+          address.href,
+          idempotencyKey,
+        );
+    if (existing) return existing;
     const bytes = await readPublicPdf(address.href, actor.userId);
     return publish(actor, projectId, {
       url: address.href,

@@ -120,7 +120,7 @@ const now = "2026-11-25T12:00:00.000Z";
 const itemHideId = id(600);
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
-// App-only evidence: r14 has a static review card, not these live states.
+// Whole app-window evidence; independent comparison to the private approved board is separate.
 async function attachAudioEvidence(page: Page, state: string) {
   const viewport = page.viewportSize();
   const name = `audio-${state}-${viewport?.width}x${viewport?.height}`;
@@ -128,13 +128,22 @@ async function attachAudioEvidence(page: Page, state: string) {
     body: await page.screenshot(),
     contentType: "image/png",
   });
-  const card = page.locator("#card-audio");
-  if (await card.count()) {
-    await test.info().attach(`${name}-card`, {
-      body: await card.screenshot(),
-      contentType: "image/png",
-    });
-  }
+}
+
+/** Thin bars every 3 px that rise and fall, drawn from the stored peaks. */
+async function expectWaveformBars(waveform: Locator) {
+  const drawn = await waveform.evaluate((element) => ({
+    width: element.clientWidth,
+    heights: [
+      ...element
+        .querySelector(":scope > svg path")!
+        .getAttribute("d")!
+        .matchAll(/M\d+ ([\d.]+)V([\d.]+)/gu),
+    ].map((bar) => Math.round(Number(bar[2]) - Number(bar[1]))),
+  }));
+  expect(drawn.heights).toHaveLength(Math.floor(drawn.width / 3));
+  expect(new Set(drawn.heights).size).toBeGreaterThan(3);
+  expect(Math.max(...drawn.heights)).toBeLessThanOrEqual(96);
 }
 
 async function research(
@@ -165,7 +174,7 @@ async function research(
     audioPlaybackUnavailable?: boolean;
     audioManifestUnavailable?: boolean;
     wrongAudioReceipt?: boolean;
-    audioRoleSnapshots?: boolean;
+    automaticAudio?: { finish: Promise<void> };
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
@@ -402,7 +411,17 @@ async function research(
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
   const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
-  const audioReads = { manifest: 0, playback: 0 };
+  const audioReads = { manifest: 0, playback: 0, recognition: 0 };
+  let audioReady = options.speech === true;
+  const fixtureSpeech = {
+    audioSha256: audioHash,
+    language: "en",
+    model: "fixture",
+    segments: [
+      { startMs: 2000, endMs: 4000, text: "Alpha passage" },
+      { startMs: 8000, endMs: 10000, text: "Beta passage" },
+    ],
+  };
   const audioUnavailable = {
     manifest: options.audioManifestUnavailable ?? false,
     playback: options.audioPlaybackUnavailable ?? false,
@@ -457,6 +476,7 @@ async function research(
     if (path === "/api/session/profile" && options.desktop)
       return route.fulfill({
         json: {
+          canStartProjects: true,
           id: sessionUserId,
           externalSubject: "cognito:fixture:research",
           handle: "fixture_researcher",
@@ -471,6 +491,7 @@ async function research(
         json: {
           authenticated: true,
           registered: true,
+          canStartProjects: true,
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
           ...(options.attribution.plannedDowntime
@@ -838,6 +859,12 @@ async function research(
         },
       });
     }
+    // Saved before fine waveform detail was kept: the 256 peaks still draw.
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/waveform`
+    )
+      return route.fulfill({ json: { detail: null } });
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
@@ -847,25 +874,53 @@ async function research(
         ? route.fulfill({ status: 404, json: {} })
         : route.fulfill({ contentType: "audio/wav", body: audio });
     }
-    if (
-      (options.localAudio || options.speech === "absent") &&
-      path === `/audio/${audioId}/transcript`
-    )
-      return route.fulfill({ json: { transcript: null } });
-    if (options.speech && path === `/audio/${audioId}/transcript`)
+    if (path === "/local-processing" && (options.speech || options.localAudio))
       return route.fulfill({
         json: {
-          transcript: {
-            audioSha256: audioHash,
-            language: "en",
-            model: "fixture",
-            segments: [
-              { startMs: 2000, endMs: 4000, text: "Alpha passage" },
-              { startMs: 8000, endMs: 10000, text: "Beta passage" },
-            ],
+          projectId: scope,
+          policy: {
+            state: options.automaticAudio ? "automatic" : "paused",
+            version: 1,
+          },
+          workload: {
+            queuedJobs: 0,
+            activeJobs: 0,
+            queuedKnownDurationMs: 0,
+            activeKnownDurationMs: 0,
+            queuedUnknownDurationCount: 0,
+            activeUnknownDurationCount: 0,
+            unprocessedActiveVideoCount: 0,
           },
         },
       });
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/transcript/status`
+    )
+      return route.fulfill({
+        json: {
+          state: audioReady ? "ready" : "pending",
+          active: !audioReady && audioReads.recognition > 0,
+          attempt: audioReads.recognition,
+        },
+      });
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/transcript`
+    ) {
+      if (method === "GET")
+        return route.fulfill({
+          json: { transcript: audioReady ? fixtureSpeech : null },
+        });
+      if (method === "POST" && options.automaticAudio) {
+        expect(req.postDataJSON()).toEqual({ mode: "url", retry: false });
+        audioReads.recognition++;
+        await options.automaticAudio.finish;
+        audioReady = true;
+        return route.fulfill({ json: fixtureSpeech });
+      }
+      return route.fulfill({ status: 403, json: {} });
+    }
     if (path === "/items" && method === "POST") {
       const draft = req.postDataJSON();
       sent.push(draft);
@@ -971,20 +1026,6 @@ async function research(
                 version: source.version + 1,
               },
             });
-        }
-        // Persist source role updates only in the audio snapshot fixture.
-        if (
-          options.audioRoleSnapshots &&
-          source.id === audioId &&
-          body.details
-        ) {
-          const updated = LibrarySourceSchema.parse({
-            ...source,
-            details: body.details,
-            version: source.version + 1,
-          });
-          sources[sources.indexOf(source)] = updated;
-          return route.fulfill({ json: updated });
         }
         Object.assign(source.bibliography, body.bibliography);
         if (typeof body.hidden === "boolean") source.hidden = body.hidden;
@@ -1132,23 +1173,18 @@ test("a second member plays a shared audio preview without the original", async 
   expect(response.headers()["content-type"]).toContain("audio/wav");
 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
-  await expect(
-    workspace.getByText(
-      "Open in Research on the workstation with the original for full media access.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    workspace.getByText(
-      "Shared preview · 0:12.000. Relink the original for full-quality playback.",
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(workspace.locator(".audio-missing-original")).toHaveCount(1);
+  await expect(workspace.locator(".audio-missing-original")).toContainText(
+    "The original file isn’t on this computer. You can still listen to the first 0:12.0 here.",
+  );
   await expect(
     workspace.getByRole("img", { name: "Waveform, 0:32.000" }),
   ).toBeVisible();
   const player = workspace.getByLabel("Audio playback", { exact: true });
-  await expect(player).toBeVisible();
+  await expect(player).toBeAttached();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
   await expect
     .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.readyState))
     .toBeGreaterThanOrEqual(1);
@@ -1273,11 +1309,17 @@ for (const surface of ["Library", "workspace"] as const) {
             ? page.getByRole("region", { name: "Library item detail" })
             : page.getByRole("region", { name: "Audio workspace" });
         const audio = detail.getByLabel("Audio playback", { exact: true });
-        const preview = detail.getByText(/Shared preview ·/u);
-        const notice = detail.getByText(
-          "The original could not be played. Showing the shared preview.",
-          { exact: true },
-        );
+        const preview =
+          surface === "Library"
+            ? detail.getByText(/Shared preview ·/u)
+            : detail.locator(".audio-missing-original");
+        const notice =
+          surface === "Library"
+            ? detail.getByText(
+                "The original could not be played. Showing the shared preview.",
+                { exact: true },
+              )
+            : preview.getByText(/The original file has moved/);
         const selection = detail.getByRole("button", {
           name: "Play selection",
           exact: true,
@@ -1295,7 +1337,11 @@ for (const surface of ["Library", "workspace"] as const) {
         await expect
           .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
           .toBe(2);
-        await expect(selection).toBeDisabled();
+        if (surface === "Library") await expect(selection).toBeDisabled();
+        else {
+          await expect(selection).toHaveCount(0);
+          await expect(detail.locator("form.audio-form")).toHaveCount(0);
+        }
         if (surface === "Library") {
           const player = detail.locator(".audio-player");
           await expect(detail.locator(".audio-player + p")).toHaveText(
@@ -1328,7 +1374,11 @@ for (const surface of ["Library", "workspace"] as const) {
           await expect
             .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
             .toBe(2);
-          await expect(selection).toBeDisabled();
+          if (surface === "Library") await expect(selection).toBeDisabled();
+          else {
+            await expect(selection).toHaveCount(0);
+            await expect(detail.locator("form.audio-form")).toHaveCount(0);
+          }
           const beforeFocus = availabilityRequests;
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
           await expect.poll(() => completedChecks).toBeGreaterThan(beforeFocus);
@@ -1355,9 +1405,12 @@ for (const surface of ["Library", "workspace"] as const) {
           await expect(audio).toHaveAttribute("src", /^blob:/u);
           await expect(preview).toBeVisible();
         }
-        await expect(
-          detail.getByText("Original available on this Mac"),
-        ).toBeVisible();
+        if (surface === "Library")
+          await expect(
+            detail.getByText("Original available on this Mac"),
+          ).toBeVisible();
+        else if (!persistent)
+          await expect(detail.getByLabel("More for this sound")).toBeVisible();
       } catch (error) {
         // Distinguish a guard regression from unrelated browser/setup failures.
         console.error(
@@ -4051,6 +4104,15 @@ for (const desktop of [false, true]) {
         .getByRole("button", { name: title, exact: true })
         .first()
         .click();
+      // The approved Sound screen has no Text size menu (#1006). The size
+      // chosen on other screens still sets its words.
+      if (title === "Fixture audio") {
+        const back = page.getByRole("button", { name: "← Sources" });
+        await expect(back).toBeVisible();
+        await expect(scale).toHaveCount(0);
+        await back.click();
+        continue;
+      }
       // A video's and a web page's own head replaces the plain heading.
       if (!["A fixture video", "A fixture article"].includes(title))
         await page.locator(".research-source-heading h2").evaluate((node) => {
@@ -5033,6 +5095,263 @@ for (const viewport of [
   });
 }
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  for (const scenario of ["mixed", "all duplicates", "paste reuse"] as const) {
+    test(`YouTube search review ${scenario} at ${viewport.width}x${viewport.height} (#1029)`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(viewport);
+      await research(page);
+      const videos = ["AAAAAAAAAAA", "BBBBBBBBBBB"].map(
+        (providerMediaId, index) => ({
+          sourceIdentity: {
+            schemaVersion: 1,
+            provider: "youtube",
+            providerMediaId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${providerMediaId}`,
+          },
+          title: `Synthetic pick ${index + 1}`,
+          availability: "available",
+          provenance: { provider: "youtube", resultPosition: index },
+          inProject: false,
+        }),
+      );
+      const urls = videos.map((video) => video.sourceIdentity.canonicalUrl);
+      const youtubeSearchBudget = {
+        day: "2026-12-04",
+        limit: 100,
+        remaining: 9,
+      };
+      await page.route("**/source-capabilities", (route) =>
+        route.fulfill({
+          json: {
+            providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+              (provider) => ({
+                provider,
+                operations: [
+                  {
+                    operation: "search",
+                    configured: provider === "youtube",
+                    state: provider === "youtube" ? "available" : "unsupported",
+                  },
+                ],
+              }),
+            ),
+            youtubeSearchBudget,
+          },
+        }),
+      );
+      await page.route("**/source-search", (route) =>
+        route.fulfill({
+          json: {
+            outcomes: [
+              { provider: "youtube", state: "success", candidates: videos },
+            ],
+            youtubeSearchBudget,
+          },
+        }),
+      );
+      const preflights: ReturnType<typeof BatchPreflightRequestSchema.parse>[] =
+        [];
+      const finished = (input: string) =>
+        input === urls[0] || scenario === "all duplicates";
+      await page.route("**/videos/preflight", (route) => {
+        const body = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        preflights.push(body);
+        const { inputs, ...options } = body;
+        const items = inputs.map((input, inputIndex) => ({
+          input,
+          inputIndex,
+          title: videos.find(
+            (video) => video.sourceIdentity.canonicalUrl === input,
+          )?.title,
+          ...(finished(input)
+            ? {
+                status: "existing-transcript",
+                processingNeed: "reuse-shared",
+                catalogVideoId: id(10290 + inputIndex),
+                activeTranscriptVersionId: id(10295 + inputIndex),
+              }
+            : { status: "ready", processingNeed: "transcription" }),
+        }));
+        const reusable = inputs.filter(finished).length;
+        return route.fulfill({
+          json: {
+            projectId,
+            reviewId: id(10300 + preflights.length),
+            paidEstimate: {
+              currency: "USD",
+              fits: true,
+              estimateMicros: inputs.length * 10000,
+            },
+            options,
+            items,
+            summary: {
+              total: inputs.length,
+              ready: inputs.length - reusable,
+              existingTranscripts: reusable,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      });
+      const creates: unknown[] = [];
+      await page.route(
+        `**/api/projects/${projectId}/transcription-batches`,
+        (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const { inputs, name, reviewId, acceptedEstimateMicros, ...options } =
+            route.request().postDataJSON();
+          creates.push({ inputs, reviewId, acceptedEstimateMicros, options });
+          const receipt = processingBatch(
+            projectId,
+            (inputs as string[]).map((input, inputIndex) => ({
+              ...processingItem(
+                id(10290 + inputIndex),
+                id(10310 + inputIndex),
+                finished(input) ? "ready_for_review" : "queued",
+                1,
+                id(10320),
+              ),
+              input,
+              inputIndex,
+              ...(finished(input)
+                ? {
+                    status: "existing-transcript" as const,
+                    processingNeed: "reuse-shared" as const,
+                    activeTranscriptVersionId: id(10295 + inputIndex),
+                  }
+                : {}),
+            })),
+          );
+          return route.fulfill({
+            status: 201,
+            json: {
+              ...receipt,
+              batch: { ...receipt.batch, name },
+              summary: {
+                ...receipt.summary,
+                ready: receipt.items.filter((item) => item.status === "ready")
+                  .length,
+                existingTranscripts: receipt.items.filter(
+                  (item) => item.status === "existing-transcript",
+                ).length,
+              },
+              progress: {
+                ...receipt.progress,
+                queued: receipt.items.filter((item) => item.state === "queued")
+                  .length,
+                active: 0,
+                readyForReview: receipt.items.filter(
+                  (item) => item.state === "ready_for_review",
+                ).length,
+              },
+            },
+          });
+        },
+      );
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      const add = catalog.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      if (scenario === "paste reuse") {
+        await add
+          .getByRole("button", { name: "Bulk add", exact: true })
+          .click();
+        const bulk = catalog.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+          exact: true,
+        });
+        await bulk
+          .getByLabel("YouTube URLs or video IDs, one per line")
+          .fill(urls.join("\n"));
+        await bulk.getByRole("button", { name: "Preflight 2" }).click();
+        await expect(
+          bulk.getByText("1 reusable", { exact: false }),
+        ).toBeVisible();
+        await expect(
+          bulk.getByRole("row").filter({ hasText: "Synthetic pick 1" }),
+        ).toContainText("reuse-shared");
+        await expect(
+          bulk.getByRole("button", { name: "Create batch" }),
+        ).toBeEnabled();
+        await testInfo.attach("paste-review", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        await bulk.getByRole("button", { name: "Create batch" }).click();
+        await expect(bulk).toHaveCount(0);
+        expect(preflights.map((body) => body.inputs)).toEqual([urls]);
+      } else {
+        await add.getByLabel("Link", { exact: true }).fill("immigration");
+        await add.getByLabel("Link", { exact: true }).press("Enter");
+        for (const video of videos)
+          await add
+            .getByRole("checkbox", { name: `Pick ${video.title}`, exact: true })
+            .check();
+        await add
+          .getByRole("button", { name: "Continue with 2 videos" })
+          .click();
+        const check = page.getByRole("dialog", { name: "Check and add" });
+        const rows = check
+          .getByRole("list", { name: "Videos to add" })
+          .getByRole("listitem");
+        await expect(rows).toHaveCount(2);
+        await expect(rows.nth(0)).toContainText("Synthetic pick 1");
+        await expect(rows.nth(0)).toContainText("Duplicate");
+        await expect(rows.nth(0)).toContainText("It will be skipped.");
+        await expect(rows.nth(1)).toContainText("Synthetic pick 2");
+        await expect(rows.nth(1)).toContainText(
+          scenario === "mixed" ? "Ready" : "Duplicate",
+        );
+        const create = check.getByRole("button", {
+          name: scenario === "mixed" ? "Add 1 video" : "Add 0 videos",
+          exact: true,
+        });
+        expect(preflights.map((body) => body.inputs)).toEqual(
+          scenario === "mixed" ? [urls, urls.slice(1)] : [urls],
+        );
+        await testInfo.attach("search-review", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        if (scenario === "all duplicates") {
+          await expect(
+            check.getByText("Estimated cost:", { exact: false }),
+          ).toHaveCount(0);
+          await expect(create).toBeDisabled();
+          expect(creates).toEqual([]);
+          return;
+        }
+        await expect(
+          check.getByText("Estimated cost: $0.01", { exact: true }),
+        ).toBeVisible();
+        await expect(create).toBeEnabled();
+        await create.click();
+        await expect(check).toHaveCount(0);
+      }
+      const { inputs, ...options } = preflights.at(-1)!;
+      expect(creates).toEqual([
+        {
+          inputs,
+          reviewId: id(10300 + preflights.length),
+          acceptedEstimateMicros: inputs.length * 10000,
+          options,
+        },
+      ]);
+    });
+  }
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
@@ -5472,10 +5791,14 @@ for (const fixture of [
       );
       await choose.setInputFiles(file!);
       await expect(dialog.getByRole("alert")).toHaveCount(0);
-      if (fixture.endpoint.startsWith("/audio"))
+      if (fixture.endpoint.startsWith("/audio")) {
         await expect(dialog.getByLabel(fixture.name!)).toHaveValue(
           "Street sound",
         );
+        await expect(dialog.getByLabel(/(?:source|audio) role/i)).toHaveCount(
+          0,
+        );
+      }
     }
     if ("name" in fixture)
       await dialog.getByLabel(fixture.name).fill("Fixture name");
@@ -9296,10 +9619,6 @@ for (const edit of ["numeric", "player"] as const) {
         .first()
         .press("Shift+Enter");
       await expect(form.locator("blockquote")).toHaveText("Alpha passage");
-      await expect(workspace.locator("#card-audio")).toContainText(
-        "Alpha passage",
-      );
-      await expect(workspace.locator("#card-audio")).toContainText("Speech");
     };
     const setBounds = async (start: number, end: number) => {
       for (const [bound, seconds] of [
@@ -9308,7 +9627,7 @@ for (const edit of ["numeric", "player"] as const) {
       ] as const) {
         if (edit === "numeric") {
           await form
-            .getByLabel(bound === "in" ? "In (seconds)" : "Out (seconds)")
+            .getByLabel(bound === "in" ? "In" : "Out", { exact: true })
             .fill(String(seconds));
         } else {
           const player = workspace.locator("audio");
@@ -9320,25 +9639,27 @@ for (const edit of ["numeric", "player"] as const) {
           await player.evaluate((audio: HTMLAudioElement, position) => {
             audio.currentTime = position;
           }, seconds);
-          await form
-            .getByRole("button", { name: `Set ${bound} from player` })
+          await workspace
+            .getByRole("button", {
+              name: bound === "in" ? "In · I" : "Out · O",
+            })
             .click();
         }
       }
     };
     const save = async (name: string) => {
-      await form.getByLabel("Selection name").fill(name);
+      await form.getByLabel("Name", { exact: true }).fill(name);
       const response = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
           new URL(response.url()).pathname.endsWith("/items"),
       );
-      await form.getByRole("button", { name: "Save selection" }).click();
+      await form.getByRole("button", { name: "Log clip · C" }).click();
       expect((await response).status()).toBe(201);
-      await expect(workspace.getByRole("status")).toHaveText(
-        "Audio selection saved.",
-      );
-      await expect(form.getByLabel("Selection name")).toHaveValue("");
+      await expect(
+        workspace.getByText("Audio selection saved.", { exact: true }),
+      ).toBeVisible();
+      await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
       await expect(
         saved.getByRole("button", { name, exact: true }),
       ).toBeVisible();
@@ -9353,7 +9674,6 @@ for (const edit of ["numeric", "player"] as const) {
       sourceId: audioId,
       content: {
         title: "Padded speech",
-        role: "speech",
         startMs: 1000,
         endMs: 5000,
         text: "Alpha passage",
@@ -9364,16 +9684,12 @@ for (const edit of ["numeric", "player"] as const) {
     // both bounds away would not independently exercise the end guard.
     await setBounds(1, 3);
     await expect(form.locator("blockquote")).toHaveCount(0);
-    await expect(workspace.locator("#card-audio")).not.toContainText(
-      "Alpha passage",
-    );
     await save("Truncated speech");
     expect(sent[1]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       content: {
         title: "Truncated speech",
-        role: "speech",
         startMs: 1000,
         endMs: 3000,
       },
@@ -9385,9 +9701,6 @@ for (const edit of ["numeric", "player"] as const) {
     // Restoring Out without reselecting words restores the original excerpt.
     await setBounds(1, 5);
     await expect(form.locator("blockquote")).toHaveText("Alpha passage");
-    await expect(workspace.locator("#card-audio")).toContainText(
-      "Alpha passage",
-    );
 
     await setBounds(8, 10);
     await save("Moved speech");
@@ -9396,21 +9709,17 @@ for (const edit of ["numeric", "player"] as const) {
       sourceId: audioId,
       content: {
         title: "Moved speech",
-        role: "speech",
         startMs: 8000,
         endMs: 10000,
       },
     });
     expect(sent[2]).not.toHaveProperty("content.text");
     await expect(form.locator("blockquote")).toHaveCount(0);
-    await expect(workspace.locator("#card-audio")).not.toContainText(
-      "Alpha passage",
-    );
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
 
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    await page.getByRole("button", { name: "← Sources" }).click();
     await openAudio();
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
@@ -9421,8 +9730,8 @@ for (const edit of ["numeric", "player"] as const) {
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Padded speech" }),
     ).toContainText("Alpha passage");
-    await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
-    await form.getByLabel("Selection role").selectOption("music");
+    await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await setBounds(6, 7);
     await save("Manual music");
     expect(sent[3]).toMatchObject({
@@ -9430,12 +9739,12 @@ for (const edit of ["numeric", "player"] as const) {
       sourceId: audioId,
       content: {
         title: "Manual music",
-        role: "music",
         startMs: 6000,
         endMs: 7000,
       },
     });
     expect(sent[3]).not.toHaveProperty("content.text");
+    for (const draft of sent) expect(draft).not.toHaveProperty("content.role");
   });
 }
 
@@ -9443,14 +9752,13 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
-  test(`audio saves inherited and explicit-none role snapshots at ${viewport.width}`, async ({
+  test(`audio preserves legacy role and saves roleless metadata at ${viewport.width}`, async ({
     page,
   }) => {
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
     const { sent, items, sources, itemQueries } = await research(page, {
       speech: "absent",
-      audioRoleSnapshots: true,
       wrongAudioReceipt: true,
     });
     const otherAudioId = id(40);
@@ -9472,7 +9780,6 @@ for (const viewport of [
 
     const workspace = page.getByRole("region", { name: "Audio workspace" });
     const form = workspace.locator("form.audio-form");
-    const card = workspace.locator("#card-audio");
     const saved = workspace.getByRole("region", {
       name: "Saved audio selections",
     });
@@ -9492,62 +9799,56 @@ for (const viewport of [
       end: string,
       topics: string,
     ) => {
-      await form.getByLabel("Selection name").fill(name);
-      await form.getByLabel("In (seconds)").fill(start);
-      await form.getByLabel("Out (seconds)").fill(end);
-      await form.getByLabel("Topics (comma-separated)").fill(topics);
+      await form.getByLabel("Name", { exact: true }).fill(name);
+      await form.getByLabel("In", { exact: true }).fill(start);
+      await form.getByLabel("Out", { exact: true }).fill(end);
+      await form.getByLabel("Topics", { exact: true }).fill(topics);
     };
-    const save = form.getByRole("button", { name: "Save selection" });
-    const sourceRole = workspace.getByRole("combobox", {
-      name: "Source role",
-      exact: true,
-    });
+    const save = form.getByRole("button", { name: "Log clip · C" });
     await openAudio();
-    await expect(sourceRole).toHaveValue("speech");
-    // Leave Selection role untouched to exercise inheritance.
-    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
-    await draft("Inherited speech", "1.25", "3.75", " Evidence, Interview ");
-    await expect(card).toContainText("Speech");
+    await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
+    await draft("Roleless interview", "1.25", "3.75", " Evidence, Interview ");
+    await form.getByLabel("Speaker").fill("Synthetic speaker");
+    await form.getByLabel("Note").fill("Synthetic note");
     await save.click();
     await expect(workspace.getByRole("alert")).toContainText(
       "Item does not belong to the selected project or source.",
     );
-    await expect(row("Inherited speech")).toHaveCount(0);
-    await expect(form.getByLabel("Selection name")).toHaveValue(
-      "Inherited speech",
+    await expect(row("Roleless interview")).toHaveCount(0);
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
+      "Roleless interview",
     );
     await save.click();
-    await expect(row("Inherited speech")).toBeVisible();
+    await expect(row("Roleless interview")).toBeVisible();
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       idempotencyKey: expect.any(String),
       content: {
-        title: "Inherited speech",
+        title: "Roleless interview",
         startMs: 1250,
         endMs: 3750,
-        role: "speech",
       },
       topics: ["Evidence", "Interview"],
+      notes: "Synthetic note",
     });
+    expect(sent[0]).toHaveProperty("content.speaker", "Synthetic speaker");
+    expect(sent[0]).not.toHaveProperty("content.role");
     expect(sent[0]).not.toHaveProperty("content.text");
     expect(sent[1]).toEqual(sent[0]);
 
-    await draft("Explicit no role", "4.125", "6.875", "Room, Evidence");
-    await form.getByLabel("Selection role").selectOption("");
-    await expect(card).toContainText(
-      "Optional · Sound effect, Ambience, Music or Speech",
-    );
+    await draft("Second range", "4.125", "6.875", "Room, Evidence");
     await save.click();
-    await expect(row("Explicit no role")).toBeVisible();
+    await expect(row("Second range")).toBeVisible();
     expect(sent).toHaveLength(3);
     expect(sent[2]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       idempotencyKey: expect.any(String),
       content: {
-        title: "Explicit no role",
+        title: "Second range",
         startMs: 4125,
         endMs: 6875,
       },
@@ -9560,19 +9861,14 @@ for (const viewport of [
       (sent[0] as { idempotencyKey: string }).idempotencyKey,
     );
 
-    // Changing the source must not rewrite either saved role snapshot.
-    await sourceRole.selectOption("music");
-    await expect
-      .poll(() => sources.find((source) => source.id === audioId)?.details)
-      .toMatchObject({ role: "music" });
-    await expect(sourceRole).toBeEnabled();
-    await expect(workspace.getByLabel("Source role draft")).toHaveCount(0);
-    await expect(sourceRole).toHaveValue("music");
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    expect(
+      sources.find((source) => source.id === audioId)?.details,
+    ).toMatchObject({ role: "speech" });
+    await page.getByRole("button", { name: "← Sources" }).click();
     const beforeReopen = itemQueries.length;
     await openAudio();
-    await expect(sourceRole).toHaveValue("music");
-    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     expect(
       itemQueries
         .slice(beforeReopen)
@@ -9585,25 +9881,32 @@ for (const viewport of [
     await expect(
       saved.getByText("Other source selection", { exact: true }),
     ).toHaveCount(0);
-    await expect(row("Inherited speech")).toContainText(
-      "0:01.250–0:03.750 · Speech",
+    await expect(row("Roleless interview")).toContainText("0:01.3 – 0:03.8");
+    await expect(row("Roleless interview")).toContainText(
+      "Evidence · Interview",
     );
-    await expect(row("Inherited speech")).toContainText("Evidence · Interview");
-    await expect(row("Explicit no role").locator("span")).toHaveText(
-      "0:04.125–0:06.875",
-    );
-    await expect(row("Explicit no role")).toContainText("Room · Evidence");
+    await expect(row("Second range")).toContainText("0:04.1 – 0:06.9");
+    await expect(row("Roleless interview")).toContainText("Synthetic speaker");
+    await expect(row("Roleless interview")).toContainText("Synthetic note");
+    await expect(row("Ambient audio")).toContainText("Ambience");
+    await expect(row("Second range")).toContainText("Room · Evidence");
     await attachAudioEvidence(page, "saved-role-snapshots");
 
-    await row("Explicit no role").getByRole("button").click();
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("4.125");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("6.875");
-    await expect(form.getByLabel("Selection name")).toHaveValue("");
-    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    await row("Second range")
+      .getByRole("button", { name: "Second range", exact: true })
+      .click();
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:04.125",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue(
+      "0:06.875",
+    );
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     expect(sent).toHaveLength(3);
   });
 
-  test(`audio draft uses live bounds and saves Speech without a transcript at ${viewport.width}`, async ({
+  test(`audio draft uses live bounds and logs without a transcript at ${viewport.width}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -9612,39 +9915,77 @@ for (const viewport of [
       .getByRole("button", { name: "Fixture audio", exact: true })
       .click();
     const workspace = page.getByRole("region", { name: "Audio workspace" });
-    const card = workspace.locator("#card-audio");
     const form = workspace.locator("form.audio-form");
     const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
     await expect(waveform).toBeVisible();
+    await expectWaveformBars(waveform);
     await expect(
-      waveform.locator(".audio-waveform-peaks span").nth(4),
-    ).toHaveCSS("--peak", "50%");
-    await expect(card).toContainText("Transcript pending");
-    await expect(card).toContainText("0:00.0 – 0:12.0");
-    await form.getByLabel("Selection name").fill("Manual interview");
-    await form.getByLabel("In (seconds)").fill("2");
-    await form.getByLabel("Out (seconds)").fill("1");
-    await expect(card).toContainText("No valid range");
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
+    // The whole handle must be inside the visible waveform, including at the
+    // exact beginning/end. Grabbing the inset handle without moving is not an edit.
+    const editableWaveform = workspace.locator(".audio-editable-waveform");
+    await editableWaveform.scrollIntoViewIfNeeded();
+    for (const name of ["In handle", "Out handle"]) {
+      const handle = workspace.getByRole("slider", { name, exact: true });
+      await expect(handle).toBeVisible();
+      const track = (await editableWaveform.boundingBox())!;
+      const box = (await handle.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(track.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(track.x + track.width);
+      await handle.click();
+      await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+        "0:00.0",
+      );
+      await expect(form.getByLabel("Out", { exact: true })).toHaveValue(
+        "0:12.0",
+      );
+    }
+    const startHandle = workspace.getByRole("slider", {
+      name: "In handle",
+      exact: true,
+    });
+    const track = (await editableWaveform.boundingBox())!;
+    const box = (await startHandle.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width / 2 + track.width / 4,
+      box.y + box.height / 2,
+    );
+    await page.mouse.up();
+    expect(
+      Number(
+        (await form.getByLabel("In", { exact: true }).inputValue())
+          .split(":")
+          .at(-1),
+      ),
+    ).toBeCloseTo(3, 1);
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
+    await form.getByLabel("Name", { exact: true }).fill("Manual interview");
+    await form.getByLabel("In", { exact: true }).fill("0:02.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:01.0");
+
     await expect(
-      form.getByRole("button", { name: "Save selection" }),
+      form.getByRole("button", { name: "Log clip · C" }),
     ).toBeDisabled();
-    await form.getByLabel("Out (seconds)").fill("5");
-    await form.getByLabel("Selection role").selectOption("");
-    await expect(card).toContainText(
-      "Optional · Sound effect, Ambience, Music or Speech",
-    );
-    await expect(card).toContainText(
-      "Optional, and only when the role is Speech",
-    );
-    await form.getByLabel("Selection role").selectOption("speech");
+    await form.getByLabel("Out", { exact: true }).fill("0:05.0");
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await form
-      .getByLabel("Topics (comma-separated)")
+      .getByLabel("Topics", { exact: true })
       .fill("Evidence, Interview");
-    await expect(card).toContainText("Manual interview");
-    await expect(card).toContainText("0:02.0 – 0:05.0");
-    await expect(card).toContainText("Transcript pending");
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
+      "Manual interview",
+    );
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:02.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:05.0");
+    await expect(
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
     await attachAudioEvidence(page, "speech-absent-selected-waveform");
-    await form.getByRole("button", { name: "Save selection" }).click();
+    await form.getByRole("button", { name: "Log clip · C" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
     ).toBeVisible();
@@ -9654,7 +9995,7 @@ for (const viewport of [
     const row = saved
       .getByRole("listitem")
       .filter({ hasText: "Manual interview" });
-    await expect(row).toContainText("Speech");
+    await expect(row).not.toContainText("Speech");
     await expect(row).toContainText("Evidence · Interview");
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
@@ -9664,19 +10005,21 @@ for (const viewport of [
         title: "Manual interview",
         startMs: 2000,
         endMs: 5000,
-        role: "speech",
       },
       topics: ["Evidence", "Interview"],
     });
     expect(sent[0]).not.toHaveProperty("content.text");
-    await expect(card).toContainText("Required");
+    expect(sent[0]).not.toHaveProperty("content.role");
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(card).toContainText("0:00.0 – 0:01.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:00.010",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:01.0");
     // Selecting a saved range is not an edit of the saved record.
-    await expect(form.getByLabel("Selection name")).toHaveValue("");
-    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
   });
 }
 
@@ -9697,7 +10040,6 @@ for (const viewport of [
       .click();
     const workspace = page.getByRole("region", { name: "Audio workspace" });
     const form = workspace.locator("form.audio-form");
-    const card = workspace.locator("#card-audio");
     const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
     const player = workspace.getByLabel("Audio playback", { exact: true });
     const play = workspace.getByRole("button", { name: "Play selection" });
@@ -9711,35 +10053,26 @@ for (const viewport of [
     await expect(unavailable).toBeVisible();
     await expect(play).toBeDisabled();
     await expect(player).toHaveCount(0);
-    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
-      256,
-    );
-    await expect(
-      waveform.locator(".audio-waveform-peaks span").nth(4),
-    ).toHaveCSS("--peak", "50%");
-    await expect(card.locator("dl > dt")).toHaveText([
-      "Range",
-      "Name",
-      "Audio role",
-      "Speaker",
-      "Transcript",
-    ]);
-    await expect(card.locator("dl > dd")).toHaveCount(5);
-    await expect(card.locator(":scope > span")).toHaveCount(2);
-    await expect(card.locator(".sc-interp")).toHaveCount(0);
+    await expectWaveformBars(waveform);
+    await expect(form.getByLabel("Name", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Speaker")).toBeVisible();
+    await expect(form.getByLabel("Note")).toBeVisible();
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await expect(saved.getByRole("listitem")).toHaveCount(1);
-    await expect(saved.getByRole("listitem")).toContainText(
-      "0:00.010–0:01.000 · Ambience",
-    );
+    await expect(saved.getByRole("listitem")).toContainText("0:00.0 – 0:01.0");
+    await expect(saved.getByRole("listitem")).toContainText("Ambience");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
-    await expect(card).toContainText("Transcript pending");
-    await form.getByLabel("Selection name").fill("Unavailable draft");
-    await form.getByLabel("In (seconds)").fill("3");
-    await form.getByLabel("Out (seconds)").fill("4.5");
-    await form.getByLabel("Topics (comma-separated)").fill("Evidence");
-    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect(
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
+    await form.getByLabel("Name", { exact: true }).fill("Unavailable draft");
+    await form.getByLabel("In", { exact: true }).fill("0:03.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:04.5");
+    await form.getByLabel("Topics", { exact: true }).fill("Evidence");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:04.5");
     await expect
       .poll(() =>
         waveform.locator(".audio-waveform-selection").evaluate((element) => {
@@ -9758,7 +10091,7 @@ for (const viewport of [
         widthPercent: expect.closeTo(12.5, 0),
       });
     // Structural containment, not a screenshot comparison or fixed design height.
-    for (const part of [waveform, card, saved.getByRole("listitem")]) {
+    for (const part of [waveform, form, saved.getByRole("listitem")]) {
       await expect(part).toBeVisible();
       const bounds = await part.evaluate((element) => {
         const rect = element.getBoundingClientRect();
@@ -9790,13 +10123,14 @@ for (const viewport of [
     await expect(unavailable).toHaveCount(0);
     await expect(player).toHaveAttribute("src", /^blob:/u);
     await expect(play).toBeEnabled();
-    await expect(form.getByLabel("Selection name")).toHaveValue(
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
       "Unavailable draft",
     );
-    await expect(form.getByLabel("Topics (comma-separated)")).toHaveValue(
+    await expect(form.getByLabel("Topics", { exact: true })).toHaveValue(
       "Evidence",
     );
-    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:04.5");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
@@ -9833,7 +10167,7 @@ for (const viewport of [
       .getByRole("button", { name: "Fixture audio", exact: true })
       .click();
     const workspace = page.getByRole("region", { name: "Audio workspace" });
-    const card = workspace.locator("#card-audio");
+    const form = workspace.locator("form.audio-form");
     const waveform = workspace.getByRole("img", { name: /Waveform/ });
     const player = workspace.getByLabel("Audio playback", { exact: true });
     const saved = workspace.getByRole("region", {
@@ -9850,10 +10184,10 @@ for (const viewport of [
       }),
     ).toBeVisible();
     await expect(waveform).toHaveCount(0);
-    await expect(card).toHaveCount(0);
+    await expect(workspace.locator("form.audio-form")).toHaveCount(0);
     await expect(player).toHaveCount(0);
     await expect(
-      workspace.getByRole("button", { name: "Save selection" }),
+      workspace.getByRole("button", { name: "Log clip · C" }),
     ).toHaveCount(0);
     await expect(
       workspace.getByRole("button", { name: "Play selection" }),
@@ -9869,11 +10203,12 @@ for (const viewport of [
     await retry.click();
     await expect(retry).toHaveCount(0);
     await expect(waveform).toHaveAttribute("aria-label", "Waveform, 0:12.000");
-    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
-      256,
-    );
-    await expect(card).toContainText("0:00.0 – 0:12.0");
-    await expect(card).toContainText("Transcript pending");
+    await expectWaveformBars(waveform);
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
+    await expect(
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Play selection" }),
     ).toBeEnabled();
@@ -9883,9 +10218,10 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(workspace.getByLabel("In (seconds)")).toHaveValue("0.01");
-    await expect(workspace.getByLabel("Out (seconds)")).toHaveValue("1");
-    await expect(card).toContainText("0:00.0 – 0:01.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:00.010",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:01.0");
     expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
     expect(audioReads.playback).toBeGreaterThan(0);
     expect(sent).toHaveLength(0);
@@ -9910,12 +10246,12 @@ test("audio reader retains playback and saved selections without draft writes", 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
   await expect(
     workspace.getByLabel("Audio playback", { exact: true }),
+  ).toBeAttached();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
   ).toBeVisible();
   await expect(
-    workspace.getByRole("region", { name: "Speech transcript" }),
-  ).toBeVisible();
-  await expect(
-    workspace.getByText("No transcript yet.", { exact: true }),
+    workspace.getByText("Transcript pending", { exact: true }),
   ).toBeVisible();
   await workspace
     .getByRole("button", { name: "Ambient audio", exact: true })
@@ -9924,20 +10260,20 @@ test("audio reader retains playback and saved selections without draft writes", 
     workspace.getByRole("button", { name: "Play selection" }),
   ).toBeEnabled();
   await expect(workspace.getByLabel("Source role")).toHaveCount(0);
-  await expect(workspace.getByLabel("Selection name")).toHaveCount(0);
+  await expect(workspace.getByLabel("Name", { exact: true })).toHaveCount(0);
   await expect(
-    workspace.getByRole("button", { name: "Save selection" }),
+    workspace.getByRole("button", { name: "Log clip · C" }),
   ).toHaveCount(0);
   await expect(
     workspace.getByRole("button", { name: /Transcribe speech/ }),
   ).toHaveCount(0);
-  await expect(workspace.locator("#card-audio")).toHaveCount(0);
+  await expect(workspace.locator("form.audio-form")).toHaveCount(0);
   expect(sent).toHaveLength(0);
   expect(
     writes.filter(
       (url) =>
         /\/(items|audio|sources\/[^/]+)$/.test(new URL(url).pathname) ||
-        url.endsWith("/transcript"),
+        /\/transcript(?:\/[^/]+)?$/.test(new URL(url).pathname),
     ),
   ).toEqual([]);
 });
@@ -9957,8 +10293,8 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   const saved = workspace.getByRole("region", {
     name: "Saved audio selections",
   });
-  await form.getByLabel("Selection name").fill("Retry selection");
-  await form.getByRole("button", { name: "Save selection" }).click();
+  await form.getByLabel("Name", { exact: true }).fill("Retry selection");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
   await expect(
     workspace.getByText(
       "Item does not belong to the selected project or source.",
@@ -9967,13 +10303,13 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   await expect(
     workspace.getByText("Audio selection saved.", { exact: true }),
   ).toHaveCount(0);
-  await expect(workspace.locator("#card-audio")).toContainText(
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
     "Retry selection",
   );
   await expect(
     saved.getByRole("button", { name: "Retry selection", exact: true }),
   ).toHaveCount(0);
-  await form.getByRole("button", { name: "Save selection" }).click();
+  await form.getByRole("button", { name: "Log clip · C" }).click();
   await expect(
     workspace.getByText("Audio selection saved.", { exact: true }),
   ).toBeVisible();
@@ -9982,6 +10318,567 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   ).toBeVisible();
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
+});
+
+test("1006 every Sound control works: handles, keys, sentences, zoom, playing and Open source", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const from = form.getByLabel("In", { exact: true });
+  const to = form.getByLabel("Out", { exact: true });
+  const audio = workspace.locator("audio");
+  const at = () =>
+    audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+  const seek = (seconds: number) =>
+    audio.evaluate((element: HTMLAudioElement, time) => {
+      element.currentTime = time;
+    }, seconds);
+  const shown = async () => [
+    await workspace.locator(".audio-window-start").textContent(),
+    await workspace.locator(".audio-window-end").textContent(),
+  ];
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeEnabled();
+
+  // A sentence selects itself, with its words.
+  await workspace.getByRole("button", { name: "passage" }).first().click();
+  await expect(from).toHaveValue("0:02.0");
+  await expect(to).toHaveValue("0:04.0");
+  await expect(workspace.locator(".transcript-token.selected")).toHaveText([
+    "Alpha",
+    "passage",
+  ]);
+  await expect.poll(at).toBeCloseTo(2, 1);
+
+  // Small arrows, then both gold handles, then keys at the playhead.
+  await form.getByRole("button", { name: "In a little later" }).click();
+  await expect(from).toHaveValue("0:02.1");
+  await form.getByRole("button", { name: "Out a little earlier" }).click();
+  await expect(to).toHaveValue("0:03.9");
+  const track = (await workspace
+    .locator(".audio-editable-waveform")
+    .boundingBox())!;
+  const drag = async (name: string, seconds: number) => {
+    const box = (await workspace
+      .getByRole("slider", { name, exact: true })
+      .boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + (track.width * seconds) / 12, y, {
+      steps: 4,
+    });
+    await page.mouse.up();
+  };
+  const seconds = async (field: Locator) =>
+    Number((await field.inputValue()).split(":")[1]);
+  await drag("In handle", 6);
+  // In cannot pass Out.
+  expect(await seconds(from)).toBeLessThan(await seconds(to));
+  // The brackets now stand side by side, so Out was grabbed a little to the
+  // right of its time and moves by exactly as far as the pointer did.
+  await drag("Out handle", 9);
+  expect(Math.abs((await seconds(to)) - 9)).toBeLessThan(0.25);
+  await drag("In handle", 3);
+  expect(await seconds(from)).toBeCloseTo(3, 1);
+  await workspace.locator(".audio-current-time").click();
+  await workspace.focus();
+  await seek(5);
+  await page.keyboard.press("i");
+  await expect(from).toHaveValue("0:05.0");
+  await seek(6.5);
+  await page.keyboard.press("o");
+  await expect(to).toHaveValue("0:06.5");
+  // In after the old Out starts a new selection instead of a sliver.
+  await seek(10);
+  await workspace.getByRole("button", { name: "In · I" }).click();
+  await expect(from).toHaveValue("0:10.0");
+  await expect(to).toHaveValue("0:12.0");
+
+  // Zoom, the thin strip, Fit selection and Whole sound move only the view.
+  await from.fill("0:05");
+  await to.fill("0:05.5");
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Zoom in" }).click();
+  expect(await shown()).toEqual(["0:02.3", "0:08.3"]);
+  await workspace.getByRole("button", { name: "Zoom out" }).click();
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Fit selection" }).click();
+  expect(await shown()).toEqual(["0:03.0", "0:07.5"]);
+  const strip = (await workspace
+    .getByRole("slider", { name: "Whole sound overview" })
+    .boundingBox())!;
+  await page.mouse.click(strip.x + strip.width - 2, strip.y + 8);
+  expect(await shown()).toEqual(["0:07.5", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await expect(from).toHaveValue("0:05.0");
+  await expect(to).toHaveValue("0:05.5");
+
+  // Play selection plays from In and stops at Out.
+  await audio.evaluate((element: HTMLAudioElement) => {
+    element.muted = true;
+  });
+  await form.getByRole("button", { name: "Play selection" }).click();
+  await expect(
+    workspace.getByRole("button", { name: "Pause audio" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
+  expect(await at()).toBeCloseTo(5.5, 2);
+
+  // C is a letter in a field, and logs the clip once anywhere else.
+  await form.getByLabel("Name", { exact: true }).fill("Shade");
+  await form.getByLabel("Name", { exact: true }).press("c");
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("Shadec");
+  expect(sent).toHaveLength(0);
+  await form.getByLabel("Speaker").fill("Fixture speaker");
+  await form.getByLabel("Topics").fill("Evidence");
+  await form.getByLabel("Note").fill("First line\nSecond line");
+  await workspace.focus();
+  await page.keyboard.press("c");
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    content: {
+      title: "Shadec",
+      speaker: "Fixture speaker",
+      startMs: 5000,
+      endMs: 5500,
+    },
+    topics: ["Evidence"],
+    notes: "First line\nSecond line",
+  });
+
+  // A logged clip plays by itself, and Library returns to exactly its range.
+  await workspace.getByRole("button", { name: "Play Shadec" }).click();
+  await expect(
+    workspace.getByRole("button", { name: "Pause audio" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
+  expect(await at()).toBeCloseTo(5.5, 2);
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+  await from.fill("0:01");
+  await page
+    .getByRole("navigation", { name: "Research" })
+    .getByRole("button", { name: /^Library/ })
+    .click();
+  await page.getByRole("option", { name: /Shadec/ }).click();
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("Fixture speaker");
+  await expect(detail).toContainText("Second line");
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await expect(from).toHaveValue("0:05.0");
+  await expect(to).toHaveValue("0:05.5");
+  expect(sent).toHaveLength(1);
+});
+
+test("1006 the project's Text size still sets the transcript's words", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  for (const [size, pixels] of [
+    ["standard", "15px"],
+    ["large", "17.25px"],
+  ] as const) {
+    await page
+      .getByRole("combobox", { name: "Text size", exact: true })
+      .selectOption(size);
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(page.locator(".transcript-text").first()).toHaveCSS(
+      "font-size",
+      pixels,
+    );
+    await page.getByRole("button", { name: "← Sources" }).click();
+  }
+});
+
+test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const recording = generatedAudio(1800);
+  await research(page, {
+    speech: true,
+    async beforeOpen() {
+      await page.route(/\/audio\/[^/]+$/u, async (route) => {
+        return route.fulfill({
+          json: {
+            durationMs: 1_800_000,
+            peaks: Array.from({ length: 256 }, (_, i) => (i % 8) / 8),
+            playbackDurationMs: 1_800_000,
+            mimeType: "audio/wav",
+            playbackSha256: createHash("sha256")
+              .update(recording)
+              .digest("hex"),
+            origin: { kind: "url" },
+          },
+        });
+      });
+      await page.route(/\/audio\/[^/]+\/playback$/u, (route) =>
+        route.fulfill({ contentType: "audio/wav", body: recording }),
+      );
+      await page.route(/\/audio\/[^/]+\/transcript$/u, (route) =>
+        route.fulfill({
+          json: {
+            transcript: {
+              audioSha256: "a".repeat(64),
+              language: "en",
+              model: "fixture",
+              segments: Array.from({ length: 1200 }, (_, i) => ({
+                startMs: i * 1500,
+                endMs: i * 1500 + 1400,
+                text: `Sentence ${i} about the shade on this block and the next one over`,
+              })),
+            },
+          },
+        }),
+      );
+    },
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const from = form.getByLabel("In", { exact: true });
+  const to = form.getByLabel("Out", { exact: true });
+  const words = workspace.locator(".transcript-list");
+  await expect(words.locator(".transcript-row")).toHaveCount(1200);
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeEnabled({ timeout: 30_000 });
+  await words
+    .locator(".transcript-row")
+    .nth(10)
+    .locator(".transcript-token")
+    .first()
+    .click();
+  await expect(from).toHaveValue("0:15.0");
+  await expect(to).toHaveValue("0:16.4");
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+
+  await workspace
+    .locator(".audio-overview")
+    .evaluate((element) => element.scrollIntoView({ block: "center" }));
+  // On the whole half hour this selection is a third of a pixel wide.
+  const box = async (locator: Locator) => (await locator.boundingBox())!;
+  const inHandle = workspace.locator(".audio-range-startMs");
+  const outHandle = workspace.locator(".audio-range-endMs");
+  const [left, right] = [await box(inHandle), await box(outHandle)];
+  expect(left.x + left.width).toBeLessThanOrEqual(right.x + 0.5);
+
+  await words.evaluate((element) => {
+    const state = { frames: [] as number[], redraws: 0 };
+    Reflect.set(window, "quick", state);
+    new MutationObserver((records) => {
+      state.redraws += records.length;
+    }).observe(element, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    let last = performance.now();
+    const tick = (now: number) => {
+      state.frames.push(now - last);
+      last = now;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const quick = async (label: string, act: () => Promise<void>) => {
+    await page.evaluate(() => {
+      const state = Reflect.get(window, "quick") as { frames: number[] };
+      state.frames = [];
+    });
+    await act();
+    const state = await page.evaluate(
+      () =>
+        Reflect.get(window, "quick") as { frames: number[]; redraws: number },
+    );
+    const frames = state.frames.toSorted((a, b) => a - b);
+    expect(frames.length, label).toBeGreaterThan(10);
+    // Smooth is about 17 ms. This allows a slow test machine, not a stall.
+    expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(100);
+    // The half hour of words must not be drawn again.
+    expect(state.redraws, label).toBe(0);
+  };
+  const drag = async (start: { x: number; y: number }, dx: number) => {
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    for (let step = 1; step <= 40; step++)
+      await page.mouse.move(start.x + (dx * step) / 40, start.y);
+    await page.mouse.up();
+  };
+  const middle = (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => ({
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+  });
+  await quick("trim In", () => drag(middle(left), -2));
+  await expect(from).not.toHaveValue("0:15.0");
+  await expect(to).toHaveValue("0:16.4");
+  // Finding an element among 16,000 words can stall a frame by itself, so look
+  // everything up before the clock starts.
+  const out = middle(await box(outHandle));
+  await quick("trim Out", () => drag(out, 100));
+  await expect(to).toHaveValue(/^[78]:/u);
+  const strip = await box(workspace.locator(".audio-overview"));
+  await workspace.getByRole("button", { name: "Fit selection" }).click();
+  await quick("move along the strip", () =>
+    drag({ x: strip.x + 40, y: strip.y + 10 }, 200),
+  );
+  const zoomIn = middle(await box(workspace.locator('[aria-label="Zoom in"]')));
+  const zoomOut = middle(
+    await box(workspace.locator('[aria-label="Zoom out"]')),
+  );
+  await quick("zoom", async () => {
+    for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
+      for (let press = 0; press < 4; press++) {
+        await page.mouse.click(at.x, at.y);
+        await page.waitForTimeout(50);
+      }
+  });
+  const list = middle(await box(words));
+  await quick("scroll", async () => {
+    await page.mouse.move(list.x, list.y);
+    for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(300);
+  });
+  await expect
+    .poll(() => words.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(2000);
+});
+
+test("1006 saving one clip keeps what is typed for the next", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: true });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/items$/u, async (route) => {
+    if (route.request().method() === "POST") await held;
+    return route.fallback();
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  await form.getByLabel("Name", { exact: true }).fill("First");
+  await form.getByLabel("Speaker").fill("First speaker");
+  await form.getByLabel("Note").fill("First note");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
+  await expect(form.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await form.getByLabel("Name", { exact: true }).fill("Second");
+  await form.getByLabel("Speaker").fill("Second speaker");
+  release();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  expect(sent[0]).toMatchObject({
+    content: { title: "First", speaker: "First speaker" },
+    notes: "First note",
+  });
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("Second");
+  await expect(form.getByLabel("Speaker")).toHaveValue("Second speaker");
+  await expect(form.getByLabel("Note")).toHaveValue("");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect((sent[1] as { idempotencyKey: string }).idempotencyKey).not.toBe(
+    (sent[0] as { idempotencyKey: string }).idempotencyKey,
+  );
+});
+
+test("1006 Library says why a sound's saved range could not be opened", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  await page.locator(LIBRARY_TAB).click();
+  await page.getByRole("option", { name: /Ambient audio/ }).click();
+  await page.route(/\/items\/[^/?]+$/u, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await expect(
+    detail.getByRole("status").filter({ hasText: /\S/u }).last(),
+  ).toContainText(/unable|could not|unavailable|try again/iu);
+});
+
+test("1006 leaving Research does not stop a sound's transcript", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  // The Mac app's local recognizer, standing in over the desktop bridge.
+  const { audioReads } = await research(page, {
+    desktop: true,
+    speech: "absent",
+    automaticAudio: { finish: completion },
+    async beforeOpen() {
+      await page.addInitScript(() => {
+        const bridge = Reflect.get(
+          window,
+          "researchVideoDesktop",
+        ) as unknown as {
+          request(input: {
+            target: string;
+            path: string;
+            method: string;
+          }): Promise<unknown>;
+          cancelAudioTranscript?(): Promise<void>;
+        };
+        Reflect.set(window, "canceled", 0);
+        bridge.cancelAudioTranscript = async () => {
+          Reflect.set(window, "canceled", 1);
+        };
+        const original = bridge.request.bind(bridge);
+        bridge.request = (input) =>
+          input.target === "local" &&
+          input.method === "POST" &&
+          input.path.endsWith("/transcript")
+            ? original({
+                ...input,
+                target: "cloud",
+                body: JSON.stringify({ mode: "url", retry: false }),
+              } as typeof input)
+            : original(input);
+      });
+    },
+  });
+  try {
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect.poll(() => audioReads.recognition).toBe(1);
+    // Research itself goes away here, as it does for Authoring.
+    await page.getByRole("button", { name: "← Sources" }).click();
+    await page
+      .getByRole("navigation", { name: "Project tools" })
+      .getByRole("button", { name: "Project Settings" })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Research sources" }),
+    ).toHaveCount(0);
+    finish();
+    expect(await page.evaluate(() => Reflect.get(window, "canceled"))).toBe(0);
+    await page.locator(SOURCES_TAB).click();
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    expect(audioReads.recognition).toBe(1);
+    expect(await page.evaluate(() => Reflect.get(window, "canceled"))).toBe(0);
+  } finally {
+    finish();
+  }
+});
+
+test("1006 hides a sound from its own menu and returns to Sources", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  const source = page.getByRole("button", {
+    name: "Fixture audio",
+    exact: true,
+  });
+  await source.click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const more = workspace.getByRole("button", { name: "More for this sound" });
+  await more.click();
+  const hide = workspace.getByRole("menuitem", { name: "Hide this source" });
+  await expect(hide).toBeFocused();
+  // This sound came from the web, so there is no original file to relink.
+  await expect(workspace.getByRole("menuitem")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(hide).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await more.click();
+  await hide.click();
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+  await expect(source).toHaveCount(0);
+});
+
+test("Sound starts recognition automatically and keeps logging while pending", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const { audioReads, sent } = await research(page, {
+    speech: "absent",
+    automaticAudio: { finish: completion },
+  });
+  try {
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    await expect.poll(() => audioReads.recognition).toBe(1);
+    await expect(
+      form.getByRole("button", { name: "Log clip · C" }),
+    ).toBeVisible();
+    await expect(
+      workspace.getByRole("button", { name: /Transcribe speech/ }),
+    ).toHaveCount(0);
+    await form.getByLabel("Name", { exact: true }).fill("Logged while pending");
+    await form.getByLabel("In", { exact: true }).fill("0:02.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:04.0");
+    await form.getByRole("button", { name: "Log clip · C" }).click();
+    await expect(
+      workspace.getByText("Audio selection saved.", { exact: true }),
+    ).toBeVisible();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty("content.role");
+    await form.getByLabel("Name", { exact: true }).fill("Keep this draft");
+    finish();
+    await expect(
+      workspace.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
+      "Keep this draft",
+    );
+    await page.getByRole("button", { name: "← Sources" }).click();
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    expect(audioReads.recognition).toBe(1);
+  } finally {
+    finish();
+  }
 });
 
 test("moves through the r14 Library rows by keyboard and previews a still", async ({
@@ -10126,6 +11023,319 @@ test("Library sort is global and starts the new order at page one", async ({
   expect(
     itemQueries.some((q) => q.get("sort") === "src" && q.get("offset") === "0"),
   ).toBe(true);
+});
+
+// Use the same mutable collection for the real paginated and snapshot routes.
+// Seed exact page boundaries without relying on the other count fixtures.
+function seedEmptyPageClips(items: LibraryItem[], matching: number, other = 0) {
+  const clips = items
+    .filter((item) => item.kind === "clip")
+    .slice(0, matching + other);
+  expect(clips).toHaveLength(matching + other);
+  const rows = clips.map((item, index) => ({
+    ...item,
+    content: {
+      ...item.content,
+      text: index < matching ? "First cohort" : "Second cohort",
+    },
+  }));
+  items.splice(0, items.length, ...rows);
+  return rows;
+}
+
+async function openEmptyPageLibrary(page: Page) {
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const next = library.getByRole("button", { name: "Next", exact: true });
+  return { library, rows, next };
+}
+
+test("#1032 Library empty page: teammate deletion recovers but a healthy page stays", async ({
+  page,
+}) => {
+  const { items, itemQueries, libraryVisits } = await research(page, {
+    countFixture: true,
+  });
+  const seeded = seedEmptyPageClips(items, libraryPageSize + 2);
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  await expect(rows).toHaveCount(libraryPageSize);
+  await next.click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  items.pop();
+  await expect(rows).toHaveCount(1, { timeout: 12_000 });
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  items.pop();
+  await expect(rows).toHaveCount(libraryPageSize, { timeout: 12_000 });
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  expect(
+    await rows.evaluateAll((elements) =>
+      elements.map((row) => row.getAttribute("data-row")),
+    ),
+  ).toEqual(seeded.slice(0, libraryPageSize).map((item) => item.id));
+  await expect(
+    library.getByText("No logged items match this view."),
+  ).toHaveCount(0);
+  expect(
+    itemQueries.some((q) => q.get("offset") === String(libraryPageSize)),
+  ).toBe(true);
+  expect(itemQueries.at(-1)?.get("offset")).toBe("0");
+  expect(libraryVisits.count).toBe(1);
+});
+
+test("#1032 Library empty page: own Hide preserves receipt, Undo and focus", async ({
+  page,
+}) => {
+  const { items, libraryVisits } = await research(page, { countFixture: true });
+  const seeded = seedEmptyPageClips(items, libraryPageSize + 1);
+  const last = seeded.at(-1)!;
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  await expect(rows).toHaveCount(libraryPageSize);
+  await next.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  await rows.first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const writes: unknown[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${last.id}/hidden`)
+    )
+      writes.push(request.postDataJSON());
+  });
+  await detail.locator('[data-f="item-menu"]').click();
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  await expect(detail).toHaveCount(0);
+  await expect(rows).toHaveCount(libraryPageSize, { timeout: 12_000 });
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${libraryPageSize} items`,
+  );
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(library.locator('[data-f="libnote"]')).toHaveText(
+    "Clip hidden from Library and Authoring pickers.Undo",
+  );
+  expect(items.find((item) => item.id === last.id)?.hidden).toBe(true);
+  expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+  await undo.press("Enter");
+  await expect(library.locator('[data-f="libnote"]')).toHaveCount(0);
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${libraryPageSize + 1} items`,
+  );
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  await expect(rows.first()).toBeFocused();
+  expect(writes).toEqual([
+    { hidden: true, includeHideReceipt: true },
+    { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+  ]);
+  expect(items).toHaveLength(libraryPageSize + 1);
+  expect(libraryVisits.count).toBe(1);
+});
+
+for (const remaining of [libraryPageSize + 1, libraryPageSize - 1, 0]) {
+  test(`#1032 Library empty page: filtered deep collapse to ${remaining} matches`, async ({
+    page,
+  }) => {
+    const { items, itemQueries, libraryVisits } = await research(page, {
+      countFixture: true,
+    });
+    const matching = 2 * libraryPageSize + 1;
+    const seeded = seedEmptyPageClips(items, matching, libraryPageSize + 1);
+    const { library, rows, next } = await openEmptyPageLibrary(page);
+    const search = library.getByRole("searchbox", { name: "Search Library" });
+    const sort = library.getByRole("combobox", { name: "Sort", exact: true });
+    const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+    await search.fill("first cohort");
+    await sort.selectOption("old");
+    await kind.selectOption("clip");
+    await expect(library.locator('[data-f="shown"]')).toHaveText(
+      `Showing ${matching} of ${seeded.length} items`,
+    );
+    const ordered = seeded
+      .slice(0, matching)
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      );
+    await next.click();
+    await expect(rows.first()).toHaveAttribute(
+      "data-row",
+      ordered[libraryPageSize]!.id,
+    );
+    await next.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", ordered.at(-1)!.id);
+    const removed = new Set(ordered.slice(remaining).map((item) => item.id));
+    const before = itemQueries.length;
+    items.splice(
+      0,
+      items.length,
+      ...items.filter((item) => !removed.has(item.id)),
+    );
+    const offset =
+      Math.max(0, Math.ceil(remaining / libraryPageSize) - 1) * libraryPageSize;
+    const expected = ordered.slice(offset, remaining);
+    // Wait for the corrected offset, including the zero-match case where
+    // an empty interim page alone would not prove navigation.
+    await expect
+      .poll(
+        () =>
+          itemQueries
+            .slice(before)
+            .some(
+              (q) =>
+                q.get("offset") === String(offset) &&
+                q.get("q") === "first cohort",
+            ),
+        { timeout: 12_000 },
+      )
+      .toBe(true);
+    if (remaining >= libraryPageSize)
+      await expect(
+        library.getByText(`Page ${offset / libraryPageSize + 1}`, {
+          exact: true,
+        }),
+      ).toBeVisible();
+    else
+      await expect(
+        library.getByRole("button", { name: "Previous", exact: true }),
+      ).toHaveCount(0);
+    if (expected.length)
+      await expect(rows.first()).toHaveAttribute("data-row", expected[0]!.id, {
+        timeout: 12_000,
+      });
+    await expect(rows).toHaveCount(expected.length, { timeout: 12_000 });
+    expect(
+      await rows.evaluateAll((elements) =>
+        elements.map((row) => row.getAttribute("data-row")),
+      ),
+    ).toEqual(expected.map((item) => item.id));
+    await expect(search).toHaveValue("first cohort");
+    await expect(sort).toHaveValue("old");
+    await expect(kind).toHaveValue("clip");
+    await expect(
+      library.getByRole("button", { name: "Remove kind filter" }),
+    ).toBeVisible();
+    await expect(library.locator('[data-f="shown"]')).toHaveText(
+      `Showing ${remaining} of ${items.length} items`,
+    );
+    await expect(
+      library.getByText("No logged items match this view."),
+    ).toHaveCount(remaining ? 0 : 1);
+    const recovered = itemQueries
+      .slice(before)
+      .filter((q) => q.get("offset") !== String(2 * libraryPageSize));
+    expect(recovered.length).toBeGreaterThan(0);
+    expect(
+      recovered.every(
+        (q) =>
+          q.get("offset") === String(offset) &&
+          q.get("q") === "first cohort" &&
+          q.get("kind") === "clip" &&
+          q.get("sort") === "old" &&
+          q.get("hidden") === "exclude",
+      ),
+    ).toBe(true);
+    expect(libraryVisits.count).toBe(1);
+  });
+}
+
+test("#1032 Library empty page: canceled snapshot cannot move a different search", async ({
+  page,
+}) => {
+  const { items, itemQueries } = await research(page, { countFixture: true });
+  const seeded = seedEmptyPageClips(
+    items,
+    libraryPageSize + 1,
+    libraryPageSize + 1,
+  );
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  const search = library.getByRole("searchbox", { name: "Search Library" });
+  await search.fill("first cohort");
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `Showing ${libraryPageSize + 1} of ${seeded.length} items`,
+  );
+  await next.click();
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  let finished = false;
+  // The ordinary matching snapshot omits default sort; the exceptional
+  // snapshot preserves it. Hold only the latter, not the new search.
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/items/snapshot?**`,
+    async (route) => {
+      const q = new URL(route.request().url()).searchParams;
+      if (q.get("q") !== "first cohort" || q.get("sort") !== "new")
+        return route.fallback();
+      started = true;
+      await held;
+      try {
+        await route.fulfill({
+          json: itemSnapshotRows(seeded.slice(0, libraryPageSize)),
+        });
+      } finally {
+        finished = true;
+      }
+    },
+  );
+  try {
+    items.splice(libraryPageSize, 1);
+    await expect.poll(() => started, { timeout: 12_000 }).toBe(true);
+    await search.fill("second cohort");
+    await expect(rows).toHaveCount(libraryPageSize);
+    await expect(rows.first()).toHaveAttribute(
+      "data-row",
+      seeded[libraryPageSize + 1]!.id,
+    );
+    await next.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", seeded.at(-1)!.id);
+    const before = itemQueries.length;
+    release();
+    await expect.poll(() => finished).toBe(true);
+    // Observe another ordinary refresh of the new page after releasing the
+    // old response, rather than relying on a fixed delay.
+    await expect
+      .poll(
+        () =>
+          itemQueries
+            .slice(before)
+            .some(
+              (q) =>
+                q.get("q") === "second cohort" &&
+                q.get("offset") === String(libraryPageSize),
+            ),
+        { timeout: 12_000 },
+      )
+      .toBe(true);
+    await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+    await expect(rows.first()).toHaveAttribute("data-row", seeded.at(-1)!.id);
+    await expect(search).toHaveValue("second cohort");
+  } finally {
+    release();
+  }
 });
 
 test("Library New uses the previous visit cutoff and does not advance on filtering", async ({
@@ -10382,13 +11592,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await page.keyboard.press("ArrowDown");
   const remove = menu.getByRole("menuitem", { name: /^Delete/ });
   await expect(remove).toBeFocused();
-  // Non-quote deletion remains unavailable: the hint, and a click does nothing.
-  await expect(library.getByRole("tooltip")).toHaveText(
-    "Deleting this item type is not supported.",
-  );
-  await expect(remove).toHaveAttribute("aria-disabled", "true");
-  await remove.press("Enter");
-  await expect(menu).toBeVisible();
+  // Every kind can be deleted (#1058).
+  await expect(remove).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(more).toBeFocused();
@@ -10453,6 +11658,168 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(rows).toHaveCount(3);
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
   await expect(library.locator('[data-f="search"]')).toBeFocused();
+});
+
+for (const compact of [false, true]) {
+  test(`Research #1031 delayed Library Hide preserves the next item and focus (${compact ? "compact" : "docked"})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(
+      compact ? { width: 1024, height: 768 } : { width: 1440, height: 900 },
+    );
+    const { items } = await research(page);
+    const a = items[2]!;
+    const b = items[1]!;
+    const path = `**/cloud-api/api/projects/${projectId}/items/${a.id}/hidden`;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const writes: unknown[] = [];
+    await page.route(path, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.hidden === true) {
+        entered();
+        await held;
+      }
+      return route.fallback();
+    });
+    try {
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const list = library.getByRole("listbox", { includeHidden: true });
+      const rows = list.getByRole("option", { includeHidden: true });
+      const rowA = rows.and(page.locator(`[data-row="${a.id}"]`));
+      const rowB = rows.and(page.locator(`[data-row="${b.id}"]`));
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      const more = detail.locator('[data-f="item-menu"]');
+      await expect(rows).toHaveCount(3);
+      await rowA.click();
+      await expect(detail).toBeVisible();
+      await more.click();
+      await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+      await started;
+      await expect(rowA).toBeAttached(); // still held, not applied
+      if (compact) {
+        await expect(list).toBeHidden();
+        await detail.getByRole("button", { name: "‹ Previous" }).click();
+      } else {
+        await expect(rowA).toBeVisible();
+        await rowB.click();
+      }
+      await expect(rowB).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toContainText("Ambient audio");
+      await more.focus();
+      await expect(more).toBeFocused();
+
+      release();
+      const undo = library.locator('[data-f="lib-undo"]');
+      await expect(undo).toBeVisible();
+      await expect(rowA).toHaveCount(0);
+      await expect(rows).toHaveCount(2);
+      await expect(rowB).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toContainText("Ambient audio");
+      await expect(more).toBeFocused();
+      await expect(undo).not.toBeFocused();
+      expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+
+      if (compact) {
+        await detail.getByRole("button", { name: "← Back to Library" }).click();
+        await expect(list).toBeVisible();
+      }
+      await undo.click();
+      await expect(rowA).toBeVisible();
+      await expect(rows).toHaveCount(3);
+      await expect(undo).toHaveCount(0);
+      await expect(rowA).toBeFocused();
+      expect(writes).toEqual([
+        { hidden: true, includeHideReceipt: true },
+        { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+      ]);
+    } finally {
+      release();
+    }
+  });
+}
+
+test("Research #1031 hiding an off-page notification clip closes it and focuses Undo", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { items } = await research(page, { desktop: true, countFixture: true });
+  const clip = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(2300),
+    content: { startMs: 1000, endMs: 2000, text: "Off-page notification clip" },
+  });
+  items.push(clip);
+  await page.evaluate(
+    (target) => {
+      const notify = Reflect.get(window, "desktopCatalogNotify");
+      if (typeof notify !== "function")
+        throw new Error("Notification listener not installed.");
+      notify(target);
+    },
+    {
+      kind: "logged_export",
+      projectId,
+      clipId: clip.id,
+      requestId: id(2301),
+    },
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(rows).toHaveCount(libraryPageSize);
+  await expect(rows.and(page.locator(`[data-row="${clip.id}"]`))).toHaveCount(
+    0,
+  );
+  await expect(detail).toContainText("Off-page notification clip");
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toBeVisible();
+  await detail.locator('[data-f="item-menu"]').click();
+  const hideRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  expect((await hideRequest).postDataJSON()).toEqual({
+    hidden: true,
+    includeHideReceipt: true,
+  });
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(detail).toHaveCount(0);
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toHaveCount(0);
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await undo.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
+  });
+  await expect(undo).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect.poll(() => clip.hidden).toBe(false);
 });
 
 test("the Library item menu closes on a press or a Tab outside it (#793)", async ({
@@ -10566,6 +11933,101 @@ test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and
     ).toBeVisible();
   }
   expect(writes).toEqual([{ expectedVersion: 7 }, { expectedVersion: 7 }]);
+});
+
+test("Delete asks first for every kind, and offers Hide when an item is kept (#1058)", async ({
+  page,
+}) => {
+  const { items } = await research(page);
+  const base = { ...items[0]!, sourceId: articleId, version: 3 };
+  const added = [
+    { kind: "clip", content: { startMs: 0, endMs: 1_000, title: "Used clip" } },
+    { kind: "still", content: { title: "Unused still" } },
+    {
+      kind: "audio",
+      content: { startMs: 0, endMs: 1_000, title: "Unchecked audio" },
+    },
+  ].map((item, index) =>
+    LibraryItemSchema.parse({ ...base, ...item, id: id(6141 + index) }),
+  );
+  items.push(...added);
+  const kept = [
+    { code: "library_item_in_use", status: 409 },
+    undefined,
+    { code: "library_item_use_unknown", status: 503 },
+  ];
+  const writes: unknown[] = [];
+  for (const [index, item] of added.entries())
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/${item.id}`,
+      async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        writes.push([item.kind, route.request().postDataJSON()]);
+        const refusal = kept[index];
+        if (refusal)
+          return route.fulfill({
+            status: refusal.status,
+            json: {
+              error: { code: refusal.code, message: "Kept", retryable: false },
+            },
+          });
+        items.splice(items.indexOf(item), 1);
+        return route.fulfill({ status: 204 });
+      },
+    );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = (index: number) =>
+    library.locator(`[data-row="${added[index]!.id}"]`);
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const note = library.locator('[data-f="libnote"]');
+  const asked: string[] = [];
+  let answers: boolean[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    return answers.shift() ? dialog.accept() : dialog.dismiss();
+  });
+  async function clickDelete(index: number, ...next: boolean[]) {
+    answers = next;
+    await row(index).click();
+    await detail.locator('[data-f="item-menu"]').click();
+    await detail.getByRole("menuitem", { name: /^Delete/ }).click();
+    await expect.poll(() => answers.length).toBe(0);
+  }
+
+  // Unused: asked once, then gone, also after a reload of the list.
+  await clickDelete(1, true);
+  await expect(note).toContainText("Still deleted from Library.");
+  await expect(row(1)).toHaveCount(0);
+  await expect(row(0)).toBeVisible();
+  // Not checked: kept, and Hide may be declined.
+  await clickDelete(2, true, false);
+  await expect(note).toContainText("VERA couldn’t check whether a script uses");
+  await expect(row(2)).toBeVisible();
+  // Used: kept, and the offered Hide works.
+  await clickDelete(0, true, true);
+  await expect(note).toContainText(
+    "Clip hidden from Library and Authoring pickers.",
+  );
+  await expect(row(0)).toHaveCount(0);
+  await expect(
+    library.getByRole("button", { name: "Show hidden (1)" }),
+  ).toBeVisible();
+  expect(asked.map((text) => text.split(/[?.]/u)[0])).toEqual([
+    "Delete this still",
+    "Delete this audio item",
+    "VERA couldn’t check whether a script uses this audio item, so it wasn’t deleted",
+    "Delete this clip",
+    "A script uses this clip, so it can’t be deleted",
+  ]);
+  expect(writes).toEqual([
+    ["still", { expectedVersion: 3 }],
+    ["audio", { expectedVersion: 3 }],
+    ["clip", { expectedVersion: 3 }],
+  ]);
 });
 
 test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
@@ -12963,6 +14425,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       let status = first;
       let published = false;
       const asked: string[] = [];
+      let pausedReads = 0;
       let subtitles: unknown;
       let held: Promise<void> | undefined;
       const column = await openVideo(
@@ -13003,7 +14466,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 languageName: "Korean",
                 ...status,
               };
-              if (request.method() === "GET") await held;
+              if (request.method() === "GET") {
+                if (json.state === "paused") pausedReads += 1;
+                await held;
+              }
               // A held read may have been given up by then.
               await route.fulfill({ json }).catch(() => undefined);
             },
@@ -13039,6 +14505,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         column,
         text,
         asked,
+        pausedReads: () => pausedReads,
         strip: column.locator('[data-f="translation"]'),
         now: (next: Status) => (status = next),
         publish: () => {
@@ -13103,6 +14570,75 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Paused translation has no estimate and follows resumed work", async ({
+      page,
+    }) => {
+      test.setTimeout(45_000);
+      const f = await openForeign(page, {
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
+      await expect(f.strip).toContainText("about 7 min left");
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "50",
+      );
+      f.now({ state: "paused" });
+      await expect(f.strip).toContainText("Translation is paused", {
+        timeout: 12_000,
+      });
+      // Observe another actual status read rather than sleeping.
+      await expect
+        .poll(f.pausedReads, { timeout: 12_000 })
+        .toBeGreaterThanOrEqual(2);
+      await expect(f.strip).toContainText("Translation is paused");
+      await expect(f.strip).not.toContainText("left");
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      await expect(f.text).toContainText(lines[0]!);
+      await expect(
+        f.strip.getByRole("button", { name: "Cancel" }),
+      ).toBeVisible();
+      await expect(f.strip.getByRole("button")).toHaveCount(1);
+      f.now({
+        state: "translating",
+        progress: { percent: 25, reachedMs: 60_000, elapsedMs: 65_000 },
+      });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "25",
+      );
+      expect(f.asked).toEqual([]);
+      f.publish();
+      await expect(f.text).toContainText("Hello everyone", { timeout: 12_000 });
+      await expect(f.strip).toContainText(
+        "Translated from Korean by computer.",
+      );
+      expect(f.asked).toEqual([]);
+    });
+
+    test("Paused translation has no estimate when first opened", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "paused" });
+      await expect(f.strip).toContainText("Translation is paused");
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      await expect(f.strip).not.toContainText("left");
+      await expect(f.text).toContainText(lines[0]!);
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "0",
+      );
+      await expect(f.strip).not.toContainText("left");
+      expect(f.asked).toEqual([]);
     });
 
     test("Cancel says so at once while the worker is still stopping", async ({
@@ -13788,6 +15324,28 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { timeout: 12_000 },
       );
       await expect(bar).toHaveCount(0);
+    });
+
+    test("Find and its match reach the caption while word timing is pending", async ({
+      page,
+    }) => {
+      const { column, text } = await openCaptions(page);
+      const strip = column.locator('[data-f="word-timing"]');
+      await expect(strip).toHaveText("Word timing is waiting to start");
+      const find = column.getByRole("textbox", { name: "Search transcript" });
+      await find.fill("line number45 canopy");
+      await expect(column.getByText("1 of 1", { exact: true })).toBeVisible();
+      const match = text.getByText(/number45/).first();
+      await expect(match).not.toBeInViewport();
+      expect(await seeks(page)).toEqual([]);
+      await find.press("Enter");
+      // Caption 45 starts at 180 s.
+      await expect.poll(() => seeks(page)).toEqual([180]);
+      await expect(match).toBeInViewport();
+      await expect(find).toHaveValue("line number45 canopy");
+      // None of it waited for the timing job, which is still held.
+      await expect(strip).toHaveText("Word timing is waiting to start");
+      await expect(highlighted(page)).toHaveCount(0);
     });
 
     test("words begin to highlight without moving the reader or losing the draft", async ({

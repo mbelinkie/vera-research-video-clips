@@ -341,8 +341,9 @@ each for its own region, and the capture fails if the roster does not appear.
 Members popup and the two name errors with the focus ring on. The design's
 State menu draws them without it, so those five regions end their design setup
 with one focus or key step on the same control. `research.frame.not-member`
-signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app has no
-activity, last-used mode or "new" markers to show yet (#306).
+signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app
+now shows who last changed a project, and when (#1103), and no paired capture
+of them has been reviewed since.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed

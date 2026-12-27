@@ -244,7 +244,7 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
 it("distinguishes unavailable account identity and role refusals", () => {
   expect(libraryUnavailableReason("mine", true)).toContain("Sign in");
   expect(libraryUnavailableReason("menu", false)).toContain("Read-only");
-  expect(libraryUnavailableReason("delete", true)).toContain("item type");
+  expect(libraryUnavailableReason("delete", true)).toContain("saved page");
 });
 
 it("keeps first-visit New active with an empty cutoff and allows clearing it", () => {

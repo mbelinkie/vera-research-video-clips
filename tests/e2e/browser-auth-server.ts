@@ -42,11 +42,14 @@ import {
   members632Codes,
   peopleFixture,
   role285Codes,
+  settings735Codes,
 } from "./people-fixture.ts";
 import type {
   IdentityProvider,
-  VerifiedTokens,
+  CognitoVerifiedTokens,
+  DiscordVerifiedTokens,
 } from "../../apps/cloud-api/src/browser-auth/provider.ts";
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import { request as httpRequest } from "node:http";
 import multilingualFixture from "../fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
@@ -122,6 +125,8 @@ const codes = [
   "rights335owner",
   "expiry622owner",
   "expiry622editor",
+  "expiry1025wide",
+  "expiry1025compact",
   "expiry772owner",
   "expiry772other",
   "shell306owner",
@@ -159,6 +164,7 @@ const codes = [
   "guest280",
   "other280",
   ...role285Codes,
+  ...Object.values(settings735Codes),
   ...members632Codes,
 ] as const;
 const subjects = new Map(
@@ -189,7 +195,7 @@ let identityProviderDown = false;
 const tokenFor = (
   code: (typeof codes)[number],
   includeVerifiedEmail = true,
-): VerifiedTokens => ({
+): CognitoVerifiedTokens => ({
   subject: subjectFor(code),
   accessToken: "fixture-access",
   refreshToken: "fixture-refresh",
@@ -224,11 +230,100 @@ const provider: IdentityProvider = {
   },
   async revoke() {},
 };
+// Explicitly enabled only in this synthetic TLS fixture. Never read a live
+// Discord configuration, use its network, or change the production flag.
+const fakeDiscordEnabled = process.env.VERA1047_BROWSER_DISCORD === "1";
+const fakeDiscordSubjects = {
+  approved: "discord:9007199254741001",
+  renamed: "discord:9007199254741001",
+  linked: "discord:9007199254741002",
+  unknown: "discord:9007199254741003",
+} as const;
+function fakeDiscordToken(
+  code: keyof typeof fakeDiscordSubjects,
+): DiscordVerifiedTokens {
+  return {
+    provider: "discord",
+    subject: fakeDiscordSubjects[code],
+    username: code === "renamed" ? "renamed.discord" : code + ".discord",
+    accessToken: "synthetic-discord-access",
+    refreshToken: "synthetic-discord-refresh",
+    expiresAtMs: Date.now() + 3600_000,
+  };
+}
+const fakeDiscord: IdentityProvider<DiscordVerifiedTokens> = {
+  authorizeUrl({ state, challenge }) {
+    const url = new URL("https://discord-idp.example/oauth2/authorize");
+    url.search = new URLSearchParams({
+      state,
+      scope: "identify",
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      redirect_uri: publicOrigin + "/cloud-api/auth/discord/callback",
+    }).toString();
+    return url.toString();
+  },
+  logoutUrl: () => publicOrigin + "/",
+  async exchange(code) {
+    if (!Object.hasOwn(fakeDiscordSubjects, code))
+      throw new Error("Unknown synthetic code");
+    return fakeDiscordToken(code as keyof typeof fakeDiscordSubjects);
+  },
+  async refresh(_refresh, expectedSubject) {
+    const code = (
+      Object.keys(fakeDiscordSubjects) as Array<
+        keyof typeof fakeDiscordSubjects
+      >
+    ).find((key) => fakeDiscordSubjects[key] === expectedSubject);
+    if (!code) throw new Error("Unknown synthetic subject");
+    return fakeDiscordToken(code);
+  },
+  async revoke() {},
+};
+if (fakeDiscordEnabled) {
+  const owner = await catalog.registerVerifiedSubject(
+    subjectFor("alice"),
+    "alice",
+    {
+      email: "alice@example.test",
+      observedAt: new Date(),
+    },
+  );
+  const ownerActor = { userId: owner.id, externalSubject: subjectFor("alice") };
+  const inviteeId = randomUUID();
+  // Deliberate operator preprovisioning in the disposable test database only.
+  const fixtureDatabase = asCloudDatabase(database);
+  await fixtureDatabase.query(
+    "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle) VALUES ($1,$2,'First Discord','first.discord','first.discord')",
+    [inviteeId, fakeDiscordSubjects.approved],
+  );
+  await fixtureDatabase.query(
+    "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES ($1,$2,'first.discord',$3)",
+    [
+      fakeDiscordSubjects.approved.slice("discord:".length),
+      inviteeId,
+      new Date(0).toISOString(),
+    ],
+  );
+  const shared = await catalog.createProject(ownerActor, {
+    name: "RS1047 invited",
+  });
+  await catalog.createProject(ownerActor, { name: "RS1047 private" });
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    ownerActor,
+    shared.id,
+    inviteeId,
+    "viewer",
+  );
+}
 const auth = createBrowserAuth({
   publicOrigin,
   trustedProxyPeers: ["127.0.0.1"],
   catalog,
   provider,
+  ...(fakeDiscordEnabled ? { discordProvider: fakeDiscord } : {}),
 });
 const sharedRoot = join(temp, "shared");
 mkdirSync(sharedRoot, { mode: 0o700 });

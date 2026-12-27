@@ -4135,6 +4135,249 @@ describe("project local processing policy", () => {
     ).toBe("1");
   });
 
+  it("#1033 exact-ID readback refuses a real suggestion from another project", async () => {
+    const { catalog } = await authorityCatalog();
+    const owner = authorityActor("1033-boundary-owner");
+    await catalog.registerUser(owner, "Boundary Owner", "boundary_owner");
+    const project = await catalog.createProject(owner, {
+      name: "Local project",
+    });
+    const foreign = await catalog.createProject(owner, {
+      name: "Foreign project",
+    });
+    const pending = await catalog.suggestProjectKeyword(owner, foreign.id, {
+      proposedLabel: "Foreign coast",
+      language: "en",
+      phrase: "Foreign coast",
+      idempotencyKey: "1033-boundary-suggestion",
+    });
+    if (pending.resolution === "already_approved")
+      throw new Error("Expected pending");
+    const id = pending.suggestion.id;
+    // Exercise the private query boundary directly: the public write path's
+    // earlier project-scoped lock would otherwise mask a readback scope mutant.
+    await expect(
+      catalog["loadProjectKeywordSuggestion"](foreign.id, id),
+    ).resolves.toMatchObject({ id, projectId: foreign.id });
+    await expect(
+      catalog["loadProjectKeywordSuggestion"](project.id, id),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it.each(["approve", "reject", "withdraw"] as const)(
+    "#1033 resolves an old suggestion by ID when reviewed history exceeds the catalog limit (%s)",
+    async (action) => {
+      const { catalog, database, store } = await authorityCatalog(
+        () => new Date("2026-01-01T00:00:00Z"),
+      );
+      const owner = authorityActor("1033-owner");
+      const researcher = authorityActor("1033-researcher");
+      await catalog.registerUser(owner, "History Owner", "history_owner");
+      await catalog.registerUser(
+        researcher,
+        "History Researcher",
+        "history_researcher",
+      );
+      const project = await catalog.createProject(owner, {
+        name: "Long suggestion history",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        researcher.userId,
+        "researcher",
+      );
+      const pending = await catalog.suggestProjectKeyword(
+        researcher,
+        project.id,
+        {
+          proposedLabel: "Old coast",
+          language: "en",
+          phrase: "Old coast",
+          rationale: "Retained context",
+          idempotencyKey: "1033-create-old",
+        },
+      );
+      if (pending.resolution === "already_approved")
+        throw new Error("Expected pending");
+      const id = pending.suggestion.id;
+      await database.query(
+        `INSERT INTO project_keyword_suggestions
+          (id, project_id, proposed_label, language, phrase, normalized_phrase,
+           state, version, proposed_by, reviewed_by, reviewed_at, created_at, updated_at)
+         SELECT gen_random_uuid(), $1, 'Newer filler ' || n, 'en',
+           'Newer filler ' || n, 'newer filler ' || n,
+           'rejected', 2, $2, $3, '2026-01-02T00:00:00Z'::timestamptz,
+           '2026-01-02T00:00:00Z'::timestamptz,
+           '2026-01-02T00:00:00Z'::timestamptz
+         FROM generate_series(1, 201) AS n`,
+        [project.id, researcher.userId, owner.userId],
+      );
+      const otherProject = await catalog.createProject(owner, {
+        name: "Other suggestion history",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        otherProject.id,
+        researcher.userId,
+        "researcher",
+      );
+      // Membership in another project must not reveal a former member's identity.
+      if (action !== "withdraw") {
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, researcher.userId],
+        );
+      }
+      const before = await catalog.listProjectKeywords(owner, project.id);
+      const projectedProposer = {
+        userId: researcher.userId,
+        handle: action === "withdraw" ? "history_researcher" : "former_member",
+        displayName:
+          action === "withdraw"
+            ? "History Researcher"
+            : "Former project member",
+      };
+      expect(before.suggestions[0]?.proposedBy).toEqual(projectedProposer);
+      expect(
+        (await catalog.listProjectKeywords(owner, otherProject.id)).suggestions,
+      ).toEqual([]);
+      expect(before.suggestions).toHaveLength(200);
+      expect(before.suggestions[0]?.id).toBe(id);
+      const key = "1033-resolve-old";
+      const reason = "Decided after newer suggestions";
+      const base = {
+        expectedSuggestionVersion: 1,
+        reason,
+        idempotencyKey: key,
+      };
+      const run = (
+        service: SharedProjectCatalog,
+        targetProject = project.id,
+        request = base,
+        acting = action === "withdraw" ? researcher : owner,
+      ) =>
+        action === "withdraw"
+          ? service.withdrawProjectKeywordSuggestion(
+              acting,
+              targetProject,
+              id,
+              request,
+            )
+          : service.reviewProjectKeywordSuggestion(acting, targetProject, id, {
+              ...request,
+              action,
+              expectedKeywordSetVersion: before.keywordSetVersion,
+            });
+      await expect(run(catalog, otherProject.id)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      await expect(
+        run(catalog, project.id, {
+          ...base,
+          expectedSuggestionVersion: 2,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        run(
+          catalog,
+          project.id,
+          base,
+          action === "withdraw" ? owner : researcher,
+        ),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+      expect(
+        (await catalog.listProjectKeywords(owner, project.id)).suggestions[0],
+      ).toMatchObject({ id, state: "pending", version: 1 });
+      const result = await run(catalog);
+      const state =
+        action === "approve"
+          ? "approved"
+          : action === "reject"
+            ? "rejected"
+            : "withdrawn";
+      expect(result).toMatchObject({
+        projectId: project.id,
+        keywordSetVersion:
+          before.keywordSetVersion + (action === "approve" ? 1 : 0),
+        suggestion: {
+          id,
+          projectId: project.id,
+          state,
+          version: 2,
+          normalizedPhrase: "old coast",
+          rationale: "Retained context",
+          proposedBy: projectedProposer,
+          ...(action === "withdraw"
+            ? {
+                withdrawnBy: { userId: researcher.userId },
+                withdrawReason: reason,
+              }
+            : { reviewedBy: { userId: owner.userId }, reviewReason: reason }),
+        },
+      });
+      if (action === "approve") {
+        expect(result).toMatchObject({
+          keyword: { label: "Old coast" },
+          alias: { language: "en", normalizedPhrase: "old coast" },
+        });
+      } else {
+        expect(result).not.toHaveProperty("keyword");
+        expect(result).not.toHaveProperty("alias");
+      }
+      const after = await catalog.listProjectKeywords(owner, project.id);
+      expect(after.suggestions).toHaveLength(200);
+      expect(after.suggestions.some((entry) => entry.id === id)).toBe(false);
+      expect(after.keywordSetVersion).toBe(result.keywordSetVersion);
+      expect(after.keywords).toHaveLength(action === "approve" ? 1 : 0);
+      expect(
+        (
+          await database.query(
+            "SELECT state, version FROM project_keyword_suggestions WHERE project_id = $1 AND id = $2",
+            [project.id, id],
+          )
+        ).rows,
+      ).toEqual([{ state, version: 2 }]);
+      // Fresh service instance proves receipt comes from storage, not process cache.
+      expect(await run(new SharedProjectCatalog(database, store))).toEqual(
+        result,
+      );
+      await expect(
+        run(catalog, project.id, { ...base, reason: "Different decision" }),
+      ).rejects.toMatchObject({ code: "idempotency_conflict" });
+      await expect(
+        run(catalog, project.id, {
+          ...base,
+          idempotencyKey: "1033-stale-new-key",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      if (action === "withdraw") {
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, researcher.userId],
+        );
+        await expect(run(catalog)).rejects.toMatchObject({
+          code: "project_access_denied",
+        });
+      }
+      const receipts = await database.query(
+        "SELECT response_json FROM project_keyword_commands WHERE project_id = $1 AND actor_id = $2 AND idempotency_key = $3",
+        [
+          project.id,
+          action === "withdraw" ? researcher.userId : owner.userId,
+          key,
+        ],
+      );
+      expect(receipts.rows).toEqual([{ response_json: result }]);
+      expect(
+        (await catalog.listProjectKeywords(owner, project.id))
+          .keywordSetVersion,
+      ).toBe(result.keywordSetVersion);
+    },
+  );
+
   it("withdraws own suggestions and maintains disabled keyword vocabulary with optimistic receipts", async () => {
     const { catalog, database } = await authorityCatalog();
     const owner = authorityActor("maintenance-owner");
@@ -7534,6 +7777,212 @@ describe("project clips CSV", () => {
 });
 
 describe("clip comment authority and atomic first comment", () => {
+  it.each([
+    { body: "Music swells @12:34", mentionsAlice: false },
+    { body: "Not sure, ask @alice...", mentionsAlice: true },
+  ])(
+    "preserves ordinary @ text in comments and first comments: $body",
+    async ({ body, mentionsAlice }) => {
+      const { catalog } = await authorityCatalog();
+      const owner = authorityActor("ordinary-mention-owner");
+      const alice = authorityActor("ordinary-mention-alice");
+      await catalog.registerUser(owner, "Owner", "ordinary_owner");
+      await catalog.registerUser(alice, "Alice", "alice");
+      const project = await catalog.createProject(owner, {
+        name: "Ordinary mention punctuation",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        alice.userId,
+        "researcher",
+      );
+      const mentions = mentionsAlice
+        ? [{ id: alice.userId, handle: "alice", displayName: "Alice" }]
+        : [];
+      const clip = await catalog.createClipCandidate(owner, project.id, {
+        ...clipCandidateFixtureInput("ordinary-mention-clip"),
+        firstComment: { body },
+      });
+      expect(clip.firstComment).toMatchObject({ body, mentions });
+      const comment = await catalog.createClipComment(
+        owner,
+        project.id,
+        clip.id,
+        {
+          idempotencyKey: "ordinary-mention-comment",
+          body,
+        },
+      );
+      expect(comment).toMatchObject({ body, mentions });
+      await expect(
+        catalog.readClipComment(owner, project.id, clip.id, comment.id),
+      ).resolves.toEqual(comment);
+      await expect(
+        catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          clip.firstComment!.id,
+        ),
+      ).resolves.toEqual(clip.firstComment);
+    },
+  );
+
+  it.each(["jordan.okafor", "ab"])(
+    "projects email-free Discord names (%s) while keeping invitation, roster and comment history IDs",
+    async (username) => {
+      const { catalog, database } = await authorityCatalog();
+      const owner = authorityActor("discord-projection-owner");
+      const outsider = authorityActor("discord-projection-outsider");
+      const discord = {
+        userId: randomUUID(),
+        externalSubject: "discord:123456789",
+      };
+      await catalog.registerUser(owner, "Owner");
+      await catalog.registerUser(outsider, "Outsider");
+      const initialHandle =
+        "user_" + discord.userId.replaceAll("-", "").slice(0, 20);
+      await database.query(
+        "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle,profile_pending) VALUES($1,$2,'Invited',$3,$3,true)",
+        [discord.userId, discord.externalSubject, initialHandle],
+      );
+      const before = "2026-12-26T12:00:00.000Z";
+      await database.query(
+        "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES('123456789',$1,$2,$3)",
+        [discord.userId, username, before],
+      );
+      const observe = (username: string, observedAt: string) =>
+        catalog.resolveDiscordIdentity(
+          { subject: "discord:123456789", username, observedAt },
+          0,
+        );
+      await observe(username, before);
+      const project = await catalog.createProject(owner, {
+        name: "Discord projections",
+      });
+      const invitation = await catalog.createProjectInvitation(
+        owner,
+        project.id,
+        {
+          handle: username,
+          role: "researcher",
+          expiresInDays: 7,
+          idempotencyKey: "discord-invite",
+        },
+      );
+      expect(invitation.invitee).toEqual({
+        id: discord.userId,
+        handle: username,
+      });
+      expect(await catalog.listProjectInvitations(owner, project.id)).toEqual([
+        invitation,
+      ]);
+      expect(
+        await catalog.listProjectInvitations(owner, project.id, true),
+      ).toEqual([invitation]);
+      expect(
+        await catalog.listProjectInvitations(owner, project.id, true, true),
+      ).toEqual([
+        {
+          ...invitation,
+          invitee: { ...invitation.invitee, displayName: username },
+        },
+      ]);
+      await expect(
+        catalog.listProjectInvitations(outsider, project.id, true, true),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        (await catalog.listMyProjectInvitations(discord, true))[0],
+      ).toMatchObject({ inviter: { id: owner.userId, displayName: "Owner" } });
+      await catalog.decideProjectInvitation(discord, invitation.id, {
+        decision: "accept",
+        expectedVersion: 1,
+        idempotencyKey: "discord-accept",
+      });
+      const clip = await catalog.createClipCandidate(
+        owner,
+        project.id,
+        clipCandidateFixtureInput("discord-projection"),
+      );
+      const oldComment = await catalog.createClipComment(
+        discord,
+        project.id,
+        clip.id,
+        { idempotencyKey: "discord-before", body: "Before rename" },
+      );
+      const oldMention = await catalog.createClipComment(
+        owner,
+        project.id,
+        clip.id,
+        { idempotencyKey: "mention-before", body: `Ask @${username}.` },
+      );
+      const oldIdentity = {
+        id: discord.userId,
+        handle: username,
+        displayName: username,
+      };
+      expect(oldComment.author).toEqual(oldIdentity);
+      expect(oldMention.mentions).toEqual([oldIdentity]);
+      await observe("new.name", "2026-12-26T12:01:00.000Z");
+      const newIdentity = { ...oldIdentity, displayName: "new.name" };
+      expect(
+        (
+          await catalog.listProjectInvitations(owner, project.id, true, true)
+        )[0],
+      ).toMatchObject({ id: invitation.id, invitee: newIdentity });
+      const roster = await catalog.listProjectMembers(owner, project.id);
+      expect(roster.find((row) => row.userId === discord.userId)).toMatchObject(
+        {
+          user: newIdentity,
+          displayName: "new.name",
+          verifiedEmail: null,
+        },
+      );
+      const ownRow = (
+        await catalog.listProjectMembers(discord, project.id)
+      ).find((row) => row.userId === discord.userId);
+      expect(ownRow).toMatchObject({ user: newIdentity });
+      expect(ownRow).not.toHaveProperty("verifiedEmail");
+      expect(
+        await catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          oldComment.id,
+        ),
+      ).toEqual(oldComment);
+      expect(
+        await catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          oldMention.id,
+        ),
+      ).toEqual(oldMention);
+      expect(
+        (
+          await catalog.createClipComment(discord, project.id, clip.id, {
+            idempotencyKey: "discord-after",
+            body: "After rename",
+          })
+        ).author,
+      ).toEqual(newIdentity);
+      expect(
+        (
+          await catalog.createClipComment(owner, project.id, clip.id, {
+            idempotencyKey: "mention-after",
+            body: `Ask @${username}.`,
+          })
+        ).mentions,
+      ).toEqual([newIdentity]);
+      expect(
+        (await database.query("SELECT * FROM verified_member_emails")).rows,
+      ).toEqual([]);
+    },
+  );
+
   it("preserves historical author and mention snapshots across a profile rename and handle reuse", async () => {
     const { catalog } = await authorityCatalog();
     const owner = authorityActor("rename-owner");
@@ -22014,16 +22463,18 @@ describe("project rights basis", () => {
       f.batch("PaidSpeech1", { transcriptionExecutionPolicy: cloudPolicy }),
     );
     await f.refuse(() =>
-      f.batch("PaidTransl1", { translationConsent: consent }),
+      f.batch("PaidTransl1", { translationConsent: consent }, "ro"),
     );
 
     await confirmRightsBasis(f.catalog, f.owner, f.project.id);
     const paid = await f.batch("PaidSpeech1", {
       transcriptionExecutionPolicy: cloudPolicy,
     });
-    const translated = await f.batch("PaidTransl1", {
-      translationConsent: consent,
-    });
+    const translated = await f.batch(
+      "PaidTransl1",
+      { translationConsent: consent },
+      "ro",
+    );
     const asking = await f.batch(
       "PaidAsking1",
       { transcriptionExecutionPolicy: cloudPolicy },
