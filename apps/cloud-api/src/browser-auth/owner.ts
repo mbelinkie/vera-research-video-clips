@@ -149,6 +149,7 @@ export function createOwnerEntry(options: {
       matches(session.id, readCookie(request.headers.cookie, cookie))
         ? {
             key: digestSecret(session.id),
+            subject,
             csrf: session.csrf,
             lastMomentMs: session.created + options.sessionAbsoluteMs,
           }
@@ -181,7 +182,7 @@ export function createOwnerEntry(options: {
       async register() {
         throw denied();
       },
-      routes(app) {
+      routes(app, _downtime, authoringGated) {
         app.addHook("onRequest", async (request, reply) => {
           reply
             .header("cache-control", "no-store")
@@ -238,6 +239,9 @@ export function createOwnerEntry(options: {
               csrfToken: csrf,
               ...(options.authoringAvailable
                 ? { authoringAvailable: true }
+                : {}),
+              ...(authoringGated
+                ? { authoringGated: authoringGated(request) }
                 : {}),
             };
           } catch (error) {

@@ -2,6 +2,9 @@
 // tall portrait pages (such as a captured web page) fit by width.
 export const isTallPdfPage = (width, height) => height > 2 * width;
 
+// Shared embedded-image decode limit (independent of the page canvas).
+export const maxPdfImagePixels = 16_000_000;
+
 export const maxPdfPictureWidth = 2560;
 export const maxPdfPictureHeight = 8192;
 export const maxPdfPicturePixels = 5_010_000;

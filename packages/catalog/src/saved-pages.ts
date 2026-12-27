@@ -71,6 +71,8 @@ type Pinned = {
   object_version_id: string;
   sha256: string;
   byte_size: number;
+  published_project_id?: string | null;
+  published_owner_id?: string | null;
 };
 
 async function readPinned(
@@ -401,7 +403,12 @@ export async function readSavedPageWords(
   const page = mapPage(row);
   const object = await readPinned(
     store,
-    savedPageObjectKey(projectId, savedPageId, "words", row.sha256),
+    savedPageObjectKey(
+      row.published_project_id ?? projectId,
+      row.published_owner_id ?? savedPageId,
+      "words",
+      row.sha256,
+    ),
     row,
     wordsType,
   );
@@ -425,7 +432,7 @@ export async function readSavedPageStrip(
   index: number,
 ) {
   const { rows } = await db.query<Pinned & { mime_type: StripMimeType }>(
-    `SELECT object_key,object_version_id,sha256,byte_size,mime_type
+    `SELECT object_key,object_version_id,sha256,byte_size,mime_type,published_project_id,published_owner_id
      FROM library_saved_page_strips
      WHERE project_id=$1 AND saved_page_id=$2 AND strip_index=$3`,
     [projectId, savedPageId, index],
@@ -434,7 +441,12 @@ export async function readSavedPageStrip(
   if (!row) throw new CatalogNotFoundError("Saved page not found.");
   return readPinned(
     store,
-    savedPageObjectKey(projectId, savedPageId, index, row.sha256),
+    savedPageObjectKey(
+      row.published_project_id ?? projectId,
+      row.published_owner_id ?? savedPageId,
+      index,
+      row.sha256,
+    ),
     row,
     row.mime_type,
   );

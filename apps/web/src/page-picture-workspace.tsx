@@ -42,6 +42,10 @@ const addPageControl = '[data-f="addpage"]';
 const unavailable = '[data-addto], [data-f="addpage"]';
 const wordsControl = '[data-f="m-words"]';
 
+type CapturedBoxDraft = PageBoxDraft & {
+  capture: DisplayPage["revision"]["capture"];
+};
+
 const groupControls =
   "[data-move], [data-remove], [data-rename], [data-rmgroup]";
 
@@ -220,7 +224,7 @@ export function PagePictureWorkspace({
   const ownEditTarget = useRef<DisplayPage | undefined>(undefined);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState<string>();
-  const [boxDraft, setBoxDraft] = useState<PageBoxDraft>();
+  const [boxDraft, setBoxDraft] = useState<CapturedBoxDraft>();
   const [rename, setRename] = useState<{ groupId: string; name: string }>();
   useLayoutEffect(() => {
     setEditBusy(false);
@@ -339,6 +343,7 @@ export function PagePictureWorkspace({
         setRefused(false);
         setDisplayed({ page: target, url: candidateUrl });
         setRename(undefined);
+        setEditError(undefined);
         if (
           ownEditTarget.current &&
           sameDisplayedHead(ownEditTarget.current, target)
@@ -431,20 +436,48 @@ export function PagePictureWorkspace({
     },
   });
   const reviewing = !!review.view?.entered;
+  // A newer revision of this same Page is not a new draft scope. Keep the
+  // unsaved coordinates and destination until the editor confirms or cancels.
   useLayoutEffect(() => {
     setBoxDraft(undefined);
   }, [
     active?.projectId,
     active?.sourceId,
     active?.id,
-    active?.head.revision,
-    active?.head.revisionHash,
+    request,
+    actor,
     reviewing,
     canWrite,
   ]);
   useEffect(() => {
     if (reviewing) setSpot(false);
   }, [reviewing]);
+  const capture = active?.revision.capture;
+  const draftCaptureChanged =
+    !!boxDraft &&
+    !!capture &&
+    (boxDraft.capture.captureId !== capture.captureId ||
+      boxDraft.capture.rasterDigest !== capture.rasterDigest ||
+      boxDraft.capture.width !== capture.width ||
+      boxDraft.capture.height !== capture.height);
+  const destination = active?.revision.groups.find(
+    (group) => group.id === boxDraft?.groupId,
+  );
+  const draftNotice =
+    boxDraft && active && canWrite && !reviewing
+      ? draftCaptureChanged
+        ? "The saved picture changed. Your unsaved box is kept, but its coordinates belong to the previous picture. Cancel it before drawing on the new picture."
+        : boxDraft.groupId !== "__new" && !destination
+          ? boxDraft.editing
+            ? "The highlight group being edited no longer exists. Your unsaved box is kept; cancel it before starting another edit."
+            : "The destination group no longer exists. Your unsaved box is kept; choose another group or create a new one."
+          : boxDraft.editing &&
+              !destination?.regions.some(
+                (region) => region.id === boxDraft.id && region.kind === "box",
+              )
+            ? "The highlight region being edited no longer exists in that group. Your unsaved box is kept; cancel it before starting another edit."
+            : undefined
+      : undefined;
   const canEditGroups =
     !!active &&
     !!url &&
@@ -452,6 +485,7 @@ export function PagePictureWorkspace({
     !editBusy &&
     !switching &&
     !reviewing &&
+    !draftCaptureChanged &&
     !!page &&
     sameDisplayedHead(active, page) &&
     !failure &&
@@ -527,10 +561,14 @@ export function PagePictureWorkspace({
     }
   }
 
-  function newBoxDraft(box: ReviewBox | undefined): PageBoxDraft {
-    const groups = active?.revision.groups ?? [];
+  function newBoxDraft(
+    page: DisplayPage,
+    box: ReviewBox | undefined,
+  ): CapturedBoxDraft {
+    const groups = page.revision.groups;
     return {
       id: crypto.randomUUID(),
+      capture: page.revision.capture,
       box,
       groupId:
         groups.find((g) => g.id === groupId)?.id ?? groups[0]?.id ?? "__new",
@@ -540,26 +578,26 @@ export function PagePictureWorkspace({
   }
 
   function startBox() {
-    if (!canEditGroups) return;
+    if (!canEditGroups || !active) return;
     setSpot(false);
     setRename(undefined);
     setBoxDraft((current) =>
-      current && !current.editing ? current : newBoxDraft(undefined),
+      current && !current.editing ? current : newBoxDraft(active, undefined),
     );
   }
 
   function drawBox(box: ReviewBox) {
-    if (!canEditGroups) return;
+    if (!canEditGroups || !active) return;
     setSpot(false);
     setRename(undefined);
     setBoxDraft((current) =>
-      current ? { ...current, box } : newBoxDraft(box),
+      current ? { ...current, box } : newBoxDraft(active, box),
     );
   }
 
   function editBox(id: string, regionId: string) {
-    if (!canEditGroups) return;
-    const region = active?.revision.groups
+    if (!canEditGroups || !active) return;
+    const region = active.revision.groups
       .find((g) => g.id === id)
       ?.regions.find((r) => r.id === regionId);
     if (region?.kind !== "box") return;
@@ -568,6 +606,7 @@ export function PagePictureWorkspace({
     setGroupId(id);
     setBoxDraft({
       id: region.id,
+      capture: active.revision.capture,
       groupId: id,
       box: region.box,
       newName: "",
@@ -688,7 +727,7 @@ export function PagePictureWorkspace({
           url={url}
           groupId={groupId}
           spot={spot}
-          draft={boxDraft}
+          draft={draftCaptureChanged ? undefined : boxDraft}
           drawing={canEditGroups && !spot}
           onDraw={drawBox}
         />
@@ -883,17 +922,20 @@ export function PagePictureWorkspace({
               onDraw={review.draw}
             />
           ) : !reviewing && active && boxDraft && canWrite ? (
-            <BoxFields
-              key={boxDraft.id}
-              box={boxDraft.box}
-              capture={active.revision.capture}
-              enabled={canEditGroups}
-              label="Drawn box in native pixels"
-              onDraw={(box) => {
-                if (canEditGroups)
-                  setBoxDraft((current) => current && { ...current, box });
-              }}
-            />
+            <>
+              <BoxFields
+                key={boxDraft.id}
+                box={boxDraft.box}
+                capture={boxDraft.capture}
+                enabled={canEditGroups}
+                label="Drawn box in native pixels"
+                onDraw={(box) => {
+                  if (canEditGroups)
+                    setBoxDraft((current) => current && { ...current, box });
+                }}
+              />
+              {draftNotice && <span role="alert">{draftNotice}</span>}
+            </>
           ) : (
             values.draftExcerpt
           )

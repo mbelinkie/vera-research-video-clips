@@ -48,6 +48,7 @@ export function ownerAuthoringAddress(
     !session?.authenticated ||
     !session.registered ||
     session.authoringAvailable !== true ||
+    session.authoringGated !== false ||
     !admittedProjectId
   )
     return undefined;

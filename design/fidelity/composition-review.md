@@ -37,11 +37,11 @@ enroll the defect it introduces. Once a fix lands the run names the entries to
 delete. Cut-off, overlap and cover are measured on the controls visible without
 scrolling; text, spacing, type size and vertical clipping still need a person
 to look at the pictures.
-The proposed 88px toolbar diagnostic is still pending, now with #792. #733
+The proposed 88px toolbar diagnostic is still pending, now with #768. #733
 rebuilt the toolbar and closed; it measures 56px, or 69px at 125% zoom. The
 88px is a compactness investigation threshold, **not** a Producer-approved
 pixel baseline. Existing Sources list-fill tests do not constrain that
-toolbar's own height. #792 settles the area's status in a reviewed change.
+toolbar's own height. #768 settles the area's status in a reviewed change.
 
 The continuity check compares the manifest to the accepted first parent in
 CI. A removed area/profile, changed authority/selector/requirement, or changed
@@ -50,12 +50,38 @@ revision and independent evidence, not a new screenshot or exception.
 The existing behavior-evidence names are pointers to tests, not current
 results or a substitute for testing actual actions at the pinned SHA.
 
+## Controls that are drawn but switched off
+
+`unavailableControls` in `composition.json` names every control that looks
+finished but is off because nobody has connected it, with the open ticket that
+will. `npm test` compares the list with the code: an unlisted one fails, and so
+does an entry whose control now works. The nightly verifiers fail if a ticket is
+closed. A control that is off for a role, a missing file or a running save is
+not one of these.
+
+The check finds these controls in three ways: the words they show, such as
+"Coming later"; a control that is always off, whatever it says; and each Project
+settings card that gives a reason. A new wording has to be added to `WORDINGS`
+in `scripts/unavailable-controls.mjs`. Not caught: a control that looks on but
+does nothing, and one switched off by a condition that is always true, unless
+its words are known.
+
+A ticket for a screen closes only when each control on it works, or has its own
+open ticket here.
+
 ## Protected finish lane
 
-For changes affecting rendered UI, independently identify affected manifest
-areas (including surrounding shell, popovers and changed downstream
-workflows). Download the composition artifact for the exact candidate and authenticated checkout SHA,
-inspect actual full-window PNGs with an image-capable reviewer and exercise
+A pull request changes a screen if it can change what people see or do in
+Research. Workflow files under `.github/workflows/`, infrastructure under
+`infra/`, plain Markdown documentation and recognized test files affect no
+screen. Markdown that supplies in-app help or empty-screen text can change a
+screen. A change to a file used by a known screen affects its listed areas.
+Shared styles, shell code and any unclear path require review of every area.
+Check both names when a file moves and the old name when it is deleted.
+
+For affected screens, download the composition artifact for the exact
+candidate and authenticated checkout SHA. Inspect actual full-window PNGs
+with an image-capable reviewer and exercise
 ordinary controls with generated fixtures. Inspect both supported widths,
 wide and narrow/large-text profiles. Review the matching design authority
 and record actual geometry, scrolling, focus, wrapping and clipping.
@@ -71,10 +97,9 @@ BLOCKED, record the prerequisite and next action; for explicitly deferred
 work, link the issue and authorized scope decision. Those states are not
 PASS. Do not claim a comprehensive review from this initial inventory.
 
-**Not enforced yet.** Nothing calls the verifier below, so a missing receipt
-does not stop a merge today. #798 owns that. Check cannot do it as it stands:
-the receipt describes pictures taken by the same run, and Check cannot tell who
-wrote it. Until #798 lands, the reviewer runs the verifier by hand.
+Nothing enforces the visual receipt at merge today. #798 owns merge
+enforcement, receipt storage and reviewer identity. The reviewer currently
+runs the verifier by hand after the pictures are available.
 
 The verifier's interface:
 
@@ -99,8 +124,15 @@ parents, verify the candidate is the second parent, and pass those identities
 explicitly; do not derive them from the supplied report or receipt. Reject
 stale run/base linkage. Legacy reports cannot be relabeled as candidate evidence.
 
-Supply affected area IDs independently of the receipt. JSON receipt fields:
-`sha` (candidate), `checkoutSha` (actual inspected commit), `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
+Use `requiredCompositionReviewAreas` from `scripts/composition-review-scope.mjs`
+with the complete changed-file list, including old and new paths, and the file
+count from the diff source. Pass every resulting ID from `composition.json`'s
+`areas` list to the verifier. For IDs in `separateAreas`, inspect the pictures
+from each area's listed capture script. The caller skips the verifier when no
+area from `areas` is affected. Passing an empty area list is a usage error.
+
+The JSON receipt records `sha` (candidate), `checkoutSha` (actual inspected
+commit), `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
 has `area`, `profile`, `image`, `imageSha256`, `renderer`, `role`,
 `visual`, `observedLayout`, `evidence`, `controls` and `workflow`.
 Each control has its report inventory `index` and `name`, plus `action`,
@@ -112,8 +144,7 @@ but the case must repeat its exact text in its own `knownFindings` list;
 `visual: "PASS"` then means nothing else is wrong. Its control still needs a
 passing action. The finish lane must independently authenticate reviewer
 identity and actual artifact linkage; JSON assertions alone do not prove
-independence. Under this policy a missing receipt is non-pass for affected UI,
-not a blanket block on unrelated backend or plain-Markdown changes.
+independence.
 
 Do not grant the protected review status for affected UI based solely on
 the automatic geometry gate. #798 decides where the verifier is called before
@@ -124,7 +155,10 @@ Conductor.
 
 Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
-inventory below. `pendingIssue` in `composition.json` names the same ticket.
+inventory below. #791, #792, #793, #796 and #797 were run again on December 26,
+2026: [results](../../docs/evidence/recheck-734-closeout.md). Their areas stay
+`pending`, and `pendingIssue` now names the "Fresh eyes" ticket that goes over
+the same screens next: #768, #769 or #770.
 
 | Family                                            | Captured now                                                           | Owner                                |
 | ------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------ |
@@ -136,7 +170,7 @@ inventory below. `pendingIssue` in `composition.json` names the same ticket.
 | Add a source                                      | Empty Link tab; 21 states by their own script                          | #796                                 |
 | Project settings                                  | Members                                                                | #735                                 |
 | Sign-in, first visit, Home, no access             | 28 states, by their own script                                         | #797                                 |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it                                      | #798                                 |
+| Receipt enforced before merge                     | Verifier runs by hand                                                  | #798                                 |
 | Controls hidden behind another part of the screen | Checked in every area, since #792                                      | #792                                 |
 
 Paid or live providers, native Resolve and real data need their own scoped
@@ -187,35 +221,36 @@ Results, pictures and roles are in `docs/evidence/recheck-797.md`. These areas
 are under `separateAreas` in `composition.json`. `capture-recheck-797.mjs`
 takes their pictures by hand; the required Check does not run it.
 
-| Entry                                                              | State  | Evidence or gap                                                                     |
-| ------------------------------------------------------------------ | ------ | ----------------------------------------------------------------------------------- |
-| Sign in, Try again, Try now, Sign in again                         | Tested | BA "RS-DF-22", "631 unavailable session checks"; 12-hour time, BA "631" (#802)      |
-| Session ended with a project open                                  | Gap    | Replaces the project; the small notice is #772                                      |
-| Your name: Continue, Sign out                                      | Tested | BA "573 onboarding", "538"                                                          |
-| New project: Name, Description, Cancel, Create                     | Tested | BA "611 Home dialog validates", "RS-DF-10 dialog New project"                       |
-| Project list: open a project, members list                         | Tested | BA "611 Home list, search, role"; 760px, BA "801 narrow Home" (#801)                |
-| Search projects, Clear search, Sort: Last update, Name             | Tested | BA "611 Home list, search, role"; shown from eight projects                         |
-| Last update and Authoring columns, "New since you last opened"     | Off    | "Last update unavailable" and "Coming later"; #306                                  |
-| Projects didn't load: Try again                                    | Tested | BA "611 Home loading, definite list failure"                                        |
-| No access: Go to your projects                                     | Tested | BA "Not a member: Go to your projects leaves the link"                              |
-| Access check failed: Retry, Go to your projects                    | Tested | BA "RS-DF-10 linked membership failure"; styled, BA "800 access check" (#800)       |
-| Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home"               |
-| Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; WS "803 Desktop with no project" (#803) |
+| Entry                                                              | State  | Evidence or gap                                                                                                         |
+| ------------------------------------------------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------- |
+| Sign in, Try again, Try now, Sign in again                         | Tested | BA "RS-DF-22", "631 unavailable session checks"; 12-hour time, BA "631" (#802)                                          |
+| Session ended with a project open                                  | Tested | BA "RS-772"; a small notice over the project, with unsaved work listed (#772)                                           |
+| Your name: Continue, Sign out                                      | Tested | BA "573 onboarding", "538"                                                                                              |
+| New project: Name, Description, Cancel, Create                     | Tested | BA "611 Home dialog validates", "797 New project pressed while Home is loading"; does nothing if the list failed, #1061 |
+| Project list: open a project, members list                         | Tested | BA "611 Home list, search, role"; 760px, BA "801 narrow Home" (#801)                                                    |
+| Search projects, Clear search, Sort: Last update, Name             | Tested | BA "611 Home list, search, role"; shown from eight projects                                                             |
+| Row ⋯: Mark as released, Archive, Delete                           | Tested | `project-closure.spec.ts` (#980); on a line of its own at 900px and narrower, #1060                                     |
+| Last update and Authoring columns, "New since you last opened"     | Off    | "Last update unavailable" and "Coming later"; #306                                                                      |
+| Projects didn't load: Try again                                    | Tested | BA "611 Home loading, definite list failure"                                                                            |
+| No access: Go to your projects                                     | Tested | BA "Not a member: Go to your projects leaves the link"                                                                  |
+| Access check failed: Retry, Go to your projects                    | Tested | BA "RS-DF-10 linked membership failure"; styled, BA "800 access check" (#800)                                           |
+| Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home"                                                   |
+| Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; WS "803 Desktop with no project" (#803)                                     |
 
 ### Project settings: #735
 
 | Entry                                                              | State      | Evidence or gap                                                                      |
 | ------------------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------ |
-| Members                                                            | Tested     | BA "dialog Project settings"                                                         |
-| Narration pace, Delivery                                           | Gap        | They open placeholder text, not settings                                             |
-| Invite: email, role (Producer, Editor, Researcher, Viewer), Invite | Tested     | BA "owner sharing"; **Invite is cut off** at every size                              |
+| Members                                                            | Tested     | BA "dialog Project settings"; r7 panel since #735                                    |
+| General, Paid services, Research & script, Video & audio           | #735       | The r7 panel replaced the placeholders; #735 checks each setting                     |
+| Invite: email, role (Producer, Editor, Researcher, Viewer), Invite | Tested     | BA "owner sharing"; no longer cut off at any size                                    |
 | Pending invitation: Withdraw                                       | Unit       | `vera-project-settings-long-roster.test.ts`                                          |
 | Member role: Producer, Editor, Researcher, Viewer                  | Tested     | BA "owner sharing"                                                                   |
 | Member ⋯: Remove from project…                                     | Tested     | BA "owner sharing"                                                                   |
 | Member ⋯: Leave project…                                           | Unit       | `vera-project-settings-values.test.ts`                                               |
 | Hand ownership on…, Make owner                                     | None found | BA proves the server's transfer, not these buttons                                   |
 | Open to join, Turn on                                              | Unit       | `vera-project-settings-values.test.ts`; the browser test only reaches it by keyboard |
-| Close                                                              | Tested     | Out of reach at 760px with 125% zoom                                                 |
+| Close                                                              | Tested     | In reach at every size                                                               |
 
 ### Sources: #792
 
@@ -248,14 +283,14 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 | Export status: All, not requested, queued, processing, complete, failed, canceled | Tested | RC "export filter opens the exact clip"; each option in the recheck                                                    |
 | Show hidden, Back to Library, Undo                                                | Tested | RC "hides a Library item from the ⋯ menu"                                                                              |
 | Item ⋯: Hide, Unhide                                                              | Tested | RC "hides a Library item", "item menu closes on a press"; Off for a Viewer                                             |
-| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio                                                       |
+| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio, #1058                                                |
 | Previous, Next, Close, Play, Pause, Open source                                   | Tested | RC "opens each kind's detail", "opened far down the list", "Next and Previous carry the open item across pages" (#809) |
 | Copy quote or excerpt + citation                                                  | Tested | Each kind in the recheck; `library-detail-values.test.ts`                                                              |
 | Add or edit quoted person                                                         | Tested | RC "Offline source Type a quote"                                                                                       |
 | Edit notes and Topics                                                             | Tested | RC "Library edits exact clip metadata"                                                                                 |
 | Export, Web: preset, rights, Start export, Cancel, Try again                      | Tested | RC "#566 web Library export"                                                                                           |
-| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand                                                                                      |
-| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel in the recheck; changing the destination is Off                                    |
+| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand; #1057                                                                               |
+| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel in the recheck; changing the destination is Off, #1059                             |
 
 ### Video source and new clip: #794
 
@@ -307,7 +342,7 @@ not run it.
 | Link: address, Why this source?, Add source, Cancel      | Tested  | RC "Add source sends the full link", "Add web page attaches Why"                     |
 | Link: Bulk add                                           | Tested  | RC "explicit YouTube bulk review", "Bulk add menus sit side by side"; type size #768 |
 | Link: YouTube search                                     | Tested  | WS "Add source search hands off", RC "YouTube search keeps one footer" (#776)        |
-| File, Web: Open in Desktop                               | Off     | Says why on hover or focus; RC "Add dialog branches"                                 |
+| File, Web: Open in Desktop                               | Off     | Says why on hover or focus; RC "Add dialog branches"; #1057                          |
 | File, Web: File copy or preview                          | Tested  | RC "Add source sends the full link"; both saved and reopened in the #796 recheck     |
 | File, Desktop: choose a file, Add by reference           | Tested  | WS "desktop staged file picker"                                                      |
 | Typed: Article, Book, fields, Save, Save and add another | Tested  | RC "Typed Add Save and add another", TQ                                              |
@@ -334,7 +369,7 @@ Before and after pictures are in `docs/evidence/r-734-*.png`.
 | Library's first item started at 391px, now 273px (#812); r14 has 199px. Topic, Export status and Logger row above it | BLOCKED   | Producer decides whether those filters stay, then #769                                                                                        |
 | Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                                         | Fixed     | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it                                           |
 | Text size takes its own row above Library and source detail too                                                      | Fixed     | #812; it shares a row in Library and every open source                                                                                        |
-| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | FAIL      | #735; listed as `knownFindings`                                                                                                               |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | Fixed     | The r7 panel (#735). The Check found none of it on December 26                                                                                |
 | "Bulk add" in larger type than the rest of Add a source                                                              | FAIL      | #768; r14 has no such button to match                                                                                                         |
 | "Log to …", Topics and Context below New clip in larger type, tight under the rule                                   | FAIL      | #771                                                                                                                                          |
 | Page picture: Text / Page picture / Details tabs in larger type than the header below them                           | FAIL      | #771                                                                                                                                          |

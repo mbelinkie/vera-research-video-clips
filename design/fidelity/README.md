@@ -259,22 +259,24 @@ differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632, #735).** `research.account.members-first-invite`, both
-`members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
-at both sizes against `tl1106-settings-r7`, the approved 920-wide Project
-settings window. r7 has one Members state, so its own controls reach each view.
-The app keeps its own words in seven places, each a named exception that masks
-only its lines of text: `members-735-editor-description` and the six
-`members-632-*` ones the Producer signed off on 2026-12-23. These regions set
-`plainBackdrop: true`: before capture, both sides replace the page behind the
-floating panel with one flat colour and square off the design's simulated
-window, because both show in the pixels around the panel's rounded corners. The
-panel, its corners, border and shadow are still compared exactly.
-`validateRegionMap` limits the setting to these panels.
-`research.account.members-conflict` is also compared with r7 and stays
-`pending`, as do the other Members views.
+**Members views (#632, #735, #516).** Fifteen Members views are `locked` at
+both sizes against `tl1106-settings-r7`, the approved 920-wide Project settings
+window. r7 has one Members state, so its own controls reach each view. The app
+keeps its own words in seven places, each a named exception that masks only its
+lines of text: `members-735-editor-description` and the six `members-632-*` ones
+the Producer signed off on 2026-12-23. These regions set `plainBackdrop: true`:
+before capture, both sides replace the page behind the floating panel with one
+flat colour and square off the design's simulated window, because both show in
+the pixels around the panel's rounded corners. The panel, its corners, border
+and shadow are still compared exactly. `validateRegionMap` limits the setting to
+these panels.
 
-All the other Members views are compared with r7 too (#918). Four of them,
+Six stay `pending`, each for words or privacy the Producer has not accepted:
+`members-editor-view`, `members-researcher-view`, `members-viewer`,
+`members-invite-sent`, `members-conflict` and `members-open-to-join`. Their notes
+in `regions.json` say what differs.
+
+Four of the locked views,
 `members-20`, `members-long`, `members-owner-long` and `members-pending`, show
 rosters that the r7 file still draws but its State menu does not list. They
 set `design.membersRosterPreset`, which calls the design's own `apply(name)`

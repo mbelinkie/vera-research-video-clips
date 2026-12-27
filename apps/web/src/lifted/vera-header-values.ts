@@ -47,6 +47,7 @@ export type VeraHeaderInput = {
   sync: "synced" | "failed";
   onGoHome?(): void;
   authoringHref?: string | undefined;
+  authoringGated?: boolean | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   ui?: VeraHeaderUi;
@@ -93,7 +94,10 @@ const prevent = (event?: { preventDefault?: () => void }) =>
 export function headerControlReason(
   control: "authoring" | "view" | "gear" | "home",
   mounted: boolean,
+  /** The account's rollout gate (#306), with the approved design's words. */
+  authoringGated = false,
 ): string | undefined {
+  if (control === "authoring" && authoringGated) return "Not available yet";
   if (control === "view" || (control === "authoring" && !mounted))
     return "Coming later";
   if (mounted) return undefined;
@@ -104,7 +108,9 @@ export function headerControlReason(
 
 export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   const { wide } = input;
-  const authoringEnabled = Boolean(input.authoringHref && !input.home);
+  const authoringEnabled = Boolean(
+    input.authoringHref && !input.home && !input.authoringGated,
+  );
   const ui = input.ui ?? { open: null, naTip: false, gearTip: false };
   const setUi = input.onUi ?? (() => {});
   const role = ROLE[input.role];

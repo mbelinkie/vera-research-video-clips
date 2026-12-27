@@ -67,6 +67,10 @@ export type ResearchFrameHeaderProps = Readonly<{
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
+  /** The server says Authoring is closed to this person for now (#306). */
+  authoringGated?: boolean | undefined;
+  /** Names the person's next project can't have; the server decides. */
+  ownProjectNames?: readonly string[] | undefined;
   /** Native-only interim account and local setup controls, reached from Account. */
   nativeAccount?: { content: ReactNode; unreadCount: number };
   projectSwitcher?: {
@@ -249,11 +253,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     }
   }, [props.sync]);
 
+  const authoringDisabled = !props.authoringHref || props.authoringGated;
   const reasonFor = (control: Element) =>
     control.matches('[data-mode="authoring"]')
       ? headerControlReason(
           "authoring",
           Boolean(props.authoringHref && !props.home),
+          props.authoringGated,
         )
       : control.matches("[data-vs-btn]")
         ? headerControlReason("view", false)
@@ -503,18 +509,16 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           key={actions.scopeKey + ":" + currentProjectAction}
           action={currentProjectAction}
           actions={actions}
-          ownProjectNames={
-            props.projectSwitcher?.projects.map((project) => project.name) ?? []
-          }
+          ownProjectNames={props.ownProjectNames ?? []}
           onClose={closeProjectAction}
         />
       )}
-      {!tip?.authoring && !props.home && !props.authoringHref && (
+      {!tip?.authoring && !props.home && authoringDisabled && (
         <span id="na-tip" className="visually-hidden">
-          Coming later
+          {headerControlReason("authoring", false, props.authoringGated)}
         </span>
       )}
-      {tip && (!tip.authoring || !props.authoringHref) && (
+      {tip && (!tip.authoring || authoringDisabled) && (
         <span
           role="tooltip"
           id={tip.authoring ? "na-tip" : undefined}

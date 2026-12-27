@@ -348,7 +348,7 @@ export async function readExtensionCaptureAsset(
 ) {
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT revision_id,object_key,object_version_id,sha256,byte_size,mime_type,
-       width,height,normalized_rectangles,pixel_rectangles,provenance
+       width,height,normalized_rectangles,pixel_rectangles,provenance,published_project_id,published_owner_id
      FROM extension_capture_assets
      WHERE project_id=$1 AND capture_id=$2 AND role=$3 AND ($4::uuid IS NULL OR revision_id=$4)`,
     [projectId, captureId, role, revisionId ?? null],
@@ -359,7 +359,12 @@ export async function readExtensionCaptureAsset(
   const versionId = String(row.object_version_id);
   if (
     key !==
-    extensionCaptureObjectKey(projectId, captureId, role, String(row.sha256))
+    extensionCaptureObjectKey(
+      String(row.published_project_id ?? projectId),
+      String(row.published_owner_id ?? captureId),
+      role,
+      String(row.sha256),
+    )
   )
     throw new ExtensionCaptureAssetUnavailable();
   const object = await store.get(key, versionId).catch(storageFailure);

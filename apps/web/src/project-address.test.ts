@@ -64,10 +64,15 @@ it("offers the canonical Authoring address only for a configured owner session a
     user: { id: "owner", displayName: "Fixture" },
     csrfToken: "a".repeat(43),
     authoringAvailable: true,
+    authoringGated: false,
   });
   expect(ownerAuthoringAddress(true, session, project)).toBe(
     `/p/${project}/authoring`,
   );
+  for (const authoringGated of [true, undefined]) {
+    const gated = BrowserSessionSchema.parse({ ...session, authoringGated });
+    expect(ownerAuthoringAddress(true, gated, project)).toBeUndefined();
+  }
   expect(ownerAuthoringAddress(false, session, project)).toBeUndefined();
   expect(ownerAuthoringAddress(true, session, undefined)).toBeUndefined();
   expect(

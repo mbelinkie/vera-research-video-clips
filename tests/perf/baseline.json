@@ -19,7 +19,7 @@
   "metrics": {
     "jsGzipBytes": 2387755,
     "startupJsGzipBytes": 351181,
-    "cssGzipBytes": 16645,
+    "cssGzipBytes": 20616,
     "sourcesColdMs": 521.0240880000001,
     "sourcesFilterMs": 381.2318670000004,
     "transcriptOpenMs": 565.1512710000006,

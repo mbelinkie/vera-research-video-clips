@@ -191,6 +191,11 @@ name. The real public host never satisfies the third, so a tunnel that dropped i
 headers is still refused. The Mac-only listener from #271 is never a tunnel target
 and refuses proxy headers itself, so Authoring works there: that is "from the Mac
 itself". The refusal is 403 `authoring_not_available`, before the session is read.
+The page address is the one exception (#306): it goes to the same project's
+`/p/<project>/research`, from the address alone, so it says nothing about whether
+the project exists. It does so without Authoring configured too. `/api/session` and
+`/api/home` report the same answer as `authoringGated`; there is no second switch
+and no list of people.
 
 ## 7. Configuration, off by default
 
@@ -232,6 +237,10 @@ with or without Authoring configured.
 - The front door answers from sessions in memory. Since #850 the hosted sign-in is also
   saved in one encrypted file, so a restart keeps it; the Mac-only launcher still ends.
   Every ended session goes through one function, which saves the file and tells Authoring.
+  Explicit browser logout first commits the session-key digest to the catalog (#966).
+  Admission checks that fence even for sessions loaded from a readable stale vault.
+  If the catalog cannot confirm revocation, logout returns an error without clearing
+  the cookie, so the browser can retry. The digest contains no cookie or provider token.
 - While Cognito cannot be reached, a session that is due for renewal is answered 503 and
   its live connection closes. Nobody is signed out, and signing out still works.
 
@@ -249,6 +258,26 @@ A fresh reviewer who did not write this attacked it with experiments.
 | 6   | Low to medium | "Counts only stored edits" was untrue                                                                                                                                   | Reworded, and accepted: see Activity                                                                                                                                                            |
 | 7   | Low to medium | One person could use up shared capacity                                                                                                                                 | The frame reader no longer copies; one large save at a time for each session; 16 live connections for each session                                                                              |
 | 8   | Low           | Order of the update hold, `content-length` on GET, missing response list, odd upstream statuses                                                                         | Corrected here and in the code. Unknown refusal codes become 503                                                                                                                                |
+
+### One person's share (#890)
+
+Every Authoring request except page files and signing out takes one of the person's
+20 running places (60 a project) **before** it may wait for a maintenance lease or
+ask the database anything. The person is read from the session in memory; that only
+decides whom to count. A request over the limit waits; past 100 waiting it is
+refused with 429. The place is given back once, when Authoring has answered, even if
+the browser left earlier: leaving early must not start more work. For the same reason
+Authoring hears of a request only once its whole body has arrived (large saves, one
+at a time for each session, are still passed on as they come).
+
+A live connection holds a place only until it is open. Its edits are paced where the
+relay already recognises them: past 40 in 2 seconds for one person, the stream is held
+at that edit and then goes on, so nothing is dropped, refused or reordered. Edits held
+when a browser leaves still follow it, for at most 30 seconds; ending access drops them. A person far past
+the limit who closes the tab while the page still says it is saving can lose what the
+browser had not sent yet, as with any unsaved page.
+
+`npm run front-door:busy-person` measures it over both real services.
 
 ## 12. As built
 

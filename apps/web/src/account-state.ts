@@ -10,9 +10,18 @@ const downtime = z
     canManage: z.boolean(),
     notice: PlannedDowntimeNoticeSchema.nullable(),
     unavailable: z.literal(true).optional(),
+    dismissedRevision: z.string().optional(),
   })
-  .transform(({ unavailable, ...projection }): PlannedDowntimeProjection =>
-    unavailable ? { ...projection, unavailable } : projection,
+  .transform(
+    ({
+      unavailable,
+      dismissedRevision,
+      ...projection
+    }): PlannedDowntimeProjection => ({
+      ...projection,
+      ...(unavailable ? { unavailable } : {}),
+      ...(dismissedRevision ? { dismissedRevision } : {}),
+    }),
   );
 export const BrowserSessionSchema = z.union([
   z.object({ authenticated: z.literal(false), registered: z.literal(false) }),
@@ -29,6 +38,8 @@ export const BrowserSessionSchema = z.union([
     user: z.object({ id: z.string().min(1), displayName: z.string() }),
     plannedDowntime: downtime.optional(),
     authoringAvailable: z.boolean().optional(),
+    /** Authoring is closed to this person for now (#306). */
+    authoringGated: z.boolean().optional(),
   }),
 ]);
 export type AccountScreen =

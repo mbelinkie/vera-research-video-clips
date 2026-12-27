@@ -16,7 +16,6 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import fastifyStatic from "@fastify/static";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import {
@@ -31,6 +30,7 @@ import {
 import { resolveExportSettings } from "@research-video/export-settings";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import type {
   IdentityProvider,
   VerifiedTokens,
@@ -59,6 +59,7 @@ if (
   mode !== "library-export" &&
   mode !== "library-extra-details" &&
   mode !== "local-video" &&
+  mode !== "transcript-pending" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
   throw new Error("Unknown isolated app fixture mode: " + mode);
@@ -166,8 +167,13 @@ const { project, pageSourceId } = await seedSampleProject(
   database,
   mode === "library-extra-details",
 );
-await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
-  createHash("sha256").update(bytes).digest("hex"),
+const releaseTranscript = await seedSampleTranscript(
+  catalog,
+  actor,
+  project.id,
+  store,
+  (bytes) => createHash("sha256").update(bytes).digest("hex"),
+  mode === "transcript-pending",
 );
 
 if (mode === "local-video") await seedLocalVideo(catalog, actor, project.id);
@@ -263,7 +269,8 @@ const pageFixture =
   homeMode ||
   mode === "library-export" ||
   mode === "library-extra-details" ||
-  mode === "local-video"
+  mode === "local-video" ||
+  mode === "transcript-pending"
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -275,7 +282,7 @@ const pageFixture =
       );
 const shellFixture = homeMode
   ? {}
-  : await seedShellFixture(catalog, catalogNow, pinClock);
+  : await seedShellFixture(catalog, catalogNow, pinClock, database);
 const homeProjects = homeMode
   ? await seedHomeFixture(catalog, catalogNow, homeMode)
   : undefined;
@@ -314,7 +321,15 @@ const app = createCloudApi({
   accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
 });
-await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
+if (releaseTranscript)
+  app.post("/api/fixture/release-transcript", async (request, reply) => {
+    if ((await auth.authenticate(request)).userId !== actor.userId)
+      return reply.code(403).send();
+    await releaseTranscript();
+    return reply.code(204).send();
+  });
+// As in production, so a reload of an open project works (#287).
+await registerWebApp(app, webRoot);
 const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
 
 proxy.on("request", (request, response) => {

@@ -52,8 +52,9 @@ const HEADER = MAGIC.length + SALT + IV + TAG;
 const MAX_BYTES = 32 * 1024 * 1024;
 
 /** One private AES-256-GCM file. It is kept out of the database and backups,
- * so restoring an old copy of either can never revive an ended sign-in. The
- * key comes from the server's own client secret: changing that secret makes
+ * and explicit logout is fenced separately by the catalog. Restoring an
+ * older catalog requires removing the vault. The key comes from the server's
+ * own client secret: changing that secret makes
  * the file unreadable, which signs everyone out. */
 export function createFileSessionVault(options: {
   path: string;
@@ -144,10 +145,16 @@ export function createFileSessionVault(options: {
         await rm(temp, { force: true }).catch(() => undefined);
         // The old file may still hold a sign-in that has just ended. Losing
         // them all at the next restart is safer than bringing that one back.
-        await rm(path, { force: true }).catch(() => undefined);
-        log(
-          "Sign-ins could not be saved; the next restart signs everyone out.",
-        );
+        try {
+          await rm(path, { force: true });
+          log(
+            "Sign-ins could not be saved; the next restart signs everyone out.",
+          );
+        } catch {
+          log(
+            "Sign-ins could not be saved or removed; a stale vault may remain.",
+          );
+        }
       }
     },
   };

@@ -162,6 +162,9 @@ jobs:
           retention-days: 30
       - name: Concurrent contributor adds and source navigation (#275)
         run: npm run test:source-dedup:browser
+      - name: Video transcript states (#794)
+        timeout-minutes: 3
+        run: node scripts/capture-video-recheck.mjs states --all
       - name: Signed-in Research #276 live arrivals (PGlite)
         run: npm run test:research-276:ci
       - name: Session expiry draft recovery (HTTPS BFF)

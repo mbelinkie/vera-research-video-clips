@@ -8,11 +8,16 @@ import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts"
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { SharedProjectCatalog } from "@research-video/catalog";
+import type {
+  CreateClaimedTranscriptUploadInput,
+  SharedProjectCatalog,
+} from "@research-video/catalog";
 import { prepareStill } from "@research-video/media/still-images";
 import {
   AudioPeakCount,
   AudioPreviewLimitMs,
+  TranscriptionJobPayloadSchema,
+  type ClaimedTranscriptionJob,
   type CreateItemRequest,
   type CreateSourceRequest,
 } from "@research-video/contracts";
@@ -753,13 +758,14 @@ type Store = {
   }): Promise<{ versionId: string }>;
 };
 
-/** Add the keywords and publish the video's English transcript. */
+/** Add the sample keywords and publish, or queue the video for a controlled release. */
 export async function seedSampleTranscript(
   catalog: SharedProjectCatalog,
   actor: Actor,
   projectId: string,
   store: Store,
   sha256: (bytes: Uint8Array) => string,
+  pending = false,
 ) {
   let set = (await catalog.listProjectKeywords(actor, projectId))
     .keywordSetVersion;
@@ -788,13 +794,79 @@ export async function seedSampleTranscript(
 
   const roofs = SAMPLE_SOURCES.find(({ key }) => key === "reflective-roofs")!;
   const youtubeVideoId = roofs.sourceIdentity!.providerMediaId;
-  const video = await catalog.addVideo(actor, projectId, {
+  const metadata = {
     youtubeVideoId,
     canonicalUrl: roofs.sourceIdentity!.canonicalUrl,
     title: roofs.bibliography.title!.value as string,
     durationMs: 862_000,
     sourceLanguage: "en",
+  };
+  const video = await catalog.addVideo(actor, projectId, metadata);
+  if (!pending) {
+    await publishSampleTranscript(
+      catalog,
+      actor,
+      projectId,
+      store,
+      sha256,
+      video,
+    );
+    return;
+  }
+
+  const batch = await catalog.createTranscriptionBatch(actor, {
+    projectId,
+    name: "Video recheck transcript",
+    options: {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: "force-generate",
+      executionLocation: "local",
+      priority: "normal",
+    },
+    items: [
+      {
+        ...metadata,
+        inputIndex: 0,
+        input: metadata.canonicalUrl,
+        status: "ready",
+        processingNeed: "transcription",
+      },
+    ],
   });
+  const item = batch.items[0];
+  if (
+    item?.state !== "queued" ||
+    item.catalogVideoId !== video.id ||
+    !item.jobId
+  )
+    throw new Error("Expected a queued transcription for the sample video");
+  return async () => {
+    const claimed = await catalog.claimTranscriptionJob(actor, "local", 600);
+    if (!claimed || claimed.job.id !== item.jobId)
+      throw new Error("Expected to claim the sample transcription");
+    await publishSampleTranscript(
+      catalog,
+      actor,
+      projectId,
+      store,
+      sha256,
+      video,
+      claimed,
+    );
+  };
+}
+
+async function publishSampleTranscript(
+  catalog: SharedProjectCatalog,
+  actor: Actor,
+  projectId: string,
+  store: Store,
+  sha256: (bytes: Uint8Array) => string,
+  video: { id: string; youtubeVideoId: string },
+  claimed?: ClaimedTranscriptionJob,
+) {
+  const { youtubeVideoId } = video;
   // The design's word times (line 182): each word 0.16 s + 0.045 s a letter,
   // 0.04 s apart, rounded to tenths; a pause after each sentence.
   const trackId = "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000001";
@@ -842,7 +914,7 @@ export async function seedSampleTranscript(
       videoId: youtubeVideoId,
       language: "en",
       kind: "english",
-      source: "youtube-manual",
+      source: claimed ? "generated" : "youtube-manual",
       provider: "fidelity-sample",
       timingPrecision: "word",
       schemaVersion: 1,
@@ -852,13 +924,29 @@ export async function seedSampleTranscript(
     segments,
     tokens,
   };
-  const grant = await catalog.createTranscriptUpload(actor, {
-    projectId,
-    catalogVideoId: video.id,
+  const uploadRequest: CreateClaimedTranscriptUploadInput = {
     lineageId: "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000002",
     version: 1,
     artifactTypes: ["english-normalized", "english-srt"],
-  });
+  };
+  const claim = claimed
+    ? { jobId: claimed.job.id, attempt: claimed.lease.attempt }
+    : undefined;
+  const languageDecision = claimed
+    ? TranscriptionJobPayloadSchema.parse(claimed.job.payload).languageDecision
+    : undefined;
+  const grant = claim
+    ? await catalog.createClaimedTranscriptUpload(
+        actor,
+        claim.jobId,
+        claim.attempt,
+        uploadRequest,
+      )
+    : await catalog.createTranscriptUpload(actor, {
+        ...uploadRequest,
+        projectId,
+        catalogVideoId: video.id,
+      });
   const upload = async <
     T extends "english-normalized" | "english-srt" | "manifest",
   >(
@@ -910,12 +998,17 @@ export async function seedSampleTranscript(
       jobId: grant.jobId,
       createdBy: actor.userId,
       createdAt: "2026-08-21T14:30:00.000Z",
+      ...(languageDecision ? { languageDecision } : {}),
       artifacts: [normalized, srt],
     }),
   );
-  await catalog.finalizeTranscript(actor, {
-    uploadId: grant.uploadId,
-    idempotencyKey: `fidelity:${transcriptId}`,
-    manifest,
-  });
+  await catalog.finalizeTranscript(
+    actor,
+    {
+      uploadId: grant.uploadId,
+      idempotencyKey: `fidelity:${transcriptId}`,
+      manifest,
+    },
+    claim,
+  );
 }

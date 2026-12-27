@@ -29,6 +29,7 @@ import {
   ClaimLoggedExportDeliveryResponseSchema,
   ExportSettingsPreviewRequestSchema,
   ProcessAcceptedLoggedExportRequestSchema,
+  LoggedExportAccessEndedCode,
   ProcessAcceptedLoggedExportResponseSchema,
   ReadinessReportSchema,
   ThisComputerStatusSchema,
@@ -123,9 +124,10 @@ import type {
   LocalExportWorkerIdentityRepository,
 } from "@research-video/db-local";
 import type { LocalExportOnceResult } from "./export-run-once.ts";
-import type {
-  LocalExportSupervisorSnapshot,
-  LocalExportSupervisor,
+import {
+  isLoggedExportAccessEnded,
+  type LocalExportSupervisorSnapshot,
+  type LocalExportSupervisor,
 } from "./export-supervisor.ts";
 import type { LocalRuntimeCoordinator } from "./local-runtime.ts";
 
@@ -2273,6 +2275,10 @@ export function createLocalAgent(
       }
 
       if (controller?.signal.aborted || execution.status === "canceled") {
+        // Nobody canceled this export; the project is gone for this person. The
+        // files it already made are theirs, so nothing is discarded (#1020).
+        const lost = (controller?.signal.reason as Error | undefined)?.cause;
+        if (isLoggedExportAccessEnded(lost)) throw lost;
         const reason =
           (controller?.signal.reason as { code?: unknown } | undefined)
             ?.code === "user_requested"
@@ -2713,6 +2719,7 @@ const SafeLocalErrorCodes = new Set([
   "invalid_tool",
   "launch_failed",
   "local_cache_integrity_failed",
+  LoggedExportAccessEndedCode,
   "logged_export_delivery_not_accepted",
   "logged_export_execution_ownership_mismatch",
   "logged_export_failure_cleanup_incomplete",
