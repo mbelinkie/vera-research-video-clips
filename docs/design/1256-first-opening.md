@@ -34,7 +34,8 @@ exists, the ordinary recovery applies, because people may already be working.
 This is the real catalog, not a copy: it is never dropped, and no person, project,
 member or script row is touched.
 
-An error without a crash goes through the same recovery at once.
+An error without a crash goes through the same recovery at once, before and after the gate
+opened. Only if that fails too does the operator have to run `shared-recover`.
 
 ## When it refuses, and changes nothing but a dead process's gate lock
 
@@ -73,7 +74,8 @@ A second agent reviewed the code and found four faults, each fixed with a test: 
 turned the tunnel on if the stop came after the record (its fix check then showed that
 launchd would do so anyway, hence the rule above); a catalog dropped just after its
 gate opened could not be let go; recovery's finishing half was not cut off in the tests;
-and a failure after the gate opened did not say what to run.
+and a failure after the gate opened did not say what to run. The pull request's own review
+then found that such a failure was not recovered at once, as promised above.
 
 ## Tests
 

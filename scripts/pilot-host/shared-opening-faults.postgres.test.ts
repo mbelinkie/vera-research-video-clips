@@ -323,26 +323,41 @@ describe
       expect(await fixture.everything()).toEqual(changed);
     });
 
-    it("says what to run if it opened but could not be finished", async ({
+    it("finishes at once if it opened but writing that down failed", async ({
       onTestFinished,
     }) => {
       const fixture = await start(onTestFinished);
       const { config } = fixture;
-      await expect(
-        activateShared(
-          {
-            ...hostFor(config),
-            writePlists: () => Promise.reject(new Error("disk full")),
-          },
-          {
-            database: config.database,
-            pictures: config.pictures,
-            staged: config.staged,
-            journalKey: randomBytes(32),
-            rehearse: () => Promise.resolve(config.approved),
-          },
-        ),
-      ).rejects.toThrow(/disk full.*shared-recover/u);
+      const before = await fixture.everything();
+      const input = {
+        database: config.database,
+        pictures: config.pictures,
+        staged: config.staged,
+        journalKey: randomBytes(32),
+        rehearse: () => Promise.resolve(config.approved),
+      };
+      const seen: string[] = [];
+      let full = 1;
+      const host = {
+        ...hostFor(config, seen),
+        writePlists: () =>
+          full-- > 0
+            ? Promise.reject(new Error("disk full"))
+            : Promise.resolve(),
+      };
+      expect(await activateShared(host, input)).toEqual([]);
+      expect(seen.join()).toContain("disk full");
+      await isOpen(fixture, "finished at once");
+      await fixture.startOver();
+      expect(await fixture.everything()).toEqual(before);
+
+      // If the disk stays full, it stays open and says what to run.
+      full = Infinity;
+      await expect(activateShared(host, input)).rejects.toThrow(
+        /disk full.*shared-recover/su,
+      );
+      expect(await gateOf(fixture).current()).toMatchObject({ mode: "open" });
+      full = 0;
       await recover(fixture);
       await isOpen(fixture, "afterwards");
     });

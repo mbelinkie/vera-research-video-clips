@@ -27,6 +27,7 @@ import {
   assertPasswordsAreChecked,
   connectOperator,
   pairOf,
+  recoverShared,
   services,
   startServices,
   stopServices,
@@ -223,27 +224,21 @@ export async function activateShared(
     });
     const fence = await gate.current();
     if (!fence) throw unknownState();
-    operation = undefined; // It is open: from here only `finish` may touch it.
-    return await finish(ctx, noted, fence, db).catch((error: unknown) => {
-      throw new Error(
-        `The catalog opened, but that was not finished: ${message(error)}. Run \`npm run pilot -- shared-recover\`.`,
-        { cause: error },
-      );
-    });
+    return await finish(ctx, noted, fence, db);
   } catch (error) {
     if (!operation) throw error;
-    db.release(); // Recovery waits for this connection's lock.
-    const { opened, problems } = await recoverOpening(ctx, operation).catch(
-      (reason: unknown) => {
-        throw new AggregateError(
-          [error, reason],
-          `${message(error)} Taking it back also failed (${message(reason)}). Nobody can get in. Run \`npm run pilot -- shared-recover\`.`,
-        );
-      },
-    );
-    if (!opened) throw error;
+    // The same recovery as after a crash: from the disk and the catalog, whatever
+    // this process believed. It waits for this connection's lock.
+    db.release();
+    const { problems } = await recoverShared(ctx).catch((reason: unknown) => {
+      throw new AggregateError(
+        [error, reason],
+        `${message(error)} Recovering at once also failed (${message(reason)}). Run \`npm run pilot -- shared-recover\`.`,
+      );
+    });
+    if (!(await readRecord(home))) throw error;
     ctx.log(
-      `The catalog had already opened, so it was finished: ${message(error)}`,
+      `The catalog had already opened, so the opening was finished after an error: ${message(error)}`,
     );
     return problems;
   } finally {
@@ -333,7 +328,7 @@ async function catalogOf(ctx: SharedHostContext, { database }: Opening) {
 export async function recoverOpening(
   ctx: SharedHostContext,
   note: SharedOperation,
-): Promise<{ opened: boolean; problems: string[] }> {
+): Promise<{ problems: string[] }> {
   const { home } = ctx.settings;
   const { opening } = note;
   if (!opening) throw unknownState();
@@ -361,13 +356,13 @@ export async function recoverOpening(
       throw unknownState();
     // Dropped after it opened: nobody was in, and nothing is left to finish.
     if (fence?.mode === "open" && db) {
-      return { opened: true, problems: await finish(ctx, note, fence, db) };
+      return { problems: await finish(ctx, note, fence, db) };
     }
     await undo(ctx, note.operation, opening, db);
     ctx.log(
       "The first opening had not finished, and all of it was taken back. Nobody got in. Run `shared-activate` again.",
     );
-    return { opened: false, problems: [] };
+    return { problems: [] };
   } finally {
     db?.release();
   }
