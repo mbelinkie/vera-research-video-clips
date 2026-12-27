@@ -33,12 +33,25 @@ async function connect(lab: Lab, longPage?: boolean) {
   );
 }
 
-/** An extension page that can reach the toolbar menu. It never stays in front. */
-async function openHelper({ context, id }: Lab, page: Page) {
+/** Record the active source before the extension helper can steal focus. */
+async function openHelper({ context, id, worker }: Lab, page: Page) {
+  await page.bringToFront();
+  const source = await worker.evaluate(async () => {
+    const { chrome } = globalThis as any;
+    const tabs = await chrome.tabs.query({
+      active: true,
+      lastFocusedWindow: true,
+    });
+    if (tabs.length !== 1) throw new Error("Expected one active source tab");
+    const [tab] = tabs;
+    if (!Number.isInteger(tab.id) || !Number.isInteger(tab.windowId))
+      throw new Error("Missing source tab or window ID");
+    return { tabId: tab.id as number, windowId: tab.windowId as number };
+  });
   const helper = await context.newPage();
   await helper.goto(`chrome-extension://${id}/popup.html`);
   await page.bringToFront();
-  return helper;
+  return { helper, source };
 }
 
 /** Presses the toolbar button on `page`, then one button in its menu. */
@@ -46,29 +59,31 @@ async function press(
   lab: Lab,
   page: Page,
   kind: "page" | "quote",
-  ready?: Page,
+  ready?: Awaited<ReturnType<typeof openHelper>>,
 ) {
   const { context, id } = lab;
-  const helper = ready ?? (await openHelper(lab, page));
+  const { helper, source } = ready ?? (await openHelper(lab, page));
   await page.bringToFront();
   // A previous confirmation is a separate Chrome window. Activating the
   // page's CDP target alone need not update Chrome's last-focused window.
-  // Focus the actual source window, without activating the helper tab.
-  await lab.worker.evaluate(async (url) => {
+  // The source URL is private until the real toolbar gesture grants activeTab.
+  await lab.worker.evaluate(async ({ tabId, windowId }) => {
     const { chrome } = globalThis as any;
-    const tabs = (await chrome.tabs.query({})).filter(
-      (tab: { url?: string }) => tab.url === url,
-    );
-    if (tabs.length !== 1) throw new Error("Expected one source tab");
-    const [tab] = tabs;
-    await chrome.windows.update(tab.windowId, { focused: true });
-    if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
-    const [active] = await chrome.tabs.query({
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.windowId !== windowId) throw new Error("Source window changed");
+    await chrome.windows.update(windowId, { focused: true });
+    if (!tab.active) await chrome.tabs.update(tabId, { active: true });
+    const tabs = await chrome.tabs.query({
       active: true,
-      currentWindow: true,
+      lastFocusedWindow: true,
     });
-    if (active?.id !== tab.id) throw new Error("Source tab is not active");
-  }, page.url());
+    if (
+      tabs.length !== 1 ||
+      tabs[0].id !== tabId ||
+      tabs[0].windowId !== windowId
+    )
+      throw new Error("Source tab is not active");
+  }, source);
   // The first popup closes asynchronously after opening its confirmation.
   // Never click a leftover view when starting a second capture.
   await helper.waitForFunction(
