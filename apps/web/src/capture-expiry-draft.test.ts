@@ -146,6 +146,31 @@ describe("Capture Frame tab-local expiry draft", () => {
       expect(recovery.take(2, "alice", identity, 7)).toBeUndefined();
     },
   );
+  it("retains only recovered text across another expiry, never historical selection", () => {
+    const metadata = {
+      ...identity,
+      description: "  private\ncontext ",
+      topics: "a, b",
+    };
+    const recovery = new CaptureExpiryDraft();
+    recovery.record(2, "alice", metadata, 7);
+    recovery.expire(2, "alice");
+    expect(recovery.take(3, "alice", identity, 7)).toBeUndefined();
+    recovery.admit(3, "alice", "project", true, 7);
+    expect(
+      recovery.take(3, "alice", { ...identity, publication: "new" }, 7),
+    ).toEqual({ kind: "metadata", draft: metadata });
+    expect(recovery.take(3, "alice", identity, 7)).toBeUndefined();
+    for (const [user, epoch] of [
+      ["bob", 7],
+      ["alice", 8],
+    ] as const) {
+      recovery.record(3, "alice", metadata, 7);
+      recovery.expire(3, "alice");
+      recovery.admit(4, user, "project", true, epoch);
+      expect(recovery.take(4, user, identity, epoch)).toBeUndefined();
+    }
+  });
   it("#307 refuses a new admission even when account, project and publication are identical", () => {
     const recovery = expired();
     expect(recovery.admit(2, "alice", "project", true, 8)).toBeUndefined();

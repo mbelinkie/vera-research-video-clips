@@ -219,6 +219,8 @@ describe("expiry across timing publication", () => {
     const identity = { ...draft, publication: after.transcriptVersionId };
     const restored = recovery.take(2, "alice", identity, 7);
     expect(restored).toEqual({ kind: "changed", draft });
+    if (restored?.kind !== "changed")
+      throw new Error("Expected changed recovery");
     expect(restored?.draft.description).toBe(draft.description);
     expect(restored?.draft.topics).toBe(draft.topics);
     const mapped = recoverExpirySelection(
