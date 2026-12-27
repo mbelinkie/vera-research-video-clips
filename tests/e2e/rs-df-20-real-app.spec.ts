@@ -195,7 +195,7 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "Page picture", exact: true })
         .click();
-      await page.getByRole("button", { name: "Details & citation" }).click();
+      await page.getByRole("button", { name: "Source details" }).click();
       await page.getByRole("button", { name: "Text", exact: true }).click();
       await comments.click();
       await expect(reply).toHaveValue(body);

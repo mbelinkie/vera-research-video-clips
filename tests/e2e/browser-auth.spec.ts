@@ -18,9 +18,14 @@ import {
   type Response,
 } from "@playwright/test";
 import {
+  confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
+  libraryPageSize,
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptClipItemRequest,
+  type ExportSettingsPreview,
+  type ProjectRightsBasis,
+  type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
 
 import {
@@ -31,6 +36,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
@@ -38,6 +44,7 @@ type FakeCode =
   | "bob"
   | "carol"
   | "live276owner"
+  | "rights335owner"
   | "expiry622owner"
   | "expiry622editor"
   | "expiry1025wide"
@@ -2026,11 +2033,33 @@ test("850 signing out while the identity provider is unreachable ends the sessio
     });
   try {
     await provider(false);
+    const revoked = deferred();
+    const deliverLogout = deferred();
+    await context.route("**/cloud-api/api/projects", async (route) => {
+      await revoked.promise;
+      await route.continue();
+    });
     const page = await signIn(context, "signin850");
     const kept = await context.cookies();
     await provider(true);
+    const oldRead = page.waitForResponse("**/cloud-api/api/projects");
+    await page.route("**/cloud-api/auth/logout", async (route) => {
+      const response = await route.fetch();
+      revoked.release();
+      await deliverLogout.promise;
+      await route.fulfill({ response });
+    });
     const answer = page.waitForResponse("**/cloud-api/auth/logout");
     await signOut(page);
+    // Let the browser receive the old read's refusal before the logout reply.
+    expect((await oldRead).status()).toBe(401);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    deliverLogout.release();
     expect((await answer).status()).toBe(200);
     await expect(
       page.getByRole("button", { name: "Sign in", exact: true }),
@@ -3091,6 +3120,223 @@ async function saveCaptureRange(
   await expect(tools).toHaveCount(0);
   return receipt;
 }
+
+async function rightsSettingsProject(
+  context: BrowserContext,
+  name: string,
+  code: FakeCode = "alice",
+) {
+  const page = await signIn(context, code);
+  const { id } = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  const root = `/cloud-api/api/projects/${id}`;
+  const path = root + "/rights-basis";
+  const put = (
+    actor: BrowserContext,
+    basis: UpdateProjectRightsBasisRequest["basis"],
+    expectedVersion: number,
+  ) =>
+    api(actor, path, "PUT", {
+      basis,
+      expectedVersion,
+      idempotencyKey: randomUUID(),
+    }).then(json<ProjectRightsBasis>);
+  async function open() {
+    await page.reload();
+    await openProjectInUi(page, id);
+    const panel = await openMembers(page);
+    await panel.locator('[data-set-nav="general"]').click();
+    return { panel, card: panel.locator('[data-sub="rights"]') };
+  }
+  return { page, id, root, path, put, open };
+}
+
+test("RS335 rights settings checks the current basis after replaying an unreadable save", async ({
+  browser,
+  context,
+}) => {
+  // Keep this invitation off Alice's shared rate-limit counter.
+  const project = await rightsSettingsProject(
+    context,
+    "Rights replay",
+    "rights335owner",
+  );
+  const bob = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(bob, "bob");
+    const invite = await json<{ id: string; version: number }>(
+      await api(context, project.root + "/members/by-email", "POST", {
+        email: "bob@example.test",
+        role: "administrator",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json(
+      await api(
+        bob,
+        "/cloud-api/api/project-invitations/" + invite.id,
+        "PATCH",
+        {
+          decision: "accept",
+          expectedVersion: invite.version,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+    const writes: UpdateProjectRightsBasisRequest[] = [];
+    await project.page.route(`**${project.path}`, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      writes.push(route.request().postDataJSON());
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      if (writes.length === 1)
+        await route.fulfill({ response, body: "unreadable response" });
+      else await route.fulfill({ response });
+    });
+    const { card } = await project.open();
+    await card.getByRole("radio", { name: /^Fair use/ }).check();
+    await card
+      .getByRole("button", { name: "Confirm for this project" })
+      .click();
+    const retry = card.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    expect(await json(await api(context, project.path))).toMatchObject({
+      basis: "fair_use",
+      version: 1,
+    });
+    await project.put(bob, "permission_on_file", 1);
+    await retry.click();
+    await expect(card.locator("[data-rt-current]")).toContainText(
+      "Permission on file",
+    );
+    await expect(card.getByRole("status")).toContainText(
+      "Permission on file is now in effect",
+    );
+    expect(writes).toEqual([writes[0], writes[0]]);
+    expect(await json(await api(context, project.path))).toMatchObject({
+      basis: "permission_on_file",
+      version: 2,
+    });
+  } finally {
+    await bob.close();
+  }
+});
+
+test("RS335 rights settings refreshes the export count and asks again if it changes", async ({
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights export count");
+  await project.put(context, "fair_use", 0);
+  const { sourceId, videoId } = await json<{
+    sourceId: string;
+    videoId: string;
+  }>(
+    await api(context, `/__fixture/projects/${project.id}/transcript`, "POST"),
+  );
+  await openCaptureSource(project.page, project.id, sourceId);
+  await saveCaptureRange(project.page, project.id, sourceId);
+  const [clip] = await json<Array<{ id: string }>>(
+    await api(context, project.root + "/clips"),
+  );
+  const selection = { base: "application_default", overrides: {} };
+  const sourceLanguageClass = "confirmed_english";
+  const preview = await json<ExportSettingsPreview>(
+    await api(context, project.root + "/export-settings/preview", "POST", {
+      sourceLanguageClass,
+      selection,
+    }),
+  );
+  async function queueExport() {
+    const response = await api(
+      context,
+      `${project.root}/clips/${clip!.id}/exports`,
+      "POST",
+      {
+        sourceLanguageClass,
+        settingsSelection: selection,
+        expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint,
+        idempotencyKey: randomUUID(),
+        sourceRights: confirmedClipExportSourceRights({
+          youtubeVideoId: videoId,
+        }),
+      },
+    );
+    expect(response.status(), await response.text()).toBe(201);
+    expect(await response.json()).toMatchObject({
+      rightsBasis: { version: 1, basis: "fair_use" },
+    });
+  }
+  const { card } = await project.open();
+  await expect(card.locator("[data-rt-current]")).toContainText(
+    "covers 0 exports",
+  );
+  await queueExport();
+  await card.getByRole("button", { name: "Change basis…" }).click();
+  const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  await proposed.check();
+  const prompt = card.locator("[data-rt-change-text]");
+  await expect(prompt).toContainText("1 earlier export keeps Fair use");
+  await queueExport();
+  const submit = card.getByRole("button", {
+    name: "Change basis",
+    exact: true,
+  });
+  await submit.click();
+  await expect(card.getByRole("alert")).toContainText(
+    "confirm the change again",
+  );
+  await expect(prompt).toContainText("2 earlier exports keep Fair use");
+  await expect(proposed).toBeChecked();
+  expect(await json(await api(context, project.path))).toMatchObject({
+    basis: "fair_use",
+    version: 1,
+    exportsCovered: 2,
+  });
+  await submit.click();
+  await expect(card.locator("[data-rt-current]")).toContainText(
+    "Permission on file",
+  );
+  await expect(card.getByRole("status")).toContainText(
+    "2 earlier exports keep Fair use",
+  );
+});
+
+test("RS335 rights settings Escape cancels the draft and returns focus without writing", async ({
+  context,
+}) => {
+  const project = await rightsSettingsProject(context, "Rights keyboard");
+  await project.put(context, "fair_use", 0);
+  const writes: Request[] = [];
+  project.page.on("request", (request) => {
+    if (
+      new URL(request.url()).pathname === project.path &&
+      request.method() === "PUT"
+    )
+      writes.push(request);
+  });
+  const { card, panel } = await project.open();
+  const change = card.getByRole("button", { name: "Change basis…" });
+  await expect(change).toBeEnabled();
+  await change.focus();
+  await project.page.keyboard.press("Enter");
+  const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  await expect(proposed).toBeEnabled();
+  await proposed.focus();
+  await project.page.keyboard.press("Space");
+  await expect(proposed).toBeChecked();
+  await project.page.keyboard.press("Escape");
+  await expect(panel).toBeVisible();
+  await expect(change).toBeFocused();
+  await expect(proposed).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(await json(await api(context, project.path))).toMatchObject({
+    basis: "fair_use",
+    version: 1,
+  });
+  await project.page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
 
 test("owner sharing preserves role boundaries, clip durability, stale writes, revoke, and transfer", async ({
   browser,
@@ -5224,6 +5470,137 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
   }
 });
 
+type ResearchReadMeasurement = {
+  pending: number;
+  peak: number;
+  reads: { url: string; status?: number; place?: string | null }[];
+};
+
+for (const view of ["Sources", "Library"] as const) {
+  test(`1052 full ${view} stays below the shared Research read limit`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser, ["alice"]);
+    try {
+      const actor = p.actors[0]!;
+      const { page } = actor;
+      const items: SharedItem[] = [];
+      for (let i = 0; i < libraryPageSize; i++)
+        items.push(
+          accepted<SharedItem>(
+            await publishStill274(
+              actor,
+              p.root,
+              `Read load still ${i}`,
+              randomUUID(),
+            ),
+            201,
+          ),
+        );
+      expect(new Set(items.map((item) => item.sourceId)).size).toBe(
+        libraryPageSize,
+      );
+
+      const sources = view === "Sources";
+      if (!sources)
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="library"], button:text-is("Library")')
+          .click();
+
+      const region = page.getByRole("region", {
+        name: `Research ${view.toLowerCase()}`,
+      });
+      const rows = region.locator(sources ? "[data-srow]" : "[data-row]");
+      await expect(rows).toHaveCount(libraryPageSize);
+
+      // Start at fetch() so the peak includes reads the browser has queued
+      // behind its HTTP/1.1 connection limit. The new document records its own
+      // responses through the real maintenance lock.
+      await page.addInitScript(() => {
+        const measurement: ResearchReadMeasurement = {
+          pending: 0,
+          peak: 0,
+          reads: [],
+        };
+        Object.assign(window, { researchReadMeasurement: measurement });
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : input,
+            location.href,
+          );
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          if (
+            method !== "GET" ||
+            url.origin !== location.origin ||
+            !url.pathname.startsWith("/cloud-api/api/")
+          )
+            return fetch(input, init);
+          const read: ResearchReadMeasurement["reads"][number] = {
+            url: url.href,
+          };
+          measurement.reads.push(read);
+          measurement.pending++;
+          measurement.peak = Math.max(measurement.peak, measurement.pending);
+          try {
+            const response = await fetch(input, init);
+            read.status = response.status;
+            read.place = response.headers.get("x-fixture-research-place");
+            return response;
+          } finally {
+            measurement.pending--;
+          }
+        };
+      });
+
+      await page.reload();
+      await expect(rows).toHaveCount(libraryPageSize);
+      await page.waitForLoadState("networkidle");
+
+      const { pending, peak, reads } = await page.evaluate(
+        () =>
+          (
+            window as typeof window & {
+              researchReadMeasurement: ResearchReadMeasurement;
+            }
+          ).researchReadMeasurement,
+      );
+      const urls = reads.map(({ url }) => new URL(url));
+      const rowReads = new Set(
+        urls.flatMap(({ pathname, searchParams }) => {
+          if (sources && pathname === p.root + "/items")
+            return searchParams.get("sourceId") ?? [];
+          const prefix = p.root + "/sources/";
+          if (!sources && pathname.startsWith(prefix))
+            return pathname.slice(prefix.length);
+          return [];
+        }),
+      );
+      for (const { sourceId } of items) expect(rowReads).toContain(sourceId);
+
+      expect(pending).toBe(0);
+      const limit = usageLimits.writes.inFlight.perPerson;
+      const measurement = `Full ${view} peak: ${peak} concurrent reads (limit ${limit})`;
+      console.info(measurement);
+      await testInfo.attach(`${view} read peak`, {
+        body: measurement,
+        contentType: "text/plain",
+      });
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThan(limit);
+      for (const { url, status, place } of reads) {
+        expect(status, url).toBe(200);
+        expect(place, url).toBe("taken");
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}
+
 test("signed-in Sources owns typed source search, offline types and saved pictures", async ({
   browser,
 }) => {
@@ -5719,7 +6096,7 @@ test.describe("Research #274 native PostgreSQL", () => {
       expect(sources).toHaveLength(1);
       for (const actor of [a, b]) {
         await actor.page
-          .getByRole("button", { name: "Details & citation" })
+          .getByRole("button", { name: "Source details" })
           .click();
         await actor.page
           .locator(".research-citation")
@@ -7988,10 +8365,15 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
-        const deferredControls = cards.locator(
+        if (section === "general") {
+          await expect(
+            cards.getByRole("button", { name: "Confirm for this project" }),
+          ).toBeDisabled();
+        }
+        const disabledControls = cards.locator(
           "button:disabled, input:disabled, textarea:disabled, select:disabled",
         );
-        for (const control of await deferredControls.all()) {
+        for (const control of await disabledControls.all()) {
           await expect(control).toHaveAttribute("aria-description", /\S/);
         }
         expect(await panel.innerText(), section).not.toMatch(
@@ -8046,42 +8428,60 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Name, description and keyword management are connected; Archive and
-        // Delete are on the projects list alone (#980).
-        const connected =
-          section === "general"
-            ? [
-                body.getByLabel("Project name"),
-                body.getByRole("textbox", { name: "Description", exact: true }),
-              ]
-            : section === "script"
-              ? [
-                  body.getByRole("textbox", {
-                    name: "New keyword",
-                    exact: true,
-                  }),
-                  body.getByRole("button", { name: "Add", exact: true }),
-                  body.getByRole("button", { name: "Add with details…" }),
-                  body.getByRole("searchbox", { name: "Find keywords" }),
-                  body.getByRole("combobox", { name: "Show keywords" }),
-                  body.getByRole("combobox", { name: "Sort keywords" }),
-                ]
-              : [];
+        // General and Keywords are connected. Archive and Delete are on the
+        // projects list alone (#980).
+        const tabStops: Locator[] = [];
+        let otherRadios = 0;
+        if (section === "general") {
+          const radios = body
+            .getByRole("radiogroup", { name: "Rights basis" })
+            .getByRole("radio");
+          const confirm = body.getByRole("button", {
+            name: "Confirm for this project",
+          });
+          await expect(radios).toHaveCount(3);
+          for (const radio of await radios.all())
+            await expect(radio).toBeEnabled();
+          const selected = radios.first();
+          await selected.focus();
+          await owner.keyboard.press("Space");
+          await expect(selected).toBeChecked();
+          // Only the selected radio participates in sequential focus.
+          otherRadios = 2;
+          tabStops.push(
+            body.getByLabel("Project name"),
+            body.getByRole("textbox", { name: "Description", exact: true }),
+            selected,
+            confirm,
+          );
+        } else if (section === "script") {
+          tabStops.push(
+            body.getByRole("textbox", {
+              name: "New keyword",
+              exact: true,
+            }),
+            body.getByRole("button", { name: "Add", exact: true }),
+            body.getByRole("button", { name: "Add with details…" }),
+            body.getByRole("searchbox", { name: "Find keywords" }),
+            body.getByRole("combobox", { name: "Show keywords" }),
+            body.getByRole("combobox", { name: "Sort keywords" }),
+          );
+        }
+        for (const control of tabStops) await expect(control).toBeEnabled();
         await expect(
           panel.locator("[data-closure-open], [data-closure-note]"),
         ).toHaveCount(0);
         await expect(
           body.getByText(/Archive project|Delete project/),
         ).toHaveCount(0);
-        for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(connected.length);
+        ).toHaveCount(tabStops.length + otherRadios);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
+        await cycleDialogKeys(owner, [close, ...nav, ...tabStops]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
@@ -10059,6 +10459,44 @@ test("801 narrow Home keeps project names readable and draws no text over other 
   }
 });
 
+test("1060 Home keeps the project menu at the right of the Members line", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Narrow Home " + randomUUID();
+  const { id } = await json<{ id: string }>(
+    await api(context, accessListPath, "POST", { name }),
+  );
+  await page.reload();
+  const row = page.locator(`[data-prow="${id}"]`);
+  const menu = row.getByRole("button", { name: "More for " + name });
+  const members = row.locator("[data-mcellwrap]");
+  await expect(menu).toBeVisible();
+
+  // The browser's 125% zoom makes a 760px window 608 CSS px wide.
+  for (const viewport of [
+    { width: 760, height: 768 },
+    { width: 900, height: 768 },
+    { width: 608, height: 614 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const rowBox = (await row.boundingBox())!;
+    const menuBox = (await menu.boundingBox())!;
+    const membersBox = (await members.boundingBox())!;
+    expect(rowBox.x + rowBox.width - menuBox.x - menuBox.width).toBeCloseTo(
+      14,
+      0,
+    );
+    expect(menuBox.y + menuBox.height / 2).toBeCloseTo(
+      membersBox.y + membersBox.height / 2,
+      0,
+    );
+    expect(menuBox.x).toBeGreaterThanOrEqual(membersBox.x + membersBox.width);
+  }
+  await menu.click();
+  await expect(page.getByRole("menu", { name, exact: true })).toBeVisible();
+});
+
 test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
   context,
 }) => {
@@ -10113,6 +10551,52 @@ test("611 Home loading, definite list failure, real retry and offline session pr
   } finally {
     hold.release();
   }
+});
+
+test("1061 New project explains a failed Home list and works after retry", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  await page.route("**" + accessListPath, (route) =>
+    route.fulfill({ status: 500, json: { error: { code: "internal_error" } } }),
+  );
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  const retry = home.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  const trigger = page
+    .locator(".research-frame-header")
+    .getByRole("button", { name: "New project" });
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const reason = "Your projects didn’t load. Choose Try again.";
+  const tip = page.getByRole("tooltip").filter({ hasText: reason });
+
+  // Send a real pointer click even when aria-disabled blocks Playwright's action.
+  await trigger.click({ force: true });
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeDisabled();
+  await expect(trigger).toHaveAccessibleDescription(reason);
+  // Separate hover from focus so either trigger alone has to show the reason.
+  await retry.focus();
+  await retry.hover();
+  await trigger.hover();
+  await expect(tip).toBeVisible();
+  await retry.hover();
+  await expect(tip).toHaveCount(0);
+  await trigger.focus();
+  await expect(tip).toBeVisible();
+  await trigger.press("Enter");
+  await trigger.press("Space");
+  await expect(dialog).toHaveCount(0);
+
+  await page.unroute("**" + accessListPath);
+  await retry.click();
+  await expect(
+    home.locator("[data-prow], [data-home-empty]").first(),
+  ).toBeVisible();
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+  await expect(dialog.getByLabel("Name")).toBeFocused();
 });
 
 test("797 New project pressed while Home is loading opens once the list is there", async ({
@@ -11545,3 +12029,233 @@ test("RS-1008 revoked Producer write refreshes membership before retry", async (
     await Promise.all([owner.close(), admin.close()]);
   }
 });
+
+test("#1072 Sources reopens read-only after an Editor becomes a Viewer during a sign-in outage", async ({
+  browser,
+}) => {
+  const p = await sharedProject(browser, ["expiry622owner", "expiry622editor"]);
+  const listReady = deferred();
+  const listRequested = deferred();
+  try {
+    const [owner, editor] = p.actors as [Actor, Actor];
+    const { page } = editor;
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        owner.context,
+        `/__fixture/projects/${p.id}/transcript`,
+        "POST",
+      ),
+    );
+    await openCaptureSource(page, p.id, sourceId);
+    const sessionPath = "**/cloud-api/api/session";
+    await page.route(sessionPath, (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: { code: "signin_unavailable" } },
+      }),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const retry = page.locator("[data-sync-retry]");
+    await expect(retry).toBeVisible();
+
+    const member = (
+      await json<Member[]>(await api(owner.context, p.root + "/members"))
+    ).find(({ userId }) => userId === editor.id)!;
+    expect(
+      (
+        await api(owner.context, p.root + "/members/" + editor.id, "PATCH", {
+          role: "viewer",
+          expectedVersion: member.version,
+        })
+      ).status(),
+    ).toBe(204);
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      listRequested.release();
+      await listReady.promise;
+      await route.continue();
+    });
+    await page.unroute(sessionPath);
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(p.root + "/my-membership") && response.ok(),
+      ),
+      retry.click(),
+    ]);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await listRequested.promise;
+    const add = sources.getByRole("button", { name: "+ Add source" });
+    await expect(add).toBeDisabled();
+    listReady.release();
+    await expect(sources.locator(`[data-srow="${sourceId}"]`)).toBeVisible();
+    await expect(
+      page
+        .locator(".research-frame-header")
+        .getByRole("status", { name: "Your role: Viewer, read only" }),
+    ).toBeVisible();
+    await expect(add).toBeDisabled();
+  } finally {
+    listReady.release();
+    await p.close();
+  }
+});
+
+for (const scenario of [
+  "same image",
+  "different bytes",
+  "different person",
+  "different project",
+  "discarded draft",
+] as const) {
+  test(`#1072 retry an unconfirmed image save with ${scenario}`, async ({
+    browser,
+  }) => {
+    const p = await sharedProject(
+      browser,
+      scenario === "different person"
+        ? ["expiry772owner", "expiry772other"]
+        : ["expiry772owner"],
+    );
+    try {
+      const [actor, other] = p.actors as [Actor, Actor?];
+      const { page, context } = actor;
+      const nextProject =
+        scenario === "different project"
+          ? await json<{ id: string }>(
+              await api(context, accessListPath, "POST", {
+                name: "Second image project " + randomUUID(),
+              }),
+            )
+          : undefined;
+      const pictures = (
+        await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 8;
+          const context = canvas.getContext("2d")!;
+          return ["#aabbcc", "#aaccbb"].map((color) => {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 8, 8);
+            return Array.from(
+              atob(canvas.toDataURL("image/png").split(",")[1]!),
+              (c) => c.charCodeAt(0),
+            );
+          });
+        })
+      ).map((bytes) => ({
+        name: "fixture.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(bytes),
+      }));
+      const dialog = page.getByRole("dialog", { name: "Add a source" });
+      const upload = dialog.getByLabel("Image or audio file");
+      const title = dialog.getByRole("textbox", {
+        name: "Title · required",
+        exact: true,
+      });
+      const save = dialog.getByRole("button", {
+        name: "Add file",
+        exact: true,
+      });
+      const openUpload = async () => {
+        await page.getByRole("button", { name: "+ Add source" }).click();
+        await dialog.getByRole("tab", { name: "File", exact: true }).click();
+        await dialog
+          .getByRole("button", { name: "File copy or preview" })
+          .click();
+      };
+      const submit = async (picture = pictures[0]!) => {
+        await upload.setInputFiles(picture);
+        await title.fill("Synthetic still");
+        await save.click();
+      };
+      const attempts: { id: string; key: string }[] = [];
+      await page.route("**/stills/from-file", async (route) => {
+        const request = route.request();
+        const form = await new Response(
+          Uint8Array.from(request.postDataBuffer()!),
+          {
+            headers: { "content-type": request.headers()["content-type"]! },
+          },
+        ).formData();
+        const { idempotencyKey: key } = JSON.parse(
+          String(form.get("metadata")),
+        ) as { idempotencyKey: string };
+        const response = await route.fetch();
+        expect(response.status()).toBe(201);
+        attempts.push({ id: (await response.json()).id, key });
+        if (attempts.length === 1) {
+          await context.clearCookies();
+          if (scenario === "same image") await route.abort("failed");
+          else await route.fulfill(unauthorized);
+        } else await route.fulfill({ response });
+      });
+
+      await openUpload();
+      await submit();
+      if (scenario === "same image") {
+        await expect(
+          page.getByRole("heading", { name: "VERA is unavailable" }),
+        ).toBeVisible();
+        await page.getByRole("button", { name: "Try now" }).click();
+      }
+      await expect(
+        page.getByRole("alertdialog", { name: "Your session has ended" }),
+      ).toBeVisible();
+      await readmitExpiredProject(
+        context,
+        page,
+        other?.name ?? actor.name,
+        other?.id ?? actor.id,
+      );
+      if (other) {
+        await expect(dialog).toHaveCount(0);
+        await openProjectInUi(page, p.id);
+        await openUpload();
+      } else {
+        await expect(dialog).toBeVisible();
+        if (scenario === "discarded draft" || nextProject) {
+          await dialog
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+          await expect(dialog).toHaveCount(0);
+          if (nextProject) await openProjectInUi(page, nextProject.id);
+          await openUpload();
+        }
+      }
+      await submit(
+        scenario === "different bytes"
+          ? pictures[1]!
+          : { ...pictures[0]!, name: "renamed.png" },
+      );
+      await expect(dialog).toHaveCount(0);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]!.key).toBeTruthy();
+
+      if (scenario === "same image") {
+        expect(attempts[1]).toEqual(attempts[0]);
+        expect(await paged<SharedItem>(actor, p.root + "/items")).toHaveLength(
+          1,
+        );
+        // A new draft after the confirmed save can intentionally reuse the file.
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="sources"], button:text-is("Sources")')
+          .click();
+        await openUpload();
+        await submit();
+        await expect(dialog).toHaveCount(0);
+        expect(attempts).toHaveLength(3);
+        expect(attempts[2]!.key).not.toBe(attempts[0]!.key);
+      } else {
+        expect(attempts[1]!.key).not.toBe(attempts[0]!.key);
+        expect(attempts[1]!.id).not.toBe(attempts[0]!.id);
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}

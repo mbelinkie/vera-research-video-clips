@@ -4080,6 +4080,13 @@ h1 {
   outline-offset: 2px;
 }
 
+.research-frame-header [data-newp-btn][aria-disabled="true"] {
+  border-color: #262b33 !important;
+  background: transparent !important;
+  color: #8b929e !important;
+  cursor: default !important;
+}
+
 .research-frame-header a {
   color: #c49b50;
 }
@@ -4432,14 +4439,16 @@ h1 {
 }
 
 /* Home below the design's 1024 (#801): the project takes the first line of
-   its row, and role, updates and members share the second. The columns come
-   from vera-home-values.ts as inline styles. r2's 1024 window has a 1 px
+   its row. Role, updates, members and the menu share the second. The columns
+   come from vera-home-values.ts as inline styles. r2's 1024 window has a 1 px
    border on each side, so its one-line rows still fit 1022 (#916). */
 @media (max-width: 1021px) {
   .research-frame-page
     [role="table"][aria-label="Your projects"]
     > [role="row"] {
-    grid-template-columns: 118px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 200px) !important;
+    grid-template-columns:
+      118px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 200px)
+      28px !important;
     row-gap: 8px !important;
   }
 
@@ -4525,38 +4534,80 @@ h1 {
   max-width: calc((1520px - 16px) / 2);
 }
 
-/* The Page picture is its own viewport-sized section, not a video body
-   squeezed into the remainder of the source frame. Keep the real source
-   header, Article views, Text and legacy records in the outer scroll flow. */
+/* Saved web pages share one fixed source frame. Its measured top accounts
+   for the actual app header, including wrapping and status banners. Other
+   sources keep their existing layout. */
+.shell:has(
+  > .research-project
+    > .research-source-workspace--video
+    > .research-web-page-workspace
+) {
+  padding-block-end: 0;
+}
+.research-project:has(
+  > .research-source-workspace--video > .research-web-page-workspace
+) {
+  margin-block-end: 0;
+  padding-block-end: 0;
+  border-block-end: 0;
+}
 .research-project
-  > .research-source-workspace--video:has(> .research-article--page) {
+  > .research-source-workspace--video:has(> .research-web-page-workspace) {
+  block-size: max(12rem, calc(100dvh - var(--web-page-source-top, 85px)));
+  min-block-size: 0;
+}
+.research-web-page-workspace {
+  overflow: hidden;
+}
+.research-web-page-workspace > .web-page-reader-scroll {
+  flex: 1 1 0;
+  min-block-size: 0;
+  min-inline-size: 0;
   margin-inline: 0;
-  height: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-.research-source-workspace--video > .research-article--page {
-  flex: 0 0 auto;
-  overflow: visible;
-}
-.research-article--page > .research-web-page-records {
-  display: contents;
-}
-.research-article--page .research-page-view {
-  order: -1;
-  flex: 0 0 auto;
+.web-page-reading-area {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  min-width: 0;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
 }
-/* Text retains a bounded internal scroll pane below the picture section. */
-.research-article--page:has(> .research-web-page-records) > .web-page-body {
+.web-page-reading-area > .web-page-body,
+.web-page-reading-area > .research-page-view {
+  flex: 1 1 0;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+.web-page-reading-area > .research-page-view:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.web-page-reading-area > .web-page-body:not([hidden]) {
+  overflow: hidden;
+}
+.web-page-reading-area > [hidden] {
+  display: none;
+}
+.research-web-page-workspace
+  .research-page-view
+  > :is(p, .research-page-legacy-navigation) {
   flex: 0 0 auto;
-  block-size: max(20rem, calc(100dvh - 5rem));
+  margin-inline: 12px;
 }
-.research-article--page .research-page-view > :not(.research-page-workspace),
-.research-article--page .research-web-page-records > :not(.research-page-view) {
+.research-web-page-workspace .research-page-legacy-navigation:empty {
+  display: none;
+}
+.research-web-page-workspace .web-page-legacy-reader {
+  flex: 1 1 0;
+  min-block-size: 0;
+  overflow: auto;
+}
+.research-web-page-workspace .research-web-page-records {
   margin-inline: 20px;
 }
+
 .research-page-workspace {
   position: relative;
   min-width: 0;
@@ -4569,11 +4620,10 @@ h1 {
     sans-serif;
 }
 
-/* One shared viewport chrome allowance at both desktop sizes. The picture
-   and rail scroll internally; the surrounding source remains reachable. */
-.research-article--page .research-page-workspace {
-  flex: 0 0 auto;
-  block-size: max(20rem, calc(100dvh - 5rem));
+/* The lifted picture and rail own their scroll, inside the active reader. */
+.research-web-page-workspace .research-page-workspace {
+  flex: 1 1 0;
+  overflow: hidden;
 }
 .research-page-workspace :is([data-f="pane"], [data-f="prail"]) {
   overscroll-behavior: contain;
@@ -4668,6 +4718,36 @@ h1 {
 .saved-page-workspace:not([hidden]) {
   /* Full height from the start, so opening it doesn't move what is in view. */
   min-block-size: calc(75vh + 4rem);
+}
+/* On a web source the saved strips share the same bounded reader as the
+   immutable Page revision. Keep the form/list accessible without expanding
+   the outer app or changing PDF reader styling. */
+.research-web-page-workspace .saved-page-workspace:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+.research-web-page-workspace .saved-page-workspace > .research-toolbar {
+  flex: 0 0 auto;
+  margin-inline: 12px;
+}
+.research-web-page-workspace .saved-page-workspace > .pdf-page-scroll {
+  flex: 1 1 0;
+  min-block-size: 0;
+  max-block-size: none;
+}
+.research-web-page-workspace .saved-page-records {
+  flex: 0 0 auto;
+  max-block-size: 40%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 12px;
+}
+.research-web-page-workspace .saved-page-records:empty {
+  display: none;
 }
 .saved-page {
   overflow: clip;
@@ -5314,4 +5394,150 @@ h1 {
   gap: 8px;
   padding: 8px 12px;
   overflow-wrap: anywhere;
+}
+
+/* Pages Spotlight Page workspace r5: one natural-height strip for both views. */
+.video-source-view > .web-page-source-view {
+  position: relative;
+  flex: 0 0 auto;
+  margin-inline: 0;
+  min-width: 0;
+}
+/* The alternative reader heads follow the shared strip, not each other. */
+.video-source-view > .web-page-source-head {
+  flex: 0 0 auto;
+  margin-inline: 0;
+}
+.web-page-reason-details {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #262b33;
+}
+.web-page-reason-details p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.web-page-source-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 18px;
+  background: #131519;
+  border-bottom: 1px solid #1e2229;
+  font-family: Inter, system-ui, sans-serif;
+}
+.web-page-source-label {
+  font:
+    600 10.5px/1 Inter,
+    sans-serif;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #c3c8d0;
+  white-space: nowrap;
+}
+.web-page-source-note {
+  flex: 1 1 200px;
+  min-width: 0;
+  font:
+    400 12px/1.35 Inter,
+    sans-serif;
+  /* r5's 1.35, on a whole pixel, so two lines keep the reader on the grid. */
+  line-height: round(1.35em, 1px);
+  color: #9aa1ab;
+  text-wrap: pretty;
+}
+.web-page-source-strip > [role="group"],
+.web-page-source-actions,
+.web-page-source-actions > .research-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.web-page-source-strip :is([role="group"], .web-page-source-actions) {
+  flex: 0 0 auto;
+}
+.research-project .web-page-source-strip > [role="group"] > button,
+.research-project .web-page-source-actions > button,
+.research-project .web-page-source-actions > .research-toolbar > button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+  white-space: nowrap;
+}
+.research-project .web-page-source-actions > button,
+.research-project .web-page-source-actions > .research-toolbar > button {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid #3a4048;
+  border-radius: 999px;
+  background: transparent;
+}
+.research-project
+  .web-page-source-strip
+  > [role="group"]
+  > button[aria-pressed="true"],
+.research-project .web-page-source-actions > button[aria-expanded="true"],
+.research-project
+  .web-page-source-actions
+  > .research-toolbar
+  > button[aria-expanded="true"] {
+  border-color: #c49b50;
+  background: #262117;
+  color: #f4e1b9;
+}
+.web-page-source-view button:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+.web-page-source-details {
+  /* r5's 400px is the content; the padding is outside it. */
+  box-sizing: content-box;
+  position: absolute;
+  z-index: 30;
+  right: 12px;
+  top: 100%;
+  width: min(400px, calc(100% - 58px));
+  /* Less its own padding and border, and a gap below. */
+  max-height: min(65dvh, 560px, calc(var(--details-room, 100dvh) - 42px));
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid #2f3540;
+  border-radius: 8px;
+  background: #14171c;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+}
+.web-page-source-details-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.web-page-source-details-head > strong {
+  flex: 1;
+  font:
+    700 10px/1.3 Inter,
+    sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #c3c8d0;
+}
+.research-project .web-page-source-details-head > button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 11.5px/1 Inter,
+    sans-serif;
 }
