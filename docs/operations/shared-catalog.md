@@ -111,6 +111,11 @@ Run `npm run pilot -- status`. It names the problem and the command.
 - **A crash or power cut during an operation:** both services stay closed. Run
   `shared-recover`. It stops what launchd started again, proves every process is gone,
   clears the locks they left, and reopens the database that was running.
+- **The very first opening (`shared-activate`) was cut off:** the same command. If the
+  gate had opened, it finishes. Otherwise it takes everything back, and you run
+  `shared-activate` again. Nobody can get in meanwhile, and the catalog's people,
+  projects and scripts are not touched. What it had made is kept in folders named
+  `abandoned-…`. It must be the same PostgreSQL server.
 - **A membership change was interrupted:** the same command. The change is recorded
   as either made or not made, never guessed.
 - **An update opened but did not start:** saving is still closed. Use
@@ -140,7 +145,8 @@ the cutover (#287, #288), with the Producer present.
    `\password` in `psql`, never on a command line.
 6. Run each release's `npm run shared:migrate`. Compare the digests from
    `sharedReleaseDigests` with those from a rehearsal on a throwaway copy.
-7. `npm run pilot -- shared-activate` opens it for the first time.
+7. `npm run pilot -- shared-activate` opens it for the first time. The gate folder and
+   both journal folders must be empty.
 
 ### Settings for the switch
 
@@ -193,10 +199,13 @@ runs in CI and is skipped on a Mac. Set `VERA_AUTHORING_CHECKOUT` to a Script to
 Timeline checkout to use the real Authoring services and migrations instead of
 the stand-in.
 
-`shared-lost.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
+`shared-opening-faults.postgres.test.ts` stops the first opening at every step, and
+needs only this repository.
+
+`shared-opening.postgres.test.ts`, `shared-lost.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
 `shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
 `shared-host-update.postgres.test.ts` run the real commands from the generated
 LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24, so they
 are skipped in Research's own CI:
 
-    VERA_AUTHORING_CHECKOUT=/path/to/timeline node node_modules/vitest/vitest.mjs run scripts/pilot-host/shared-host scripts/pilot-host/shared-lost
+    VERA_AUTHORING_CHECKOUT=/path/to/timeline node node_modules/vitest/vitest.mjs run scripts/pilot-host/shared-host scripts/pilot-host/shared-lost scripts/pilot-host/shared-opening

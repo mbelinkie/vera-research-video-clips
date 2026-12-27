@@ -109,7 +109,6 @@ import {
 } from "./update.ts";
 
 import {
-  activateShared,
   assertPasswordsAreChecked,
   recoverShared,
   sharedBackup,
@@ -125,6 +124,7 @@ import {
   type LostInput,
   type LostReport,
 } from "./shared-lost.ts";
+import { activateShared } from "./shared-opening.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
