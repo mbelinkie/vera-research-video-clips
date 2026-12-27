@@ -162,7 +162,9 @@ test("project switches measure cold, warm, Home reopen and refusal; held reads c
             if (
               delayMs &&
               url.pathname.startsWith(base + "/") &&
-              /\/(sources|items)(\/(snapshot|keyword-hits))?$/.test(url.pathname)
+              /\/(sources|items)(\/(snapshot|keyword-hits))?$/.test(
+                url.pathname,
+              )
             )
               await delay(delayMs);
             try {
