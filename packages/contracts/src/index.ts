@@ -1155,7 +1155,22 @@ export const ObservedShellModeSchema = z.strictObject({
   admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   revision: ShellActivityRevisionSchema.nullable(),
 });
-/** The person's own home (#306). Null means the mode reports nothing yet. */
+/** Who last changed one side of a project, for one person's home (#1103). Only
+ * a current member is named. `unknown` is an old source that names nobody. */
+export const HomeLastChangeSchema = z.discriminatedUnion("who", [
+  z.strictObject({
+    who: z.literal("member"),
+    name: UserSchema.shape.displayName,
+    at: UtcTimestampSchema,
+  }),
+  z.strictObject({
+    who: z.enum(["you", "former", "unknown"]),
+    at: UtcTimestampSchema,
+  }),
+]);
+/** The person's own home (#306). A null last change means nobody has changed
+ * that side. What Authoring did not say, or may not be told to this person, has
+ * a null `authoringUpdated` and no `authoringLastChange` at all. */
 export const OwnHomeStateSchema = z.strictObject({
   authoringGated: z.boolean(),
   /** What the creator's next project can't be called. Advisory: the server decides. */
@@ -1166,7 +1181,9 @@ export const OwnHomeStateSchema = z.strictObject({
       lastMode: ShellModeSchema.nullable(),
       opensIn: ShellModeSchema,
       researchUpdated: z.boolean(),
+      researchLastChange: HomeLastChangeSchema.nullable(),
       authoringUpdated: z.boolean().nullable(),
+      authoringLastChange: HomeLastChangeSchema.nullable().optional(),
     }),
   ),
 });
@@ -1175,6 +1192,7 @@ export const ProjectOpenedRequestSchema = z.strictObject({
   mode: z.literal("research"),
   admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
 });
+export type HomeLastChange = z.infer<typeof HomeLastChangeSchema>;
 export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
 export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
 export type ShellMode = z.infer<typeof ShellModeSchema>;
