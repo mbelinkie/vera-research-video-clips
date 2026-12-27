@@ -138,6 +138,7 @@ export const BrowserYouTubePlayer = forwardRef<
   const pausedRef = useRef(false);
   const rangeRef = useRef<PlaybackRange | undefined>(undefined);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [playing, setPlaying] = useState(false);
   const [refusal, setRefusal] = useState<YouTubePlayerRefusal>();
   // Read when the player reports, so a new callback never rebuilds the player.
   const playingChange = useRef(onPlayingChange);
@@ -239,6 +240,7 @@ export const BrowserYouTubePlayer = forwardRef<
       failed = true;
       readyRef.current = false;
       playingRef.current = false;
+      setPlaying(false);
       playingChange.current?.(false);
       pausedRef.current = false;
       rangeRef.current = undefined;
@@ -279,6 +281,7 @@ export const BrowserYouTubePlayer = forwardRef<
             onStateChange: (event) => {
               if (disposed || failed || !readyRef.current) return;
               playingRef.current = event.data === youtube.PlayerState.PLAYING;
+              setPlaying(playingRef.current);
               playingChange.current?.(playingRef.current);
               pausedRef.current = event.data === youtube.PlayerState.PAUSED;
               if (event.data !== youtube.PlayerState.ENDED) return;
@@ -318,7 +321,11 @@ export const BrowserYouTubePlayer = forwardRef<
   }, [onReady, onTimeChange, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="player-frame" data-player-state={state}>
+    <div
+      className="player-frame"
+      data-player-state={state}
+      data-youtube-playing={playing}
+    >
       <div ref={mountRef} className="player-mount" />
       {state !== "ready" ? (
         <div className="player-status" role="status">

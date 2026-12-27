@@ -1,3 +1,4 @@
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
@@ -1148,6 +1149,12 @@ function App() {
       return payload;
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
+  );
+  const youtubeComments = useYouTubeComments(
+    browserMode && session?.authenticated && session.registered
+      ? sessionUserId
+      : undefined,
+    accountRequest,
   );
   const own = homeState?.generation === generation ? homeState.own : undefined;
   const ownProjectNames =
@@ -3250,6 +3257,7 @@ function App() {
             void refreshDescriptionSummary(activeProject),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
+        personalSettings={youtubeComments.settings}
         account={{
           name: session.user.displayName,
         }}
@@ -3606,8 +3614,10 @@ function App() {
         onBeginCreate={() => {
           homeOpen.current++;
         }}
+        personalSettings={youtubeComments.settings}
         accountNotice={
           <>
+            {youtubeComments.overlay}
             {plannedDowntimeBanner}
             {projectLeft && homeStatus === "ready" && (
               <ProjectLeftNotice
@@ -3718,6 +3728,7 @@ function App() {
     );
   return (
     <main className="shell" ref={projectView}>
+      {youtubeComments.overlay}
       <ProjectDraftContext.Provider value={projectDraftRegistry}>
         {frameHeader}
       </ProjectDraftContext.Provider>

@@ -132,6 +132,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  personalSettings,
 }: {
   name: string;
   userId?: string | undefined;
@@ -150,6 +151,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  personalSettings?: ReactNode;
 }) {
   const compact = useCompact();
   const [query, setQuery] = useState("");
@@ -485,6 +487,7 @@ export function FirstProjectPage({
         projectName=""
         role="viewer"
         account={{ name }}
+        personalSettings={personalSettings}
         tab="sources"
         counts={{}}
         sync="synced"

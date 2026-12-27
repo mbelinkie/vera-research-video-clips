@@ -12,6 +12,7 @@ export type ProjectDestination = "videos" | "clips" | "project_settings";
 
 type WorkspaceShellProps = Readonly<{
   setup: ReactNode;
+  overlay?: ReactNode;
   accountSettings: ReactNode;
   projectContent: ReactNode;
   researchContent: ReactNode;
@@ -29,6 +30,7 @@ type WorkspaceShellProps = Readonly<{
 
 export function WorkspaceShell({
   setup,
+  overlay,
   accountSettings,
   projectContent,
   researchContent,
@@ -62,6 +64,7 @@ export function WorkspaceShell({
       className={`shell vera-shell destination-${destination}${frameHeader ? " rebuilt-desktop-frame" : ""}`}
       aria-label="VERA application shell"
     >
+      {overlay}
       {frameHeader ?? (
         <header className="vera-header">
           <div className="vera-project-control">

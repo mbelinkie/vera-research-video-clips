@@ -73,6 +73,7 @@ export type ResearchFrameHeaderProps = Readonly<{
   ownProjectNames?: readonly string[] | undefined;
   /** Native-only interim account and local setup controls, reached from Account. */
   nativeAccount?: { content: ReactNode; unreadCount: number };
+  personalSettings?: ReactNode;
   projectSwitcher?: {
     currentId: string;
     projects: readonly { id: string; name: string }[];
@@ -386,7 +387,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         viewSettingsPanel={null}
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount ? (
+            props.nativeAccount || props.personalSettings ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -399,14 +400,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                   role="menuitem"
                   onClick={openNativeAccount}
                 >
-                  Account and local setup
-                  {props.nativeAccount.unreadCount
-                    ? ` · ${props.nativeAccount.unreadCount} unread`
+                  {props.nativeAccount
+                    ? "Account and local setup"
+                    : "Your settings"}
+                  {props.nativeAccount?.unreadCount
+                    ? ` · ${props.nativeAccount?.unreadCount} unread`
                     : ""}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
+                  data-acct-signout="1"
                   disabled={props.signOutBusy}
                   onClick={() => {
                     setUi({ open: null });
@@ -439,17 +443,23 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
       />
       <HelpButton header={root} />
-      {props.nativeAccount && (
+      {(props.nativeAccount || props.personalSettings) && (
         <dialog
           ref={nativeAccountDialog}
-          aria-label="Account and local setup"
+          aria-label={
+            props.nativeAccount ? "Account and local setup" : "Your settings"
+          }
           className="research-project-access-dialog native-frame-account-dialog"
           onClose={() =>
             root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus()
           }
         >
           <div className="section-heading">
-            <h2>Account and local setup</h2>
+            <h2>
+              {props.nativeAccount
+                ? "Account and local setup"
+                : "Your settings"}
+            </h2>
             <button
               type="button"
               onClick={() => nativeAccountDialog.current?.close()}
@@ -457,7 +467,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
               Close
             </button>
           </div>
-          {props.nativeAccount.content}
+          {props.nativeAccount?.content}
+          {props.personalSettings}
         </dialog>
       )}
       {hasProjectSwitcher && props.projectSwitcher && (
