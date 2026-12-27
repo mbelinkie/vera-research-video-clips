@@ -11364,12 +11364,7 @@ export class SharedProjectCatalog {
     await this.requireRegistered(actor);
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       const current = await this.database.query<DbRow>(
         `SELECT pv.active_transcript_version_id, p.keyword_set_version,
                 (SELECT count(*)::integer FROM project_keywords k
@@ -12198,12 +12193,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     try {
       return await this.transaction(async () => {
-        const membership = await this.database.query<{ role: ProjectRole }>(
-          `SELECT role FROM project_members
-           WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-          [projectId, actor.userId],
-        );
-        requirePermission(membership.rows[0]?.role, "manage_project");
+        await this.authorizeLocked(actor, projectId, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
@@ -12330,12 +12320,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
@@ -12397,12 +12382,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
@@ -12515,12 +12495,7 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects
          WHERE id = $1 FOR UPDATE`,
@@ -12778,12 +12753,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
@@ -12865,12 +12835,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
@@ -13007,11 +12972,7 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     try {
       return await this.transaction(async () => {
-        const membership = await this.database.query<{ role: ProjectRole }>(
-          `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-          [projectId, actor.userId],
-        );
-        requirePermission(membership.rows[0]?.role, "manage_project");
+        await this.authorizeLocked(actor, projectId, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version, state FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
@@ -13314,12 +13275,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     let attemptedPhrase: string | undefined;
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
@@ -22890,15 +22846,17 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members creator_member
          ON creator_member.project_id = k.project_id
         AND creator_member.user_id = k.created_by
-       LEFT JOIN users creator ON creator.id = creator_member.user_id
+       LEFT JOIN users creator ON creator.id = k.created_by
+        AND (creator_member.user_id IS NOT NULL OR creator.external_subject = $2)
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = k.project_id
         AND updater_member.user_id = k.updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = k.updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE k.project_id = $1
        ORDER BY k.normalized_label, k.id
        LIMIT 200`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const aliases = await this.database.query<DbRow>(
       `SELECT a.*, creator.handle AS creator_handle,
@@ -22909,15 +22867,17 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members creator_member
          ON creator_member.project_id = a.project_id
         AND creator_member.user_id = a.created_by
-       LEFT JOIN users creator ON creator.id = creator_member.user_id
+       LEFT JOIN users creator ON creator.id = a.created_by
+        AND (creator_member.user_id IS NOT NULL OR creator.external_subject = $2)
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = a.project_id
         AND updater_member.user_id = a.updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = a.updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE a.project_id = $1
        ORDER BY a.keyword_id, a.language, a.normalized_phrase, a.id
        LIMIT 20000`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const suggestions = await this.database.query<DbRow>(
       `SELECT s.*, proposer.handle AS proposer_handle,
@@ -22930,20 +22890,23 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members proposer_member
          ON proposer_member.project_id = s.project_id
         AND proposer_member.user_id = s.proposed_by
-       LEFT JOIN users proposer ON proposer.id = proposer_member.user_id
+       LEFT JOIN users proposer ON proposer.id = s.proposed_by
+        AND (proposer_member.user_id IS NOT NULL OR proposer.external_subject = $2)
        LEFT JOIN project_members reviewer_member
          ON reviewer_member.project_id = s.project_id
         AND reviewer_member.user_id = s.reviewed_by
-       LEFT JOIN users reviewer ON reviewer.id = reviewer_member.user_id
+       LEFT JOIN users reviewer ON reviewer.id = s.reviewed_by
+        AND (reviewer_member.user_id IS NOT NULL OR reviewer.external_subject = $2)
        LEFT JOIN project_members withdrawer_member
          ON withdrawer_member.project_id = s.project_id
         AND withdrawer_member.user_id = s.withdrawn_by
-       LEFT JOIN users withdrawer ON withdrawer.id = withdrawer_member.user_id
+       LEFT JOIN users withdrawer ON withdrawer.id = s.withdrawn_by
+        AND (withdrawer_member.user_id IS NOT NULL OR withdrawer.external_subject = $2)
        WHERE s.project_id = $1
        ORDER BY CASE s.state WHEN 'pending' THEN 0 ELSE 1 END,
                 s.created_at DESC, s.id DESC
        LIMIT 200`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const totals = await this.database.query<DbRow>(
       `SELECT counts.entry->>'keywordId' AS keyword_id,

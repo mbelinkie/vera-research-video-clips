@@ -216,6 +216,74 @@ test("Research access distinguishes configured Administrator from actual members
         updatedBy: { userId: administrator.userId },
       },
     });
+    const keywordInput = {
+      label: "Synthetic keyword",
+      idempotencyKey: randomUUID(),
+    };
+    await expect(
+      hosted.createProjectKeyword(outsider, project.id, keywordInput),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      local.createProjectKeyword(administrator, project.id, keywordInput),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const createdKeyword = await hosted.createProjectKeyword(
+      administrator,
+      project.id,
+      keywordInput,
+    );
+    expect(createdKeyword.keyword.createdBy).toMatchObject({
+      userId: administrator.userId,
+      displayName: "Administrator",
+    });
+    expect(
+      (await hosted.listProjectKeywords(owner, project.id)).keywords,
+    ).toMatchObject([
+      {
+        id: createdKeyword.keyword.id,
+        createdBy: {
+          userId: administrator.userId,
+          displayName: "Administrator",
+        },
+      },
+    ]);
+    const suggestion = await hosted.suggestProjectKeyword(
+      administrator,
+      project.id,
+      {
+        keywordId: createdKeyword.keyword.id,
+        language: "en",
+        phrase: "Synthetic alias",
+        idempotencyKey: randomUUID(),
+      },
+    );
+    expect(suggestion.resolution).toBe("created");
+    if (suggestion.resolution !== "created")
+      throw new Error("Expected a new suggestion");
+    expect(suggestion.suggestion.proposedBy).toMatchObject({
+      userId: administrator.userId,
+      displayName: "Administrator",
+    });
+    const review = await hosted.reviewProjectKeywordSuggestion(
+      administrator,
+      project.id,
+      suggestion.suggestion.id,
+      {
+        action: "approve",
+        expectedSuggestionVersion: suggestion.suggestion.version,
+        expectedKeywordSetVersion: createdKeyword.keywordSetVersion,
+        idempotencyKey: randomUUID(),
+      },
+    );
+    expect(review.suggestion).toMatchObject({
+      state: "approved",
+      reviewedBy: {
+        userId: administrator.userId,
+        displayName: "Administrator",
+      },
+    });
+    await hosted.rescanProjectKeywords(administrator, project.id, {
+      idempotencyKey: randomUUID(),
+    });
     const sourceInput = CreateSourceRequestSchema.parse({
       kind: "offline",
       bibliography: {
@@ -294,6 +362,43 @@ test("Research access distinguishes configured Administrator from actual members
       { userId: owner.userId, role: "owner" },
       { userId: administrator.userId, role: "viewer" },
     ]);
+    const currentKeywords = await hosted.listProjectKeywords(
+      administrator,
+      project.id,
+    );
+    const currentKeyword = currentKeywords.keywords.find(
+      (entry) => entry.id === createdKeyword.keyword.id,
+    )!;
+    const keywordChange = {
+      description: "Updated by Administrator",
+      expectedKeywordVersion: currentKeyword.version,
+      expectedKeywordSetVersion: currentKeywords.keywordSetVersion,
+      idempotencyKey: randomUUID(),
+    };
+    await expect(
+      local.updateProjectKeyword(
+        administrator,
+        project.id,
+        currentKeyword.id,
+        keywordChange,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await hosted.updateProjectKeyword(
+        administrator,
+        project.id,
+        currentKeyword.id,
+        keywordChange,
+      ),
+    ).toMatchObject({
+      keyword: {
+        description: "Updated by Administrator",
+        updatedBy: {
+          userId: administrator.userId,
+          displayName: "Administrator",
+        },
+      },
+    });
     const restoreCaptions = {
       preferred: true,
       expectedVersion: 2,
