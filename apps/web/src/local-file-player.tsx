@@ -69,11 +69,17 @@ export function useLocalOriginal(
   const [revision, setRevision] = useState(0);
   const [checks, setChecks] = useState(0);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    path: string;
+    message: string;
+    afterCheck: number;
+  }>();
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const selection = useRef(false);
+  const checkSequence = useRef(0);
   useEffect(() => {
     if (!path) return;
+    const check = ++checkSequence.current;
     const abort = new AbortController();
     void readResearch(
       request,
@@ -86,6 +92,12 @@ export function useLocalOriginal(
         if (abort.signal.aborted) return;
         setChecked({ path, status });
         setChecks((value) => value + 1);
+        if (status === "available")
+          setError((current) =>
+            current?.path === path && check > current.afterCheck
+              ? undefined
+              : current,
+          );
       })
       .catch(() => {
         if (abort.signal.aborted) return;
@@ -104,7 +116,7 @@ export function useLocalOriginal(
     if (!path || !sourceId || !bridge || selection.current) return;
     selection.current = true;
     setPending(true);
-    setError("");
+    setError(undefined);
     try {
       const source = await bridge.chooseLocalFile({ projectId, sourceId });
       if (source) {
@@ -113,11 +125,15 @@ export function useLocalOriginal(
         refresh();
       }
     } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "The original could not be relinked.",
-      );
+      setError({
+        path,
+        message:
+          caught instanceof Error
+            ? caught.message
+            : "The original could not be relinked.",
+        // A check already in flight may have observed the state before relink.
+        afterCheck: checkSequence.current,
+      });
       refresh();
     } finally {
       selection.current = false;
@@ -129,7 +145,7 @@ export function useLocalOriginal(
     path,
     status,
     url: path && status === "available" ? path + "/original" : undefined,
-    error,
+    error: error && error.path === path ? error.message : "",
     pending,
     relink,
     refresh,

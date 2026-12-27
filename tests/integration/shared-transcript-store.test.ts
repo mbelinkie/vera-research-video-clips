@@ -629,7 +629,8 @@ describe("shared transcript store", () => {
         {
           startMs: 950,
           endMs: 1_800,
-          evidence: [{ language: "en" }],
+          // The suggested phrase and the keyword's own name, "Timing".
+          evidence: [{ language: "en" }, { language: "en" }],
         },
       ],
     });
