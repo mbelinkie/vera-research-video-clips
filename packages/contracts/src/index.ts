@@ -7756,6 +7756,11 @@ export const CreateTranscriptionBatchRequestSchema =
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
+    /** Explicit ordinary Link admission, not a named batch. */
+    directAdd: z.literal(true).optional(),
+  }).refine((body) => body.directAdd !== true || body.inputs.length === 1, {
+    path: ["inputs"],
+    message: "A direct add requires exactly one video.",
   });
 
 export const HostedTranscriptionApprovalSchema = z
