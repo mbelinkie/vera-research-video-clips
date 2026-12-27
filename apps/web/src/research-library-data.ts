@@ -349,7 +349,7 @@ export function catalogPageWithRecoveryReader(
   projectId: string,
   filterKey: string,
   sources: boolean,
-  recoverEmptyLibrary: boolean,
+  currentRecoveryScope: () => object | undefined,
   requestedPage: number,
 ) {
   const read = catalogPageReader(request, projectId, filterKey, sources);
@@ -361,10 +361,18 @@ export function catalogPageWithRecoveryReader(
   ): Promise<{
     rows: CountedSource[] | LibraryEntry[];
     recoveryPage?: number;
+    recoveryScope?: object;
   }> => {
+    const recoveryScope = currentRecoveryScope();
     const rows = await read(signal);
     signal.throwIfAborted();
-    if (sources || !recoverEmptyLibrary || requestedPage === 0 || rows.length)
+    if (
+      sources ||
+      !recoveryScope ||
+      currentRecoveryScope() !== recoveryScope ||
+      requestedPage === 0 ||
+      rows.length
+    )
       return { rows };
     const matching = await readItemSnapshot(
       request,
@@ -377,7 +385,10 @@ export function catalogPageWithRecoveryReader(
       requestedPage,
       matching.length,
     );
-    return recoveryPage === undefined ? { rows } : { rows, recoveryPage };
+    return recoveryPage === undefined ||
+      currentRecoveryScope() !== recoveryScope
+      ? { rows }
+      : { rows, recoveryPage, recoveryScope };
   };
 }
 

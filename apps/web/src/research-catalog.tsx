@@ -620,6 +620,17 @@ export function ResearchCatalog({
       filters.page === foundTarget.page);
   const recoverEmptyLibrary =
     !sources && active && visible && !target && !clipNotification && !emptyNew;
+  // A locator retiring must not invalidate the ordinary page revision cache.
+  // Rotate just the recovery scope, so an exceptional snapshot cannot outlive
+  // an intervening exact navigation intent.
+  const recoveryScope = useMemo(
+    () => (recoverEmptyLibrary ? {} : undefined),
+    [recoverEmptyLibrary, filterKey, arrivalScope, active, visible],
+  );
+  const currentRecoveryScope = useRef(recoveryScope);
+  useLayoutEffect(() => {
+    currentRecoveryScope.current = recoveryScope;
+  }, [recoveryScope]);
   const load = useMemo(
     () =>
       catalogPageWithRecoveryReader(
@@ -627,7 +638,7 @@ export function ResearchCatalog({
         projectId,
         filterKey,
         sources,
-        recoverEmptyLibrary,
+        () => currentRecoveryScope.current,
         filters.page,
       ),
     [
@@ -638,7 +649,6 @@ export function ResearchCatalog({
       active,
       visible,
       userId,
-      recoverEmptyLibrary,
       filters.page,
     ],
   );
@@ -1286,6 +1296,7 @@ export function ResearchCatalog({
   const recoveryPage = pageResult?.recoveryPage;
   const recoveringPage =
     recoverEmptyLibrary &&
+    pageResult?.recoveryScope === recoveryScope &&
     !error &&
     !refused &&
     !snapshotRead.refused &&

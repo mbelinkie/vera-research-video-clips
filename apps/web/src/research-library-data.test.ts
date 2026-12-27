@@ -254,6 +254,8 @@ describe("scoped paginated reads", () => {
       };
     });
 
+  const recoveryScope = {};
+
   it.each([
     [1, 0, 0],
     [1, researchPageSize, 0],
@@ -300,13 +302,13 @@ describe("scoped paginated reads", () => {
         projectId,
         filter.toString(),
         false,
-        true,
+        () => recoveryScope,
         page,
       );
       expect(await read(signal)).toEqual(
         expected === undefined
           ? { rows: [] }
-          : { rows: [], recoveryPage: expected },
+          : { rows: [], recoveryPage: expected, recoveryScope },
       );
       expect(request).toHaveBeenCalledTimes(2);
       expect(request).toHaveBeenNthCalledWith(
@@ -337,7 +339,7 @@ describe("scoped paginated reads", () => {
         projectId,
         `limit=${researchPageSize}&offset=${page * researchPageSize}`,
         sources,
-        recover,
+        () => (recover ? recoveryScope : undefined),
         page,
       );
       expect(await read(signal)).toEqual({ rows: [] });
@@ -358,7 +360,7 @@ describe("scoped paginated reads", () => {
       projectId,
       filter,
       false,
-      true,
+      () => recoveryScope,
       1,
     );
     expect(await read(signal)).toEqual({ rows: [row] });
@@ -388,11 +390,15 @@ describe("scoped paginated reads", () => {
       projectId,
       `offset=${researchPageSize}`,
       false,
-      true,
+      () => recoveryScope,
       1,
     );
     expect(await read(signal)).toEqual({ rows: [] });
-    expect(await read(signal)).toEqual({ rows: [], recoveryPage: 0 });
+    expect(await read(signal)).toEqual({
+      rows: [],
+      recoveryPage: 0,
+      recoveryScope,
+    });
     expect(request).toHaveBeenCalledTimes(4);
   });
 
@@ -408,7 +414,7 @@ describe("scoped paginated reads", () => {
           projectId,
           `offset=${researchPageSize}`,
           false,
-          true,
+          () => recoveryScope,
           1,
         );
         await expect(read(signal)).rejects.toMatchObject({ status });
@@ -433,7 +439,7 @@ describe("scoped paginated reads", () => {
         projectId,
         `offset=${researchPageSize}&sourceId=${source.id}`,
         false,
-        true,
+        () => recoveryScope,
         1,
       );
       await expect(read(signal)).rejects.toBeInstanceOf(ResearchScopeError);
@@ -448,7 +454,7 @@ describe("scoped paginated reads", () => {
         projectId,
         `offset=${researchPageSize}`,
         false,
-        true,
+        () => recoveryScope,
         1,
       )(signal),
     ).rejects.toThrow();
@@ -469,13 +475,36 @@ describe("scoped paginated reads", () => {
         projectId,
         `offset=${researchPageSize}`,
         false,
-        true,
+        () => recoveryScope,
         1,
       );
       await expect(read(controller.signal)).rejects.toMatchObject({
         name: "AbortError",
       });
       expect(request).toHaveBeenCalledTimes(abortAt);
+    },
+  );
+
+  it.each([1, 2])(
+    "drops a recovery hint after eligibility changes during request %i",
+    async (changeAt) => {
+      let scope: object | undefined = recoveryScope;
+      const request = vi.fn(async () => {
+        if (request.mock.calls.length === changeAt) scope = {};
+        return Response.json(
+          request.mock.calls.length === 1 ? [] : matchingIdentities(1),
+        );
+      });
+      const read = catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        `offset=${researchPageSize}`,
+        false,
+        () => scope,
+        1,
+      );
+      expect(await read(signal)).toEqual({ rows: [] });
+      expect(request).toHaveBeenCalledTimes(changeAt);
     },
   );
 
