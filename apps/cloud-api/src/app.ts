@@ -274,11 +274,13 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  mediaSlots,
   onWorkEnd,
   trackRequestWork,
   UsageControl,
   UsageLimitError,
 } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -769,8 +771,12 @@ export function createCloudApi(
       },
     });
 
-  registerChromeConnection(app, dependencies);
-  registerExtensionCaptureRoutes(app, dependencies);
+  const captureSlots = {
+    picture: mediaSlots(),
+    savedPage: mediaSlots(usageLimits.savedPages),
+  };
+  registerChromeConnection(app, dependencies, captureSlots);
+  registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
 
   // The browser BFF registers its own session route.
@@ -2998,12 +3004,10 @@ export function createCloudApi(
     async (request, reply) => {
       const { projectId } = IdParamsSchema.parse(request.params);
       const actor = await authenticate(request);
+      const input = LibraryImportRequestSchema.parse(request.body);
+      usage?.countBulkWrite(request, input.items.length);
       reply.header("cache-control", "private, no-store");
-      return catalog.importLibrary(
-        actor,
-        projectId,
-        LibraryImportRequestSchema.parse(request.body),
-      );
+      return catalog.importLibrary(actor, projectId, input);
     },
   );
 

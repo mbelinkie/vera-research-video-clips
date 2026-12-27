@@ -275,6 +275,17 @@ export class UsageControl {
     charge.credit += bytes;
   }
 
+  /** Count each selected record in a bounded bulk write. Admission counts one. */
+  countBulkWrite(request: FastifyRequest, records: number) {
+    const charge = this.charges.get(request);
+    if (!charge || records <= 1) return;
+    const extra = records - 1;
+    this.check("person", charge.person, extra, 0);
+    if (charge.project) this.check("project", charge.project, extra, 0);
+    this.counts.person.add(charge.person, extra);
+    if (charge.project) this.counts.project.add(charge.project, extra);
+  }
+
   /** Runs a handler so that everything it stores is charged to its request. */
   async run<T>(request: FastifyRequest, action: () => Promise<T>): Promise<T> {
     const charge = this.charges.get(request);

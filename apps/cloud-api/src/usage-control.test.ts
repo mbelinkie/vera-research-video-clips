@@ -579,6 +579,52 @@ it("counts Chrome captures against the paired person and project", async () => {
   expect((await bobCapture()).statusCode).toBe(400);
 });
 
+it("counts each selected Library item toward the write limit before copying", async () => {
+  const f = setup({ count: { perPerson: 2, perProject: 9, windowMs: minute } });
+  const source = await catalog.library.createSource(bob, shared, {
+    kind: "offline",
+    bibliography: { title: { value: "Book", state: "confirmed" } },
+    details: { subtype: "book" },
+  });
+  const item = await catalog.library.createItem(bob, shared, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "A quote" },
+    notes: "",
+    topics: [],
+  });
+  const second = await catalog.library.createItem(bob, shared, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Another quote" },
+    notes: "",
+    topics: [],
+  });
+  const payload = {
+    originProjectId: shared,
+    operationId: randomUUID(),
+    items: [item, second].map(({ id, version }) => ({ itemId: id, version })),
+  };
+  const send = () =>
+    f.post(bob, `/api/projects/${other}/library/imports`, payload);
+  const copied = () =>
+    db.query(
+      "SELECT target_item_id FROM library_import_provenance WHERE project_id=$1 AND operation_id=$2",
+      [other, payload.operationId],
+    );
+  expect((await f.note(bob, other)).statusCode).toBe(201);
+  const refused = await send();
+  expect(refused.statusCode, refused.body).toBe(429);
+  expect(refusal(refused)).toEqual({
+    status: 429,
+    code: "person_write_limit",
+  });
+  expect((await copied()).rows).toHaveLength(0);
+  f.advance(minute);
+  expect((await send()).statusCode).toBe(200);
+  expect((await copied()).rows).toHaveLength(2);
+});
+
 it("keeps browser listeners limited by default and one member below a project's share", async () => {
   const { writes, media } = usageLimits;
   for (const limit of [writes.count, writes.bytes, writes.inFlight, media])

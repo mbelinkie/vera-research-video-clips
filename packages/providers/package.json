@@ -30,6 +30,6 @@
     "@research-video/media": "*",
     "@research-video/transcript": "*",
     "@research-video/db-local": "*",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   }
 }

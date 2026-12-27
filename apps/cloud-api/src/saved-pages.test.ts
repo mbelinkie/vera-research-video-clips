@@ -383,6 +383,19 @@ describe("saving a long web page", () => {
         401,
       );
     }
+    const objectRead = vi.spyOn(store, "getBounded");
+    expect(
+      (
+        await post(viewer, `${at.base}/saved-pages/${page.id}/quotes`, {
+          idempotencyKey: randomUUID(),
+          words: { start: 0, end: 0 },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(objectRead).not.toHaveBeenCalled();
+    expect(
+      (await post(editor, at.saveUrl, { ...body, strips: [] })).statusCode,
+    ).toBe(404);
     // Knowing the id doesn't open it through a project the person does have.
     for (const url of paths(other.base))
       expect((await get(other.owner, url)).statusCode, url).toBe(404);
@@ -576,6 +589,13 @@ describe("saving a long web page", () => {
       const busy = await send();
       expect(busy.status).toBe(429);
       expect(busy.headers.get("retry-after")).toBe("5");
+      const browserBusy = await app.inject({
+        method: "POST",
+        url: at.saveUrl,
+        headers: auth(at.owner),
+        payload: {},
+      });
+      expect(browserBusy.statusCode, browserBusy.body).toBe(429);
       expect(admit).toHaveBeenCalledTimes(1);
       leaving.abort();
       expect(await left).toBe("left");

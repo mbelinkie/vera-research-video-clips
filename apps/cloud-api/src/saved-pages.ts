@@ -20,8 +20,7 @@ import {
 } from "@research-video/media/still-images";
 
 import type { CloudApiDependencies } from "./app.ts";
-import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
+import type { CaptureSlots } from "./extension-capture.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectParams.extend({ captureId: z.uuid() });
@@ -47,6 +46,11 @@ export async function saveChromePage(
   captureId: string,
   body: unknown,
 ) {
+  await catalog.library.requireSavedPageCaptureOwner(
+    actor,
+    projectId,
+    captureId,
+  );
   const read = readSavedPageRequest(body);
   if (read.status === "refused") throw new SavedPageRefusedError(read.reason);
   const { page } = read;
@@ -79,8 +83,8 @@ export async function saveChromePage(
 export function registerSavedPageRoutes(
   app: FastifyInstance,
   { catalog, authenticate }: CloudApiDependencies,
+  enterSlot: CaptureSlots["savedPage"],
 ) {
-  const enterSlot = mediaSlots(usageLimits.savedPages);
   app.post(
     "/api/projects/:projectId/extension-captures/:captureId/saved-page",
     {
@@ -173,8 +177,10 @@ export function registerSavedPageRoutes(
   // Quotes made by selecting words on a page (#865).
   app.post(`${base}/quotes`, async (request, reply) => {
     const { projectId, savedPageId } = PageParams.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.authorizeSourceWrite(actor, projectId);
     const quote = await catalog.library.captureSavedPageQuote(
-      await authenticate(request),
+      actor,
       projectId,
       savedPageId,
       SavedPageQuoteRequestSchema.parse(request.body),
@@ -197,8 +203,10 @@ export function registerSavedPageRoutes(
   });
   app.patch(quotes, async (request) => {
     const { projectId, itemId } = QuoteParams.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.authorizeSourceWrite(actor, projectId);
     return catalog.library.updateSavedPageQuote(
-      await authenticate(request),
+      actor,
       projectId,
       itemId,
       SavedPageQuoteUpdateSchema.parse(request.body),
