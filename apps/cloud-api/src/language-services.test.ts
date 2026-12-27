@@ -894,12 +894,35 @@ describe("provider-neutral language-service API", () => {
       fits: false,
     });
     expect((await setLimit(170, 3)).statusCode).toBe(200);
-    const finalReview = await preflight();
+    const captionsOff = await app.inject({
+      method: "PATCH",
+      url: `/api/projects/${project.id}/settings/source-captions`,
+      headers: { authorization: "Bearer user" },
+      payload: {
+        preferred: false,
+        expectedVersion: 1,
+        idempotencyKey: "disable-preferred-captions",
+      },
+    });
+    expect(captionsOff.statusCode).toBe(200);
+    const inherited = { sourcePolicy: undefined, executionLocation: "hosted" };
+    const finalReview = await preflight(inherited);
+    expect(finalReview.statusCode).toBe(200);
+    expect(finalReview.json()).toMatchObject({
+      options: { sourcePolicy: "force-generate" },
+      paidEstimate: { estimateMicros: 90, fits: true },
+    });
+    const reviewed = {
+      ...inherited,
+      reviewId: finalReview.json().reviewId,
+      reviewedSourcePolicy: finalReview.json().options.sourcePolicy,
+    };
+    const beforePaidCreation = await counts();
     resolveMetadata.mockClear();
     // Paid work needs the estimate the person saw, no lower than today's.
     for (const shown of [{}, { acceptedEstimateMicros: 89 }]) {
       const unseen = await create({
-        reviewId: finalReview.json().reviewId,
+        ...reviewed,
         ...shown,
       });
       expect(unseen.statusCode).toBe(409);
@@ -908,11 +931,57 @@ describe("provider-neutral language-service API", () => {
         details: { estimateMicros: 90 },
       });
     }
+    expect(await counts()).toEqual(beforePaidCreation);
     const created = await create({
-      reviewId: finalReview.json().reviewId,
-      acceptedEstimateMicros: 90,
+      ...reviewed,
+      acceptedEstimateMicros: finalReview.json().paidEstimate.estimateMicros,
     });
     expect(created.statusCode).toBe(201);
+    expect(created.json().batch).toMatchObject({
+      sourcePolicy: "force-generate",
+      hostedApproval: { state: "pending", version: 1 },
+    });
+    const jobId = created.json().items[0].jobId;
+    expect(jobId).toEqual(expect.any(String));
+    const headers = { authorization: "Bearer user" };
+    const claim = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/transcription-jobs/claim",
+        headers,
+        payload: { executionLocation: "hosted", leaseSeconds: 120 },
+      });
+    expect(
+      await catalog.listUndispatchedTranscriptionJobs(),
+    ).not.toContainEqual({
+      jobId,
+      executionLocation: "hosted",
+    });
+    await expect(catalog.markTranscriptionJobDispatched(jobId)).resolves.toBe(
+      false,
+    );
+    await expect(
+      catalog.markTranscriptionJobQueueDelivered(jobId, "hosted"),
+    ).resolves.toBe(false);
+    expect((await claim()).statusCode).toBe(204);
+    const approved = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/transcription-batches/${created.json().batch.id}/hosted-approval`,
+      headers,
+      payload: {
+        action: "approve",
+        expectedVersion: 1,
+        idempotencyKey: "approve-inherited-policy",
+      },
+    });
+    expect(approved.statusCode).toBe(200);
+    expect(await catalog.listUndispatchedTranscriptionJobs()).toContainEqual({
+      jobId,
+      executionLocation: "hosted",
+    });
+    const claimed = await claim();
+    expect(claimed.statusCode).toBe(200);
+    expect(claimed.json()).toMatchObject({ job: { id: jobId } });
     expect(resolveMetadata).not.toHaveBeenCalled();
     expect((await counts())[0]).toMatchObject({
       operations: before[0]!.operations,
@@ -951,7 +1020,7 @@ describe("provider-neutral language-service API", () => {
     const beforeRefusal = await counts();
     resolveMetadata.mockClear();
     const loweredLimit = await create({
-      reviewId: finalReview.json().reviewId,
+      ...reviewed,
     });
     expect(loweredLimit.statusCode).toBe(409);
     expect(loweredLimit.json().error.code).toBe("monthly_limit_reached");

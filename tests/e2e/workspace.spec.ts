@@ -1835,9 +1835,10 @@ test("#212 hosted export rights reset when the source selection changes", async 
     if (path.endsWith("/transcription-batches")) {
       if (request.method() === "GET")
         return route.fulfill({ json: { batches: [] } });
-      requestedVideo = new URL(
-        request.postDataJSON().inputs[0],
-      ).searchParams.get("v")!;
+      const body = request.postDataJSON();
+      expect(body).not.toHaveProperty("sourcePolicy");
+      expect(body).not.toHaveProperty("reviewedSourcePolicy");
+      requestedVideo = new URL(body.inputs[0]).searchParams.get("v")!;
       return route.fulfill({
         json: fakeBatch(
           path.split("/")[4]!,

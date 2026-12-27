@@ -254,6 +254,7 @@ export async function createBulkSources(
     name,
     inputs,
     ...options,
+    reviewedSourcePolicy: reviewed.options.sourcePolicy,
     ...(reviewed.reviewId ? { reviewId: reviewed.reviewId } : {}),
     ...paidStart.start,
   });

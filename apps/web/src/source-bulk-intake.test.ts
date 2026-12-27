@@ -279,6 +279,7 @@ describe("canonical bulk intake", () => {
       ...options,
       name: "Research batch",
       inputs: [picks[1]],
+      reviewedSourcePolicy: "prefer-existing",
       reviewId: finalReviewId,
     });
   });
@@ -474,7 +475,13 @@ describe("canonical bulk intake", () => {
       request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
     ).toEqual([
       { ...options, inputs: picks },
-      { ...options, inputs: picks, name: "Research batch", reviewId },
+      {
+        ...options,
+        inputs: picks,
+        name: "Research batch",
+        reviewedSourcePolicy: "prefer-existing",
+        reviewId,
+      },
     ]);
     expect(admitted.items[0]).toMatchObject({
       input: picks[0],
@@ -616,6 +623,7 @@ describe("canonical bulk intake", () => {
         ...options,
         inputs,
         name: "Research batch",
+        reviewedSourcePolicy: resolved,
         ...(id ? { reviewId: id } : {}),
       });
     },

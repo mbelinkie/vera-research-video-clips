@@ -8,18 +8,29 @@ import { SOURCE_CAPTIONS_SETTINGS_PATH } from "./project-source-captions-setting
 import {
   projectPath,
   readResearch,
+  ResearchRequestError,
   type ResearchRequest,
 } from "./research-library-data.ts";
+
+export function batchSourcePolicyChanged(error: unknown): boolean {
+  return (
+    error instanceof ResearchRequestError &&
+    error.status === 409 &&
+    error.code === "batch_source_policy_changed"
+  );
+}
 
 export function BatchSourcePolicyField({
   projectId,
   request,
   value,
+  reviewedSourcePolicy,
   onChange,
 }: {
   projectId: string;
   request: ResearchRequest;
   value: BatchSourcePolicy | undefined;
+  reviewedSourcePolicy?: BatchSourcePolicy | undefined;
   onChange(value: BatchSourcePolicy): void;
 }) {
   const [setting, setSetting] = useState<{
@@ -47,21 +58,22 @@ export function BatchSourcePolicyField({
   }, [projectId, request]);
 
   const savedPolicy =
-    setting?.projectId === projectId &&
-    setting.request === request &&
-    !setting.preferred
-      ? "force-generate"
-      : "prefer-existing";
+    setting?.projectId === projectId && setting.request === request
+      ? setting.preferred
+        ? "prefer-existing"
+        : "force-generate"
+      : undefined;
 
   return (
     <label>
       Source policy
       <select
-        value={value ?? savedPolicy}
+        value={value ?? reviewedSourcePolicy ?? savedPolicy ?? ""}
         onChange={(event) =>
           onChange(BatchSourcePolicySchema.parse(event.currentTarget.value))
         }
       >
+        <option value="" disabled hidden />
         <option value="prefer-existing">Prefer existing</option>
         <option value="captions-then-generate">Captions, then generate</option>
         <option value="force-generate">Force generation</option>

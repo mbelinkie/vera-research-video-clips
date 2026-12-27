@@ -7834,6 +7834,19 @@ describe("cloud API", () => {
     expect((await patch(off, administrator.headers)).json()).toEqual(
       changed.json(),
     );
+    const rejectedReview = await create("Stale reviewed policy", {
+      reviewedSourcePolicy: "prefer-existing",
+    });
+    expect(rejectedReview.statusCode).toBe(409);
+    expect(rejectedReview.json().error.code).toBe(
+      "batch_source_policy_changed",
+    );
+    expect(
+      await catalog.listTranscriptionBatches(owner.actor, project.id),
+    ).toMatchObject({
+      batches: [{ batch: { id: before.json().batch.id } }],
+    });
+    expect(resolve).not.toHaveBeenCalled();
     await expectPreflight(await preflight(), "force-generate", "ready");
     await expectPreflight(
       await preflight({ sourcePolicy: "prefer-existing" }),
@@ -7856,7 +7869,9 @@ describe("cloud API", () => {
     expect(
       (await create("Forbidden", {}, project.id, outsider.headers)).statusCode,
     ).toBe(403);
-    const forced = await create("Default off");
+    const forced = await create("Default off", {
+      reviewedSourcePolicy: "force-generate",
+    });
     expect(forced.statusCode).toBe(201);
     expect(forced.json()).toMatchObject({
       batch: { sourcePolicy: "force-generate" },
@@ -7864,6 +7879,7 @@ describe("cloud API", () => {
     });
     const override = await create("Explicit reuse", {
       sourcePolicy: "prefer-existing",
+      reviewedSourcePolicy: "prefer-existing",
     });
     expect(override.statusCode).toBe(201);
     expect(override.json()).toMatchObject({

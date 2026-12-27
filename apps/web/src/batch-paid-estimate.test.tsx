@@ -270,6 +270,7 @@ describe.each(["desktop", "hosted"] as const)(
           transcriptionExecutionPolicy: cloud,
           transcriptionConsent: speechConsent,
           translationConsent: consent,
+          reviewedSourcePolicy: "force-generate",
           reviewId: "019fbb95-cd76-7920-93fa-000000000020",
         }),
       ]);
@@ -348,6 +349,7 @@ describe.each(["desktop", "hosted"] as const)(
           executionLocation: "local",
           priority: "normal",
           transcriptionExecutionPolicy: local,
+          reviewedSourcePolicy: "force-generate",
           reviewId: "019fbb95-cd76-7920-93fa-000000000020",
           // The desktop names each submission, so a retry can't repeat it (#976).
           ...(surface === "desktop"

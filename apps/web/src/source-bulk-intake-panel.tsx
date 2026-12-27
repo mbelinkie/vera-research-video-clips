@@ -20,7 +20,10 @@ import {
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
-import { BatchSourcePolicyField } from "./batch-source-policy.tsx";
+import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
 import {
   extractCsvInputs,
   MAX_CSV_BYTES,
@@ -267,11 +270,14 @@ export function SourceBulkIntakePanel({
             ? `Batch created. ${detail} ${singleReasonDraft ? "Retry linking the Why note" : "Retry opening the source"} without creating another batch.`
             : detail,
         );
-        // Named batch creation is not server-idempotent. A lost receipt must
-        // not be retried automatically or via the same confirmation.
-        if (action === "create" && !accepted && !isDefiniteBulkRefusal(error)) {
-          setUncertain(true);
-          setReview(undefined);
+        if (action === "create" && !accepted) {
+          if (batchSourcePolicyChanged(error)) {
+            setReview(undefined);
+          } else if (!isDefiniteBulkRefusal(error)) {
+            // A lost receipt must not be retried via the same confirmation.
+            setUncertain(true);
+            setReview(undefined);
+          }
         }
       }
     } finally {
@@ -561,6 +567,7 @@ export function SourceBulkIntakePanel({
                   projectId={projectId}
                   request={request}
                   value={sourcePolicy}
+                  reviewedSourcePolicy={reviewed?.options.sourcePolicy}
                   onChange={(sourcePolicy) => edit({ sourcePolicy })}
                 />
                 <label>

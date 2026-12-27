@@ -59,8 +59,14 @@ import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ProjectMembersPanel } from "./project-members-panel.tsx";
-import { BatchSourcePolicyField } from "./batch-source-policy.tsx";
-import { researchRequest } from "./research-library-data.ts";
+import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
+import {
+  ResearchRequestError,
+  researchRequest,
+} from "./research-library-data.ts";
 import {
   normalizeSpokenLanguageChoice,
   spokenLanguageChoiceLabel,
@@ -324,8 +330,10 @@ export function BatchWorkspace({
       const payload = await response.json().catch(() => undefined);
       if (!response.ok) {
         const parsed = ApiErrorSchema.safeParse(payload);
-        throw new Error(
+        throw new ResearchRequestError(
+          response.status,
           parsed.success ? parsed.data.error.message : "Cloud request failed.",
+          parsed.success ? parsed.data.error.code : undefined,
         );
       }
       return payload;
@@ -625,6 +633,7 @@ export function BatchWorkspace({
             name: batchName,
             inputs,
             ...requestOptions,
+            reviewedSourcePolicy: preflight.options.sourcePolicy,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
             ...paidStart.start,
           }),
@@ -647,6 +656,7 @@ export function BatchWorkspace({
       );
       await refreshProject(projectId, created.batch.id);
     } catch (error) {
+      if (batchSourcePolicyChanged(error)) setPreflight(undefined);
       setMessage(errorMessage(error));
     } finally {
       createBatchInFlight.current = false;
@@ -984,6 +994,7 @@ export function BatchWorkspace({
                       projectId={projectId}
                       request={settingsRequest}
                       value={sourcePolicy}
+                      reviewedSourcePolicy={preflight?.options.sourcePolicy}
                       onChange={(value) => {
                         setSourcePolicy(value);
                         setPreflight(undefined);

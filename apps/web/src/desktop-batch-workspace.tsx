@@ -110,7 +110,11 @@ import {
 } from "./spoken-language-choice.ts";
 import { selectTranscriptionBatchId } from "./transcription-action-batch.ts";
 import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
-import { BatchSourcePolicyField } from "./batch-source-policy.tsx";
+import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
+import { ResearchRequestError } from "./research-library-data.ts";
 import {
   cancelBatchItem as cancelBatchItemRequest,
   payloadIdempotencyKey,
@@ -477,11 +481,12 @@ export function BatchWorkspace({
       if (!response.ok) {
         const error = memberRequestError(response.status, payload);
         throw Object.assign(
-          new CloudRequestError(
+          new ResearchRequestError(
+            error.status,
             error.code ? error.message : "Cloud request failed.",
             error.code ?? "request_failed",
           ),
-          { status: error.status, current: error.current },
+          { current: error.current },
         );
       }
       return payload;
@@ -847,6 +852,7 @@ export function BatchWorkspace({
             ...intent,
             ...paidStart.start,
             submissionId: submission.id,
+            reviewedSourcePolicy: preflight.options.sourcePolicy,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
@@ -877,6 +883,7 @@ export function BatchWorkspace({
       await refreshProject(projectId, created.batch.id);
       window.requestAnimationFrame(() => batchNameRef.current?.focus());
     } catch (error) {
+      if (batchSourcePolicyChanged(error)) setPreflight(undefined);
       setMessage(errorMessage(error));
     } finally {
       createBatchInFlight.current = false;
@@ -1820,7 +1827,10 @@ export function BatchWorkspace({
             }));
           }
         } catch (error) {
-          if (error instanceof CloudRequestError && error.code === "not_found")
+          if (
+            error instanceof ResearchRequestError &&
+            error.code === "not_found"
+          )
             return;
           if (isCurrentRead()) {
             setTimedImportDrafts((current) => ({
@@ -2744,6 +2754,7 @@ export function BatchWorkspace({
                     projectId={projectId}
                     request={settingsRequest}
                     value={sourcePolicy}
+                    reviewedSourcePolicy={preflight?.options.sourcePolicy}
                     onChange={(value) => {
                       setSourcePolicy(value);
                       setPreflight(undefined);
@@ -5043,13 +5054,4 @@ function titleCase(value: string) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Unexpected request failure.";
-}
-
-class CloudRequestError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-  }
 }

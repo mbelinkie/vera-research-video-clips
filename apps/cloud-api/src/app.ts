@@ -3755,12 +3755,13 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
-        // Checking a batch again can change its review ID, its price and whether
-        // it needs paid translation. None of those makes a retry a new batch,
-        // and a replay starts nothing, so it can't spend more than was approved.
+        // Checking a batch again can change the review ID, inherited policy,
+        // price and translation consent. A replay returns the admitted batch
+        // without starting new work.
         const {
           submissionId,
           reviewId: _reviewId,
+          reviewedSourcePolicy,
           acceptedEstimateMicros: _accepted,
           translationConsent: _consent,
           ...intent
@@ -3781,9 +3782,21 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const { directAdd, ...batchBody } = body;
+        const {
+          directAdd,
+          reviewedSourcePolicy: _reviewedPolicy,
+          ...batchBody
+        } = body;
         if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
         const options = await resolveBatchOptions(actor, projectId, batchBody);
+        if (
+          reviewedSourcePolicy !== undefined &&
+          options.sourcePolicy !== reviewedSourcePolicy
+        )
+          throw Object.assign(
+            new Error("Run preflight for the selected project."),
+            { statusCode: 409, code: "batch_source_policy_changed" },
+          );
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
