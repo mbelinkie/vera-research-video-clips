@@ -25,7 +25,8 @@ exists, the ordinary recovery applies, because people may already be working.
    settled first. Only then does it read the note, record and gate again, and decide.
 2. **Finish:** checks that the catalog names this installation, makes the open gate durable,
    removes the "not ready" marker, writes the record and starts what the saved consent
-   allows. Never the tunnel.
+   allows. Never the tunnel, also when the ordinary recovery finishes a first opening:
+   consent saved before the shared catalog is not consent to this. `connect` turns it on.
 3. **Take back:** logins off with their right to connect; the changed values as the note
    recorded them; then the gate's files to `gate.abandoned-<operation>`, `fence.json`
    first; then both journals to `abandoned-<operation>`; then the note. Every folder is
@@ -42,7 +43,9 @@ An error without a crash goes through the same recovery at once.
 - Enforcement is on under another installation, or a membership permit exists for this one.
 - Another opening or recovery still holds the lock.
 - This is another PostgreSQL server. If it is the same one and the catalog was dropped,
-  the logins go off and the files are taken back.
+  the logins go off and the files are taken back, also if the gate had just opened. If
+  that server is lost for good, there is a step by hand in the
+  [runbook](../operations/shared-catalog.md).
 
 The gate folder and both journal folders must be empty before the note is written, so
 everything found there later is this opening's own. `restore-lost` refuses while such a
@@ -60,6 +63,13 @@ note is unfinished.
 Between "logins on" and "gate open" a stop leaves the three logins on until
 `shared-recover` runs. They need passwords only this Mac's account can read, and every
 service still refuses to start.
+
+## The independent review
+
+A second agent reviewed the code and found four faults, each fixed with a test: recovery
+turned the tunnel on if the stop came after the record; a catalog dropped just after its
+gate opened could not be let go; recovery's finishing half was not cut off in the tests;
+and a failure after the gate opened did not say what to run.
 
 ## Tests
 

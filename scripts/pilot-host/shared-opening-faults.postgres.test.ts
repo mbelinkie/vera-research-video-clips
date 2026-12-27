@@ -1,10 +1,12 @@
 // #1256: the very first opening of the shared catalog, stopped at every step it
 // takes. Recovery finishes it or leaves everything as it was, and until then
 // nobody gets in. Starts its own throwaway PostgreSQL with invented people.
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { access, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { connectOperator, recoverShared } from "./shared-host.ts";
@@ -133,6 +135,30 @@ describe.skipIf(!canRehearse)("a first opening that is cut off", () => {
         await isOpen(fixture, "at the end");
       });
 
+    it("also when finishing it is cut off, at each of its own steps", async ({
+      expect,
+      onTestFinished,
+    }) => {
+      const fixture = await start(onTestFinished);
+      const before = await fixture.everything();
+      const opened = opensGate(steps(await fixture.cutOff("open")));
+      await fixture.startOver();
+      await fixture.cutOff("open", opened + 1);
+      const all = steps(await fixture.cutOff("recover"));
+      expect(all.length).toBeGreaterThan(8);
+      for (let at = 1; at <= all.length; at++) {
+        const step = `${at}, before ${all[at - 1]}`;
+        await fixture.startOver();
+        expect(await fixture.everything(), step).toEqual(before);
+        await fixture.cutOff("open", opened + 1);
+        await fixture.cutOff("recover", at);
+        await recover(fixture).catch((error: unknown) => {
+          throw new Error(`${step}: ${String(error)}`);
+        });
+        await isOpen(fixture, step);
+      }
+    });
+
     it("also when taking it back is cut off, at each of its own steps", async ({
       expect,
       onTestFinished,
@@ -161,6 +187,57 @@ describe.skipIf(!canRehearse)("a first opening that is cut off", () => {
         expect(await fixture.everything(), step).toEqual(before);
       }
     });
+  });
+
+  it("never lets people outside in by itself, wherever it stopped", async () => {
+    const fixture = await start();
+    const { config } = fixture;
+    const { home } = config.settings;
+    const all = steps(await fixture.cutOff("open"));
+    const recorded =
+      all.findIndex((line) => line.endsWith("shared-release.json")) + 1;
+    // Consent for the tunnel is still saved from before the shared catalog.
+    const consent = (api: boolean) =>
+      writeFile(
+        join(home, "state/access-intent.json"),
+        JSON.stringify({ version: 1, api, tunnel: api }),
+        { mode: 0o600 },
+      );
+    const asked = async () => {
+      const seen: string[] = [];
+      await consent(true);
+      await recoverShared({ ...hostFor(config, seen), startTimeoutMs: 1 });
+      await consent(false);
+      return seen;
+    };
+    for (const at of [recorded, recorded + 1, all.length]) {
+      await fixture.startOver();
+      await fixture.cutOff("open", at);
+      const seen = await asked();
+      expect(seen, all[at - 1]).toContain("load api");
+      expect(seen.join(), all[at - 1]).not.toContain("tunnel");
+    }
+    // Also if somebody was already changing a member when it stopped.
+    await fixture.startOver();
+    await fixture.cutOff("open", all.length);
+    await promisify(execFile)(process.execPath, [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `import { SharedAdmissionGate } from ${JSON.stringify(new URL("./shared-admission-fence.ts", import.meta.url).href)};
+       const gate = new SharedAdmissionGate(${JSON.stringify(config.shared.gateRoot)});
+       const { deployment, database, epoch } = await gate.current();
+       await gate.admit({ deployment, database, epoch }, "broker", "broker");`,
+    ]);
+    const seen = await asked();
+    expect(await gateOf(fixture).current()).toMatchObject({
+      mode: "open",
+      // One up when it closed for this; opening again keeps the number.
+      epoch: 2,
+    });
+    expect(seen).toContain("load api");
+    expect(seen.join()).not.toContain("tunnel");
   });
 
   it("makes each move durable before the step that relies on it", async () => {
@@ -232,6 +309,28 @@ describe.skipIf(!canRehearse)("a first opening that is cut off", () => {
     ).rejects.toThrow();
     expect(await readOperation(home)).toBeUndefined();
     expect(await fixture.everything()).toEqual(changed);
+  });
+
+  it("says what to run if it opened but could not be finished", async () => {
+    const fixture = await start();
+    const { config } = fixture;
+    await expect(
+      activateShared(
+        {
+          ...hostFor(config),
+          writePlists: () => Promise.reject(new Error("disk full")),
+        },
+        {
+          database: config.database,
+          pictures: config.pictures,
+          staged: config.staged,
+          journalKey: randomBytes(32),
+          rehearse: () => Promise.resolve(config.approved),
+        },
+      ),
+    ).rejects.toThrow(/disk full.*shared-recover/u);
+    await recover(fixture);
+    await isOpen(fixture, "afterwards");
   });
 
   it("never takes back what someone else opened or is still opening", async () => {
@@ -316,44 +415,58 @@ describe.skipIf(!canRehearse)("a first opening that is cut off", () => {
     await isClosed(fixture, "in the end");
   });
 
-  it("lets go of a catalog that was dropped, but not of another server", async () => {
-    const fixture = await start();
-    const { config } = fixture;
-    const worst = opensGate(steps(await fixture.cutOff("open")));
-    await fixture.startOver();
-    const before = await fixture.everything();
-    await fixture.cutOff("open", worst);
-    const other = await start();
-    await expect(
-      recoverShared(
-        hostFor({
-          ...config,
-          shared: {
-            ...config.shared,
-            pgPort: other.config.shared.pgPort,
-            secretsDir: other.config.shared.secretsDir,
-          },
-        }),
-      ),
-    ).rejects.toThrow("not the PostgreSQL server");
-    await fixture.query(
-      `DROP DATABASE ${config.database} WITH (FORCE)`,
-      [],
-      "postgres",
-    );
-    const seen: string[] = [];
-    await recover(fixture, seen);
-    expect(seen.join()).toContain("taken back");
-    expect(await readOperation(config.settings.home)).toBeUndefined();
-    expect(await readdir(config.shared.gateRoot)).toEqual(before.gate);
-    expect(
+  it.each([
+    { opened: false, gate: "shut" },
+    { opened: true, gate: "open" },
+  ])(
+    "lets go of a catalog dropped with its gate $gate, but not of another server",
+    async ({ opened }) => {
+      const fixture = await start();
+      const { config } = fixture;
+      const worst = opensGate(steps(await fixture.cutOff("open")));
+      await fixture.startOver();
+      const before = await fixture.everything();
+      await fixture.cutOff("open", worst);
+      const other = await start();
+      await expect(
+        recoverShared(
+          hostFor({
+            ...config,
+            shared: {
+              ...config.shared,
+              pgPort: other.config.shared.pgPort,
+              secretsDir: other.config.shared.secretsDir,
+            },
+          }),
+        ),
+      ).rejects.toThrow("not the PostgreSQL server");
       await fixture.query(
-        "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'vera%runtime'",
+        `DROP DATABASE ${config.database} WITH (FORCE)`,
         [],
         "postgres",
-      ),
-    ).toEqual([]);
-  });
+      );
+      // Also if its gate had just opened: without a record nobody was in, and
+      // there is nothing left to finish.
+      if (opened) {
+        const gate = gateOf(fixture);
+        await gate.removeAbandonedMutex();
+        const shut = (await gate.current())!;
+        await gate.openVerified(shut, () => Promise.resolve("0".repeat(64)));
+      }
+      const seen: string[] = [];
+      await recover(fixture, seen);
+      expect(seen.join()).toContain("taken back");
+      expect(await readOperation(config.settings.home)).toBeUndefined();
+      expect(await readdir(config.shared.gateRoot)).toEqual(before.gate);
+      expect(
+        await fixture.query(
+          "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'vera%runtime'",
+          [],
+          "postgres",
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it("lets only one operation write the note, also at the same moment", async () => {
     const fixture = await start();

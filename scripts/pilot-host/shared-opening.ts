@@ -212,7 +212,12 @@ export async function activateShared(
     const fence = await gate.current();
     if (!fence) throw unknownState();
     operation = undefined; // It is open: from here only `finish` may touch it.
-    return await finish(ctx, noted, fence, db);
+    return await finish(ctx, noted, fence, db).catch((error: unknown) => {
+      throw new Error(
+        `The catalog opened, but that was not finished: ${message(error)}. Run \`npm run pilot -- shared-recover\`.`,
+        { cause: error },
+      );
+    });
   } catch (error) {
     if (!operation) throw error;
     db.release(); // Recovery waits for this connection's lock.
@@ -343,8 +348,8 @@ export async function recoverOpening(
         !isDeepStrictEqual(fence.database, opening.database))
     )
       throw unknownState();
-    if (fence?.mode === "open") {
-      if (!db) throw unknownState();
+    // Dropped after it opened: nobody was in, and nothing is left to finish.
+    if (fence?.mode === "open" && db) {
       return { opened: true, problems: await finish(ctx, note, fence, db) };
     }
     await undo(ctx, note.operation, opening, db);
@@ -357,7 +362,7 @@ export async function recoverOpening(
   }
 }
 
-/** The gate never opened. Repeatable: the note goes last, and only once a power
+/** The gate never opened, or what it opened is gone. Repeatable: the note goes last, and only once a power
  * cut can no longer bring back what was taken away. */
 async function undo(
   ctx: SharedHostContext,

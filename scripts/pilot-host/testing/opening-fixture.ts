@@ -122,8 +122,7 @@ export async function startOpening() {
       randomBytes(32).toString("base64url"),
       { mode: 0o600 },
     );
-    // Consent that outsiders may come in, with Research itself saved as running,
-    // would start the real services: those are the two-repository tests.
+    // Saved as stopped, so nothing waits for services this fixture has not got.
     await writeFile(
       at("pilot/state/access-intent.json"),
       JSON.stringify({ version: 1, api: false, tunnel: false }),
