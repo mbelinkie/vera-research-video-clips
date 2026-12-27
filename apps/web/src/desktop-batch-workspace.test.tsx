@@ -14,6 +14,14 @@ const otherProjectId = "019fbb95-cd76-7920-93fa-000000000021";
 const at = "2026-12-10T12:00:00.000Z";
 let root: ReturnType<typeof createRoot> | undefined;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function batch(project: string, id: string, name: string) {
   const item = processingItem(videoId, itemId, "transcribing", 3, id);
   const detail = processingBatch(project, [
@@ -73,6 +81,7 @@ async function openWorkspace(
             kind: "shared",
             visibility: "invitation_only",
             currentUserRole: "owner",
+            memberCount: 1,
             version: 1,
             createdAt: at,
             updatedAt: at,
@@ -222,7 +231,7 @@ describe("desktop batch details", () => {
     async (scope) => {
       const screen = await openWorkspace();
       expect(screen.detail()).toContain("Batch A video");
-      const pending = Promise.withResolvers<typeof screen.server.a>();
+      const pending = deferred<typeof screen.server.a>();
       screen.server.read.mockImplementationOnce(() => pending.promise);
       await screen.advance(5_000);
       const expected = scope === "batch" ? "Batch B video" : "Batch C video";
@@ -234,8 +243,24 @@ describe("desktop batch details", () => {
     },
   );
 
+  it("keeps newer details when an older read finishes later", async () => {
+    const screen = await openWorkspace();
+    const older = screen.server.a;
+    const pending = deferred<typeof older>();
+    screen.server.read.mockImplementationOnce(() => pending.promise);
+    await screen.advance(5_000);
+    screen.server.a = {
+      ...older,
+      items: [{ ...older.items[0]!, title: "Updated video" }],
+    };
+    await screen.advance(5_000);
+    expect(screen.detail()).toContain("Updated video");
+    await act(async () => pending.resolve(older));
+    expect(screen.detail()).toContain("Updated video");
+  });
+
   it("updates the paused batch in the list without reopening it", async () => {
-    const pending = Promise.withResolvers<void>();
+    const pending = deferred<void>();
     const screen = await openWorkspace(({ pause }) =>
       pause.mockImplementation(() => pending.promise),
     );
