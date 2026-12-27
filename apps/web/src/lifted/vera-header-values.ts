@@ -38,6 +38,7 @@ export type VeraHeaderUi = {
 export type VeraHeaderInput = {
   projectName: string;
   role: ProjectRole;
+  veraAdministrator?: boolean;
   /** The signed-in member; `handle` when the session names one. */
   account: { name: string; handle?: string | undefined };
   wide: boolean;
@@ -108,6 +109,7 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   const ui = input.ui ?? { open: null, naTip: false, gearTip: false };
   const setUi = input.onUi ?? (() => {});
   const role = ROLE[input.role];
+  const roleName = input.veraAdministrator ? "Administrator" : role.name;
   // In Research only a Viewer is read only (design line 610, isAuth false).
   const ro = role.key === "V";
   const syncF = input.sync === "failed";
@@ -154,8 +156,8 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
     },
     // The generated tooltip has fixed legacy copy. The handwritten header renders the replacement.
     naTip: false,
-    chip: role.name + (ro ? " · read only" : ""),
-    chipAria: "Your role: " + role.name + (ro ? ", read only" : ""),
+    chip: roleName + (ro ? " · read only" : ""),
+    chipAria: "Your role: " + roleName + (ro ? ", read only" : ""),
     chipPad: role.key === "R" ? " · read only" : "",
     statusStyle:
       "display:flex;align-items:center;gap:" +

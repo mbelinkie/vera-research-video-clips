@@ -16,6 +16,7 @@ import {
   ProjectMemberRosterEntrySchema,
   ProjectInvitationSchema,
   ProjectSummarySchema,
+  ResearchProjectAccessSchema,
   type ProjectInvitation,
 } from "@research-video/contracts";
 
@@ -44,6 +45,7 @@ export type ProjectSettingsSource = Readonly<{
   projectName: string;
   projectDescription?: string | undefined;
   selfUserId: string;
+  veraAdministrator?: boolean;
   openToJoin: boolean;
   projectVersion?: number | undefined;
   /** Nobody changes an archived project, so each person sees a Viewer's panel. */
@@ -82,6 +84,7 @@ export function ResearchProjectSettings(
       );
   }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
+  const [verifiedAdministrator, setVerifiedAdministrator] = useState(false);
   const [failure, setFailure] = useState<{
     message: string;
     roleUserId?: string;
@@ -121,16 +124,33 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
+    const access = props.veraAdministrator
+      ? ResearchProjectAccessSchema.parse(
+          await request(controller, "/research-access"),
+        )
+      : undefined;
+    const administrator =
+      access?.kind === "vera-administrator" &&
+      access.userId === props.selfUserId &&
+      access.project.id === props.projectId;
+    if (props.veraAdministrator && !administrator)
+      throw new Error("You no longer have Administrator access.");
     const roster = ProjectMemberRosterEntrySchema.array()
       .parse(await request(controller, "/members"))
       .map((member) =>
-        props.archived && member.userId === props.selfUserId
+        props.archived && !administrator && member.userId === props.selfUserId
           ? { ...member, role: "viewer" as const }
           : member,
       );
     const me = roster.find((m) => m.userId === props.selfUserId);
+    if (
+      administrator &&
+      (me?.role ?? null) !== (access?.membership?.role ?? null)
+    )
+      throw new Error("Project membership changed; try again.");
     const pending =
-      me?.role === "owner" || me?.role === "administrator"
+      !props.archived &&
+      (administrator || me?.role === "owner" || me?.role === "administrator")
         ? ProjectInvitationSchema.array().parse(
             await request(
               controller,
@@ -139,7 +159,9 @@ export function ResearchProjectSettings(
           )
         : [];
     if (!active(controller)) return;
-    if (!me) throw new Error("You no longer have access to this project.");
+    if (!me && !administrator)
+      throw new Error("You no longer have access to this project.");
+    setVerifiedAdministrator(administrator);
     setMembers(roster);
     setInvitations(pending);
   }
@@ -149,6 +171,7 @@ export function ResearchProjectSettings(
       return true;
     } catch (error) {
       if (!active(controller)) return false;
+      setVerifiedAdministrator(false);
       setMembers([]);
       setInvitations([]);
       setFailure({
@@ -288,6 +311,8 @@ export function ResearchProjectSettings(
   const values = projectSettingsValues({
     projectName: props.projectName,
     selfUserId: props.selfUserId,
+    veraAdministrator: verifiedAdministrator,
+    readOnly: Boolean(props.archived),
     members: members ?? [],
     openToJoin:
       visibility && visibility.version >= (props.projectVersion ?? 0)
@@ -313,10 +338,12 @@ export function ResearchProjectSettings(
     <ResearchSettingsR7
       source={{
         ...props,
+        veraAdministrator: verifiedAdministrator,
         onKeywordPermissionDenied: () => {
           const controller = lifetime.current;
           if (!controller || !active(controller)) return;
           // The open panel's cached role is no longer authoritative.
+          setVerifiedAdministrator(false);
           setMembers(undefined);
           setInvitations([]);
           void refresh(controller).then(() => {
@@ -324,7 +351,14 @@ export function ResearchProjectSettings(
           });
         },
       }}
-      role={members?.find((member) => member.userId === props.selfUserId)?.role}
+      role={
+        props.archived
+          ? "viewer"
+          : verifiedAdministrator
+            ? "owner"
+            : members?.find((member) => member.userId === props.selfUserId)
+                ?.role
+      }
       onClose={props.onClose}
       onEscape={closeMemberMenu}
       producerNames={
@@ -339,6 +373,15 @@ export function ResearchProjectSettings(
         members ? (
           <LiftedVeraProjectMembers
             {...values}
+            memSummary={
+              <>
+                {values.memSummary}
+                <span style={{ display: "block", marginTop: 6 }}>
+                  VERA’s Administrator can open this project without being a
+                  member.
+                </span>
+              </>
+            }
             secMembers={true}
             secOther={false}
           />

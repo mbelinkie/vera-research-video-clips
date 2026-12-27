@@ -3312,6 +3312,9 @@ function App() {
           },
         }}
         role={frameRole}
+        veraAdministrator={Boolean(
+          activeEntry && activeProject.administratorAccess,
+        )}
         authoringGated={session.registered && session.authoringGated}
         ownProjectNames={ownProjectNames}
         // All registered project members may read the scoped roster.
@@ -3320,6 +3323,9 @@ function App() {
           projectName: activeProject.name,
           projectDescription: activeProject.description,
           selfUserId: session.user.id,
+          veraAdministrator: Boolean(
+            activeEntry && activeProject.administratorAccess,
+          ),
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
           archived: activeProject.state === "archived",

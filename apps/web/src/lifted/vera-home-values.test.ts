@@ -329,3 +329,30 @@ test("1103 tells no script yet from an Authoring that did not answer, and never 
     cell(true, { authoringUpdated: true, authoringLastChange: change }),
   ).toEqual([true, false, false, "", "", undefined]);
 });
+
+test("973 lists actual member projects before nonmember projects with no invented owner role", () => {
+  const values = veraHomeValues(
+    input({
+      projects: [
+        {
+          ...projects[0]!,
+          currentUserRole: "owner",
+          administratorAccess: { membershipRole: null },
+        },
+        {
+          ...projects[1]!,
+          currentUserRole: "owner",
+          administratorAccess: { membershipRole: "viewer" },
+        },
+      ],
+    }),
+  );
+  expect(values.rows.map((row) => row.id)).toEqual(["own", "view"]);
+  expect(values.rows[0]).toMatchObject({ role: "Viewer", owner: false });
+  expect(values.rows[1]).toMatchObject({
+    role: "Not a member",
+    owner: false,
+    rNew: false,
+    aNew: false,
+  });
+});

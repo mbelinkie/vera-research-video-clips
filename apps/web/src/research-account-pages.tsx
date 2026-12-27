@@ -5,6 +5,7 @@ import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.ts
 import { LiftedVeraHome } from "./lifted/vera-home.generated.tsx";
 import {
   veraHomeValues,
+  isOtherProject,
   type HomeProject,
   type HomeRoster,
   type HomeSort,
@@ -481,6 +482,41 @@ export function FirstProjectPage({
       )?.focus();
     });
   };
+  const homeValues = veraHomeValues({
+    projects,
+    status,
+    compact,
+    query,
+    sort,
+    ...(rosters ? { rosters } : {}),
+    own,
+    userId,
+    tooltip,
+    renderMenu: (project) => (
+      <ProjectReleaseMenu
+        project={project}
+        open={menuId === project.id}
+        onToggle={(next) => {
+          setTooltip(null);
+          setMenuId((current) =>
+            next ? project.id : current === project.id ? null : current,
+          );
+        }}
+        onAction={(action, trigger) =>
+          void handleReleaseAction(project, action, trigger)
+        }
+      />
+    ),
+    onOpen,
+    onQuery: setQuery,
+    onSort: setSort,
+    onTooltip: setTooltip,
+    onRetry: () => void onRefresh(),
+  });
+  const otherIds = new Set(projects.filter(isOtherProject).map((p) => p.id));
+  const otherRows = homeValues.rows.filter((row) =>
+    otherIds.has(String(row.id)),
+  );
   return (
     <div ref={root} className="research-frame-page research-home-page">
       <ResearchFrameHeader
@@ -506,37 +542,8 @@ export function FirstProjectPage({
       {accountControls}
       {accountNotice}
       <LiftedVeraHome
-        {...veraHomeValues({
-          projects,
-          status,
-          compact,
-          query,
-          sort,
-          ...(rosters ? { rosters } : {}),
-          own,
-          userId,
-          tooltip,
-          renderMenu: (project) => (
-            <ProjectReleaseMenu
-              project={project}
-              open={menuId === project.id}
-              onToggle={(next) => {
-                setTooltip(null);
-                setMenuId((current) =>
-                  next ? project.id : current === project.id ? null : current,
-                );
-              }}
-              onAction={(action, trigger) =>
-                void handleReleaseAction(project, action, trigger)
-              }
-            />
-          ),
-          onOpen,
-          onQuery: setQuery,
-          onSort: setSort,
-          onTooltip: setTooltip,
-          onRetry: () => void onRefresh(),
-        })}
+        {...homeValues}
+        rows={homeValues.rows.filter((row) => !otherIds.has(String(row.id)))}
         firstProject={
           hasArchived === undefined ? (
             <div role="status">Loading your projects</div>
@@ -566,6 +573,171 @@ export function FirstProjectPage({
         accessPanel={
           status === "ready" ? (
             <>
+              {otherRows.length > 0 && (
+                <section
+                  aria-label="Other projects"
+                  style={{ display: "grid", gap: 8 }}
+                >
+                  <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
+                    Other projects
+                  </h2>
+                  <div
+                    role="table"
+                    aria-label="Other projects"
+                    style={{ border: "1px solid #262b33", borderRadius: 8 }}
+                  >
+                    <div role="row" style={css(homeValues.headRowStyle)}>
+                      <span role="columnheader">Project</span>
+                      <span role="columnheader">Your role</span>
+                      <span role="columnheader">Research · last update</span>
+                      <span role="columnheader">Authoring · last update</span>
+                      <span role="columnheader">Members · writers first</span>
+                      <span role="columnheader" aria-label="Actions" />
+                    </div>
+                    {otherRows.map((row) => (
+                      <div
+                        role="row"
+                        key={row.id}
+                        data-prow={row.id}
+                        style={css(row.rowStyle)}
+                        className="lift-vera-home-0 lift-vera-home-1"
+                      >
+                        <a
+                          href={row.href}
+                          data-popen={row.id}
+                          aria-label={row.aria}
+                          onClick={row.open}
+                          style={{ position: "absolute", inset: 0, zIndex: 1 }}
+                        />
+                        <div
+                          role="cell"
+                          style={{ display: "grid", gap: 3, minWidth: 0 }}
+                        >
+                          <span
+                            title={row.name}
+                            style={{
+                              fontWeight: 600,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {row.name}
+                          </span>
+                          {row.released ? (
+                            <span style={{ color: "#9ed6b4", fontSize: 12 }}>
+                              {row.releaseLabel}
+                            </span>
+                          ) : null}
+                          <span
+                            title={row.desc}
+                            style={{
+                              color: "#8d949e",
+                              fontSize: 11.5,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {row.opensLabel} · {row.desc}
+                          </span>
+                        </div>
+                        <span
+                          role="cell"
+                          style={{ color: "#c3c8d0", fontSize: 12 }}
+                        >
+                          {row.role}
+                        </span>
+                        <span
+                          role="cell"
+                          style={{ color: "#8d949e", fontSize: 12 }}
+                        >
+                          {row.rLine}
+                        </span>
+                        <span
+                          role="cell"
+                          style={{ color: "#8d949e", fontSize: 12 }}
+                        >
+                          {row.aNA ? "Not available yet" : row.aLine}
+                        </span>
+                        <div
+                          role="cell"
+                          style={css(row.memCellStyle)}
+                          onMouseEnter={row.memIn}
+                          onMouseLeave={row.memOut}
+                        >
+                          <button
+                            type="button"
+                            aria-label={row.memAria}
+                            aria-describedby={row.tipId}
+                            onFocus={row.memIn}
+                            onBlur={row.memOut}
+                            onClick={row.memClick}
+                            onKeyDown={row.memKey}
+                            style={{
+                              border: 0,
+                              background: "transparent",
+                              color: "#c3c8d0",
+                              textAlign: "left",
+                            }}
+                          >
+                            {row.writers.map((writer, i) => (
+                              <span
+                                key={i}
+                                aria-hidden="true"
+                                style={{
+                                  display: "inline-block",
+                                  borderRadius: 999,
+                                  padding: 4,
+                                  marginRight: 3,
+                                  background: "#3a4b63",
+                                }}
+                              >
+                                {writer.i}
+                              </span>
+                            ))}{" "}
+                            {row.hasReaders ? row.readers : null}
+                          </button>
+                          {row.tipOn ? (
+                            <div
+                              role="tooltip"
+                              id={row.tipId}
+                              style={{
+                                position: "absolute",
+                                top: "100%",
+                                right: 0,
+                                zIndex: 95,
+                                background: "#171a20",
+                                border: "1px solid #2a2f38",
+                                padding: 10,
+                                minWidth: 180,
+                              }}
+                            >
+                              {row.tipGroups.map((group, i) => (
+                                <div key={i}>
+                                  <strong>{group.k}</strong>
+                                  <div>{group.names}</div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div
+                          role="cell"
+                          className="release-row-cell"
+                          style={{
+                            position: "relative",
+                            display: "flex",
+                            justifyContent: "flex-end",
+                          }}
+                        >
+                          {row.menu}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
               <ArchivedProjects
                 request={request}
                 onRestored={onRefresh}

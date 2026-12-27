@@ -718,7 +718,13 @@ export function ResearchSettingsR7({
           </div>
           <span className="ps-role">
             {"You: "}
-            {fill(role ? roleName[role] : "Read only")}
+            {fill(
+              source.veraAdministrator
+                ? "Administrator" + (source.archived ? " · read only" : "")
+                : role
+                  ? roleName[role]
+                  : "Read only",
+            )}
           </span>
           <button
             type="button"

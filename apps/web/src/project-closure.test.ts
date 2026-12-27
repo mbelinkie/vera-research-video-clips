@@ -199,3 +199,36 @@ it("286 shows Authoring's note once, to the person it is for", () => {
   expect(take("damaged")).toBeUndefined();
   expect(takeHandedOver(userId)).toBeUndefined();
 });
+
+it("973 confirms the actual owner before offering a nonowner Administrator deletion", async () => {
+  const admin = {
+    ...access("active"),
+    kind: "vera-administrator",
+    membership: null,
+  };
+  const project = {
+    ...summary(),
+    administratorAccess: { membershipRole: null },
+    ownerDisplayName: "Real owner",
+  };
+  const ask = vi.fn(async (path: string) =>
+    path === "/research-access" ? admin : project,
+  );
+  expect(await readProjectNow(ask, id, undefined, true)).toMatchObject({
+    ownerName: "Real owner",
+    role: "owner",
+  });
+  expect(ask.mock.calls.map(([path]) => path)).toEqual([
+    "/research-access",
+    "/release",
+  ]);
+  await expect(
+    readProjectNow(
+      async (path) =>
+        path === "/research-access" ? admin : { ...project, version: 5 },
+      id,
+      undefined,
+      true,
+    ),
+  ).rejects.toThrow("owner could not be confirmed");
+});
