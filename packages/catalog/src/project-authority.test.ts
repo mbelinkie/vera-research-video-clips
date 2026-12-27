@@ -5,7 +5,12 @@ import {
   effectiveProjectRole,
   isVeraAdministrator,
   readEffectiveProjectRole,
+  readResearchProjectAccess,
 } from "./project-authority.ts";
+import {
+  OwnProjectAccessSchema,
+  ResearchProjectAccessSchema,
+} from "@research-video/contracts";
 
 const actor = { userId: "person", externalSubject: "cognito:issuer#person" };
 const policy = { ownerSubject: actor.externalSubject };
@@ -107,5 +112,163 @@ describe("configured VERA Administrator project authority", () => {
       ),
     ).toBe("viewer");
     expect(ordinary.query.mock.calls[0]?.[0]).toContain("FOR SHARE");
+  });
+});
+
+describe("Research project access without a fabricated admission", () => {
+  const person = {
+    userId: "00000000-0000-4000-8000-000000000001",
+    externalSubject: actor.externalSubject,
+  };
+  const id = "00000000-0000-4000-8000-000000000002";
+  const timestamp = "2026-12-27T12:00:00.000Z";
+
+  function accessDb(
+    role: ProjectRole | null,
+    live = true,
+    state: "active" | "archived" | "closed" = "active",
+  ) {
+    const query = vi.fn(async (sql: string, args: unknown[]) => {
+      expect(sql).toContain(
+        "NOT u.admission_disabled AND NOT u.profile_pending",
+      );
+      expect(sql).toContain("p.state <> 'closed'");
+      expect(sql).toContain("LEFT JOIN project_members");
+      expect(sql).toContain("$4::boolean OR m.user_id IS NOT NULL");
+      expect(args.slice(0, 3)).toEqual([
+        id,
+        person.userId,
+        person.externalSubject,
+      ]);
+      return {
+        rows:
+          live && state !== "closed" && (role || args[3] === true)
+            ? [
+                {
+                  project_id: id,
+                  project_name: "A project",
+                  project_version: 3,
+                  project_state: state,
+                  user_id: person.userId,
+                  role,
+                  member_version: role ? 2 : null,
+                  member_created_at: role ? timestamp : null,
+                  member_updated_at: role ? timestamp : null,
+                  admission_epoch: role ? 7 : 1,
+                },
+              ]
+            : [],
+      };
+    });
+    return { db: { query } as unknown as Pick<SqlDatabase, "query">, query };
+  }
+
+  it("keeps actual membership separate from effective authority for every role and no membership", async () => {
+    for (const role of [
+      null,
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+    ] as const) {
+      const { db, query } = accessDb(role);
+      const access = await readResearchProjectAccess(db, person, id, policy);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(access).toMatchObject({
+        kind: "vera-administrator",
+        effectiveRole: "owner",
+        userId: person.userId,
+        project: { id },
+      });
+      if (role)
+        expect(access?.membership).toMatchObject({
+          role,
+          version: 2,
+          admissionEpoch: 7,
+        });
+      else {
+        expect(access?.membership).toBeNull();
+        expect(OwnProjectAccessSchema.safeParse(access).success).toBe(false);
+      }
+    }
+  });
+
+  it("requires the exact configured live account and refuses closed projects", async () => {
+    for (const config of [undefined, {}, { ownerSubject: "other" }]) {
+      expect(
+        await readResearchProjectAccess(accessDb(null).db, person, id, config),
+      ).toBeUndefined();
+      const access = await readResearchProjectAccess(
+        accessDb("viewer").db,
+        person,
+        id,
+        config,
+      );
+      expect(access).toMatchObject({
+        kind: "member",
+        effectiveRole: "viewer",
+        membership: { role: "viewer" },
+      });
+    }
+    expect(
+      await readResearchProjectAccess(
+        accessDb("owner", false).db,
+        person,
+        id,
+        policy,
+      ),
+    ).toBeUndefined();
+    expect(
+      await readResearchProjectAccess(
+        accessDb(null, true, "closed").db,
+        person,
+        id,
+        policy,
+      ),
+    ).toBeUndefined();
+    expect(
+      await readResearchProjectAccess(
+        accessDb(null, true, "archived").db,
+        person,
+        id,
+        policy,
+      ),
+    ).toMatchObject({ project: { state: "archived" } });
+  });
+
+  it("rejects elevated ordinary members and receipts bound to a different person or project", async () => {
+    const access = await readResearchProjectAccess(
+      accessDb("viewer").db,
+      person,
+      id,
+      undefined,
+    );
+    expect(ResearchProjectAccessSchema.safeParse(access).success).toBe(true);
+    expect(
+      ResearchProjectAccessSchema.safeParse({
+        ...access,
+        effectiveRole: "owner",
+      }).success,
+    ).toBe(false);
+    expect(
+      ResearchProjectAccessSchema.safeParse({ ...access, userId: id }).success,
+    ).toBe(false);
+    expect(
+      ResearchProjectAccessSchema.safeParse({ ...access, membership: null })
+        .success,
+    ).toBe(false);
+    const admin = await readResearchProjectAccess(
+      accessDb(null).db,
+      person,
+      id,
+      policy,
+    );
+    expect(
+      ResearchProjectAccessSchema.safeParse({
+        ...admin,
+        effectiveRole: "viewer",
+      }).success,
+    ).toBe(false);
   });
 });

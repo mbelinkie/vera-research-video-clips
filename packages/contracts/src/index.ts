@@ -1225,6 +1225,46 @@ export const OwnProjectAccessSchema = z.object({
   }),
 });
 
+/** Research project access is not the same thing as project membership.
+ * In particular, the configured VERA Administrator has no admission epoch
+ * or member version when visiting a project they have never joined. Keep the
+ * membership-only contract above for callers that require a real admission. */
+export const ResearchProjectAccessSchema = z
+  .discriminatedUnion("kind", [
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("member"),
+      userId: IdSchema,
+      effectiveRole: ProjectRoleSchema,
+    }).strict(),
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("vera-administrator"),
+      userId: IdSchema,
+      membership: OwnProjectMembershipSchema.nullable(),
+      effectiveRole: z.literal("owner"),
+    }).strict(),
+  ])
+  .superRefine((access, ctx) => {
+    if (
+      access.membership &&
+      (access.membership.projectId !== access.project.id ||
+        access.membership.userId !== access.userId)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["membership"],
+        message: "Membership must belong to this project and person.",
+      });
+    if (
+      access.kind === "member" &&
+      access.effectiveRole !== access.membership.role
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["effectiveRole"],
+        message: "Member authority must match the stored role.",
+      });
+  });
+
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
   projectId: true,
@@ -10741,6 +10781,7 @@ export type UpdateSessionProfileRequest = z.infer<
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
 export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
+export type ResearchProjectAccess = z.infer<typeof ResearchProjectAccessSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
