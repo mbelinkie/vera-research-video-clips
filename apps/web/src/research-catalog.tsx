@@ -148,7 +148,7 @@ import {
   readItemSnapshot,
   markLibrarySeen,
   readSourceSnapshot,
-  catalogPageReader,
+  catalogPageWithRecoveryReader,
   readSourceCounts,
   type CountedSource,
   projectPath,
@@ -618,15 +618,36 @@ export function ResearchCatalog({
       filters.sort === "new" &&
       libHidden === foundTarget.hidden &&
       filters.page === foundTarget.page);
+  const recoverEmptyLibrary =
+    !sources && active && visible && !target && !clipNotification && !emptyNew;
   const load = useMemo(
-    () => catalogPageReader(request, projectId, filterKey, sources),
-    [filterKey, projectId, request, sources, active],
+    () =>
+      catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        filterKey,
+        sources,
+        recoverEmptyLibrary,
+        filters.page,
+      ),
+    [
+      filterKey,
+      projectId,
+      request,
+      sources,
+      active,
+      visible,
+      userId,
+      recoverEmptyLibrary,
+      filters.page,
+    ],
   );
   const {
-    data: pageData,
+    data: pageResult,
     error,
     refused,
   } = useResearchRead(load, active && targetPageReady, refresh + retry, true);
+  const pageData = pageResult?.rows;
   // Counts include hidden sources. When a count's sources are all hidden, open
   // those rather than an empty list. Only once: after that the person chooses.
   const unfiltered =
@@ -1260,6 +1281,27 @@ export function ResearchCatalog({
   useEffect(() => {
     if (step && !stepping) setStep(undefined);
   }, [step, stepping]);
+  // An ordinary page can disappear while it is open. Only this scoped
+  // reader's verified hint may move it; exact navigation owns its own page.
+  const recoveryPage = pageResult?.recoveryPage;
+  const recoveringPage =
+    recoverEmptyLibrary &&
+    !error &&
+    !refused &&
+    !snapshotRead.refused &&
+    !stepping &&
+    !showArrival &&
+    query.trim() === filters.query &&
+    recoveryPage !== undefined &&
+    recoveryPage < filters.page;
+  useLayoutEffect(() => {
+    if (!recoveringPage || recoveryPage === undefined) return;
+    // Do not run the user-facing filter action: it clears selection and
+    // pending focus, including Hide's Undo. A newer filter update wins.
+    setFilters((current) =>
+      current === filters ? { ...current, page: recoveryPage } : current,
+    );
+  }, [recoveringPage, recoveryPage, filters]);
   const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
   const itemRows = pageRows ?? stepping?.rows;
   const itemOffset =
@@ -1801,7 +1843,8 @@ export function ResearchCatalog({
       !query &&
       !filters.query &&
       !filters.topic
-    : snapshot?.length === 0 &&
+    : !recoveringPage &&
+      snapshot?.length === 0 &&
       data?.length === 0 &&
       !narrowed &&
       !query &&
@@ -2206,10 +2249,10 @@ export function ResearchCatalog({
                         )}
                       </div>
                     )}
-                  {(!itemRows || target) && !error && (
+                  {(!itemRows || target || recoveringPage) && !error && (
                     <p role="status">Loading {tab}…</p>
                   )}
-                  {data?.length === 0 && (
+                  {data?.length === 0 && !recoveringPage && (
                     <p>
                       No {libHidden ? "hidden" : "logged"} items match this
                       view.

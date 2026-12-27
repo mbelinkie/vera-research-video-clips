@@ -10128,6 +10128,319 @@ test("Library sort is global and starts the new order at page one", async ({
   ).toBe(true);
 });
 
+// Use the same mutable collection for the real paginated and snapshot routes.
+// Seed exact page boundaries without relying on the other count fixtures.
+function seedEmptyPageClips(items: LibraryItem[], matching: number, other = 0) {
+  const clips = items
+    .filter((item) => item.kind === "clip")
+    .slice(0, matching + other);
+  expect(clips).toHaveLength(matching + other);
+  const rows = clips.map((item, index) => ({
+    ...item,
+    content: {
+      ...item.content,
+      text: index < matching ? "First cohort" : "Second cohort",
+    },
+  }));
+  items.splice(0, items.length, ...rows);
+  return rows;
+}
+
+async function openEmptyPageLibrary(page: Page) {
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const next = library.getByRole("button", { name: "Next", exact: true });
+  return { library, rows, next };
+}
+
+test("#1032 Library empty page: teammate deletion recovers but a healthy page stays", async ({
+  page,
+}) => {
+  const { items, itemQueries, libraryVisits } = await research(page, {
+    countFixture: true,
+  });
+  const seeded = seedEmptyPageClips(items, libraryPageSize + 2);
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  await expect(rows).toHaveCount(libraryPageSize);
+  await next.click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  items.pop();
+  await expect(rows).toHaveCount(1, { timeout: 12_000 });
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  items.pop();
+  await expect(rows).toHaveCount(libraryPageSize, { timeout: 12_000 });
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  expect(
+    await rows.evaluateAll((elements) =>
+      elements.map((row) => row.getAttribute("data-row")),
+    ),
+  ).toEqual(seeded.slice(0, libraryPageSize).map((item) => item.id));
+  await expect(
+    library.getByText("No logged items match this view."),
+  ).toHaveCount(0);
+  expect(
+    itemQueries.some((q) => q.get("offset") === String(libraryPageSize)),
+  ).toBe(true);
+  expect(itemQueries.at(-1)?.get("offset")).toBe("0");
+  expect(libraryVisits.count).toBe(1);
+});
+
+test("#1032 Library empty page: own Hide preserves receipt, Undo and focus", async ({
+  page,
+}) => {
+  const { items, libraryVisits } = await research(page, { countFixture: true });
+  const seeded = seedEmptyPageClips(items, libraryPageSize + 1);
+  const last = seeded.at(-1)!;
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  await expect(rows).toHaveCount(libraryPageSize);
+  await next.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  await rows.first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const writes: unknown[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${last.id}/hidden`)
+    )
+      writes.push(request.postDataJSON());
+  });
+  await detail.locator('[data-f="item-menu"]').click();
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  await expect(detail).toHaveCount(0);
+  await expect(rows).toHaveCount(libraryPageSize, { timeout: 12_000 });
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${libraryPageSize} items`,
+  );
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(library.locator('[data-f="libnote"]')).toHaveText(
+    "Clip hidden from Library and Authoring pickers.Undo",
+  );
+  expect(items.find((item) => item.id === last.id)?.hidden).toBe(true);
+  expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+  await undo.press("Enter");
+  await expect(library.locator('[data-f="libnote"]')).toHaveCount(0);
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${libraryPageSize + 1} items`,
+  );
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await next.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  expect(writes).toEqual([
+    { hidden: true, includeHideReceipt: true },
+    { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+  ]);
+  expect(items).toHaveLength(libraryPageSize + 1);
+  expect(libraryVisits.count).toBe(1);
+});
+
+for (const remaining of [libraryPageSize + 1, libraryPageSize - 1, 0]) {
+  test(`#1032 Library empty page: filtered deep collapse to ${remaining} matches`, async ({
+    page,
+  }) => {
+    const { items, itemQueries, libraryVisits } = await research(page, {
+      countFixture: true,
+    });
+    const matching = 2 * libraryPageSize + 1;
+    const seeded = seedEmptyPageClips(items, matching, libraryPageSize + 1);
+    const { library, rows, next } = await openEmptyPageLibrary(page);
+    const search = library.getByRole("searchbox", { name: "Search Library" });
+    const sort = library.getByRole("combobox", { name: "Sort", exact: true });
+    const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+    await search.fill("first cohort");
+    await sort.selectOption("old");
+    await kind.selectOption("clip");
+    await expect(library.locator('[data-f="shown"]')).toHaveText(
+      `Showing ${matching} of ${seeded.length} items`,
+    );
+    const ordered = seeded
+      .slice(0, matching)
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      );
+    await next.click();
+    await expect(rows.first()).toHaveAttribute(
+      "data-row",
+      ordered[libraryPageSize]!.id,
+    );
+    await next.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", ordered.at(-1)!.id);
+    const removed = new Set(ordered.slice(remaining).map((item) => item.id));
+    const before = itemQueries.length;
+    items.splice(
+      0,
+      items.length,
+      ...items.filter((item) => !removed.has(item.id)),
+    );
+    const offset =
+      Math.max(0, Math.ceil(remaining / libraryPageSize) - 1) * libraryPageSize;
+    const expected = ordered.slice(offset, remaining);
+    // Wait for the corrected offset, including the zero-match case where
+    // an empty interim page alone would not prove navigation.
+    await expect
+      .poll(
+        () =>
+          itemQueries
+            .slice(before)
+            .some(
+              (q) =>
+                q.get("offset") === String(offset) &&
+                q.get("q") === "first cohort",
+            ),
+        { timeout: 12_000 },
+      )
+      .toBe(true);
+    if (remaining >= libraryPageSize)
+      await expect(
+        library.getByText(`Page ${offset / libraryPageSize + 1}`, {
+          exact: true,
+        }),
+      ).toBeVisible();
+    else
+      await expect(
+        library.getByRole("button", { name: "Previous", exact: true }),
+      ).toHaveCount(0);
+    if (expected.length)
+      await expect(rows.first()).toHaveAttribute("data-row", expected[0]!.id, {
+        timeout: 12_000,
+      });
+    await expect(rows).toHaveCount(expected.length, { timeout: 12_000 });
+    expect(
+      await rows.evaluateAll((elements) =>
+        elements.map((row) => row.getAttribute("data-row")),
+      ),
+    ).toEqual(expected.map((item) => item.id));
+    await expect(search).toHaveValue("first cohort");
+    await expect(sort).toHaveValue("old");
+    await expect(kind).toHaveValue("clip");
+    await expect(
+      library.getByRole("button", { name: "Remove kind filter" }),
+    ).toBeVisible();
+    await expect(library.locator('[data-f="shown"]')).toHaveText(
+      `Showing ${remaining} of ${items.length} items`,
+    );
+    await expect(
+      library.getByText("No logged items match this view."),
+    ).toHaveCount(remaining ? 0 : 1);
+    const recovered = itemQueries
+      .slice(before)
+      .filter((q) => q.get("offset") !== String(2 * libraryPageSize));
+    expect(recovered.length).toBeGreaterThan(0);
+    expect(
+      recovered.every(
+        (q) =>
+          q.get("offset") === String(offset) &&
+          q.get("q") === "first cohort" &&
+          q.get("kind") === "clip" &&
+          q.get("sort") === "old" &&
+          q.get("hidden") === "exclude",
+      ),
+    ).toBe(true);
+    expect(libraryVisits.count).toBe(1);
+  });
+}
+
+test("#1032 Library empty page: canceled snapshot cannot move a different search", async ({
+  page,
+}) => {
+  const { items, itemQueries } = await research(page, { countFixture: true });
+  const seeded = seedEmptyPageClips(
+    items,
+    libraryPageSize + 1,
+    libraryPageSize + 1,
+  );
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  const search = library.getByRole("searchbox", { name: "Search Library" });
+  await search.fill("first cohort");
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `Showing ${libraryPageSize + 1} of ${seeded.length} items`,
+  );
+  await next.click();
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  let finished = false;
+  // The ordinary matching snapshot omits default sort; the exceptional
+  // snapshot preserves it. Hold only the latter, not the new search.
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/items/snapshot?**`,
+    async (route) => {
+      const q = new URL(route.request().url()).searchParams;
+      if (q.get("q") !== "first cohort" || q.get("sort") !== "new")
+        return route.fallback();
+      started = true;
+      await held;
+      try {
+        await route.fulfill({
+          json: itemSnapshotRows(seeded.slice(0, libraryPageSize)),
+        });
+      } finally {
+        finished = true;
+      }
+    },
+  );
+  try {
+    items.splice(libraryPageSize, 1);
+    await expect.poll(() => started, { timeout: 12_000 }).toBe(true);
+    await search.fill("second cohort");
+    await expect(rows).toHaveCount(libraryPageSize);
+    await expect(rows.first()).toHaveAttribute(
+      "data-row",
+      seeded[libraryPageSize + 1]!.id,
+    );
+    await next.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", seeded.at(-1)!.id);
+    const before = itemQueries.length;
+    release();
+    await expect.poll(() => finished).toBe(true);
+    // Observe another ordinary refresh of the new page after releasing the
+    // old response, rather than relying on a fixed delay.
+    await expect
+      .poll(
+        () =>
+          itemQueries
+            .slice(before)
+            .some(
+              (q) =>
+                q.get("q") === "second cohort" &&
+                q.get("offset") === String(libraryPageSize),
+            ),
+        { timeout: 12_000 },
+      )
+      .toBe(true);
+    await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+    await expect(rows.first()).toHaveAttribute("data-row", seeded.at(-1)!.id);
+    await expect(search).toHaveValue("second cohort");
+  } finally {
+    release();
+  }
+});
+
 test("Library New uses the previous visit cutoff and does not advance on filtering", async ({
   page,
 }) => {
