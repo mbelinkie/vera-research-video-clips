@@ -726,6 +726,7 @@ async function research(
             {
               source: {
                 ...source,
+                hidden: Boolean(source.hidden),
                 loggedCounts: [...logged].map(([kind, count]) => ({
                   kind,
                   count,
