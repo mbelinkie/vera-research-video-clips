@@ -1138,3 +1138,41 @@ it("allows picture retry only from the bound confirmation tab for the original a
     ok: false,
   });
 });
+
+it("retains a failed action through worker restart but refuses another tab and clears a successful retry", async () => {
+  const sessionStore: Record<string, unknown> = {};
+  const first = createFixture({
+    sessionStore,
+    onContent: (_tab, message) => {
+      if (message.type === "vera.capture.still")
+        return { ok: true, value: { error: "The image could not be copied" } };
+    },
+  });
+  await loadWorker(first.chrome);
+  const popup = { url: first.chrome.runtime.getURL("popup.html") };
+  expect(
+    await runtimeMessage(
+      first,
+      { type: "vera.capture.start", kind: "still" },
+      popup,
+    ),
+  ).toMatchObject({ ok: false });
+  const second = createFixture({ sessionStore });
+  await loadWorker(second.chrome);
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ retryable: true });
+  second.setActiveTab({ ...source, id: 8 });
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: false });
+  expect(second.chrome.windows.create).not.toHaveBeenCalled();
+  second.setActiveTab(source);
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: true });
+  expect(second.chrome.windows.create).toHaveBeenCalledOnce();
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ retryable: false });
+});

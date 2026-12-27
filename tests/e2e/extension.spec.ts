@@ -454,8 +454,8 @@ async function pairThroughOptions(
   if (!code || !/^\d{4} \d{4}$/u.test(code)) {
     throw new Error("Options did not show an eight-digit pairing code");
   }
-  await pairPage.getByLabel("Connection code").fill(code);
-  await pairPage.getByRole("button", { name: "Connect extension" }).click();
+  await pairPage.getByLabel("Code from Chrome").fill(code);
+  await pairPage.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(pairPage.getByRole("status")).toContainText("Connected");
   await pairPage.close();
   // Options now verifies automatically; a manual check is no longer required.
@@ -764,6 +764,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       const passage = record(requestBody.passage);
       const highlight = record(quote.highlight);
       expect(requestBody.kind).toBe("quote");
+      expect(requestBody.topics).toEqual(["Synthetic research"]);
       expect(quote.text === FIXTURE_QUOTE).toBe(true);
       expect(quote.speaker).toBe("Avery Example");
       expect(quote.speakerTitle).toBe("Field editor");

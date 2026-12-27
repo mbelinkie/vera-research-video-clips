@@ -344,13 +344,13 @@ it("inserts and reads real scoped receipts, pins bytes and fails closed on broke
     [a.id, taggedReceipt.sourceId],
   );
   expect(items).toHaveLength(1);
-  expect(await catalog.library.getItem(actor, a.id, items[0].id)).toMatchObject(
-    {
-      kind: "audio",
-      content: { title: "Tagged audio", startMs: 0, endMs: 3000 },
-      topics: ["Editorial", "News"],
-    },
-  );
+  expect(
+    await catalog.library.getItem(actor, a.id, items[0]!.id),
+  ).toMatchObject({
+    kind: "audio",
+    content: { title: "Tagged audio", startMs: 0, endMs: 3000 },
+    topics: ["Editorial", "News"],
+  });
   expect(
     await catalog.library.createExtensionCapture(actor, a.id, tagged, {}, load),
   ).toEqual(taggedReceipt);

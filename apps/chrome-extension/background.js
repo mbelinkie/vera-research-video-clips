@@ -28,6 +28,7 @@ const PDF_UNAVAILABLE_MESSAGE =
   "VERA couldn't open this PDF. Download it, then add the file in Research.";
 // Off until the Producer approves the new progress words (#905). See README.md.
 const LONG_PAGE_DEFAULT = false;
+const FAILED_ACTION_KEY = "veraFailedCaptureAction";
 const YOUTUBE_SESSION_PREFIX = "veraYoutubeCapture:";
 
 class CaptureSafetyError extends Error {
@@ -62,9 +63,39 @@ function rememberStatus(status) {
   if (write && typeof write.catch === "function") write.catch(() => {});
 }
 
+// Short-lived, trusted session storage survives MV3 worker suspension. Never
+// persist selected text, images, or the installation credential for retry.
+async function rememberFailedAction(action) {
+  failedAction = action;
+  try {
+    const storage = chromeApi().storage?.session;
+    if (action) await storage?.set({ [FAILED_ACTION_KEY]: action });
+    else await storage?.remove(FAILED_ACTION_KEY);
+  } catch {
+    // The current worker can still offer a retry.
+  }
+}
+
+async function lastFailedAction() {
+  try {
+    failedAction ??= (
+      await chromeApi().storage?.session?.get(FAILED_ACTION_KEY)
+    )?.[FAILED_ACTION_KEY];
+  } catch {
+    // Fall back to the current worker's action.
+  }
+  if (failedAction && failedAction.expiresAt <= Date.now())
+    await rememberFailedAction(undefined);
+  return failedAction;
+}
+
 function statusError(error) {
   const message = error instanceof Error ? error.message : "";
-  if (message === LOCAL_PDF_MESSAGE || message === PDF_UNAVAILABLE_MESSAGE)
+  if (
+    message === LOCAL_PDF_MESSAGE ||
+    message === PDF_UNAVAILABLE_MESSAGE ||
+    message === "Return to the source and save again."
+  )
     return message;
   if (
     /^(Select|This page|Keep the full|The linked resource|Choose a direct|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
@@ -847,8 +878,7 @@ async function pdfDraft(tab) {
   return { kind: "pdf", requestId: requestId(), url, title };
 }
 
-async function startCapture({ kind, tabId, sourceUrl, title }) {
-  const binding = await captureBinding(await connection());
+async function startCapture({ kind, tabId, sourceUrl, title, binding }) {
   const initialMoment = kind === "youtube-moment";
   if (initialMoment) kind = "youtube";
   if (kind === "page" || kind === "pdf") {
@@ -901,15 +931,32 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
   const original = await chromeApi()
     .tabs.get(tabId)
     .catch(() => null);
+  const binding = await captureBinding(await connection());
   try {
-    const result = await startCapture({ kind, tabId, sourceUrl, title });
-    failedAction = undefined;
+    const result = await startCapture({
+      kind,
+      tabId,
+      sourceUrl,
+      title,
+      binding,
+    });
+    await rememberFailedAction(undefined);
     return result;
   } catch (error) {
     const message = statusError(error);
-    failedAction = original
-      ? { kind, tabId, sourceUrl, title, url: original.url }
-      : undefined;
+    await rememberFailedAction(
+      original
+        ? {
+            kind,
+            tabId,
+            sourceUrl,
+            title,
+            url: original.url,
+            binding,
+            expiresAt: Date.now() + PENDING_CAPTURE_TTL_MS,
+          }
+        : undefined,
+    );
     rememberStatus({ scope: "global", ok: false, error: message, message });
     try {
       await chromeApi().action.setBadgeText({ text: "!" });
@@ -997,7 +1044,7 @@ chromeApi().commands.onCommand.addListener((command) => {
     if (command === "save-page") await invokeCapture("page", tab.id);
     else if (command === "log-quote") await invokeCapture("quote", tab.id);
   })().catch((error) =>
-    rememberStatus({ scope: "global", ok: false, error: statusError(error) }),
+    rememberStatus({ scope: "global", ok: false, message: statusError(error) }),
   );
 });
 
@@ -1158,8 +1205,13 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void (async () => {
-      const action = failedAction;
+      const action = await lastFailedAction();
       if (!action) throw new Error("Return to the source and save again.");
+      const currentBinding = await captureBinding(await connection());
+      if (action.binding?.keyScope !== currentBinding?.keyScope)
+        throw new Error(
+          "The capture connection changed. Save again from the source.",
+        );
       const current = await activeTab(action.tabId, true);
       if (current.url !== action.url)
         throw new Error(
@@ -1183,22 +1235,20 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void chromeApi().action?.setBadgeText?.({ text: "" });
-    const read = chromeApi().storage?.local?.get?.("veraCaptureStatus");
-    if (read && typeof read.then === "function") {
-      void read.then((stored) => {
-        sendResponse({
-          ok: true,
-          status: stored?.veraCaptureStatus ?? statuses.get("global") ?? null,
-          retryable: Boolean(failedAction),
-        });
-      });
-    } else {
+    void (async () => {
+      const action = await lastFailedAction();
+      let stored;
+      try {
+        stored = await chromeApi().storage?.local?.get?.("veraCaptureStatus");
+      } catch {
+        // The in-memory status still works.
+      }
       sendResponse({
         ok: true,
-        status: statuses.get("global") ?? null,
-        retryable: Boolean(failedAction),
+        status: stored?.veraCaptureStatus ?? statuses.get("global") ?? null,
+        retryable: Boolean(action),
       });
-    }
+    })();
     return true;
   }
   if (message.type === "vera.capture.youtube-playhead") {

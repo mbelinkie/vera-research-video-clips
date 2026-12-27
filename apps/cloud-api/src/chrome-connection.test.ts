@@ -352,55 +352,6 @@ it("restricts keys to the originating extension and writable projects, refusing 
     reasonVersion: 0,
     reason: null,
   });
-  const pageAddress = "https://fixture.example/article";
-  const pageLookup = (id: string, kind = "page") =>
-    post(gateway + "/projects/" + id + "/capture-source", client, {
-      kind,
-      url: pageAddress,
-    });
-  expect((await pageLookup(owned.id)).json()).toEqual({
-    sourceId: null,
-    quoteCount: 0,
-  });
-  const created = await post(
-    gateway + "/projects/" + owned.id + "/captures",
-    client,
-    {
-      kind: "quote",
-      requestId: randomUUID(),
-      url: pageAddress,
-      metadata: {},
-      quote: { text: "Synthetic quote" },
-      topics: ["News", "Editorial"],
-    },
-  );
-  expect(created.statusCode, created.body).toBe(201);
-  expect((await pageLookup(owned.id)).json()).toEqual({
-    sourceId: created.json().sourceId,
-    quoteCount: 1,
-  });
-  expect((await pageLookup(owned.id, "pdf")).json()).toEqual({
-    sourceId: null,
-    quoteCount: 0,
-  });
-  const topicLookup = (id: string, search = "") =>
-    post(gateway + "/projects/" + id + "/capture-topics", client, { search });
-  expect((await topicLookup(owned.id)).json()).toEqual(["Editorial", "News"]);
-  expect((await topicLookup(owned.id, "NEWS")).json()).toEqual(["News"]);
-  for (const { id } of [viewer, foreign]) {
-    gatewayError(
-      await pageLookup(id),
-      403,
-      projectDenied,
-      "project_access_denied",
-    );
-    gatewayError(
-      await topicLookup(id),
-      403,
-      projectDenied,
-      "project_access_denied",
-    );
-  }
   for (const { id } of [viewer, foreign]) {
     gatewayError(
       await post(gateway + "/projects/" + id + "/youtube-source", client, {
@@ -447,6 +398,62 @@ it("restricts keys to the originating extension and writable projects, refusing 
     expect(result.rows).toEqual([]);
   }
   await projects(client, [owned]);
+  const pageAddress = "https://fixture.example/article";
+  const pageLookup = (id: string, kind = "page") =>
+    post(gateway + "/projects/" + id + "/capture-source", client, {
+      kind,
+      url: pageAddress,
+    });
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const created = await post(
+    gateway + "/projects/" + owned.id + "/captures",
+    client,
+    {
+      kind: "quote",
+      requestId: randomUUID(),
+      url: pageAddress,
+      metadata: {},
+      quote: { text: "Synthetic quote" },
+      topics: ["News", "Editorial"],
+    },
+  );
+  expect(created.statusCode, created.body).toBe(201);
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: created.json().sourceId,
+    quoteCount: 1,
+  });
+  expect((await pageLookup(owned.id, "pdf")).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const second = await project(alice.headers, "Second writable project");
+  expect((await pageLookup(second.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const topicLookup = (id: string, search = "") =>
+    post(gateway + "/projects/" + id + "/capture-topics", client, { search });
+  expect((await topicLookup(owned.id)).json()).toEqual(["Editorial", "News"]);
+  expect((await topicLookup(owned.id, "NEWS")).json()).toEqual(["News"]);
+  expect((await topicLookup(second.id)).json()).toEqual([]);
+  expect((await topicLookup(second.id, "NEWS")).json()).toEqual([]);
+  for (const { id } of [viewer, foreign]) {
+    gatewayError(
+      await pageLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+    gatewayError(
+      await topicLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+  }
 });
 
 it("revokes only the current key on extension disconnect, then all of one account on browser revoke", async () => {

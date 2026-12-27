@@ -175,7 +175,7 @@ void (async () => {
       document.querySelector("#last-failure").hidden = false;
       document.querySelector("#failure-message").textContent =
         failure.status.message;
-      document.querySelector("#retry-capture").hidden = false;
+      document.querySelector("#retry-capture").hidden = !failure.retryable;
     }
   } catch {
     // An unavailable status must not hide the ordinary capture controls.

@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-// @ts-expect-error Extension modules are plain JavaScript.
 import {
   rememberedProject,
   rememberProject,
   captureBinding,
   sameCaptureAccount,
+  // @ts-expect-error Extension modules are plain JavaScript.
 } from "../connect.js";
 
 afterEach(() => vi.unstubAllGlobals());

@@ -897,7 +897,9 @@ it("repairs the acknowledged capture in its original project without entering a 
     metadata: {},
     top: { data: "aGVsbG8=", width: 1, height: 1 },
   };
+  const accountMatches = vi.fn(async () => true);
   const fixture = await runConfirmation({
+    accountMatches,
     draft: { kind: "page", requestId, url: payload.url, metadata: {} },
     captureResponses: [
       { captureId: requestId, missingPictures: ["top"] },
@@ -910,6 +912,14 @@ it("repairs the acknowledged capture in its original project without entering a 
     type: "vera.capture.discard",
     requestId,
   });
+  accountMatches.mockResolvedValue(false);
+  await fixture.byId("repair-pictures").onclick!();
+  expect(fixture.captures).toHaveLength(1);
+  expect(fixture.sendMessage).not.toHaveBeenCalledWith({
+    type: "vera.capture.repair-pictures",
+    requestId,
+  });
+  accountMatches.mockResolvedValue(true);
   await fixture.byId("repair-pictures").onclick!();
   expect(fixture.captures[1]).toEqual({
     ...payload,
