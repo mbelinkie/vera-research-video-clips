@@ -75,9 +75,11 @@ export function ProjectDescriptionCard({
       if (!operation.current) release.current?.();
     };
   }, []);
+  // Absent until the page has confirmed membership, which can come later.
+  const canRefresh = Boolean(source.onDescriptionOpen);
   useEffect(() => {
     latest.current.source.onDescriptionOpen?.();
-  }, [source.projectId, source.selfUserId]);
+  }, [source.projectId, source.selfUserId, canRefresh]);
 
   const listed = {
     description: source.projectDescription ?? "",
