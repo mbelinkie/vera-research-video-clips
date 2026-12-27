@@ -339,7 +339,7 @@ describe("exact PDF navigation", () => {
   it("binds a typed item to its exact physical page, document and item/source version", async () => {
     const { LibraryItemSchema } = await import("@research-video/contracts");
     const { matchesPdfTarget, readExactPdfTarget } =
-      await import("./source-route.ts");
+      await import("./pdf-source-target.ts");
     const pdf = LibrarySourceSchema.parse({
       projectId,
       id: sourceId,

@@ -49,7 +49,8 @@ import { useProjectKeywordRead } from "./video-transcript-records.ts";
 import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
 import type { PdfMatch } from "./pdf-search-index.ts";
 import { PdfBoxOverlay, PdfCaptureForm } from "./pdf-box-tools.tsx";
-import { readExactPdfTarget, type PdfSourceTarget } from "./source-route.ts";
+import type { PdfSourceTarget } from "./source-route.ts";
+import { readExactPdfTarget } from "./pdf-source-target.ts";
 import { pdfCaptureAllowed, type PdfBox } from "./pdf-box-model.ts";
 import { PdfPage } from "./pdf-page.tsx";
 import {

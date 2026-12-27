@@ -78,12 +78,7 @@ import {
   readLocalClipTarget,
   readAudioSelectionTarget,
 } from "./library-clip-metadata.ts";
-import {
-  pdfQuotePage,
-  readPdfSourceTarget,
-  type SourceOpenTarget,
-} from "./source-route.ts";
-import { LibraryPdfPicture } from "./pdf-page-picture.tsx";
+import { pdfQuotePage, type SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -169,6 +164,11 @@ import {
 } from "./research-library-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
 
+const LibraryPdfPicture = lazy(() =>
+  import("./pdf-page-picture.tsx").then(({ LibraryPdfPicture }) => ({
+    default: LibraryPdfPicture,
+  })),
+);
 const AudioPlayer = lazy(() =>
   import("./audio-player.tsx").then(({ AudioPlayer }) => ({
     default: AudioPlayer,
@@ -2611,6 +2611,7 @@ function LibraryDetail({
       openAttempt.current = controller;
       setOpenNotice("Checking the saved PDF page…");
       try {
+        const { readPdfSourceTarget } = await import("./pdf-source-target.ts");
         const target = await readPdfSourceTarget(
           request,
           item,
@@ -3047,11 +3048,13 @@ function LibraryDetail({
               originalChecks={original.checks}
             />
           ) : item.kind === "quote" && source?.kind === "pdf" ? (
-            <LibraryPdfPicture
-              key={`${item.id}:${item.version}`}
-              request={request}
-              quote={item}
-            />
+            <Suspense fallback={<p role="status">Loading the saved page…</p>}>
+              <LibraryPdfPicture
+                key={`${item.id}:${item.version}`}
+                request={request}
+                quote={item}
+              />
+            </Suspense>
           ) : (
             item.kind === "page" && (
               <LiftedLibraryPagePreview
