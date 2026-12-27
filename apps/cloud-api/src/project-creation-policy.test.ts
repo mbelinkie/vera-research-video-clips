@@ -747,6 +747,243 @@ test("Administrator bookmark actions retain creator-only edits and real attribut
   }
 });
 
+test("Administrator can coordinate project video work without a synthetic membership", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const local = new SharedProjectCatalog(database, store);
+  const hosted = new SharedProjectCatalog(
+    database,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    hostedProjectCreationPolicy(browser, subject),
+  );
+  const administrator = { userId: randomUUID(), externalSubject: subject };
+  const owner = { userId: randomUUID(), externalSubject: subject + "-owner" };
+  const researcher = {
+    userId: randomUUID(),
+    externalSubject: subject + "-researcher",
+  };
+  const viewer = { userId: randomUUID(), externalSubject: subject + "-viewer" };
+  try {
+    for (const [actor, name] of [
+      [administrator, "Administrator"],
+      [owner, "Owner"],
+      [researcher, "Researcher"],
+      [viewer, "Viewer"],
+    ] as const)
+      await local.registerUser(actor, name);
+    for (const actualRole of [null, "viewer"] as const) {
+      const project = await local.createProject(owner, {
+        name: `Worklist fixture ${actualRole}`,
+      });
+      for (const [actor, role] of [
+        [researcher, "researcher"],
+        [viewer, "viewer"],
+      ] as const)
+        await inviteAndAcceptFixtureMember(
+          local,
+          owner,
+          project.id,
+          actor.userId,
+          role,
+        );
+      if (actualRole)
+        await inviteAndAcceptFixtureMember(
+          local,
+          owner,
+          project.id,
+          administrator.userId,
+          actualRole,
+        );
+      const video = await local.addVideo(owner, project.id, {
+        youtubeVideoId: "worklist-video",
+        canonicalUrl: "https://www.youtube.com/watch?v=worklist-video",
+        title: "Synthetic worklist video",
+      });
+      const item = async () =>
+        (
+          await hosted.listProjectVideoWorklist(administrator, project.id, {
+            limit: 25,
+            view: "all",
+          })
+        ).items.find((row) => row.video.id === video.id)!;
+      const initial = await item();
+      const manage = {
+        expectedProjectVideoVersion: initial.projectVideoVersion,
+        priority: "high" as const,
+        completionPolicy: "administrator_only" as const,
+        idempotencyKey: randomUUID(),
+      };
+      await expect(
+        local.updateProjectVideoGovernance(
+          administrator,
+          project.id,
+          video.id,
+          manage,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        hosted.updateProjectVideoGovernance(
+          researcher,
+          project.id,
+          video.id,
+          manage,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        await hosted.updateProjectVideoGovernance(
+          administrator,
+          project.id,
+          video.id,
+          manage,
+        ),
+      ).toMatchObject({
+        priority: "high",
+        completionPolicy: "administrator_only",
+      });
+      const bulk = {
+        priority: "low" as const,
+        items: [
+          {
+            videoId: video.id,
+            expectedProjectVideoVersion: (await item()).projectVideoVersion,
+          },
+        ],
+        idempotencyKey: randomUUID(),
+      };
+      await expect(
+        hosted.bulkUpdateProjectVideoPriority(researcher, project.id, bulk),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        await hosted.bulkUpdateProjectVideoPriority(
+          administrator,
+          project.id,
+          bulk,
+        ),
+      ).toMatchObject({ items: [{ videoId: video.id, priority: "low" }] });
+      const claim = {
+        action: "claim" as const,
+        idempotencyKey: randomUUID(),
+        expectedClaimVersion: 0,
+        leaseSeconds: 300,
+        takeoverConfirmed: false,
+      };
+      await expect(
+        hosted.updateProjectVideoClaim(viewer, project.id, video.id, claim),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const claimed = await hosted.updateProjectVideoClaim(
+        administrator,
+        project.id,
+        video.id,
+        claim,
+      );
+      expect(claimed.claim).toMatchObject({
+        claimant: {
+          userId: administrator.userId,
+          displayName: "Administrator",
+        },
+      });
+      const cycle = (await item()).review;
+      const complete = {
+        action: "complete" as const,
+        idempotencyKey: randomUUID(),
+        expectedCycleId: cycle.id,
+        expectedCycleVersion: cycle.version,
+        acknowledgeTranscriptUnavailable: true,
+      };
+      await expect(
+        hosted.updateProjectVideoReview(
+          researcher,
+          project.id,
+          video.id,
+          complete,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const completed = await hosted.updateProjectVideoReview(
+        administrator,
+        project.id,
+        video.id,
+        complete,
+      );
+      expect(completed.review).toMatchObject({
+        status: "completed",
+        completedBy: {
+          userId: administrator.userId,
+          displayName: "Administrator",
+        },
+      });
+      const reopened = await hosted.updateProjectVideoReview(
+        administrator,
+        project.id,
+        video.id,
+        {
+          action: "reopen",
+          expectedCycleId: completed.review.id,
+          expectedCycleVersion: completed.review.version,
+          reason: "Synthetic follow-up",
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(reopened.review).toMatchObject({
+        status: "open",
+        openedBy: {
+          userId: administrator.userId,
+          displayName: "Administrator",
+        },
+      });
+      const dismiss = {
+        action: "dismiss" as const,
+        items: [
+          {
+            videoId: video.id,
+            expectedProjectVideoVersion: (await item()).projectVideoVersion,
+          },
+        ],
+        reason: "Synthetic triage",
+        idempotencyKey: randomUUID(),
+      };
+      await expect(
+        hosted.updateProjectVideoTriage(researcher, project.id, dismiss),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const dismissed = await hosted.updateProjectVideoTriage(
+        administrator,
+        project.id,
+        dismiss,
+      );
+      expect(dismissed.items[0]?.triage).toMatchObject({
+        state: "dismissed",
+        dismissedBy: {
+          userId: administrator.userId,
+          displayName: "Administrator",
+        },
+      });
+      expect(
+        await hosted.updateProjectVideoTriage(administrator, project.id, {
+          action: "restore",
+          items: [
+            {
+              videoId: video.id,
+              expectedProjectVideoVersion:
+                dismissed.items[0]!.projectVideoVersion,
+            },
+          ],
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ items: [{ triage: { state: "active" } }] });
+      expect(
+        (await hosted.listProjectMembers(owner, project.id)).find(
+          (row) => row.userId === administrator.userId,
+        )?.role ?? null,
+      ).toBe(actualRole);
+    }
+  } finally {
+    await database.close();
+  }
+});
+
 test("POST /api/projects refuses without the permission, writes nothing, and follows it at once", async () => {
   const database = await createMigratedCloudTestDatabase();
   const administrator = { userId: randomUUID(), externalSubject: subject };

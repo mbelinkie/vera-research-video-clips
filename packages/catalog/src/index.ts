@@ -14239,20 +14239,21 @@ export class SharedProjectCatalog {
     const nowIso = now.toISOString();
 
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
+      const role = await readEffectiveProjectRole(
+        this.sql,
+        actor,
+        projectId,
+        this.hostedProjectCreation,
+        true,
       );
       if (
-        !membership.rows[0] ||
+        !role ||
         !new Set<ProjectRole>([
           "owner",
           "administrator",
           "editor",
           "researcher",
-        ]).has(membership.rows[0].role)
+        ]).has(role)
       ) {
         throw new AuthorizationError(
           "Your project role cannot coordinate review claims.",
@@ -14512,13 +14513,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const role = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(role.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const projectVideo = await this.database.query<DbRow>(
         `SELECT * FROM project_videos
          WHERE project_id = $1 AND video_id = $2
@@ -14615,12 +14610,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM project_video_priority_commands
@@ -14719,20 +14709,19 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
-      const [projectVideo, membership] = await Promise.all([
-        this.database.query<DbRow>(
-          `SELECT * FROM project_videos
-           WHERE project_id = $1 AND video_id = $2
-           FOR UPDATE`,
-          [projectId, videoId],
-        ),
-        this.database.query<{ role: ProjectRole }>(
-          `SELECT role FROM project_members
-           WHERE project_id = $1 AND user_id = $2
-           FOR SHARE`,
-          [projectId, actor.userId],
-        ),
-      ]);
+      const roleValue = await readEffectiveProjectRole(
+        this.sql,
+        actor,
+        projectId,
+        this.hostedProjectCreation,
+        true,
+      );
+      const projectVideo = await this.database.query<DbRow>(
+        `SELECT * FROM project_videos
+         WHERE project_id = $1 AND video_id = $2
+         FOR UPDATE`,
+        [projectId, videoId],
+      );
       const projectVideoRow = projectVideo.rows[0];
       if (!projectVideoRow) {
         throw new CatalogNotFoundError("Project video not found.");
@@ -14768,7 +14757,6 @@ export class SharedProjectCatalog {
           "The project-video review cycle changed before this command.",
         );
       }
-      const roleValue = membership.rows[0]?.role;
       let eventType: "completed" | "reopened";
       let previousCycleId: string | undefined;
 
@@ -14920,13 +14908,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
-      const role = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(role.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM project_video_triage_commands
