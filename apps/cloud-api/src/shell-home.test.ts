@@ -330,12 +330,7 @@ it("1103 names who last changed Research and when, new until the reader opens it
   // Someone who left is called what every other screen calls them.
   await f.addSource(mira, id);
   const left = await f.catalog.getOwnMembership(mira.actor, id);
-  await f.catalog.removeMember(
-    alex.actor,
-    id,
-    mira.actor.userId,
-    left.version,
-  );
+  await f.catalog.removeMember(alex.actor, id, mira.actor.userId, left.version);
   expect(await research(alex)).toEqual([true, { who: "former", at: moment }]);
   expect(JSON.stringify(await f.homeOf(alex))).not.toMatch(
     new RegExp(`mira|${mira.actor.userId}`, "u"),
