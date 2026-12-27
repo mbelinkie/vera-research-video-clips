@@ -9427,13 +9427,13 @@ describe("logged export delivery API", () => {
       if (scenario !== "active")
         expect(membership.updatedAt).not.toBe(beforeLifecycle.updatedAt);
 
-      // Recreate the pre-0118 schema with its populated audit history intact.
+      // Recreate the pre-0119 schema with its populated audit history intact.
       await database.exec(`
         ALTER TABLE project_governance_audit_events DROP COLUMN target_member_version;
-        DELETE FROM schema_migrations WHERE version = '0118_role_change_member_version';
+        DELETE FROM schema_migrations WHERE version = '0119_role_change_member_version';
       `);
       expect(await runCloudMigrations(database)).toEqual([
-        "0118_role_change_member_version",
+        "0119_role_change_member_version",
       ]);
       await expectName(
         membership.version,
