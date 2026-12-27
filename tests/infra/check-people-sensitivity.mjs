@@ -72,12 +72,20 @@ const checks = [
     "does not write without durable baseline and per-step intent",
   ],
   [
-    "version",
+    "single-project revision",
     catalog,
-    "before.revision !== input.expectedRevision",
-    "false",
+    'if (before.revision !== input.expectedRevision)\n          throw new CatalogConflictError("People state changed.");\n        if (input.action === "permission")',
+    'if (false)\n          throw new CatalogConflictError("People state changed.");\n        if (input.action === "permission")',
     browserTest,
     staleCookie,
+  ],
+  [
+    "whole-account revision",
+    catalog,
+    'if (before.revision !== input.expectedRevision)\n          throw new CatalogConflictError("People state changed.");\n        if (before.pending)',
+    'if (false)\n          throw new CatalogConflictError("People state changed.");\n        if (before.pending)',
+    "packages/catalog/src/project-creation-permission.test.ts",
+    "refuses whole-account removal against a stale revision",
   ],
   [
     "session generation",
