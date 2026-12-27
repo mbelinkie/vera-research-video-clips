@@ -34,9 +34,11 @@
   letter-spacing: 0.08em;
   margin-right: 4px;
 }
-.research-sources-view .source-keyword-controls button,
-.research-sources-view .source-keyword-headings button,
-.research-sources-view button.source-keyword-hit-link {
+/* The element names outrank the list's own button reset, which the built app
+   loads after this file. */
+.research-sources-view div.source-keyword-controls button,
+.research-sources-view div.source-keyword-headings button,
+.research-sources-view div button.source-keyword-hit-link {
   cursor: pointer;
   font:
     600 12px/1 Inter,
@@ -95,12 +97,12 @@
   color: #e7e4dd;
 }
 .research-sources-view .source-keyword-controls .source-keyword-edit,
-.research-sources-view button.source-keyword-hit-link {
+.research-sources-view div button.source-keyword-hit-link {
   color: #e8cf95;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.research-sources-view .source-keyword-headings button {
+.research-sources-view div.source-keyword-headings button {
   text-align: left;
   padding: 0;
   height: 28px;
@@ -118,7 +120,7 @@
     400 12px/1.4 Inter,
     sans-serif;
 }
-.research-sources-view button.source-keyword-hit-link,
+.research-sources-view div button.source-keyword-hit-link,
 .source-keyword-number {
   justify-self: start;
   height: auto;

@@ -94,6 +94,13 @@ for (const viewport of [
       expect(initialSources.status()).toBe(200);
       expect(await initialSources.finished()).toBeNull();
       const catalog = page.getByRole("region", { name: "Research sources" });
+      // Only the built app shows whether the list's button reset, in another
+      // stylesheet, wins over the keyword row and the sort headings (#1046).
+      for (const name of [/^Sort by title/, /^Sort by hits/, "Edit keywords"])
+        await expect(catalog.getByRole("button", { name })).toHaveCSS(
+          "background-color",
+          "rgba(0, 0, 0, 0)",
+        );
       const title = catalog.getByRole("button", {
         name: "Shade: A Civic History",
         exact: true,
