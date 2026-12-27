@@ -33,9 +33,9 @@ test("opens, reads, searches and closes Help by mouse", async ({
   await expect(side.getByText("On this screen: Sources")).toBeVisible();
   // This screen's pages come first, in the order their files give.
   await expect(side.locator(".help-links b").first()).toHaveText(
-    "Sample page: add a source",
+    "Sample page: source catalog",
   );
-  await side.locator(".help-links button").first().click();
+  await side.locator(".help-links button").nth(1).click();
   await expect(
     side.getByRole("heading", { name: "Sample page: add a source" }),
   ).toBeFocused();
@@ -133,7 +133,10 @@ test("keeps the page while the screen changes, and offers the new one's help", a
   await openSources(page, app);
   await openHelp(page);
   const side = panel(page);
-  await side.locator(".help-links button").first().click();
+  await side
+    .locator(".help-links")
+    .getByRole("button", { name: /^Sample page: add a source/ })
+    .click();
   await page.locator('[data-restab="library"]').click();
   await expect(side.getByText("You’re now in Library")).toBeVisible();
   await expect(
@@ -145,7 +148,7 @@ test("keeps the page while the screen changes, and offers the new one's help", a
   // Project settings stays open while Help beside it is used.
   await page.locator("[data-gear]").click();
   await expect(
-    side.getByText("On this screen: Project settings"),
+    side.getByText("On this screen: Project settings · Members"),
   ).toBeVisible();
   // It takes the focus once its members have loaded, so wait for them.
   const settings = page.locator("#tl-settings");

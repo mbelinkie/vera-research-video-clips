@@ -84,6 +84,7 @@ import {
   resolvePendingReason,
 } from "./pending-source-reasons.ts";
 import { useHelpScreen } from "./help/help-state.ts";
+import type { HelpScreen } from "./help/help-text.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import {
@@ -117,6 +118,23 @@ const PdfWorkspace = lazy(() =>
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
 export type ResearchTab = "sources" | "library";
+
+const sourceHelpScreens = {
+  youtube: "video",
+  provider_video: "video",
+  local_video: "video",
+  web_page: "page",
+  image: "picture",
+  audio: "sound",
+  pdf: "pdf",
+} as const satisfies Partial<Record<LibrarySource["kind"], HelpScreen>>;
+
+function sourceHelpScreen(source: LibrarySource): HelpScreen {
+  if (source.kind !== "offline") return sourceHelpScreens[source.kind];
+  return "subtype" in source.details && source.details.subtype === "book"
+    ? "book"
+    : "source";
+}
 
 export function ResearchProject({
   project,
@@ -573,13 +591,7 @@ export function ResearchProject({
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
   useHelpScreen(
-    tab !== "sources" || !source
-      ? undefined
-      : video
-        ? "video"
-        : source.kind === "web_page"
-          ? "page"
-          : "source",
+    tab === "sources" && source ? sourceHelpScreen(source) : undefined,
     1,
   );
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;

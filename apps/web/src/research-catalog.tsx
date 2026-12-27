@@ -63,6 +63,7 @@ import {
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
 import { emptyScreen, HelpEmpty } from "./help/help-empty.tsx";
+import { useHelpScreen } from "./help/help-state.ts";
 import { useWorkMedia } from "./help/work-width.ts";
 import { useCompact } from "./video-source-head.tsx";
 import { LiftedStillDetail } from "./lifted/still-detail.generated.tsx";
@@ -1441,6 +1442,11 @@ export function ResearchCatalog({
       selectedCandidate.projectId !== projectId)
       ? undefined
       : selectedCandidate;
+
+  useHelpScreen(
+    !sources && active && visible && selectedItem ? "library-item" : undefined,
+    1,
+  );
 
   const selectedPlace = libraryPlace(
     selectedItem?.id ?? "",

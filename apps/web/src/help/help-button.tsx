@@ -31,18 +31,39 @@ export function HelpButton({
 }
 
 function Button({ header }: { header: RefObject<HTMLElement | null> }) {
-  const { open } = useHelp();
+  const { open, panelParent, buttonAnchor } = useHelp();
   const [tip, setTip] = useState(false);
   const [slot] = useState(() => {
     const span = document.createElement("span");
     span.className = "help-slot";
     return span;
   });
+  // Keep the panel mounted when a dialog opens or closes so it keeps the
+  // current article, search and scroll position.
+  const [panelHost] = useState(() => {
+    const host = document.createElement("div");
+    host.dataset.helpHost = "";
+    return host;
+  });
   useLayoutEffect(() => {
+    (panelParent ?? document.body).append(panelHost);
+  }, [panelParent, panelHost]);
+  useLayoutEffect(() => {
+    if (buttonAnchor) {
+      if (buttonAnchor.nextSibling !== slot) buttonAnchor.after(slot);
+      return;
+    }
     const beside = header.current?.querySelector(BESIDE);
     if (beside && beside.previousSibling !== slot) beside.before(slot);
   });
-  useLayoutEffect(() => () => slot.remove(), [slot]);
+  useLayoutEffect(
+    () => () => {
+      slot.remove();
+      panelHost.remove();
+      if (help.now().open) help.dismiss();
+    },
+    [slot, panelHost],
+  );
   return (
     <>
       {createPortal(
@@ -89,7 +110,7 @@ function Button({ header }: { header: RefObject<HTMLElement | null> }) {
           <Suspense fallback={null}>
             <HelpPanel />
           </Suspense>,
-          document.body,
+          panelHost,
         )}
     </>
   );

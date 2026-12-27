@@ -84,6 +84,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
   return (
     <div ref={root} className="research-frame-page">
       <ResearchFrameHeader
+        hideHelp
         projectName=""
         role="viewer"
         account={account}
@@ -141,6 +142,7 @@ export function ResearchAccessCheckPage(props: {
   return (
     <div className="research-frame-page research-access-check">
       <ResearchFrameHeader
+        hideHelp
         projectName=""
         role="viewer"
         account={props.account}

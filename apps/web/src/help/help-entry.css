@@ -1,10 +1,10 @@
 /* The ? button and the empty screens (#840), from the approved mockup r1. */
-.research-frame-header .help-slot {
+.help-slot {
   position: relative;
   flex: 0 0 auto;
   display: flex;
 }
-.research-frame-header .help-slot .help-button {
+.help-slot .help-button {
   height: 30px;
   min-width: 27px;
   padding: 0 6.7px;
@@ -18,11 +18,11 @@
   font: 700 14px/1 var(--font-ui);
   cursor: pointer;
 }
-.research-frame-header .help-slot .help-button:hover {
+.help-slot .help-button:hover {
   border-color: #4a5260;
   background: #262b33;
 }
-.research-frame-header .help-slot .help-button.is-on {
+.help-slot .help-button.is-on {
   border-color: #c49b50;
   background: #2e2717;
   color: #f4e1b9;
@@ -133,4 +133,13 @@
   outline-color: #17120a;
   outline-offset: -4px;
   box-shadow: 0 0 0 2px #c49b50;
+}
+
+.research-add-dialog [role="dialog"]:has(.help-slot) {
+  position: relative;
+}
+.research-add-dialog [role="dialog"] .help-slot {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 12px;
 }

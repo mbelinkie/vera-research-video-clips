@@ -40,7 +40,11 @@ One file in `pages/` is one page. Its file name is its web address, so `log-clip
 | `related` | The pages offered under “Next”                                                                                 |
 | `area`    | Leave out for Research. `authoring` is shown only to people who can open Authoring, and never on the web pages |
 
-The screens are `projects`, `sources`, `sources-empty`, `video`, `page` (a web page), `source` (any other source), `library`, `library-empty` and `settings`.
+The screens are `projects`, `sources`, `sources-empty`, `add-source`, `video`,
+`page` (a web page), `book`, `pdf`, `picture`, `sound`, `source` (other sources),
+`library`, `library-empty`, `library-item`, `settings-members`,
+`settings-keywords`, `settings` (other project settings) and `your-settings`
+(the desktop account and local setup dialog).
 
 ## The text
 

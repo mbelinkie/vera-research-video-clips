@@ -296,6 +296,18 @@
 :root[data-help] .ps-scrim {
   right: var(--help-width);
 }
+/* Keep these dialogs, and their backdrops, in the available work area. */
+:root[data-help] .research-add-dialog {
+  right: var(--help-width);
+}
+:root[data-help] .research-add-dialog [role="dialog"] {
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+}
+:root[data-help] .native-frame-account-dialog[open] {
+  inset-inline-end: var(--help-width);
+  max-width: calc(100% - var(--help-width) - 36px);
+}
 /* At 1024 the transcript keeps the reading width the mockup gives it. */
 :root[data-help="narrow"] .video-source-body:not(.web-page-body) {
   grid-template-columns: minmax(304px, 1fr) minmax(0, 304px);
