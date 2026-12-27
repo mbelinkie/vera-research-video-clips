@@ -165,7 +165,11 @@ export function registerChromeConnection(
         );
         if (!info)
           fail(401, "This connection has expired or was disconnected.");
-        return info;
+        // The menu offers New project only to people who can start one (#944).
+        return {
+          ...info,
+          canStartProjects: await catalog.canStartProjects(actor),
+        };
       });
       gateway.post("/projects", async (request) => {
         const { actor } = await authenticate(request);

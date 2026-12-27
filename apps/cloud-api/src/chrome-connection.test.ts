@@ -720,3 +720,28 @@ it("still limits pairings where no Access guard runs", async () => {
       tooMany,
     );
 });
+
+it("tells the extension whether this account can start projects, as the account stands now", async () => {
+  await app.close();
+  app = createCloudApi({
+    catalog: new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    ),
+    authenticate: authenticateDevBearer,
+  });
+  const alice = await user("Permission");
+  const { client } = await connect(alice.headers);
+  const allowed = async () =>
+    (await post(gateway + "/connection-info", client)).json().canStartProjects;
+  expect(await allowed()).toBe(false);
+  await db.query("UPDATE users SET can_start_projects=true WHERE id=$1", [
+    alice.id,
+  ]);
+  expect(await allowed()).toBe(true);
+});

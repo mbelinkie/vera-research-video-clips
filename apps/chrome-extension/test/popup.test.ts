@@ -36,6 +36,15 @@ it.each([
     actions: [],
     message: "You don't have a project to save to yet",
     projects: [],
+    canStartProjects: true,
+  },
+  {
+    kind: "page",
+    actions: [],
+    message:
+      "You don't have a project to save to yet. Ask the person who runs VERA to add you to one.",
+    projects: [],
+    canStartProjects: false,
   },
   {
     kind: "page",
@@ -69,7 +78,16 @@ it.each([
   { kind: "local-pdf", actions: [], message: "Add this file in Research." },
 ])(
   "offers only actions for $kind and actual shortcuts",
-  async ({ kind, actions, message, projects, lookup, adPlaying, failure }) => {
+  async ({
+    kind,
+    actions,
+    message,
+    projects,
+    lookup,
+    adPlaying,
+    failure,
+    canStartProjects,
+  }) => {
     const html = await readFile(
       new URL("../popup.html", import.meta.url),
       "utf8",
@@ -127,9 +145,11 @@ it.each([
     const gateway = vi.fn(async (_origin: string, path: string) =>
       path === "projects"
         ? (projects ?? [{ id: projectId, name: "Editorial" }])
-        : lookup
-          ? lookupPromise
-          : { sourceId: null, quoteCount: 0 },
+        : path === "connection-info"
+          ? { canStartProjects }
+          : lookup
+            ? lookupPromise
+            : { sourceId: null, quoteCount: 0 },
     );
     runInNewContext(script.replace(/^import [\s\S]*?;\s*/u, ""), {
       connection: async () => ({
@@ -196,9 +216,9 @@ it.each([
     expect(node("#last-failure").hidden).toBe(!failure);
     expect(node("#failure-message").textContent).toBe(failure ?? "");
     if (failure) expect(node("#retry-capture").hidden).toBe(false);
-    expect(node("#status").textContent).toBe(message);
+    await vi.waitFor(() => expect(node("#status").textContent).toBe(message));
     expect(node("#source-title").textContent).toBe("Fixture article");
-    expect(node("#new-project").hidden).toBe(projects?.length !== 0);
+    expect(node("#new-project").hidden).toBe(canStartProjects !== true);
     expect(node("#selected-words").hidden).toBe(kind !== "quote");
     expect(sendMessage).toHaveBeenCalledWith({
       type: "vera.capture.toolbar-state",

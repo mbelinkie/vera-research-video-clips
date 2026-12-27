@@ -143,9 +143,20 @@ void (async () => {
       writable = await gateway(paired.origin, "projects", {}, paired.key);
       if (!writable.length) {
         show("You don't have a project to save to yet");
-        const link = document.querySelector("#new-project");
-        link.href = new URL("/", paired.origin).href;
-        link.hidden = false;
+        const { canStartProjects } = await gateway(
+          paired.origin,
+          "connection-info",
+          {},
+          paired.key,
+        );
+        if (canStartProjects === true) {
+          const link = document.querySelector("#new-project");
+          link.href = new URL("/", paired.origin).href;
+          link.hidden = false;
+        } else
+          show(
+            "You don't have a project to save to yet. Ask the person who runs VERA to add you to one.",
+          );
       } else {
         project.replaceChildren(new Option("Choose a project", ""));
         for (const entry of writable)
