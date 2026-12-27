@@ -44,17 +44,23 @@ export async function readEffectiveProjectRole(
   policy: HostedProjectAuthority | undefined,
   lock = false,
 ): Promise<ProjectRole | undefined> {
-  if (await isVeraAdministrator(db, actor, policy, lock)) {
+  if (policy?.ownerSubject && actor.externalSubject === policy.ownerSubject) {
+    // On a write, hold the project before the account, as governance does.
     const project = await db.query(
-      "SELECT id FROM projects WHERE id=$1 AND state <> 'closed'",
+      `SELECT id FROM projects WHERE id=$1 AND state <> 'closed'${lock ? " FOR KEY SHARE" : ""}`,
       [projectId],
     );
-    if (project.rows.length === 1) return effectiveProjectRole(undefined, true);
-    return undefined;
+    if (project.rows.length !== 1) return undefined;
+    const administrator = await isVeraAdministrator(db, actor, policy, lock);
+    return effectiveProjectRole(undefined, administrator);
   }
   const result = await db.query<{ role: ProjectRole }>(
-    `SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2${lock ? " FOR SHARE" : ""}`,
-    [projectId, actor.userId],
+    `SELECT m.role FROM project_members m
+     JOIN users u ON u.id=m.user_id
+     JOIN projects p ON p.id=m.project_id
+     WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
+       AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state <> 'closed'${lock ? " FOR SHARE OF m" : ""}`,
+    [projectId, actor.userId, actor.externalSubject],
   );
   return effectiveProjectRole(result.rows[0]?.role, false);
 }

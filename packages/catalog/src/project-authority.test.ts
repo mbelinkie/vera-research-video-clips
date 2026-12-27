@@ -32,8 +32,9 @@ function database({
       return { rows: exists ? [{ id: projectId }] : [] };
     }
     expect(sql).toContain("FROM project_members");
-    expect(args).toEqual([projectId, actor.userId]);
-    return { rows: role ? [{ role }] : [] };
+    expect(args).toEqual([projectId, actor.userId, actor.externalSubject]);
+    expect(sql).toContain("NOT u.admission_disabled AND NOT u.profile_pending");
+    return { rows: enabled && exists && role ? [{ role }] : [] };
   });
   return { db: { query } as unknown as Pick<SqlDatabase, "query">, query };
 }
@@ -77,7 +78,7 @@ describe("configured VERA Administrator project authority", () => {
   });
 
   it("requires the configured account to be live and the project to be nonclosed", async () => {
-    const disabled = database({ enabled: false });
+    const disabled = database({ enabled: false, role: "owner" });
     expect(await isVeraAdministrator(disabled.db, actor, policy)).toBe(false);
     expect(
       await readEffectiveProjectRole(disabled.db, actor, projectId, policy),
@@ -93,7 +94,8 @@ describe("configured VERA Administrator project authority", () => {
     expect(
       await readEffectiveProjectRole(db, actor, projectId, policy, true),
     ).toBe("owner");
-    expect(query.mock.calls[0]?.[0]).toContain("FOR SHARE");
+    expect(query.mock.calls[0]?.[0]).toContain("FOR KEY SHARE");
+    expect(query.mock.calls[1]?.[0]).toContain("FOR SHARE");
     const ordinary = database({ role: "viewer" });
     expect(
       await readEffectiveProjectRole(
