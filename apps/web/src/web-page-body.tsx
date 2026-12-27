@@ -219,8 +219,15 @@ export function WebPageBody({
       !scRef.current
     )
       return;
-    revealedKeyword.current = revealWord.intentId;
+    const c = data.words.WC[revealWord.word];
+    if (c === undefined) return;
+    const point = runPoint(scRef.current, c);
+    const run = point?.[0].parentElement?.closest<HTMLElement>("[data-c]");
+    if (!run) return;
+    // The hosted shell may scroll an outer pane as well as the article.
     scrollTo(revealWord.word);
+    run.scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealedKeyword.current = revealWord.intentId;
   });
   const jump = (
     [a, b]: [number, number],
