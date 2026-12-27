@@ -4080,6 +4080,13 @@ h1 {
   outline-offset: 2px;
 }
 
+.research-frame-header [data-newp-btn][aria-disabled="true"] {
+  border-color: #262b33 !important;
+  background: transparent !important;
+  color: #8b929e !important;
+  cursor: default !important;
+}
+
 .research-frame-header a {
   color: #c49b50;
 }

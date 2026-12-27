@@ -8,6 +8,9 @@ screens: projects 1
 related: first-clip, invite
 ---
 
+If your projects didn’t load, select **Try again**. **New project** is
+available once the list loads.
+
 Open the gear in Research and choose General to see the project description.
 Producers can edit it and select **Save description**. The saved description
 appears under the project name on the home page.

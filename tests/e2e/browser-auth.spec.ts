@@ -9893,6 +9893,52 @@ test("611 Home loading, definite list failure, real retry and offline session pr
   }
 });
 
+test("1061 New project explains a failed Home list and works after retry", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  await page.route("**" + accessListPath, (route) =>
+    route.fulfill({ status: 500, json: { error: { code: "internal_error" } } }),
+  );
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  const retry = home.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  const trigger = page
+    .locator(".research-frame-header")
+    .getByRole("button", { name: "New project" });
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const reason = "Your projects didn’t load. Choose Try again.";
+  const tip = page.getByRole("tooltip").filter({ hasText: reason });
+
+  // Send a real pointer click even when aria-disabled blocks Playwright's action.
+  await trigger.click({ force: true });
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeDisabled();
+  await expect(trigger).toHaveAccessibleDescription(reason);
+  // Separate hover from focus so either trigger alone has to show the reason.
+  await retry.focus();
+  await retry.hover();
+  await trigger.hover();
+  await expect(tip).toBeVisible();
+  await retry.hover();
+  await expect(tip).toHaveCount(0);
+  await trigger.focus();
+  await expect(tip).toBeVisible();
+  await trigger.press("Enter");
+  await trigger.press("Space");
+  await expect(dialog).toHaveCount(0);
+
+  await page.unroute("**" + accessListPath);
+  await retry.click();
+  await expect(
+    home.locator("[data-prow], [data-home-empty]").first(),
+  ).toBeVisible();
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+  await expect(dialog.getByLabel("Name")).toBeFocused();
+});
+
 test("797 New project pressed while Home is loading opens once the list is there", async ({
   context,
 }) => {
