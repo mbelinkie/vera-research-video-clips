@@ -75,6 +75,8 @@ type BatchWorkspaceProps = {
   membersInHeader?: boolean;
   authorization: string;
   browserSession?: boolean;
+  /** Account permission (#944). The server decides; this hides the form. */
+  canStartProjects?: boolean;
   autoConnect?: boolean;
   initialInputs?: string;
   onDraftChange?: (text: string) => void;
@@ -116,6 +118,7 @@ export function BatchWorkspace({
   membersInHeader = false,
   authorization,
   browserSession = false,
+  canStartProjects = true,
   autoConnect = true,
   initialInputs = "",
   onDraftChange,
@@ -322,7 +325,7 @@ export function BatchWorkspace({
   }, [autoConnect, browserSession, authorization]);
 
   async function createProject() {
-    if (!authorization || !newProject.trim()) return;
+    if (!canStartProjects || !authorization || !newProject.trim()) return;
     setBusy(true);
     try {
       const created = {
@@ -833,7 +836,7 @@ export function BatchWorkspace({
         </div>
       )}
 
-      {allowLegacyBatchUI && browserSession && (
+      {allowLegacyBatchUI && browserSession && canStartProjects && (
         <div className="session-panel">
           <label htmlFor="create-browser-project">Create a project</label>
           <div className="loader-row">

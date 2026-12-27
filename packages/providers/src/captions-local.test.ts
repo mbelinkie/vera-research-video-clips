@@ -229,10 +229,27 @@ describe("local caption adapter", () => {
         return result;
       });
       return {
+        run,
         downloads,
         provider: new YtDlpCaptionProvider({ runner: { run } }),
       };
     }
+
+    it("never runs YouTube's player script, which only media needs", async () => {
+      const { run, downloads, provider } = lookupRunner("fails");
+      await provider.discover(videoId, undefined, scratch);
+      await provider.acquire(videoId, track, scratch);
+      expect(downloads).toEqual(["reused", "fresh"]);
+      expect(run).toHaveBeenCalledTimes(3);
+      for (const [, args] of run.mock.calls) {
+        expect(args).toContain("--no-js-runtimes");
+        // yt-dlp drops tv_samsung without a script runtime unless it is named,
+        // and with it the captions uploaded for a children's video.
+        expect(args[args.indexOf("--extractor-args") + 1]).toBe(
+          "youtube:player_client=tv_samsung,visionos",
+        );
+      }
+    });
 
     it("asks YouTube about the video once", async () => {
       const { downloads, provider } = lookupRunner("works");

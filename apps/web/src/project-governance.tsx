@@ -5,6 +5,7 @@ import {
 } from "./project-settings-command.ts";
 import {
   INVITATION_NAMES,
+  MANAGED_INVITATION_NAMES,
   invitedName,
   inviterName,
 } from "./invitation-names.ts";
@@ -225,7 +226,9 @@ export function ProjectGovernanceControls({
       request(`/api/projects/${target.id}/members`),
       target.currentUserRole === "owner" ||
       target.currentUserRole === "administrator"
-        ? request(`/api/projects/${target.id}/invitations${INVITATION_NAMES}`)
+        ? request(
+            `/api/projects/${target.id}/invitations${MANAGED_INVITATION_NAMES}`,
+          )
         : Promise.resolve([]),
       request(`/api/projects/${target.id}/governance-events`),
     ]);

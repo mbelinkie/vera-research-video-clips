@@ -9,6 +9,7 @@ import {
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import {
   firstPdfLine,
+  longPdfFixture,
   pdfFixture,
   restrictedPdfFixture,
   scannedPdfFixture,
@@ -61,6 +62,9 @@ async function pdfWorkspaceScenario(
   boundaryRegression: boolean,
   tallPageHeight?: 8000 | 14400,
   followup?: "characters" | "rectangles" | "historical" | "restricted",
+  viewerCopy = false,
+  longReport = false,
+  readerCheck?: "keyboard" | "review",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const cloud = createCloudApi({
@@ -96,6 +100,48 @@ async function pdfWorkspaceScenario(
     }
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
+    if (readerCheck === "review") {
+      for (const label of [
+        "storm surge",
+        "tidal flood",
+        "infrastructure policy",
+        "coastal flooding",
+      ]) {
+        const keyword = await cloud.inject({
+          method: "POST",
+          url: `/api/projects/${research}/keywords`,
+          headers,
+          payload: {
+            label,
+            idempotencyKey: randomUUID(),
+            ...(label === "coastal flooding"
+              ? {
+                  aliases: [
+                    { phrase: "report page", language: "mul" },
+                    { phrase: "supporting details", language: "es" },
+                  ],
+                }
+              : {}),
+          },
+        });
+        expect(keyword.statusCode, keyword.body).toBe(201);
+      }
+    }
+    if (longReport) {
+      for (const label of [
+        "finding",
+        "verdict",
+        ...Array.from({ length: 28 }, (_, i) => `absent ${i + 1}`),
+      ]) {
+        const keyword = await cloud.inject({
+          method: "POST",
+          url: `/api/projects/${research}/keywords`,
+          headers,
+          payload: { label, idempotencyKey: randomUUID() },
+        });
+        expect(keyword.statusCode, keyword.body).toBe(201);
+      }
+    }
     let legacyId: string | undefined;
     let documentGets = 0;
     if (followup === "historical") {
@@ -138,7 +184,7 @@ async function pdfWorkspaceScenario(
     const resume = new Promise<void>((resolve) => {
       resumeDocument = resolve;
     });
-    await page.route("**/cloud-api/api/**", async (route) => {
+    await page.context().route("**/cloud-api/api/**", async (route) => {
       const request = route.request();
       const target = new URL(request.url());
       const url = target.pathname.slice("/cloud-api".length) + target.search;
@@ -239,7 +285,7 @@ async function pdfWorkspaceScenario(
           0,
         );
         await expect(
-          workspace.getByRole("button", { name: "Log selected text" }),
+          workspace.getByRole("button", { name: "Log quote · Q" }),
         ).toHaveCount(0);
         await expect(
           workspace.getByRole("form", { name: "Log PDF quote" }),
@@ -268,19 +314,632 @@ async function pdfWorkspaceScenario(
     await page.getByLabel("PDF file").setInputFiles({
       name: "Public record.pdf",
       mimeType: "application/pdf",
-      buffer:
-        followup === "restricted"
-          ? restrictedPdfFixture()
-          : pdfFixture(firstPdfLine, false, tallPageHeight, followup),
+      buffer: longReport
+        ? longPdfFixture()
+        : readerCheck
+          ? longPdfFixture(4, readerCheck === "review")
+          : followup === "restricted"
+            ? restrictedPdfFixture()
+            : pdfFixture(
+                firstPdfLine,
+                false,
+                tallPageHeight,
+                followup,
+                undefined,
+                viewerCopy,
+              ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    if (longReport) {
+      const progress = workspace.getByRole("status").filter({
+        hasText:
+          /Searching PDF… (?:[0-9]|[1-9][0-9]|[12][0-9]{2}) of 300 pages/,
+      });
+      const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
+      const pageNumber = workspace.getByRole("textbox", {
+        name: "PDF page number, 1 to 300",
+      });
+      const next = workspace.getByRole("button", { name: "Next page" });
+      await expect(progress).toBeVisible({ timeout: 30_000 });
+      const start = Date.now();
+      await expect(pageNumber).toHaveValue("1");
+      await next.click();
+      await expect(pageNumber).toHaveValue("2");
+      await expect(
+        workspace
+          .getByRole("group", { name: "PDF page 2" })
+          .locator(".pdf-text-layer span")
+          .first(),
+      ).toHaveText("Report page 2: finding");
+      await expect(progress).toBeVisible();
+      const turned = Date.now();
+      await find.fill("finding");
+      await find.fill("");
+      await find.pressSequentially("verdict");
+      await expect(find).toHaveValue("verdict");
+      await expect(progress).toBeVisible();
+      await expect(
+        workspace.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      const typed = Date.now();
+      // Only the final query may publish a result and move to its first match.
+      await expect(workspace.getByText("1 of 90", { exact: true })).toBeVisible(
+        { timeout: 30_000 },
+      );
+      await expect(pageNumber).toHaveValue("3");
+      await expect(
+        workspace.getByRole("button", {
+          name: "finding, 270 mentions. Jump to next",
+        }),
+      ).toBeEnabled({ timeout: 30_000 });
+      await expect(
+        workspace.getByRole("button", {
+          name: "verdict, 90 mentions. Jump to next",
+        }),
+      ).toBeEnabled();
+      await expect(
+        workspace
+          .locator(".pdf-keyword-row > .pdf-keyword-note")
+          .filter({ hasText: "+28 no hits" }),
+      ).toBeVisible();
+      await expect(
+        workspace
+          .locator(".pdf-keyword-row > .pdf-keyword-note")
+          .filter({ hasText: "30 pages not searched" }),
+      ).toBeVisible();
+      await expect(progress).toHaveCount(0);
+      console.log(
+        `300-page PDF: rendered next page in ${turned - start}ms; typed final query by ${typed - start}ms; completed Find and keywords by ${Date.now() - start}ms (from first visible indexing status).`,
+      );
+      await workspace.getByRole("button", { name: "Previous match" }).click();
+      await expect(
+        workspace.getByText("90 of 90", { exact: true }),
+      ).toBeVisible();
+      await expect(pageNumber).toHaveValue("297");
+      expect(quotePosts).toBe(0);
+      return;
+    }
+    if (readerCheck === "keyboard") {
+      const reader = workspace.getByLabel("PDF page reader");
+      const firstLine = page1.locator(".pdf-text-layer span").first();
+      await expect(firstLine).toHaveText("Report page 1: finding", {
+        timeout: 30_000,
+      });
+      // Real keys only: no scripted focus, scroll position or caret.
+      const tabToReader = async () => {
+        await page.getByRole("combobox", { name: "Zoom", exact: true }).focus();
+        for (let i = 0; i < 40; i++) {
+          await page.keyboard.press("Tab");
+          if (await reader.evaluate((el) => el === document.activeElement))
+            return;
+        }
+        throw new Error("Tab never reached the PDF page.");
+      };
+      const scrollDown = async () => {
+        for (let i = 0; i < 8; i++) {
+          const before = await reader.evaluate((el) => el.scrollTop);
+          await page.keyboard.press("ArrowDown");
+          await expect
+            .poll(() => reader.evaluate((el) => el.scrollTop))
+            .toBeGreaterThan(before);
+        }
+        // Wait for any smooth native scrolling to come to rest.
+        let last = -1;
+        await expect
+          .poll(async () => {
+            const now = await reader.evaluate((el) => el.scrollTop);
+            const still = now === last;
+            last = now;
+            return still;
+          })
+          .toBe(true);
+        return last;
+      };
+      // Which line is first is read before the key press: the reveal margin may
+      // then uncover the line above it.
+      const selectsFirstInView = async () => {
+        const before = await reader.evaluate((element) => {
+          const pane = element.getBoundingClientRect();
+          const line = [
+            ...element.querySelectorAll(".pdf-text-layer span"),
+          ].find((span) => {
+            const box = span.getBoundingClientRect();
+            return (
+              box.top >= pane.top &&
+              box.bottom <= pane.top + element.clientHeight
+            );
+          });
+          return { line: line?.textContent, scrollTop: element.scrollTop };
+        });
+        expect(before.line).toMatch(/^Section \d+ records/);
+        await page.keyboard.press("Shift+ArrowRight");
+        const after = await reader.evaluate((element) => {
+          const selection = window.getSelection()!;
+          const pane = element.getBoundingClientRect();
+          const start = document.createRange();
+          start.setStart(selection.anchorNode!, selection.anchorOffset);
+          start.collapse(true);
+          const rect = start.getBoundingClientRect();
+          return {
+            text: selection.toString().trim(),
+            line: selection.anchorNode!.textContent,
+            inView:
+              rect.height > 0 &&
+              rect.top >= pane.top &&
+              rect.bottom <= pane.top + element.clientHeight,
+            scrollTop: element.scrollTop,
+          };
+        });
+        expect(after).toMatchObject({
+          text: "Section",
+          line: before.line,
+          inView: true,
+        });
+        // Only the small reveal margin may move the pane.
+        expect(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThan(25);
+      };
+      await tabToReader();
+      await scrollDown();
+      await expect(firstLine).not.toBeInViewport();
+      await selectsFirstInView();
+      // The passage found by keyboard is the one offered for logging.
+      await expect(page1.locator(".pdf-highlight")).toHaveCount(1);
+      await expect(
+        workspace.getByRole("button", { name: "Log quote · Q" }),
+      ).toBeEnabled();
+
+      // The next page starts afresh too.
+      await page.keyboard.press("PageDown");
+      const page2 = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(page2.locator(".pdf-text-layer span").first()).toHaveText(
+        "Report page 2: finding",
+      );
+      await expect(page2).toBeVisible();
+      await scrollDown();
+      await selectsFirstInView();
+
+      // Resizing the window draws the page again, which removes the selected
+      // text and leaves a bare caret on the layer. That is not a selection to
+      // continue from.
+      const width = await page2.evaluate((el) => el.clientWidth);
+      await page.setViewportSize({ width: 1180, height: 720 });
+      await expect
+        .poll(() => page2.evaluate((el) => el.clientWidth))
+        .not.toBe(width);
+      await expect(page2).toBeVisible();
+      await reader.evaluate((el) => (el.scrollTop = 0));
+      await scrollDown();
+      await selectsFirstInView();
+
+      // Zoomed in, the start is also in view from side to side.
+      await page
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("2");
+      await expect(page2).toBeVisible();
+      await tabToReader();
+      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
+      const scrolled = await scrollDown();
+      const left = await reader.evaluate((el) => el.scrollLeft);
+      expect(left).toBeGreaterThan(0);
+      await page.keyboard.press("Shift+ArrowRight");
+      const sideways = await reader.evaluate((element) => {
+        const selection = window.getSelection()!;
+        const start = document.createRange();
+        start.setStart(selection.anchorNode!, selection.anchorOffset);
+        start.collapse(true);
+        const rect = start.getBoundingClientRect();
+        const pane = element.getBoundingClientRect();
+        return {
+          text: selection.toString().trim(),
+          inView:
+            rect.left >= pane.left &&
+            rect.left <= pane.left + element.clientWidth &&
+            rect.top >= pane.top &&
+            rect.bottom <= pane.top + element.clientHeight,
+          top: element.scrollTop,
+        };
+      });
+      expect(sideways.text).toMatch(/^\w+$/);
+      expect(sideways.inView).toBe(true);
+      expect(Math.abs(sideways.top - scrolled)).toBeLessThanOrEqual(24);
+      expect(quotePosts).toBe(0);
+      return;
+    }
+    if (readerCheck === "review") {
+      const reader = workspace.getByLabel("PDF page reader");
+      const zoomBox = workspace.getByRole("combobox", {
+        name: "Zoom",
+        exact: true,
+      });
+      const tabToReader = async () => {
+        for (let i = 0; i < 40; i++) {
+          await page.keyboard.press("Tab");
+          if (await reader.evaluate((el) => el === document.activeElement))
+            return;
+        }
+        throw new Error("Tab never reached the PDF page.");
+      };
+      const selected = () =>
+        page.evaluate(() => {
+          const selection = window.getSelection()!;
+          return {
+            text: selection.toString().trim(),
+            line: selection.anchorNode?.textContent,
+          };
+        });
+
+      // A keyboard selection starts at the Find hit, below the first line in view.
+      const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
+      await find.click();
+      await page.keyboard.type("section 20 rec");
+      await expect(workspace.getByText("1 of 4", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      // Typing keeps its own caret while the page moves to the hit.
+      await page.keyboard.type("ords");
+      await expect(find).toHaveValue("section 20 records");
+      await expect(page1.locator(".pdf-find-active")).toBeInViewport();
+      await tabToReader();
+      await page.keyboard.press("Shift+ArrowRight");
+      expect(await selected()).toEqual({
+        text: "Section",
+        line: expect.stringMatching(/^Section 20 records/),
+      });
+      // With the hit scrolled out of view, it starts at what is in view.
+      await find.click();
+      await find.press("Enter");
+      const page2 = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(page2.locator(".pdf-find-active")).toBeInViewport();
+      await tabToReader();
+      await page.keyboard.press("Home");
+      await expect.poll(() => reader.evaluate((el) => el.scrollTop)).toBe(0);
+      await page.keyboard.press("Shift+ArrowRight");
+      expect((await selected()).line).toBe("Report page 2: finding");
+
+      // A keyword's other phrases count under the keyword itself. A phrase set
+      // to one language does not, as a PDF records none.
+      await workspace
+        .getByRole("button", {
+          name: "coastal flooding, 4 mentions. Jump to next",
+        })
+        .click();
+      const second = workspace.getByRole("button", {
+        name: "coastal flooding, mention 1 of 4 mentions. Jump to next",
+      });
+      await expect(second).toBeVisible();
+      await expect(page1).toBeVisible();
+      await second.click();
+      await expect(page2).toBeVisible();
+      await expect(
+        workspace.getByRole("button", {
+          name: "coastal flooding, mention 2 of 4 mentions. Jump to next",
+        }),
+      ).toBeVisible();
+      await expect(
+        workspace.getByRole("button", {
+          name: /^(report page|supporting details),/,
+        }),
+      ).toHaveCount(0);
+
+      // Bold adds to the ink of light words as well as dark ones, and leaves
+      // the colour behind them alone.
+      const storm = workspace.getByRole("button", { name: /^storm surge, 1/ });
+      await storm.click();
+      const banner = page2.locator("span", { hasText: "Storm surge" });
+      await expect(banner).toBeInViewport();
+      await expect(page2.locator(".pdf-search-flash")).toHaveCSS(
+        "opacity",
+        "0",
+      );
+      const ink = page2.locator(".pdf-search-ink");
+      await expect(ink.locator("canvas")).not.toHaveCount(0);
+      /** What the bold changes in each word's own part of the page picture. */
+      const changes = async (phrase: string) => {
+        const line = page2.locator("span", { hasText: phrase });
+        await line.scrollIntoViewIfNeeded();
+        const clip = (await line.boundingBox())!;
+        const words = await line.evaluate((element) => {
+          const node = element.firstChild!;
+          const left = element.getBoundingClientRect().left;
+          return [...node.textContent!.matchAll(/\S+/g)].map((word) => {
+            const range = document.createRange();
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            const rect = range.getBoundingClientRect();
+            return [rect.left - left, rect.right - left] as const;
+          });
+        });
+        await ink.evaluate((el) => (el.style.display = "none"));
+        const plain = await page.screenshot({ clip });
+        await ink.evaluate((el) => (el.style.display = ""));
+        const bold = await page.screenshot({ clip });
+        return page.evaluate(
+          async ({ pictures, words }) => {
+            const [before, after] = await Promise.all(
+              pictures.map(async (source) => {
+                const image = new Image();
+                image.src = `data:image/png;base64,${source}`;
+                await image.decode();
+                const canvas = document.createElement("canvas");
+                canvas.width = image.width;
+                canvas.height = image.height;
+                const context = canvas.getContext("2d")!;
+                context.drawImage(image, 0, 0);
+                return context.getImageData(0, 0, image.width, image.height);
+              }),
+            );
+            return {
+              corner: [
+                [...before!.data.slice(0, 3)],
+                [...after!.data.slice(0, 3)],
+              ],
+              words: words.map(([from, to]) => {
+                const word = {
+                  lighter: 0,
+                  darker: 0,
+                  first: 0,
+                  firstLighter: 0,
+                };
+                for (let i = 0; i < before!.data.length; i += 4) {
+                  const x = (i / 4) % before!.width;
+                  if (x < from || x > to) continue;
+                  const change = after!.data[i]! - before!.data[i]!;
+                  if (change > 0) word.lighter++;
+                  if (change < 0) word.darker++;
+                  // The first letter alone, about a third of the line's height.
+                  if (x < from + before!.height / 3) {
+                    word.first += change;
+                    if (change > 0) word.firstLighter++;
+                  }
+                }
+                return word;
+              }),
+            };
+          },
+          {
+            pictures: [plain.toString("base64"), bold.toString("base64")],
+            words,
+          },
+        );
+      };
+      const banked = await changes("Storm surge");
+      expect(banked.corner[1]).toEqual(banked.corner[0]);
+      for (const word of banked.words) {
+        expect(word.darker).toBe(0);
+        expect(word.lighter).toBeGreaterThan(50);
+        expect(word.first).toBeGreaterThan(100);
+      }
+      for (const phrase of ["Tidal flood", "Infrastructure policy"]) {
+        const found = await changes(phrase);
+        expect(found.corner[1]).toEqual(found.corner[0]);
+        for (const word of found.words) {
+          expect(word.lighter).toBe(0);
+          expect(word.darker).toBeGreaterThan(50);
+        }
+        expect(found.words[0]!.first).toBeLessThan(-100);
+        if (phrase === "Infrastructure policy") {
+          // Where the gray stops, "p" is left as the PDF drew it: no pixel of
+          // it is ever lighter.
+          expect(found.words[1]!.firstLighter).toBe(0);
+        } else {
+          expect(found.words[1]!.first).toBeLessThan(-100);
+        }
+      }
+
+      // A role without a name is shown in the Library.
+      await tabToReader();
+      await page.keyboard.press("Shift+ArrowRight");
+      expect((await selected()).text).toBe("Storm");
+      await workspace.getByLabel("Role or title").fill("Committee chair");
+      await workspace.getByRole("button", { name: "Log quote · Q" }).click();
+      const picture = workspace.getByRole("img", {
+        name: "Saved picture of PDF page 2",
+      });
+      await expect(picture).toBeVisible();
+
+      // Zooming from a logged quote stays on that quote's page.
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      const number = workspace.getByRole("textbox", {
+        name: /PDF page number/,
+      });
+      await number.fill("1");
+      await number.press("Enter");
+      await expect(page1).toBeVisible();
+      const quotes = workspace.getByLabel("Saved PDF quotes");
+      await quotes.getByRole("button", { name: /^Storm/ }).click();
+      await expect(picture).toBeVisible();
+      await expect(number).toHaveValue("2");
+      await zoomBox.selectOption("1.5");
+      await expect(page2).toBeVisible();
+      await expect(number).toHaveValue("2");
+
+      await quotes.getByRole("button", { name: /^Storm/ }).click();
+      await workspace.getByRole("button", { name: "View in Library" }).click();
+      const library = page.getByRole("region", { name: "Research library" });
+      await expect(
+        library.getByRole("option").filter({ hasText: "Committee chair" }),
+      ).toHaveCount(1);
+      await expect(
+        library.locator('section[aria-label="Library item detail"]'),
+      ).toContainText("Committee chair");
+      return;
+    }
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
       firstPdfLine,
       { timeout: 30_000 },
     );
+    if (viewerCopy) {
+      await expect(
+        workspace.getByText("Page —", { exact: true }),
+      ).toBeVisible();
+      await expect(workspace.getByLabel("Quoted person")).toBeEnabled();
+      await expect(workspace.getByLabel("Role or title")).toBeEnabled();
+      await expect(
+        workspace.getByRole("button", { name: "Add topics or note" }),
+      ).toBeEnabled();
+      await expect(
+        workspace.getByRole("button", { name: "Clear", exact: true }),
+      ).toBeDisabled();
+      for (const label of ["finding", "absent"]) {
+        const keyword = await cloud.inject({
+          method: "POST",
+          url: `/api/projects/${research}/keywords`,
+          headers,
+          payload: { label, idempotencyKey: randomUUID() },
+        });
+        expect(keyword.statusCode, keyword.body).toBe(201);
+      }
+      const viewerAuthorization = `Bearer ${randomUUID()}|fixture:pdf-viewer`;
+      const viewerHeaders = { authorization: viewerAuthorization };
+      const handle = "pdf_viewer_" + randomUUID().slice(0, 8);
+      const registered = await cloud.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers: viewerHeaders,
+        payload: { displayName: "PDF Viewer", handle },
+      });
+      expect(registered.statusCode, registered.body).toBe(200);
+      const invited = await cloud.inject({
+        method: "POST",
+        url: `/api/projects/${research}/invitations`,
+        headers,
+        payload: { handle, role: "viewer", idempotencyKey: randomUUID() },
+      });
+      expect(invited.statusCode, invited.body).toBe(201);
+      const invitation = invited.json<{ id: string; version: number }>();
+      const accepted = await cloud.inject({
+        method: "PATCH",
+        url: `/api/project-invitations/${invitation.id}`,
+        headers: viewerHeaders,
+        payload: {
+          decision: "accept",
+          expectedVersion: invitation.version,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      const viewer = await page.context().newPage();
+      try {
+        await viewer.goto("/");
+        await viewer
+          .getByLabel("Development session credential")
+          .fill(viewerAuthorization);
+        await viewer
+          .getByRole("button", { name: "Connect", exact: true })
+          .click();
+        await viewer.getByLabel("Target project").selectOption(research);
+        await viewer
+          .getByRole("button", { name: "Public record.pdf", exact: true })
+          .click();
+        const reader = viewer.getByLabel("PDF workspace");
+        const keyword = reader.getByRole("button", {
+          name: "finding, 3 mentions. Jump to next",
+        });
+        await expect(keyword).toBeEnabled({ timeout: 30_000 });
+        await expect(reader.locator(".pdf-search-ink > canvas")).toHaveCount(1);
+        await expect(
+          reader.locator(
+            ".pdf-search-ink .pdf-text-layer, .pdf-search-ink span",
+          ),
+        ).toHaveCount(0);
+        await expect(
+          reader
+            .locator(".pdf-keyword-row > .pdf-keyword-note")
+            .filter({ hasText: "+1 no hits" }),
+        ).toBeVisible();
+        await expect(
+          reader
+            .locator(".pdf-keyword-row > .pdf-keyword-note")
+            .filter({ hasText: "1 page not searched" }),
+        ).toBeVisible();
+        await keyword.click();
+        await expect(
+          reader.getByRole("button", {
+            name: "finding, mention 1 of 3 mentions. Jump to next",
+          }),
+        ).toBeVisible();
+        await reader
+          .getByRole("button", {
+            name: "finding, mention 1 of 3 mentions. Jump to next",
+          })
+          .click();
+        await expect(
+          reader.getByRole("button", {
+            name: "finding, mention 2 of 3 mentions. Jump to next",
+          }),
+        ).toBeVisible();
+        const find = reader.getByRole("textbox", { name: "Find in this PDF" });
+        await find.fill("finding");
+        await expect(reader.getByText("1 of 3", { exact: true })).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(reader.locator(".pdf-find-active")).toHaveCount(1);
+        await expect(reader.locator(".pdf-find-match")).toHaveCount(1);
+        await expect(
+          reader.getByText("Not searched: 1 image-only page"),
+        ).toBeVisible();
+        // Find must remain visible beyond the keyword flash duration.
+        await viewer.waitForTimeout(1600);
+        await expect(reader.locator(".pdf-find-active")).toBeVisible();
+        await expect(reader.locator(".pdf-find-active")).toHaveCSS(
+          "opacity",
+          "1",
+        );
+        await reader.getByRole("button", { name: "Previous match" }).click();
+        await expect(reader.getByText("3 of 3", { exact: true })).toBeVisible();
+        const rotated = reader.getByRole("group", { name: "PDF page 2" });
+        await expect(
+          rotated.locator(".pdf-text-layer span").first(),
+        ).toHaveText("Rotated finding.");
+        await reader.getByLabel("PDF page reader").focus();
+        expect(await selectText(rotated)).toBe("Rotated finding.");
+        await expect(
+          reader.getByRole("button", { name: "Copy with citation" }),
+        ).toBeEnabled();
+        await expect(
+          reader.getByRole("button", { name: "Log quote · Q" }),
+        ).toHaveCount(0);
+        await expect(
+          reader.getByRole("form", { name: "Log PDF quote" }),
+        ).toHaveCount(0);
+        await viewer.keyboard.press("q");
+        expect(quotePosts).toBe(0);
+        await viewer.evaluate(() =>
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: async (text: string) =>
+                sessionStorage.setItem("fixture-pdf-copy", text),
+            },
+          }),
+        );
+        await reader
+          .getByRole("button", { name: "Copy with citation" })
+          .click();
+        await expect(
+          reader.getByText("Copied with citation.", { exact: true }),
+        ).toBeVisible();
+        expect(
+          await viewer.evaluate(() =>
+            sessionStorage.getItem("fixture-pdf-copy"),
+          ),
+        ).toBe("Rotated finding.\n\n— Public record.pdf, p. v (PDF page 2)");
+        expect(quotePosts).toBe(0);
+      } finally {
+        await viewer.close();
+      }
+      return;
+    }
     if (followup === "restricted") {
+      const openPage = async (number: string) => {
+        const box = workspace.getByRole("textbox", {
+          name: "PDF page number, 1 to 3",
+        });
+        await box.fill(number);
+        await box.press("Enter");
+      };
       const sources = async () => {
         const result = await cloud.inject({
           url: `/api/projects/${research}/sources`,
@@ -297,7 +956,7 @@ async function pdfWorkspaceScenario(
       );
       expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
       await expect(
-        workspace.getByRole("button", { name: "Log selected text" }),
+        workspace.getByRole("button", { name: "Log quote · Q" }),
       ).toBeEnabled();
       await workspace.getByRole("button", { name: "Next page" }).click();
       await expect(
@@ -306,7 +965,7 @@ async function pdfWorkspaceScenario(
           .locator(".pdf-text-layer span")
           .first(),
       ).toHaveText("Rotated finding.");
-      await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+      await openPage("3");
       await expect(
         workspace.getByText("This page has no selectable text."),
       ).toBeVisible();
@@ -324,7 +983,7 @@ async function pdfWorkspaceScenario(
       await page
         .getByRole("button", { name: "Public record.pdf", exact: true })
         .click();
-      await workspace.getByLabel("PDF page", { exact: true }).selectOption("1");
+      await openPage("1");
       await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
         firstPdfLine,
       );
@@ -371,7 +1030,7 @@ async function pdfWorkspaceScenario(
     if (followup) {
       const spans = page1.locator(".pdf-text-layer span");
       await expect(spans.last()).toContainText("Line 201");
-      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const log = workspace.getByRole("button", { name: "Log quote · Q" });
       const marks = page1.locator(".pdf-highlight");
       const status = workspace.getByRole("status").filter({
         hasText:
@@ -400,6 +1059,9 @@ async function pdfWorkspaceScenario(
       await expect(status).toBeVisible();
       await expect(status).toContainText(/Select a (shorter|smaller) passage/);
       await expect(log).toBeDisabled();
+      await expect(
+        workspace.getByRole("button", { name: "Copy with citation" }),
+      ).toBeDisabled();
       await expect(marks).toHaveCount(0);
       expect(quotePosts).toBe(0);
       await page1.evaluate(() => window.getSelection()!.removeAllRanges());
@@ -408,13 +1070,13 @@ async function pdfWorkspaceScenario(
       await expect(status).toHaveCount(0);
       await expect(log).toBeEnabled();
       await expect(marks).toHaveCount(1);
-      await log.click();
+      await workspace.getByLabel("Quoted person").focus();
       const form = workspace.getByRole("form", { name: "Log PDF quote" });
       await expect(form.locator("blockquote")).toHaveJSProperty(
         "textContent",
         firstPdfLine,
       );
-      await form.getByRole("button", { name: "Save quote" }).click();
+      await form.getByRole("button", { name: "Log quote · Q" }).click();
       await expect(
         workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
       ).toBeVisible();
@@ -428,10 +1090,68 @@ async function pdfWorkspaceScenario(
       secondPdfLine,
     );
     if (tallPageHeight) {
-      const zoomControl = workspace.getByLabel("Zoom");
+      const zoomControl = workspace.getByRole("combobox", {
+        name: "Zoom",
+        exact: true,
+      });
       const scroll = workspace.locator(".pdf-page-scroll");
       const word = page1.locator(".pdf-text-layer span").last();
-      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const log = workspace.getByRole("button", { name: "Log quote · Q" });
+      await scroll.focus();
+      await scroll.evaluate((element) => {
+        window.getSelection()!.removeAllRanges();
+        element.scrollTop = 0;
+      });
+      await scroll.press("ArrowDown");
+      await expect
+        .poll(() => scroll.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+      // The native caret can remain on a line after the reader is manually
+      // scrolled away from it. Extend it using a real keyboard event.
+      await word.evaluate((span) => {
+        window.getSelection()!.collapse(span.firstChild!, 0);
+      });
+      await scroll.evaluate((element) => {
+        element.scrollTop = 0;
+      });
+      expect(
+        await word.evaluate((span) => {
+          const viewport = span.closest(".pdf-page-scroll")!;
+          return (
+            span.getBoundingClientRect().top >
+            viewport.getBoundingClientRect().bottom
+          );
+        }),
+      ).toBe(true);
+      await page.keyboard.press("Shift+ArrowRight");
+      await expect
+        .poll(() =>
+          scroll.evaluate((element) => {
+            const selection = window.getSelection()!;
+            const last = [
+              ...element.querySelectorAll(".pdf-text-layer span"),
+            ].at(-1)!;
+            if (!last.contains(selection.focusNode) || selection.isCollapsed)
+              return { text: selection.toString(), visible: false };
+            const range = document.createRange();
+            range.setStart(selection.focusNode!, selection.focusOffset);
+            range.collapse(true);
+            const caret = range.getBoundingClientRect();
+            const viewport = element.getBoundingClientRect();
+            return {
+              text: selection.toString().trim(),
+              visible:
+                caret.height > 0 &&
+                caret.top >= viewport.top &&
+                caret.bottom <= viewport.top + element.clientHeight,
+            };
+          }),
+        )
+        .toEqual({ text: "The", visible: true });
+      await scroll.evaluate((element) => {
+        window.getSelection()!.removeAllRanges();
+        element.scrollTop = 0;
+      });
       let initialRect: number[] | undefined;
       for (const [zoom, key] of [
         [0.75, "Home"],
@@ -440,6 +1160,7 @@ async function pdfWorkspaceScenario(
       ] as const) {
         await zoomControl.focus();
         await zoomControl.press(key);
+        if (zoom === 0.75) await zoomControl.press("ArrowDown");
         await expect(zoomControl).toHaveValue(String(zoom));
         await expect(page1).toBeVisible();
         await expect(word).toHaveText(secondPdfLine);
@@ -490,10 +1211,10 @@ async function pdfWorkspaceScenario(
           );
         else initialRect = rect;
       }
-      await log.click();
+      await workspace.getByLabel("Quoted person").focus();
       const form = workspace.getByRole("form", { name: "Log PDF quote" });
       await expect(form.locator("blockquote")).toHaveText("The");
-      await form.getByRole("button", { name: "Save quote" }).click();
+      await form.getByRole("button", { name: "Log quote · Q" }).click();
       const preview = workspace.getByRole("img", {
         name: "Saved picture of PDF page 1",
       });
@@ -512,7 +1233,7 @@ async function pdfWorkspaceScenario(
       return;
     }
     if (boundaryRegression) {
-      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const log = workspace.getByRole("button", { name: "Log quote · Q" });
       const hint = workspace.getByText(
         "Select text within a single PDF page to log a quote.",
       );
@@ -540,7 +1261,7 @@ async function pdfWorkspaceScenario(
     if (boundaryRegression) {
       const hint = "Select text within a single PDF page to log a quote.";
       const status = workspace.getByRole("status").filter({ hasText: hint });
-      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const log = workspace.getByRole("button", { name: "Log quote · Q" });
       const form = workspace.getByRole("form", { name: "Log PDF quote" });
       const marks = page1.locator(".pdf-highlight");
       const exact = `${firstPdfLine}\n${secondPdfLine}`;
@@ -561,7 +1282,7 @@ async function pdfWorkspaceScenario(
         await expect(status).toBeVisible();
         await expect(log).toBeDisabled();
         await expect(marks).toHaveCount(0);
-        await expect(form).toHaveCount(0);
+        await expect(form.locator("blockquote")).toHaveCount(0);
         expect(quotePosts).toBe(0);
         expect(savedQuotes).toHaveLength(0);
       };
@@ -607,7 +1328,7 @@ async function pdfWorkspaceScenario(
       // The page control is immediately above the scroll pane, unlike the
       // saved-quotes heading below the full page. Both drag endpoints can be
       // visible together at the default test viewport.
-      const outside = workspace.locator(".research-toolbar label").first();
+      const outside = workspace.locator(".pdf-page-box span").first();
       await span.scrollIntoViewIfNeeded();
       await outside.scrollIntoViewIfNeeded();
       const from = (await span.boundingBox())!;
@@ -644,24 +1365,35 @@ async function pdfWorkspaceScenario(
       );
       await expect(status).toHaveCount(0);
       await expect(log).toBeDisabled();
-      await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .fill("3");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .press("Enter");
       await expect(
         workspace.getByText("This page has no selectable text."),
       ).toBeVisible();
       await expect(status).toHaveCount(0);
       await expect(log).toBeDisabled();
-      await workspace.getByLabel("PDF page", { exact: true }).selectOption("1");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .fill("1");
+      await workspace
+        .getByRole("textbox", { name: /PDF page number/ })
+        .press("Enter");
       await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
         firstPdfLine,
       );
       await expect(status).toHaveCount(0);
       await recovered();
-      await log.click();
       await expect(form.locator("blockquote")).toHaveJSProperty(
         "textContent",
         exact,
       );
-      await form.getByRole("button", { name: "Save quote" }).click();
+      await workspace.getByLabel("PDF page reader").focus();
+      await recovered();
+      await page.keyboard.press("q");
       await expect(
         workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
       ).toBeVisible();
@@ -687,17 +1419,51 @@ async function pdfWorkspaceScenario(
       window.getSelection()!.setBaseAndExtent(start, 0, end, 3);
     });
     await expect(
-      workspace.getByRole("button", { name: "Log selected text" }),
+      workspace.getByRole("button", { name: "Log quote · Q" }),
     ).toBeDisabled();
     expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
-    await workspace.getByRole("button", { name: "Log selected text" }).click();
-    await workspace
-      .getByRole("button", { name: "Cancel", exact: true })
-      .click();
+    await expect(
+      workspace.getByRole("button", { name: "Copy with citation" }),
+    ).toBeEnabled();
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new Error("Denied");
+          },
+        },
+      }),
+    );
+    await workspace.getByRole("button", { name: "Copy with citation" }).click();
+    await expect(workspace.getByLabel("Citation to copy")).toHaveValue(
+      `${firstPdfLine}\n${secondPdfLine}\n\n— Public record.pdf, p. 1`,
+    );
+    expect(quotePosts).toBe(0);
+    await workspace.getByLabel("Quoted person").focus();
+    await expect(
+      workspace.getByRole("button", { name: "Next page" }),
+    ).toBeDisabled();
+    await workspace.getByRole("button", { name: "Clear", exact: true }).click();
     expect(savedQuotes).toHaveLength(0);
 
-    await workspace.getByLabel("Zoom").selectOption("1.5");
+    await workspace
+      .getByRole("combobox", { name: "Zoom", exact: true })
+      .selectOption("1.5");
     await expect(page1).toBeVisible();
+    const idleForm = workspace.getByRole("form", { name: "Log PDF quote" });
+    await idleForm.getByLabel("Quoted person").fill("Mira Chen");
+    await idleForm.getByLabel("Role or title").fill("Researcher");
+    await idleForm.getByRole("button", { name: "Add topics or note" }).click();
+    await idleForm.getByLabel("Topics").fill("Court records");
+    await idleForm.getByLabel("Note").fill("Verify on page one.");
+    await expect(
+      idleForm.getByRole("button", { name: "Log quote · Q" }),
+    ).toBeDisabled();
+    await idleForm.evaluate((element: HTMLFormElement) =>
+      element.requestSubmit(),
+    );
+    expect(quotePosts).toBe(0);
     expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
     await expect(page1.locator(".pdf-highlight")).toHaveCount(2);
     const zoomed = await page1
@@ -708,21 +1474,23 @@ async function pdfWorkspaceScenario(
     expect(parseFloat(zoomed[0]!)).toBeCloseTo(parseFloat(bounds[0]!), 1);
     expect(parseFloat(zoomed[1]!)).toBeCloseTo(parseFloat(bounds[1]!), 1);
 
-    await workspace.getByRole("button", { name: "Log selected text" }).click();
+    await workspace.getByLabel("Quoted person").focus();
     const form = workspace.getByRole("form", { name: "Log PDF quote" });
     await expect(form.locator("blockquote")).toHaveJSProperty(
       "textContent",
       `${firstPdfLine}\n${secondPdfLine}`,
     );
-    await form.getByLabel("Topics").fill("Court records");
-    await form.getByLabel("Note").fill("Verify on page one.");
+    await expect(form.getByLabel("Quoted person")).toHaveValue("Mira Chen");
+    await expect(form.getByLabel("Role or title")).toHaveValue("Researcher");
+    await expect(form.getByLabel("Topics")).toHaveValue("Court records");
+    await expect(form.getByLabel("Note")).toHaveValue("Verify on page one.");
     denyCapture = true;
-    await form.getByRole("button", { name: "Save quote" }).click();
+    await form.getByRole("button", { name: "Log quote · Q" }).click();
     await expect(form.getByRole("alert")).toContainText("PDF capture denied.");
     await expect(form.getByLabel("Note")).toHaveValue("Verify on page one.");
     expect(savedQuotes).toHaveLength(0);
     denyCapture = false;
-    await form.getByRole("button", { name: "Save quote" }).click();
+    await form.getByRole("button", { name: "Log quote · Q" }).click();
     const preview = workspace.getByRole("img", {
       name: "Saved picture of PDF page 1",
     });
@@ -744,6 +1512,8 @@ async function pdfWorkspaceScenario(
           text: `${firstPdfLine}\n${secondPdfLine}`,
           highlight: { page: 1 },
           location: "p. 1",
+          speaker: "Mira Chen",
+          speakerTitle: "Researcher",
         },
         topics: ["Court records"],
         notes: "Verify on page one.",
@@ -797,12 +1567,15 @@ async function pdfWorkspaceScenario(
     expect(geometry.top).toBeCloseTo((100 * 20) / 240, 0);
     expect(geometry.height).toBeGreaterThan(geometry.width);
     expect(await highlightsCoverText(rotated)).toBe(true);
-    await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+    await workspace.getByRole("textbox", { name: /PDF page number/ }).fill("3");
+    await workspace
+      .getByRole("textbox", { name: /PDF page number/ })
+      .press("Enter");
     await expect(
       workspace.getByText("This page has no selectable text."),
     ).toBeVisible();
     await expect(
-      workspace.getByRole("button", { name: "Log selected text" }),
+      workspace.getByRole("button", { name: "Log quote · Q" }),
     ).toBeDisabled();
     await workspace
       .getByRole("button", { name: /The record includes the first finding/ })
@@ -858,6 +1631,8 @@ async function pdfWorkspaceScenario(
       page.getByRole("button", { name: "Public record.pdf", exact: true }),
     ).toHaveCount(0);
   } finally {
+    // The request paused above can still be on its way to the fixture server.
+    await page.context().unrouteAll({ behavior: "wait" });
     await cloud.close();
     await database.close();
   }
@@ -1130,4 +1905,48 @@ test("#1027 replays a cancelled committed PDF link across Add entry paths, but n
     await cloud.close();
     await database.close();
   }
+});
+
+test("Viewer finds across printed PDF pages and copies exact words with citation without logging", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, false, undefined, undefined, true);
+});
+
+test("300-page PDF turns pages and accepts typing during indexing, then reports exact counts", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, false, undefined, undefined, false, true);
+});
+
+test("a keyboard selection starts at the first text in view, not at the top of the page", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "keyboard",
+  );
+});
+
+test("search hits, light keywords, role-only quotes and zoom from a logged quote", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "review",
+  );
 });
