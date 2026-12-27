@@ -4433,13 +4433,14 @@ export class SharedProjectCatalog {
         targetProjectId,
         input,
         now,
-        (id) =>
-          this.authorizeLocked(
+        async (id) => {
+          await this.authorizeLocked(
             actor,
             id,
             "write",
             id === input.originProjectId.toLowerCase(),
-          ),
+          );
+        },
         (id, clipId) => this.readClipCandidate(id, clipId),
         (id, videoId, versionId) =>
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
@@ -13496,11 +13497,7 @@ export class SharedProjectCatalog {
     const requestSha256 = hashCommand(command);
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.loadProjectBookmarkReplay(
         projectId,
         actor.userId,
@@ -13705,12 +13702,7 @@ export class SharedProjectCatalog {
     const requestSha256 = hashCommand({ bookmarkId, ...command });
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      const role = membership.rows[0]?.role;
-      requirePermission(role, "write");
+      const role = await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.loadProjectBookmarkReplay(
         projectId,
         actor.userId,
@@ -13734,7 +13726,7 @@ export class SharedProjectCatalog {
           [actor.userId],
         )
       ).rows[0]!;
-      await mutation(row, now, profile, role!);
+      await mutation(row, now, profile, role);
       const updated = (
         await this.database.query<DbRow>(
           "SELECT * FROM project_bookmarks WHERE id=$1",
@@ -25780,6 +25772,7 @@ export class SharedProjectCatalog {
     );
     requirePermission(role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
+    return role;
   }
 
   private async transaction<Result>(

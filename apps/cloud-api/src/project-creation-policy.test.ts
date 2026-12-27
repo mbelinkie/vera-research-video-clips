@@ -605,6 +605,148 @@ test("Administrator governance uses the real owner and inviter without adding a 
   }
 });
 
+test("Administrator bookmark actions retain creator-only edits and real attribution", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const local = new SharedProjectCatalog(database, store);
+  const hosted = new SharedProjectCatalog(
+    database,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    hostedProjectCreationPolicy(browser, subject),
+  );
+  const administrator = { userId: randomUUID(), externalSubject: subject };
+  const owner = { userId: randomUUID(), externalSubject: subject + "-owner" };
+  const viewer = { userId: randomUUID(), externalSubject: subject + "-viewer" };
+  try {
+    await local.registerUser(administrator, "Administrator");
+    await local.registerUser(owner, "Owner");
+    await local.registerUser(viewer, "Viewer");
+    for (const actualRole of [null, "viewer"] as const) {
+      const project = await local.createProject(owner, {
+        name: `Bookmark fixture ${actualRole}`,
+      });
+      await inviteAndAcceptFixtureMember(
+        local,
+        owner,
+        project.id,
+        viewer.userId,
+        "viewer",
+      );
+      if (actualRole)
+        await inviteAndAcceptFixtureMember(
+          local,
+          owner,
+          project.id,
+          administrator.userId,
+          actualRole,
+        );
+      const video = await local.addVideo(owner, project.id, {
+        youtubeVideoId: "bookmark-video",
+        canonicalUrl: "https://www.youtube.com/watch?v=bookmark-video",
+        title: "Synthetic bookmark video",
+        durationMs: 60000,
+      });
+      const command = {
+        videoId: video.id,
+        sourceTimeMs: 12000,
+        idempotencyKey: randomUUID(),
+      };
+      await expect(
+        local.createProjectBookmark(administrator, project.id, command),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        hosted.createProjectBookmark(viewer, project.id, command),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const own = await hosted.createProjectBookmark(
+        administrator,
+        project.id,
+        command,
+      );
+      expect(own.bookmark.createdBy).toMatchObject({
+        userId: administrator.userId,
+        displayName: "Administrator",
+      });
+      const other = await local.createProjectBookmark(owner, project.id, {
+        ...command,
+        idempotencyKey: randomUUID(),
+      });
+      const edit = {
+        note: "Synthetic note",
+        expectedVersion: 1,
+        idempotencyKey: randomUUID(),
+      };
+      await expect(
+        hosted.updateProjectBookmark(
+          administrator,
+          project.id,
+          other.bookmark.id,
+          edit,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        (
+          await hosted.updateProjectBookmark(
+            administrator,
+            project.id,
+            own.bookmark.id,
+            edit,
+          )
+        ).bookmark,
+      ).toMatchObject({
+        note: edit.note,
+        updatedBy: { userId: administrator.userId },
+      });
+      const archive = { expectedVersion: 1, idempotencyKey: randomUUID() };
+      await expect(
+        hosted.archiveProjectBookmark(
+          viewer,
+          project.id,
+          other.bookmark.id,
+          archive,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        (
+          await hosted.archiveProjectBookmark(
+            administrator,
+            project.id,
+            other.bookmark.id,
+            archive,
+          )
+        ).bookmark,
+      ).toMatchObject({
+        state: "archived",
+        updatedBy: { userId: administrator.userId },
+      });
+      expect(
+        (
+          await hosted.restoreProjectBookmark(
+            administrator,
+            project.id,
+            other.bookmark.id,
+            { expectedVersion: 2, idempotencyKey: randomUUID() },
+          )
+        ).bookmark,
+      ).toMatchObject({
+        state: "active",
+        createdBy: { userId: owner.userId },
+        updatedBy: { userId: administrator.userId },
+      });
+      expect(
+        (await hosted.listProjectMembers(owner, project.id)).find(
+          (row) => row.userId === administrator.userId,
+        )?.role ?? null,
+      ).toBe(actualRole);
+    }
+  } finally {
+    await database.close();
+  }
+});
+
 test("POST /api/projects refuses without the permission, writes nothing, and follows it at once", async () => {
   const database = await createMigratedCloudTestDatabase();
   const administrator = { userId: randomUUID(), externalSubject: subject };
