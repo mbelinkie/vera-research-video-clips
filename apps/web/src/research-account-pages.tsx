@@ -132,6 +132,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  canStartProjects = true,
 }: {
   name: string;
   userId?: string | undefined;
@@ -150,6 +151,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  canStartProjects?: boolean;
 }) {
   const compact = useCompact();
   const [query, setQuery] = useState("");
@@ -457,7 +459,7 @@ export function FirstProjectPage({
   const newProjectOpener = useRef<HTMLElement | null>(null);
   const openNew = () => {
     // Pressed while the list is loading, it opens once the names are there.
-    if (status !== "failed") {
+    if (status !== "failed" && canStartProjects) {
       // Home has several New project buttons; close() goes back to this one.
       const active = root.current?.ownerDocument.activeElement;
       newProjectOpener.current =
@@ -494,6 +496,7 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{
           onNew: openNew,
+          canStartProjects,
           newProjectUnavailableReason:
             status === "failed"
               ? "Your projects didn’t load. Choose Try again."
@@ -538,25 +541,26 @@ export function FirstProjectPage({
           hasArchived === undefined ? (
             <div role="status">Loading your projects</div>
           ) : (
-            // The one exception to the approved title: all of this person's
-            // projects are archived (design rules, "Exceptions"; #286).
+            // Preserve the archived-project empty state and account permission.
             <LiftedVeraFirstProject
               emptyTitle={
                 hasArchived
                   ? "You have no open projects"
                   : "You haven’t been added to a project yet"
               }
-              emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
+              emptyBody={
+                canStartProjects
+                  ? "When a Producer adds you to a project, it appears here. You can also start your own."
+                  : "Ask the VERA administrator to add you to a project."
+              }
+              canStartProjects={canStartProjects}
               openNew={openNew}
             />
           )
         }
         seenLegend={
-          <span
-            {...(own ? {} : { title: "Coming later", tabIndex: 0 })}
-            style={{ color: "#8d949e", fontSize: 11.5 }}
-          >
-            New since you last opened that mode{own ? "" : " · Coming later"}
+          <span style={{ color: "#8d949e", fontSize: 11.5 }}>
+            New since you last opened that mode
           </span>
         }
         accessPanel={
@@ -697,7 +701,7 @@ export function FirstProjectPage({
           )}
         </div>
       )}
-      {open && status === "ready" && (
+      {open && canStartProjects && status === "ready" && (
         <NewProjectDialog
           onCreate={onCreate}
           ownProjectNames={ownProjectNames}
