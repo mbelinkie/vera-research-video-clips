@@ -97,9 +97,10 @@ BLOCKED, record the prerequisite and next action; for explicitly deferred
 work, link the issue and authorized scope decision. Those states are not
 PASS. Do not claim a comprehensive review from this initial inventory.
 
-The reviewer runs the verifier by hand after the pictures are available.
-#798 still owns merge enforcement, receipt storage and authentication of the
-reviewer.
+A missing look is a reminder, never a block (Matthew, December 27, 2026).
+[Recording that you looked](#recording-that-you-looked) says what runs. The
+reviewer still runs the full verifier below by hand, after the pictures are
+available.
 
 The verifier's interface:
 
@@ -153,9 +154,55 @@ identity and actual artifact linkage; JSON assertions alone do not prove
 independence.
 
 Do not grant the protected review status for affected UI based solely on
-the automatic geometry gate. #798 decides where the verifier is called before
-that status is granted. This repository does not install or mutate the live
-Conductor.
+the automatic geometry gate. Nothing in this repository calls the verifier
+before that status is granted, and a missing receipt does not hold it back.
+This repository does not install or mutate the live Conductor.
+
+## Recording that you looked
+
+When a pull request changes a screen and nobody but its author has recorded
+looking at it, one comment on the pull request says so and names the affected
+areas. It is not a required check, sets no status and never holds a merge.
+
+The receipt is a comment on the pull request. Post it from your own GitHub
+account, with nothing before or after it:
+
+````md
+<!-- vera-visual-receipt -->
+
+```json
+{
+  "sha": "FULL_HEAD_SHA",
+  "reviewer": "YOUR_LOGIN",
+  "imageCapable": true,
+  "cases": [
+    { "area": "sources", "visual": "PASS" },
+    { "area": "sources-toolbar", "visual": "PASS" }
+  ]
+}
+```
+````
+
+The full receipt for the verifier works here too, if it fits in one comment.
+A receipt counts when:
+
+- the account that posted it is not the pull request's author, matches
+  `reviewer`, and is an owner, member or collaborator of this repository;
+- `sha` is the pull request's current head commit, so a new push needs a new
+  receipt;
+- the area has a case with `"visual": "PASS"`. Several receipts add up.
+
+The reminder checks who posted, the commit and the areas. It does **not** check
+picture hashes, window sizes or controls; only the verifier does that. Agents
+that post through the author's GitHub account count as the author, because
+GitHub cannot tell them apart.
+
+`scripts/visual-receipt-warning.mjs` does the work. It runs in the "Docs-only
+review status" job of `test.yml` on each push, and in `visual-receipt.yml` when
+someone else posts, edits or deletes a receipt. Both use `main`'s copy of the
+script, never the pull request's. The affected areas come from the changed
+files; if GitHub cannot list them all, every area is named. Pull requests from
+forks get no reminder.
 
 ## Who owns the rest
 
@@ -176,7 +223,7 @@ the same screens next: #768, #769 or #770.
 | Add a source                                      | Empty Link tab; 21 states by their own script                          | #796                                 |
 | Project settings                                  | Members                                                                | #735                                 |
 | Sign-in, first visit, Home, no access             | 28 states, by their own script                                         | #797                                 |
-| Receipt enforced before merge                     | Verifier runs by hand                                                  | #798                                 |
+| Someone other than the author looked              | Reminder on the pull request, never a block; verifier runs by hand     | #798                                 |
 | Controls hidden behind another part of the screen | Checked in every area, since #792                                      | #792                                 |
 
 Paid or live providers, native Resolve and real data need their own scoped
