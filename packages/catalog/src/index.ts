@@ -1212,16 +1212,43 @@ const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
 
-/** #306, #1103: each person's latest change to the Research of project `p`: a
- * source, a Library item, a clip or a comment. An old source may name nobody. */
+/** #306, #1103: who changed the Research of project `p`, and when: a source, a
+ * Library item, a clip or a comment. Each part pairs a person with the time of
+ * their own act. `updated_at` alone does not: an export or the word-timing
+ * worker moves it too, and those are nobody's change. An editor is known only
+ * for the exact version they wrote (0080). An old source may name nobody. */
 const RESEARCH_CHANGES = `(
   SELECT COALESCE(added_by, create_actor_id) AS actor, max(created_at) AS at
     FROM library_sources WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+  UNION ALL SELECT created_by, max(created_at)
     FROM library_items WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+  UNION ALL SELECT editorial_actor_id, max(updated_at)
+    FROM library_items WHERE project_id=p.id AND editorial_version=version GROUP BY 1
+  -- A saved page's own revisions name their author in the receipt.
+  UNION ALL SELECT receipt.actor_id, max(page.updated_at)
+    FROM library_page_heads head
+    JOIN library_page_receipts receipt USING (project_id, page_id, revision)
+    JOIN library_items page ON page.project_id=head.project_id AND page.id=head.page_id
+    WHERE head.project_id=p.id AND page.editorial_version IS DISTINCT FROM page.version
+    GROUP BY 1
+  UNION ALL SELECT created_by, max(created_at)
     FROM clip_candidates WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT author_id, max(updated_at)
+  UNION ALL SELECT editorial_actor_id, max(updated_at)
+    FROM clip_candidates WHERE project_id=p.id AND editorial_version=version GROUP BY 1
+  -- An export since the last edit: the edit's own event still has its time.
+  UNION ALL SELECT clip.editorial_actor_id, max(edit.created_at)
+    FROM clip_candidates clip
+    JOIN sync_events edit ON edit.project_id=clip.project_id AND edit.entity_id=clip.id
+      AND edit.server_version=clip.editorial_version AND edit.event_type='clip_candidate.updated'
+    WHERE clip.project_id=p.id AND clip.editorial_version<clip.version GROUP BY 1
+  UNION ALL SELECT range_revised_by, max(range_revised_at)
+    FROM clip_candidates clip
+    WHERE project_id=p.id AND range_revised_by IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
+        AND timing.kind='word_timing' AND timing.updated_at=clip.range_revised_at)
+    GROUP BY 1
+  -- A Producer may delete somebody else's comment.
+  UNION ALL SELECT COALESCE(deleted_by, author_id), max(updated_at)
     FROM clip_comments WHERE project_id=p.id GROUP BY 1
   UNION ALL SELECT author_id, max(created_at)
     FROM source_discussion_comments WHERE project_id=p.id GROUP BY 1
