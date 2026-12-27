@@ -9799,6 +9799,44 @@ test("801 narrow Home keeps project names readable and draws no text over other 
   }
 });
 
+test("1060 Home keeps the project menu at the right of the Members line", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Narrow Home " + randomUUID();
+  const { id } = await json<{ id: string }>(
+    await api(context, accessListPath, "POST", { name }),
+  );
+  await page.reload();
+  const row = page.locator(`[data-prow="${id}"]`);
+  const menu = row.getByRole("button", { name: "More for " + name });
+  const members = row.locator("[data-mcellwrap]");
+  await expect(menu).toBeVisible();
+
+  // The browser's 125% zoom makes a 760px window 608 CSS px wide.
+  for (const viewport of [
+    { width: 760, height: 768 },
+    { width: 900, height: 768 },
+    { width: 608, height: 614 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const rowBox = (await row.boundingBox())!;
+    const menuBox = (await menu.boundingBox())!;
+    const membersBox = (await members.boundingBox())!;
+    expect(rowBox.x + rowBox.width - menuBox.x - menuBox.width).toBeCloseTo(
+      14,
+      0,
+    );
+    expect(menuBox.y + menuBox.height / 2).toBeCloseTo(
+      membersBox.y + membersBox.height / 2,
+      0,
+    );
+    expect(menuBox.x).toBeGreaterThanOrEqual(membersBox.x + membersBox.width);
+  }
+  await menu.click();
+  await expect(page.getByRole("menu", { name, exact: true })).toBeVisible();
+});
+
 test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
   context,
 }) => {
