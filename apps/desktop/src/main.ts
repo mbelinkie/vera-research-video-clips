@@ -72,6 +72,7 @@ import {
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
+  isCancelableAudioTranscriptRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isOfflineSourceTransportFailure,
@@ -484,6 +485,7 @@ function installIpcHandlers(options: {
 }) {
   const timedTranscriptUploadGrants = new TimedTranscriptUploadGrantRegistry();
   const localFileSelections = new LocalFileSelections();
+  const audioRequests = new Map<string, AbortController>();
   const watchedFileSenders = new WeakSet<WebContents>();
   let localFileSignOutPending = false;
   const fileContext = (event: IpcMainInvokeEvent, projectId: string) => {
@@ -850,6 +852,7 @@ function installIpcHandlers(options: {
     if (localFileSignOutPending)
       throw new Error("Sign-out is already in progress.");
     localFileSignOutPending = true;
+    for (const controller of audioRequests.values()) controller.abort();
     localFileSelections.clearAll();
     try {
       await options.getNotificationCoordinator()?.setSession(undefined);
@@ -1170,184 +1173,226 @@ function installIpcHandlers(options: {
       localFileSelections.discard(context.scope, token);
     },
   );
-  ipcMain.handle(desktopIpcChannels.request, async (event, rawInput) => {
-    requireTrustedRenderer(event);
-    const input = DesktopApiRequestSchema.parse(rawInput);
-    const importsWebPage =
-      input.target === "local" &&
-      input.method === "POST" &&
-      /^\/api\/projects\/[a-f0-9-]{36}\/web-page-sources$/iu.test(input.path);
-    const localFileRequest = isLocalFileProjectRequest(input);
-    if (
-      isPrivateDesktopSetupPath(input.path) ||
-      isPrivateLocalFilePath(input.path)
-    ) {
-      return DesktopApiResponseSchema.parse({
-        status: 403,
-        body: JSON.stringify({
-          error: {
-            code: "forbidden",
-            message: "This desktop action requires the typed native bridge.",
-          },
-        }),
-        contentType: "application/json",
-      });
-    }
-    const broker = options.getBroker();
-    let accessToken: string | undefined;
-    let offlineReviewCapability: string | undefined;
-    let notificationAccountScope: string | undefined;
-    try {
-      notificationAccountScope = broker?.getNotificationAccountScope();
-    } catch {
-      notificationAccountScope = undefined;
-    }
-    if (isLocalTranscriptWorkspaceRequest(input)) {
-      try {
-        offlineReviewCapability = broker?.getOfflineReviewCapability();
-        if (!offlineReviewCapability) throw new Error("signed out");
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 401,
-          body: JSON.stringify({
-            error: {
-              code: "authentication_required",
-              message: "Sign in required before reviewing cached transcripts.",
-            },
-          }),
-          contentType: "application/json",
-        });
+  ipcMain.handle(
+    desktopIpcChannels.cancelAudioTranscript,
+    (event, id: unknown) => {
+      requireTrustedRenderer(event);
+      if (typeof id === "string" && /^[a-f0-9-]{36}$/iu.test(id))
+        audioRequests.get(event.sender.id + ":" + id)?.abort();
+    },
+  );
+  ipcMain.handle(
+    desktopIpcChannels.request,
+    async (event, rawInput, cancelId?: unknown) => {
+      requireTrustedRenderer(event);
+      const input = DesktopApiRequestSchema.parse(rawInput);
+      const key =
+        typeof cancelId === "string" &&
+        /^[a-f0-9-]{36}$/iu.test(cancelId) &&
+        isCancelableAudioTranscriptRequest(input)
+          ? event.sender.id + ":" + cancelId
+          : undefined;
+      if (key && audioRequests.has(key))
+        throw new Error("Duplicate audio request.");
+      const audioAbort = key ? new AbortController() : undefined;
+      const onDestroyed = () => audioAbort?.abort();
+      if (key && audioAbort) {
+        audioRequests.set(key, audioAbort);
+        event.sender.once("destroyed", onDestroyed);
       }
-    }
-    if (input.target === "cloud" || importsWebPage || localFileRequest) {
       try {
-        accessToken = await broker!.getAccessTokenForTrustedProxy();
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 401,
-          body: JSON.stringify({
-            error: {
-              code: "authentication_required",
-              message: "Sign in required.",
-            },
-          }),
-          contentType: "application/json",
-        });
-      }
-    }
-    const localPort = options.getLocalAgentPort();
-    const base =
-      input.target === "cloud"
-        ? options.getPublicApiOrigin()
-        : localPort === 0
-          ? undefined
-          : `http://127.0.0.1:${localPort}`;
-    if (!base) {
-      return DesktopApiResponseSchema.parse({
-        status: 503,
-        body: JSON.stringify({
-          error: {
-            code: "configuration_required",
-            message: "Cloud configuration is required.",
+        const importsWebPage =
+          input.target === "local" &&
+          input.method === "POST" &&
+          /^\/api\/projects\/[a-f0-9-]{36}\/web-page-sources$/iu.test(
+            input.path,
+          );
+        const localFileRequest = isLocalFileProjectRequest(input);
+        if (
+          isPrivateDesktopSetupPath(input.path) ||
+          isPrivateLocalFilePath(input.path)
+        ) {
+          return DesktopApiResponseSchema.parse({
+            status: 403,
+            body: JSON.stringify({
+              error: {
+                code: "forbidden",
+                message:
+                  "This desktop action requires the typed native bridge.",
+              },
+            }),
+            contentType: "application/json",
+          });
+        }
+        const broker = options.getBroker();
+        let accessToken: string | undefined;
+        let offlineReviewCapability: string | undefined;
+        let notificationAccountScope: string | undefined;
+        try {
+          notificationAccountScope = broker?.getNotificationAccountScope();
+        } catch {
+          notificationAccountScope = undefined;
+        }
+        if (isLocalTranscriptWorkspaceRequest(input)) {
+          try {
+            offlineReviewCapability = broker?.getOfflineReviewCapability();
+            if (!offlineReviewCapability) throw new Error("signed out");
+          } catch {
+            return DesktopApiResponseSchema.parse({
+              status: 401,
+              body: JSON.stringify({
+                error: {
+                  code: "authentication_required",
+                  message:
+                    "Sign in required before reviewing cached transcripts.",
+                },
+              }),
+              contentType: "application/json",
+            });
+          }
+        }
+        if (input.target === "cloud" || importsWebPage || localFileRequest) {
+          try {
+            accessToken = await broker!.getAccessTokenForTrustedProxy();
+          } catch {
+            return DesktopApiResponseSchema.parse({
+              status: 401,
+              body: JSON.stringify({
+                error: {
+                  code: "authentication_required",
+                  message: "Sign in required.",
+                },
+              }),
+              contentType: "application/json",
+            });
+          }
+        }
+        const localPort = options.getLocalAgentPort();
+        const base =
+          input.target === "cloud"
+            ? options.getPublicApiOrigin()
+            : localPort === 0
+              ? undefined
+              : `http://127.0.0.1:${localPort}`;
+        if (!base) {
+          return DesktopApiResponseSchema.parse({
+            status: 503,
+            body: JSON.stringify({
+              error: {
+                code: "configuration_required",
+                message: "Cloud configuration is required.",
+              },
+            }),
+            contentType: "application/json",
+          });
+        }
+        const target = new URL(input.path, `${base}/`);
+        if (!target.pathname.startsWith("/api/")) {
+          return DesktopApiResponseSchema.parse({
+            status: 400,
+            body: JSON.stringify({
+              error: { code: "invalid_request", message: "Invalid API path." },
+            }),
+            contentType: "application/json",
+          });
+        }
+        const response = await fetch(target, {
+          method: input.method,
+          headers: {
+            accept: "application/json",
+            authorization:
+              input.target === "local" && !importsWebPage && !localFileRequest
+                ? `Bearer ${options.sessionSecret}`
+                : `Bearer ${accessToken!}`,
+            ...(input.contentType ? { "content-type": input.contentType } : {}),
+            ...(input.target === "local"
+              ? {
+                  origin: trustedRendererOrigin,
+                  "x-research-video-session": options.sessionSecret,
+                  ...(notificationAccountScope
+                    ? {
+                        "x-research-video-account-scope":
+                          notificationAccountScope,
+                      }
+                    : {}),
+                  ...(offlineReviewCapability
+                    ? {
+                        "x-research-video-offline-review":
+                          offlineReviewCapability,
+                      }
+                    : {}),
+                }
+              : {}),
           },
-        }),
-        contentType: "application/json",
-      });
-    }
-    const target = new URL(input.path, `${base}/`);
-    if (!target.pathname.startsWith("/api/")) {
-      return DesktopApiResponseSchema.parse({
-        status: 400,
-        body: JSON.stringify({
-          error: { code: "invalid_request", message: "Invalid API path." },
-        }),
-        contentType: "application/json",
-      });
-    }
-    const response = await fetch(target, {
-      method: input.method,
-      headers: {
-        accept: "application/json",
-        authorization:
-          input.target === "local" && !importsWebPage && !localFileRequest
-            ? `Bearer ${options.sessionSecret}`
-            : `Bearer ${accessToken!}`,
-        ...(input.contentType ? { "content-type": input.contentType } : {}),
-        ...(input.target === "local"
-          ? {
-              origin: trustedRendererOrigin,
-              "x-research-video-session": options.sessionSecret,
-              ...(notificationAccountScope
-                ? {
-                    "x-research-video-account-scope": notificationAccountScope,
-                  }
-                : {}),
-              ...(offlineReviewCapability
-                ? {
-                    "x-research-video-offline-review": offlineReviewCapability,
-                  }
-                : {}),
-            }
-          : {}),
-      },
-      ...(input.bytes
-        ? { body: new Uint8Array(input.bytes).buffer }
-        : input.body !== undefined
-          ? { body: input.body }
-          : {}),
-      redirect: "error",
-    }).catch((error: unknown) => {
-      if (!isOfflineSourceTransportFailure(input, error)) throw error;
-      return Response.json(
-        {
-          error: {
-            code: "unavailable",
-            message: "Cloud source is temporarily unavailable.",
-            retryable: true,
-          },
-        },
-        { status: 503 },
-      );
-    });
-    const mediaType = response.headers.get("content-type")?.split(";", 1)[0];
-    if (desktopReturnsBytes(input, response.ok, mediaType)) {
-      return DesktopApiResponseSchema.parse({
-        status: response.status,
-        body: "",
-        bytes: new Uint8Array(await response.arrayBuffer()),
-        contentType: mediaType,
-      });
-    }
-    const body = await response.text();
-    if (isTimedTranscriptCreateRequest(input) && response.ok) {
-      try {
-        timedTranscriptUploadGrants.register(
-          ManualTimedTranscriptImportUploadGrantSchema.parse(JSON.parse(body)),
-          CreateManualTimedTranscriptImportRequestSchema.parse(
-            JSON.parse(input.body ?? ""),
-          ),
-        );
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 502,
-          body: JSON.stringify({
-            error: {
-              code: "invalid_upload_grant",
-              message: "Timed transcript upload grant could not be verified.",
+          ...(input.bytes
+            ? { body: new Uint8Array(input.bytes).buffer }
+            : input.body !== undefined
+              ? { body: input.body }
+              : {}),
+          redirect: "error",
+          ...(audioAbort ? { signal: audioAbort.signal } : {}),
+        }).catch((error: unknown) => {
+          if (!isOfflineSourceTransportFailure(input, error)) throw error;
+          return Response.json(
+            {
+              error: {
+                code: "unavailable",
+                message: "Cloud source is temporarily unavailable.",
+                retryable: true,
+              },
             },
-          }),
-          contentType: "application/json",
+            { status: 503 },
+          );
         });
+        const mediaType = response.headers
+          .get("content-type")
+          ?.split(";", 1)[0];
+        if (desktopReturnsBytes(input, response.ok, mediaType)) {
+          return DesktopApiResponseSchema.parse({
+            status: response.status,
+            body: "",
+            bytes: new Uint8Array(await response.arrayBuffer()),
+            contentType: mediaType,
+          });
+        }
+        const body = await response.text();
+        if (isTimedTranscriptCreateRequest(input) && response.ok) {
+          try {
+            timedTranscriptUploadGrants.register(
+              ManualTimedTranscriptImportUploadGrantSchema.parse(
+                JSON.parse(body),
+              ),
+              CreateManualTimedTranscriptImportRequestSchema.parse(
+                JSON.parse(input.body ?? ""),
+              ),
+            );
+          } catch {
+            return DesktopApiResponseSchema.parse({
+              status: 502,
+              body: JSON.stringify({
+                error: {
+                  code: "invalid_upload_grant",
+                  message:
+                    "Timed transcript upload grant could not be verified.",
+                },
+              }),
+              contentType: "application/json",
+            });
+          }
+        }
+        return DesktopApiResponseSchema.parse({
+          status: response.status,
+          body,
+          ...(response.headers.get("content-type")
+            ? { contentType: response.headers.get("content-type")! }
+            : {}),
+        });
+      } finally {
+        if (key) audioRequests.delete(key);
+        if (audioAbort) event.sender.removeListener("destroyed", onDestroyed);
       }
-    }
-    return DesktopApiResponseSchema.parse({
-      status: response.status,
-      body,
-      ...(response.headers.get("content-type")
-        ? { contentType: response.headers.get("content-type")! }
-        : {}),
-    });
-  });
+    },
+  );
 }
 
 function isTimedTranscriptCreateRequest(input: {

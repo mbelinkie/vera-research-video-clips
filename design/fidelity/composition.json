@@ -233,7 +233,7 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/research-catalog.spec.ts — audio saves inherited and explicit-none role snapshots"
+        "tests/e2e/research-catalog.spec.ts — audio preserves legacy role and saves roleless metadata"
       ]
     },
     {
@@ -535,6 +535,10 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"authoring\""
+        },
+        {
+          "file": "lifted/vera-home-values.ts",
+          "text": "not available yet"
         }
       ]
     },
@@ -547,18 +551,6 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"view\""
-        }
-      ]
-    },
-    {
-      "id": "home.activity",
-      "area": "home",
-      "control": "Last update and Authoring columns",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1103",
-      "sites": [
-        {
-          "file": "lifted/vera-home-values.ts",
-          "text": "Coming later"
         }
       ]
     },
@@ -623,18 +615,6 @@
         {
           "file": "library-web-export-panel.tsx",
           "text": "desktopUnavailable: true"
-        }
-      ]
-    },
-    {
-      "id": "library-detail.delete",
-      "area": "library-detail",
-      "control": "⋯ menu: Delete…, for a clip, still or audio item",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1058",
-      "sites": [
-        {
-          "file": "lifted/library-view-values.ts",
-          "text": "Deleting this item type is not supported."
         }
       ]
     },

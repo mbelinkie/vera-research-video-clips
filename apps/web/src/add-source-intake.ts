@@ -14,9 +14,7 @@ import {
   StillUploadSchema,
   StillUrlImportSchema,
 } from "@research-video/contracts";
-import type { AudioRole } from "./audio-player.tsx";
-import { originalChecksum } from "./audio-workspace.tsx";
-import { prepareLocalAudio } from "./audio-waveform.ts";
+import { originalChecksum } from "./audio-original.ts";
 import {
   createResearchSource,
   jsonWrite,
@@ -51,7 +49,6 @@ export type AddedSource = {
 
 export type AddDetails = {
   title: string;
-  role: AudioRole | "";
   topics: string;
   credit: string;
   licence: string;
@@ -64,7 +61,6 @@ export type AddDetails = {
 export function emptyAddDetails(): AddDetails {
   return {
     title: "",
-    role: "",
     topics: "",
     credit: "",
     licence: "",
@@ -210,7 +206,6 @@ export async function addAudio(
 ): Promise<AddedSource> {
   const fields = {
     title: details.title.trim(),
-    role: details.role || undefined,
     idempotencyKey: key,
   };
   let input;
@@ -226,6 +221,8 @@ export async function addAudio(
     input = body.data;
   } else {
     const originalSha256 = await originalChecksum(audio);
+    // Only adding a sound file needs the decoder, so it loads then.
+    const { prepareLocalAudio } = await import("./audio-waveform.ts");
     const { preview, ...analysis } = await prepareLocalAudio(audio);
     input = AudioFileImportSchema.parse({
       ...fields,
