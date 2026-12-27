@@ -4,7 +4,7 @@ import {
   articleWords,
   type ArticleWords,
 } from "./lifted/web-page-body-values.ts";
-import { norm, occ, searchMatches } from "./lifted/video-transcript-values.ts";
+import { norm, occ } from "./lifted/video-transcript-values.ts";
 
 /** PDF.js inserts spacing for glyph gaps itself; do not insert spaces at
  * arbitrary font/item boundaries. The renderer uses disableNormalization too. */
@@ -134,6 +134,30 @@ export function matchItemRanges(
   return ranges;
 }
 
+/** The approved reader's Find: any part of a single word, or a phrase that may
+ * begin inside its first word ("level rise" in "sea-level rise") and stop
+ * inside its last. One character alone means the start of a word, since it
+ * would otherwise mark most of the page. */
+function findWords(W: ArticleWords["W"], query: string): [number, number][] {
+  const parts = query.split(/\s+/).map(norm).filter(Boolean);
+  const last = parts.length - 1;
+  const out: [number, number][] = [];
+  if (last < 0) return out;
+  const anywhere = [...parts[0]!].length > 1;
+  for (let i = 0; i + last < W.length; i++)
+    if (
+      parts.every((part, k) => {
+        const word = W[i + k]!.n;
+        if (last === 0)
+          return anywhere ? word.includes(part) : word.startsWith(part);
+        if (k === 0) return word.endsWith(part);
+        return k === last ? word.startsWith(part) : word === part;
+      })
+    )
+      out.push([i, i + last]);
+  return out;
+}
+
 function matchesOnPage(
   entry: IndexedPdfPage,
   query: string,
@@ -141,7 +165,7 @@ function matchesOnPage(
 ): PdfMatch[] {
   if (entry.kind !== "text") return [];
   const { W, WC } = entry.words;
-  return (mode === "find" ? searchMatches(W, query) : occ(W, query)).map(
+  return (mode === "find" ? findWords(W, query) : occ(W, query)).map(
     ([a, b]) => ({
       page: entry.page,
       start: WC[a]!,

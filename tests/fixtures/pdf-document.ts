@@ -6,17 +6,22 @@ export const secondPdfLine = "The next finding follows on this line.";
 /** A real 300-page text report, with 30 blank pages. Each nonblank page
  * contains one finding; every third nonblank page number also has a verdict.
  * Filler lines exercise ordinary extraction rather than a one-word PDF. */
-export function longPdfFixture(pages = 300) {
+export function longPdfFixture(pages = 300, banner = false) {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${pages} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   ];
   for (let page = 1; page <= pages; page++) {
+    // White words on black, then black words on pale yellow, over page 2.
+    const marks =
+      banner && page === 2
+        ? " 0 g 40 60 400 40 re f 1 1 .6 rg 40 10 400 40 re f BT /F1 20 Tf 1 g 60 73 Td (Storm surge) Tj 0 g 0 -50 Td (Tidal flood) Tj ET"
+        : "";
     const contents =
       page % 10 === 0
         ? ""
-        : `BT /F1 12 Tf 20 TL 40 740 Td (Report page ${page}: finding${page % 3 === 0 ? " verdict" : ""}) Tj ${Array.from({ length: 29 }, (_, i) => `T* (Section ${i + 1} records the evidence and supporting details.) Tj`).join(" ")} ET`;
+        : `BT /F1 12 Tf 20 TL 40 740 Td (Report page ${page}: finding${page % 3 === 0 ? " verdict" : ""}) Tj ${Array.from({ length: 29 }, (_, i) => `T* (Section ${i + 1} records the evidence and supporting details.) Tj`).join(" ")} ET${marks}`;
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + (page - 1) * 2} 0 R >>`,
       `<< /Length ${contents.length} >>\nstream\n${contents}\nendstream`,

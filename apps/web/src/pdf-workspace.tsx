@@ -685,6 +685,8 @@ export function PdfWorkspace({
               onZoom={(next) => {
                 if (pending) return;
                 setJump(undefined);
+                // A logged quote's picture can be of another page: stay on it.
+                setPage(controlPage);
                 setSaved(undefined);
                 clearTransientSelection();
                 setZoom(next);

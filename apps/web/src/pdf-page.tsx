@@ -13,11 +13,19 @@ import {
 } from "./pdf-reader-controls.tsx";
 import {
   firstPdfTextInView,
+  pdfInkBlend,
   pdfInkClip,
   pdfMatchGeometry,
   pdfMatchScroll,
+  pdfTextInView,
+  type PageRect,
+  type PdfInkBlend,
 } from "./pdf-reader-geometry.ts";
-import type { IndexedPdfPage, PdfMatch } from "./pdf-search-index.ts";
+import {
+  matchItemRanges,
+  type IndexedPdfPage,
+  type PdfMatch,
+} from "./pdf-search-index.ts";
 import { PdfHighlights, type Highlight } from "./pdf-highlights.tsx";
 import { readPdfSelection, type PdfSelectionOutcome } from "./pdf-selection.ts";
 
@@ -62,6 +70,9 @@ export function PdfPage({
   const flash = useRef<HTMLDivElement>(null);
   const findMarks = useRef<HTMLDivElement>(null);
   const lastJump = useRef<number | undefined>(undefined);
+  // Where the last search hit begins. Not a DOM caret, which would take the
+  // typing caret out of the Find box.
+  const hit = useRef<{ node: Node; offset: number } | undefined>(undefined);
   const [rendered, setRendered] = useState<{
     pdf: PDFDocumentProxy;
     page: number;
@@ -212,7 +223,6 @@ export function PdfPage({
     const pageElement = wrapper.current;
     if (!ink || !original || !pageElement) return;
     ink.replaceChildren();
-    ink.style.clipPath = "";
     if (!current || !indexedPage || !keywordMatches.length) return;
     const geometry = pdfMatchGeometry(
       indexedPage,
@@ -226,21 +236,52 @@ export function PdfPage({
     if (!rects.length) return;
     const source = canvas.current;
     if (!source || !source.width || !source.height) return;
-    const copy = original.ownerDocument.createElement("canvas");
-    copy.width = source.width;
-    copy.height = source.height;
-    const context = copy.getContext("2d");
-    if (!context) return;
-    // Reinforce the original raster's ink horizontally, not the approximate
-    // PDF.js text-layer glyphs. White paper is neutral under multiply.
+    const ownerDocument = original.ownerDocument;
     const scale = source.width / pageElement.getBoundingClientRect().width;
-    context.drawImage(source, 0.5 * scale, 0);
-    ink.style.clipPath = `path("${pdfInkClip(rects)}")`;
-    ink.append(copy);
-    return () => {
-      ink.replaceChildren();
-      ink.style.clipPath = "";
-    };
+    // Sample every keyword's rectangle in one small read of the page.
+    const [tileWidth, tileHeight, columns] = [48, 8, 16];
+    const samples = ownerDocument.createElement("canvas");
+    samples.width = tileWidth * columns;
+    samples.height = tileHeight * Math.ceil(rects.length / columns);
+    const sampler = samples.getContext("2d", { willReadFrequently: true });
+    if (!sampler) return;
+    sampler.imageSmoothingEnabled = false;
+    const tile = (i: number) =>
+      [
+        (i % columns) * tileWidth,
+        Math.floor(i / columns) * tileHeight,
+        tileWidth,
+        tileHeight,
+      ] as const;
+    rects.forEach(({ left, top, width, height }, i) =>
+      sampler.drawImage(
+        source,
+        left * scale,
+        top * scale,
+        width * scale,
+        height * scale,
+        ...tile(i),
+      ),
+    );
+    const blends = new Map<PdfInkBlend, PageRect[]>();
+    rects.forEach((rect, i) => {
+      const blend = pdfInkBlend(sampler.getImageData(...tile(i)).data);
+      const group = blends.get(blend);
+      if (group) group.push(rect);
+      else blends.set(blend, [rect]);
+    });
+    // Reinforce the original raster's ink horizontally, not the approximate
+    // PDF.js text-layer glyphs. Most pages need only the one layer.
+    for (const [blend, group] of blends) {
+      const copy = ownerDocument.createElement("canvas");
+      copy.width = source.width;
+      copy.height = source.height;
+      copy.getContext("2d")?.drawImage(source, 0.5 * scale, 0);
+      copy.style.mixBlendMode = blend;
+      copy.style.clipPath = `path("${pdfInkClip(group)}")`;
+      ink.append(copy);
+    }
+    return () => ink.replaceChildren();
   }, [current, indexedPage, keywordMatches]);
 
   useLayoutEffect(() => {
@@ -304,10 +345,14 @@ export function PdfPage({
     );
     const rects = geometry?.(jump.match);
     lastJump.current = jump.token;
+    hit.current = undefined;
     if (!rects?.length) {
       onLocated(jump.token, false);
       return;
     }
+    const [start] = matchItemRanges(indexedPage, jump.match);
+    const node = start && current.layer.textDivs[start.item]?.firstChild;
+    if (node) hit.current = { node, offset: start.start };
     for (const rect of jump.mode === "keyword" ? rects : []) {
       const mark = original.ownerDocument.createElement("div");
       mark.className = "pdf-search-flash";
@@ -421,12 +466,19 @@ export function PdfPage({
               const box = pane.getBoundingClientRect();
               const left = box.left + pane.clientLeft;
               const top = box.top + pane.clientTop;
-              const first = firstPdfTextInView(layer, {
+              const view = {
                 left,
                 top,
                 right: left + pane.clientWidth,
                 bottom: top + pane.clientHeight,
-              });
+              };
+              // A search hit still in view is where the reader is looking.
+              const first =
+                hit.current &&
+                layer.contains(hit.current.node) &&
+                pdfTextInView(hit.current, view)
+                  ? hit.current
+                  : firstPdfTextInView(layer, view);
               if (!first) return;
               selection.collapse(first.node, first.offset);
             }

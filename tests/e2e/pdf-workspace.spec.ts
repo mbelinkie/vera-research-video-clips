@@ -62,7 +62,7 @@ async function pdfWorkspaceScenario(
   followup?: "characters" | "rectangles" | "historical",
   viewerCopy = false,
   longReport = false,
-  keyboardSelection = false,
+  readerCheck?: "keyboard" | "review",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const cloud = createCloudApi({
@@ -98,6 +98,17 @@ async function pdfWorkspaceScenario(
     }
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
+    if (readerCheck === "review") {
+      for (const label of ["storm surge", "tidal flood"]) {
+        const keyword = await cloud.inject({
+          method: "POST",
+          url: `/api/projects/${research}/keywords`,
+          headers,
+          payload: { label, idempotencyKey: randomUUID() },
+        });
+        expect(keyword.statusCode, keyword.body).toBe(201);
+      }
+    }
     if (longReport) {
       for (const label of [
         "finding",
@@ -287,8 +298,8 @@ async function pdfWorkspaceScenario(
       mimeType: "application/pdf",
       buffer: longReport
         ? longPdfFixture()
-        : keyboardSelection
-          ? longPdfFixture(2)
+        : readerCheck
+          ? longPdfFixture(4, readerCheck === "review")
           : pdfFixture(
               firstPdfLine,
               false,
@@ -370,7 +381,7 @@ async function pdfWorkspaceScenario(
       expect(quotePosts).toBe(0);
       return;
     }
-    if (keyboardSelection) {
+    if (readerCheck === "keyboard") {
       const reader = workspace.getByLabel("PDF page reader");
       const firstLine = page1.locator(".pdf-text-layer span").first();
       await expect(firstLine).toHaveText("Report page 1: finding", {
@@ -514,6 +525,145 @@ async function pdfWorkspaceScenario(
       expect(sideways.inView).toBe(true);
       expect(Math.abs(sideways.top - scrolled)).toBeLessThanOrEqual(24);
       expect(quotePosts).toBe(0);
+      return;
+    }
+    if (readerCheck === "review") {
+      const reader = workspace.getByLabel("PDF page reader");
+      const zoomBox = workspace.getByRole("combobox", {
+        name: "Zoom",
+        exact: true,
+      });
+      const tabToReader = async () => {
+        for (let i = 0; i < 40; i++) {
+          await page.keyboard.press("Tab");
+          if (await reader.evaluate((el) => el === document.activeElement))
+            return;
+        }
+        throw new Error("Tab never reached the PDF page.");
+      };
+      const selected = () =>
+        page.evaluate(() => {
+          const selection = window.getSelection()!;
+          return {
+            text: selection.toString().trim(),
+            line: selection.anchorNode?.textContent,
+          };
+        });
+
+      // A keyboard selection starts at the Find hit, below the first line in view.
+      const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
+      await find.click();
+      await page.keyboard.type("section 20 rec");
+      await expect(workspace.getByText("1 of 4", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      // Typing keeps its own caret while the page moves to the hit.
+      await page.keyboard.type("ords");
+      await expect(find).toHaveValue("section 20 records");
+      await expect(page1.locator(".pdf-find-active")).toBeInViewport();
+      await tabToReader();
+      await page.keyboard.press("Shift+ArrowRight");
+      expect(await selected()).toEqual({
+        text: "Section",
+        line: expect.stringMatching(/^Section 20 records/),
+      });
+      // With the hit scrolled out of view, it starts at what is in view.
+      await find.click();
+      await find.press("Enter");
+      const page2 = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(page2.locator(".pdf-find-active")).toBeInViewport();
+      await tabToReader();
+      await page.keyboard.press("Home");
+      await expect.poll(() => reader.evaluate((el) => el.scrollTop)).toBe(0);
+      await page.keyboard.press("Shift+ArrowRight");
+      expect((await selected()).line).toBe("Report page 2: finding");
+
+      // Bold adds to the ink of light words as well as dark ones, and leaves
+      // the colour behind them alone.
+      const storm = workspace.getByRole("button", { name: /^storm surge, 1/ });
+      await storm.click();
+      const banner = page2.locator("span", { hasText: "Storm surge" });
+      await expect(banner).toBeInViewport();
+      await expect(page2.locator(".pdf-search-flash")).toHaveCSS(
+        "opacity",
+        "0",
+      );
+      const light = async (words: string) => {
+        const line = page2.locator("span", { hasText: words });
+        await line.scrollIntoViewIfNeeded();
+        const clip = (await line.boundingBox())!;
+        const picture = await page.screenshot({ clip });
+        return page.evaluate(async (source) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${source}`;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const context = canvas.getContext("2d")!;
+          context.drawImage(image, 0, 0);
+          const { data } = context.getImageData(
+            0,
+            0,
+            image.width,
+            image.height,
+          );
+          let sum = 0;
+          for (let i = 0; i < data.length; i += 4) sum += data[i]!;
+          return {
+            mean: sum / (data.length / 4),
+            corner: [...data.slice(0, 3)],
+          };
+        }, picture.toString("base64"));
+      };
+      const ink = page2.locator(".pdf-search-ink");
+      const compare = async (words: string) => {
+        await ink.evaluate((el) => (el.style.display = "none"));
+        const plain = await light(words);
+        await ink.evaluate((el) => (el.style.display = ""));
+        const bold = await light(words);
+        expect(bold.corner).toEqual(plain.corner);
+        return bold.mean - plain.mean;
+      };
+      expect(await compare("Storm surge")).toBeGreaterThan(2);
+      expect(await compare("Tidal flood")).toBeLessThan(-2);
+
+      // A role without a name is shown in the Library.
+      await tabToReader();
+      await page.keyboard.press("Shift+ArrowRight");
+      expect((await selected()).text).toBe("Storm");
+      await workspace.getByLabel("Role or title").fill("Committee chair");
+      await workspace.getByRole("button", { name: "Log quote · Q" }).click();
+      const picture = workspace.getByRole("img", {
+        name: "Saved picture of PDF page 2",
+      });
+      await expect(picture).toBeVisible();
+
+      // Zooming from a logged quote stays on that quote's page.
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      const number = workspace.getByRole("textbox", {
+        name: /PDF page number/,
+      });
+      await number.fill("1");
+      await number.press("Enter");
+      await expect(page1).toBeVisible();
+      const quotes = workspace.getByLabel("Saved PDF quotes");
+      await quotes.getByRole("button", { name: /^Storm/ }).click();
+      await expect(picture).toBeVisible();
+      await expect(number).toHaveValue("2");
+      await zoomBox.selectOption("1.5");
+      await expect(page2).toBeVisible();
+      await expect(number).toHaveValue("2");
+
+      await quotes.getByRole("button", { name: /^Storm/ }).click();
+      await workspace.getByRole("button", { name: "View in Library" }).click();
+      const library = page.getByRole("region", { name: "Research library" });
+      await expect(
+        library.getByRole("option").filter({ hasText: "Committee chair" }),
+      ).toHaveCount(1);
+      await expect(
+        library.locator('section[aria-label="Library item detail"]'),
+      ).toContainText("Committee chair");
       return;
     }
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
@@ -1286,6 +1436,8 @@ async function pdfWorkspaceScenario(
       page.getByRole("button", { name: "Public record.pdf", exact: true }),
     ).toHaveCount(0);
   } finally {
+    // The request paused above can still be on its way to the fixture server.
+    await page.context().unrouteAll({ behavior: "wait" });
     await cloud.close();
     await database.close();
   }
@@ -1355,6 +1507,21 @@ test("a keyboard selection starts at the first text in view, not at the top of t
     undefined,
     false,
     false,
-    true,
+    "keyboard",
+  );
+});
+
+test("search hits, light keywords, role-only quotes and zoom from a logged quote", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "review",
   );
 });

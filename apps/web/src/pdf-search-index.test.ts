@@ -63,6 +63,25 @@ describe("PDF search index", () => {
     expect(advanceMatch(0, undefined, 1)).toBeUndefined();
   });
 
+  it("finds the end of the first word, the start of the last, and any part of a single word", () => {
+    const pages = [page(1, "Sea-level rise. Levels rising; level, then rise")];
+    const found = (query: string) =>
+      pageMatches(pages, query, "find").map(({ start, end }) => [start, end]);
+    expect(found("level rise")).toEqual([[0, 15]]);
+    expect(found("sea-level ris")).toEqual([[0, 15]]);
+    expect(found("evel")).toEqual([
+      [0, 9],
+      [16, 22],
+      [31, 37],
+    ]);
+    expect(found("level then ri")).toEqual([[31, 47]]);
+    expect(found("levels then rise")).toEqual([]);
+    // One character on its own still means the start of a word.
+    expect(found("e")).toEqual([]);
+    // Keywords stay whole words.
+    expect(pageMatches(pages, "level rise", "keyword")).toEqual([]);
+  });
+
   it("maps split words, marked content, empty items, EOL and partial item offsets", () => {
     const indexed = indexPage(7, [
       item("A storm"),

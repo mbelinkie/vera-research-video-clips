@@ -14,6 +14,7 @@ import {
   localPdfRect,
   matchesForPdfPage,
   mergePdfMatches,
+  pdfInkBlend,
   pdfInkClip,
   pdfMatchGeometry,
   pdfMatchScroll,
@@ -164,6 +165,21 @@ it("anchors a split-item match to verified original UTF-16 nodes, and refuses st
   expect(get?.({ page: 2, start: 2, end: 9 })).toBeUndefined();
 });
 
+it("thickens keyword letters by darkening or lightening, whichever the letters are", () => {
+  const sample = (background: number[], ink: number[]) =>
+    Array.from({ length: 20 }, (_, i) => [
+      ...(i % 4 ? background : ink),
+      255,
+    ]).flat();
+  const [white, black] = [
+    [255, 255, 255],
+    [0, 0, 0],
+  ];
+  expect(pdfInkBlend(sample(white, black))).toBe("multiply");
+  expect(pdfInkBlend(sample(black, white))).toBe("lighten");
+  expect(pdfInkBlend(sample([20, 40, 90], [250, 240, 200]))).toBe("lighten");
+  expect(pdfInkBlend(sample([255, 255, 150], black))).toBe("darken");
+});
 it("starts a keyboard selection at the first text in view by position, not by PDF text order", () => {
   // Ten-unit characters, twelve high: [text, left, top].
   const start = (

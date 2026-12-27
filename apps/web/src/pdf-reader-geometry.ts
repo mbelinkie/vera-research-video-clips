@@ -107,6 +107,22 @@ export function pdfInkClip(rects: readonly PageRect[]) {
     .join(" ");
 }
 
+export type PdfInkBlend = "multiply" | "darken" | "lighten";
+
+/** How to thicken a keyword's letters without changing what is behind them,
+ * from samples of its rectangle. Most of the samples are background. */
+export function pdfInkBlend(pixels: ArrayLike<number>): PdfInkBlend {
+  const light: number[] = [];
+  for (let i = 0; i + 3 < pixels.length; i += 4)
+    light.push(
+      0.299 * pixels[i]! + 0.587 * pixels[i + 1]! + 0.114 * pixels[i + 2]!,
+    );
+  const background = light.sort((a, b) => a - b)[light.length >> 1] ?? 255;
+  if (background >= 250) return "multiply"; // paper
+  const mean = light.reduce((sum, each) => sum + each, 0) / light.length;
+  return mean > background ? "lighten" : "darken";
+}
+
 export function pdfMatchScroll(
   rect: PageRect,
   pageOffset: { left: number; top: number },
@@ -137,6 +153,24 @@ export function mergePdfMatches(matches: readonly PdfMatch[]): PdfMatch[] {
     else merged.push({ ...match });
   }
   return merged;
+}
+
+const whollyIn = (rect: DOMRectReadOnly, pane: Box) =>
+  rect.height > 0 &&
+  rect.top >= pane.top &&
+  rect.bottom <= pane.bottom &&
+  rect.left >= pane.left &&
+  rect.right <= pane.right;
+
+/** Whether the character at a place in the text is inside the pane. */
+export function pdfTextInView(
+  { node, offset }: { node: Node; offset: number },
+  pane: Box,
+) {
+  const range = node.ownerDocument!.createRange();
+  range.setStart(node, offset);
+  range.setEnd(node, offset + 1);
+  return whollyIn(range.getBoundingClientRect(), pane);
 }
 
 /** Where a keyboard selection starts when the page holds none: the first word
@@ -174,13 +208,7 @@ export function firstPdfTextInView(
     if (away > 0) continue;
     for (const word of text.matchAll(/\S+/g)) {
       const rect = box(node, word.index, word.index + 1);
-      if (
-        rect.height > 0 &&
-        rect.top >= pane.top &&
-        rect.bottom <= pane.bottom &&
-        rect.left >= pane.left &&
-        rect.right <= pane.right
-      ) {
+      if (whollyIn(rect, pane)) {
         inView.push({ node, offset: word.index, rect });
         break;
       }

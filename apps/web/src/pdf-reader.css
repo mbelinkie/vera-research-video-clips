@@ -200,8 +200,9 @@
   pointer-events: none;
   user-select: none;
 }
-.pdf-search-ink {
-  mix-blend-mode: multiply;
+.pdf-search-ink > canvas {
+  position: absolute;
+  inset: 0;
 }
 .pdf-search-flash {
   position: absolute;
