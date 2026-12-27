@@ -10366,14 +10366,32 @@ test("801 narrow Home keeps project names readable and draws no text over other 
     const names = ["Explainer", "Extended cut"].map(
       (end) => `Harbor Lights ${end} ${mark}`,
     );
-    for (const name of names)
-      await api(context, accessListPath, "POST", {
-        name,
-        description: "How the harbor got its lights",
-      });
+    for (const name of names) {
+      const { id } = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", {
+          name,
+          description: "How the harbor got its lights",
+        }),
+      );
+      // A project with a last update, whose time is never shortened (#1103).
+      const source = await api(
+        context,
+        `${accessListPath}/${id}/sources`,
+        "POST",
+        {
+          kind: "offline",
+          bibliography: { title: confirmed274("Interview") },
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(source.status()).toBe(201);
+    }
     const page = await context.newPage();
-    // 760×768, and what the browser's own 125% zoom makes of it.
+    // 760×768, what the browser's own 125% zoom makes of it, and both sides of
+    // the width where the updates move to a line of their own.
     for (const viewport of [
+      { width: 901, height: 768 },
+      { width: 900, height: 768 },
       { width: 760, height: 768 },
       { width: 608, height: 614 },
     ]) {
@@ -10388,6 +10406,9 @@ test("801 narrow Home keeps project names readable and draws no text over other 
           `${name} is cut at ${viewport.width}`,
         ).toBeLessThanOrEqual(0);
       }
+      await expect(
+        table.getByText(/^(?:Today|Yesterday) /u).first(),
+      ).toBeVisible();
       // What a reader sees of each run of text, less what its own cell or an
       // ellipsis hides, against every other run in the same row.
       const overlaps = await table.evaluate((node) => {
