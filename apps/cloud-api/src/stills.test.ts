@@ -12,6 +12,7 @@ import { PGlite } from "@electric-sql/pglite";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { StillUrlImportSchema } from "@research-video/contracts";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
@@ -289,7 +290,58 @@ describe("retained Library still HTTP API", () => {
       },
     });
 
+    const keys = await store.list(`projects/${projectId}/library/stills/`);
+    expect(keys).toHaveLength(3);
+    const { url, ...originalMetadata } = StillUrlImportSchema.parse({
+      ...metadata("url-1", "URL still"),
+      url: SOURCE_URL,
+      pageUrl: PAGE_URL,
+    });
+    const legacyFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          metadata: originalMetadata,
+          kind: "url",
+          inputSha256: PNG_SHA256,
+          url,
+        }),
+      )
+      .digest("hex");
+    expect(
+      (
+        await database.query(
+          "SELECT create_fingerprint FROM library_items WHERE id=$1",
+          [item.id],
+        )
+      ).rows,
+    ).toEqual([{ create_fingerprint: legacyFingerprint }]);
+    const edited = await cloud.inject({
+      method: "PATCH",
+      url: `/api/projects/${projectId}/items/${item.id}`,
+      headers: auth(owner),
+      payload: {
+        expectedVersion: 1,
+        content: { title: "Edited title" },
+        topics: ["Edited"],
+      },
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
     reader.mockRejectedValueOnce(new Error("source went offline"));
+    const retry = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/stills/from-url`,
+      headers: auth(owner),
+      payload: {
+        ...metadata("url-1", "URL still"),
+        url: SOURCE_URL,
+        pageUrl: PAGE_URL,
+      },
+    });
+    expect(retry.statusCode, retry.body).toBe(201);
+    expect(retry.json()).toEqual(edited.json());
+    expect(await store.list(`projects/${projectId}/library/stills/`)).toEqual(
+      keys,
+    );
     for (const role of ["original", "display", "thumbnail"]) {
       const retained = await cloud.inject({
         method: "GET",
@@ -577,6 +629,16 @@ describe("retained Library still HTTP API", () => {
       metadata("retry-1", "A different title"),
     );
     expect(mismatch.statusCode, mismatch.body).toBe(409);
+    expect(
+      (
+        await postFile(
+          projectId,
+          owner,
+          metadata("retry-1"),
+          makePng(WIDTH + 2, HEIGHT),
+        )
+      ).statusCode,
+    ).toBe(409);
 
     resetReader();
     reader.mockResolvedValueOnce({
@@ -610,7 +672,8 @@ describe("retained Library still HTTP API", () => {
       headers: auth(owner),
       payload: { ...metadata("retry-url"), url: SOURCE_URL },
     });
-    expect(changedBytes.statusCode, changedBytes.body).toBe(409);
+    expect(changedBytes.statusCode, changedBytes.body).toBe(201);
+    expect(changedBytes.json()).toEqual(urlFirst.json());
     const urlMismatch = await cloud.inject({
       method: "POST",
       url: `/api/projects/${projectId}/stills/from-url`,
@@ -621,6 +684,173 @@ describe("retained Library still HTTP API", () => {
       },
     });
     expect(urlMismatch.statusCode, urlMismatch.body).toBe(409);
+    for (const change of [
+      { title: "Changed title" },
+      { topics: ["Changed"] },
+      { credit: "Changed credit" },
+      { licence: "Changed licence" },
+      { usageNote: "Changed usage" },
+      { altText: "Changed alt" },
+      { pageUrl: PAGE_URL },
+      { idempotencyKey: "retry-1" },
+    ]) {
+      const mismatch = await cloud.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/stills/from-url`,
+        headers: auth(owner),
+        payload: { ...metadata("retry-url"), url: SOURCE_URL, ...change },
+      });
+      expect(mismatch.statusCode, mismatch.body).toBe(409);
+    }
+    expect(reader).toHaveBeenCalledTimes(1);
+    expect(
+      (await postFile(projectId, owner, metadata("retry-url"))).statusCode,
+    ).toBe(409);
+  });
+
+  it("returns the committed URL winner across a final publication race", async () => {
+    const owner = await register("race owner");
+    const projectId = await project(owner);
+    resetReader();
+    reader.mockResolvedValueOnce({
+      bytes: Buffer.from(PNG),
+      finalUrl: SOURCE_URL,
+    });
+    reader.mockResolvedValueOnce({
+      bytes: Buffer.from(makePng(WIDTH + 2, HEIGHT)),
+      finalUrl: SOURCE_URL,
+    });
+    const request = () =>
+      cloud.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/stills/from-url`,
+        headers: auth(owner),
+        payload: { ...metadata("race-url"), url: SOURCE_URL },
+      });
+    let signal!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      signal = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const put = store.put.bind(store);
+    const spy = vi.spyOn(store, "put").mockImplementationOnce(async (input) => {
+      signal();
+      await resume;
+      return put(input);
+    });
+    const first = request().then((response) => response);
+    try {
+      await Promise.race([
+        entered,
+        first.then((response) => {
+          throw new Error(
+            "First import finished before staging: " + response.body,
+          );
+        }),
+      ]);
+      const winner = await request();
+      expect(winner.statusCode, winner.body).toBe(201);
+      release();
+      const loser = await first;
+      expect(loser.statusCode, loser.body).toBe(201);
+      expect(loser.json()).toEqual(winner.json());
+      expect(reader).toHaveBeenCalledTimes(2);
+      const id = winner.json<{ id: string }>().id;
+      expect(
+        (
+          await database.query(
+            "SELECT id FROM library_items WHERE project_id=$1",
+            [projectId],
+          )
+        ).rows,
+      ).toEqual([{ id }]);
+      expect(
+        (
+          await database.query(
+            "SELECT id FROM library_sources WHERE project_id=$1",
+            [projectId],
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(
+        (
+          await database.query(
+            "SELECT item_id FROM library_still_assets WHERE project_id=$1",
+            [projectId],
+          )
+        ).rows,
+      ).toEqual(Array.from({ length: 3 }, () => ({ item_id: id })));
+      const retained = await cloud.inject({
+        url: `/api/projects/${projectId}/stills/${id}/assets/original`,
+        headers: auth(owner),
+      });
+      expect(retained.rawPayload).toEqual(makePng(WIDTH + 2, HEIGHT));
+    } finally {
+      release();
+      await first;
+      spy.mockRestore();
+    }
+  });
+
+  it("scopes URL receipts to the actor and project and refuses non-still keys", async () => {
+    const owner = await register("receipt owner");
+    const peer = await register("receipt peer");
+    const viewer = await register("receipt viewer");
+    const outsider = await register("receipt outsider");
+    const projectId = await project(owner);
+    const another = await project(owner);
+    await addViewer(projectId, owner, viewer);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(peer)),
+      `/api/projects/${projectId}`,
+      "researcher",
+    );
+    resetReader();
+    const add = (id: string, actor: string, key = "shared-key") =>
+      cloud.inject({
+        method: "POST",
+        url: `/api/projects/${id}/stills/from-url`,
+        headers: auth(actor),
+        payload: { ...metadata(key), url: SOURCE_URL },
+      });
+    const first = await add(projectId, owner);
+    expect(first.statusCode, first.body).toBe(201);
+    for (const actor of [viewer, outsider]) {
+      const known = await add(projectId, actor);
+      const unknown = await add(projectId, actor, "unknown-key");
+      expect(known.statusCode).toBe(403);
+      expect(known.json()).toEqual(unknown.json());
+    }
+    expect(reader).toHaveBeenCalledTimes(1);
+    const ids = new Set([first.json<{ id: string }>().id]);
+    for (const [id, actor] of [
+      [projectId, peer],
+      [another, owner],
+    ] as const) {
+      const result = await add(id, actor);
+      expect(result.statusCode, result.body).toBe(201);
+      ids.add(result.json<{ id: string }>().id);
+    }
+    expect(ids.size).toBe(3);
+    const sourceId = await createWebPageSource(projectId, owner);
+    const quote = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/items`,
+      headers: auth(owner),
+      payload: {
+        kind: "quote",
+        sourceId,
+        idempotencyKey: "quote-key",
+        content: { text: "Synthetic quote" },
+      },
+    });
+    expect(quote.statusCode, quote.body).toBe(201);
+    expect((await add(projectId, owner, "quote-key")).statusCode).toBe(409);
+    expect(reader).toHaveBeenCalledTimes(3);
   });
 
   it("checks membership before fetching, and isolates assets from outsiders and other projects", async () => {

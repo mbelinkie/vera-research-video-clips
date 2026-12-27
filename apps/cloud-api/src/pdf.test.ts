@@ -562,6 +562,9 @@ it("replays a saved PDF URL after the origin disappears and rejects mismatched r
       );
     const original = (await pins()).rows;
     expect(original).toHaveLength(1);
+    const objectPrefix = `projects/${base.split("/").pop()}/library/pdfs/`;
+    const objects = await store.list(objectPrefix);
+    expect(objects).toHaveLength(1);
 
     transport.request.mockImplementation(async () =>
       transportResponse({ status: 404 }),
@@ -593,6 +596,7 @@ it("replays a saved PDF URL after the origin disappears and rejects mismatched r
     expect(retained.statusCode, retained.body).toBe(200);
     expect(retained.rawPayload).toEqual(pdf);
     expect((await pins()).rows).toEqual(original);
+    expect(await store.list(objectPrefix)).toEqual(objects);
     expect(
       (
         await cloud.inject({ url: base + "/sources", headers: auth(owner) })
@@ -605,6 +609,161 @@ it("replays a saved PDF URL after the origin disappears and rejects mismatched r
   } finally {
     transport.request.mockImplementation(async () => transportResponse());
   }
+});
+
+it("returns the committed PDF URL winner when concurrent downloads differ", async () => {
+  const owner = await user("PDF race owner");
+  const base = await project(owner);
+  const projectId = base.split("/").pop()!;
+  const payload = {
+    url: "https://example.org/race.pdf",
+    idempotencyKey: "race-pdf",
+  };
+  const add = () =>
+    cloud.inject({
+      method: "POST",
+      url: base + "/pdfs/from-url",
+      headers: auth(owner),
+      payload,
+    });
+  let signal!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    signal = resolve;
+  });
+  const resume = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const changed = pdfFixture("Concurrent changed document.");
+  transport.request.mockResolvedValueOnce(transportResponse());
+  processor.validate.mockImplementationOnce(async (...args) => {
+    signal();
+    await resume;
+    return pdfProcessor.validate(...args);
+  });
+  transport.request.mockResolvedValueOnce(transportResponse({ body: changed }));
+  const first = add().then((response) => response);
+  try {
+    await Promise.race([
+      entered,
+      first.then((response) => {
+        throw new Error("First PDF finished before download: " + response.body);
+      }),
+    ]);
+    const winner = await add();
+    expect(winner.statusCode, winner.body).toBe(201);
+    release();
+    const loser = await first;
+    expect(loser.statusCode, loser.body).toBe(201);
+    expect(loser.json()).toEqual(winner.json());
+    const id = winner.json<{ id: string }>().id;
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_sources WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([{ id }]);
+    expect(
+      (
+        await database.query(
+          "SELECT source_id FROM library_pdf_documents WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([{ source_id: id }]);
+    const retained = await cloud.inject({
+      url: base + "/pdfs/" + id + "/document",
+      headers: auth(owner),
+    });
+    expect(retained.statusCode, retained.body).toBe(200);
+    expect(retained.rawPayload).toEqual(changed);
+    expect(
+      await store.list(`projects/${projectId}/library/pdfs/`),
+    ).toHaveLength(1);
+  } finally {
+    release();
+    await first;
+    transport.request.mockReset();
+    transport.request.mockImplementation(async () => transportResponse());
+  }
+});
+
+it("scopes PDF URL receipts to actor and project and ignores editable bibliography", async () => {
+  const owner = await user("PDF scoped owner");
+  const peer = await user("PDF scoped peer");
+  const base = await project(owner);
+  const other = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(peer)),
+    base,
+    "researcher",
+  );
+  const payload = {
+    url: "https://example.org/scoped.pdf",
+    idempotencyKey: "scoped-pdf",
+  };
+  const add = (path: string, actor: string, key = payload.idempotencyKey) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/pdfs/from-url",
+      headers: auth(actor),
+      payload: { ...payload, idempotencyKey: key },
+    });
+  publicPdfReader.mockClear();
+  const first = await add(base, owner);
+  expect(first.statusCode, first.body).toBe(201);
+  const id = first.json<{ id: string }>().id;
+  const edited = await cloud.inject({
+    method: "PATCH",
+    url: base + "/sources/" + id,
+    headers: auth(owner),
+    payload: {
+      expectedVersion: 1,
+      bibliography: {
+        title: { value: "Edited PDF", state: "confirmed" },
+        url: { value: "https://example.org/edited.pdf", state: "confirmed" },
+      },
+    },
+  });
+  expect(edited.statusCode, edited.body).toBe(200);
+  const replay = await add(base, owner);
+  expect(replay.statusCode, replay.body).toBe(201);
+  expect(replay.json()).toEqual(edited.json());
+  expect(publicPdfReader).toHaveBeenCalledTimes(1);
+  const ids = new Set([id]);
+  for (const [path, actor] of [
+    [base, peer],
+    [other, owner],
+  ] as const) {
+    const result = await add(path, actor);
+    expect(result.statusCode, result.body).toBe(201);
+    ids.add(result.json<{ id: string }>().id);
+  }
+  expect(ids.size).toBe(3);
+  const ordinary = await cloud.inject({
+    method: "POST",
+    url: base + "/sources",
+    headers: auth(owner),
+    payload: {
+      kind: "web_page",
+      idempotencyKey: "web-key",
+      bibliography: {
+        url: { value: "https://example.org/web", state: "confirmed" },
+      },
+      details: { submittedUrl: "https://example.org/web" },
+    },
+  });
+  expect(ordinary.statusCode, ordinary.body).toBe(201);
+  expect((await add(base, owner, "web-key")).statusCode).toBe(409);
+  expect((await upload(base, owner, "file-key")).statusCode).toBe(201);
+  expect((await add(base, owner, "file-key")).statusCode).toBe(409);
+  expect((await upload(base, owner, payload.idempotencyKey)).statusCode).toBe(
+    409,
+  );
+  expect(publicPdfReader).toHaveBeenCalledTimes(3);
 });
 
 async function pairedPdfClient(owner: string) {
