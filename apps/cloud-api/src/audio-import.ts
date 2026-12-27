@@ -177,6 +177,7 @@ export function registerAudioRoutes(
     },
     analysis: Omit<AudioAssetManifest, "playbackSha256">,
     bytes: Buffer,
+    waveformDetail: string | undefined,
   ) => {
     const { projectId } = ProjectParams.parse(request.params);
     const actor = writes.get(request);
@@ -202,16 +203,23 @@ export function registerAudioRoutes(
       }),
       analysis,
       bytes,
+      waveformDetail,
     );
   };
 
   app.post(
     base + "/from-file",
-    // Allow bounded detailed peaks alongside the unchanged maximum preview.
+    // The largest preview, its 256 peaks and the fixed-size waveform detail.
     { bodyLimit: 400 * 1024 },
     async (request, reply) => {
-      const { peaks, durationMs, originalSha256, previewBase64, ...metadata } =
-        AudioFileImportSchema.parse(request.body);
+      const {
+        peaks,
+        durationMs,
+        originalSha256,
+        previewBase64,
+        waveformDetail,
+        ...metadata
+      } = AudioFileImportSchema.parse(request.body);
       if (dependencies.browserAuth && metadata.localFile)
         throw localFilesUnavailableInPilot();
       const preview = Buffer.from(previewBase64, "base64");
@@ -234,6 +242,7 @@ export function registerAudioRoutes(
           mimeType: "audio/wav",
         },
         preview,
+        waveformDetail,
       );
       return reply.code(201).send(source);
     },
@@ -252,7 +261,7 @@ export function registerAudioRoutes(
           413,
           "This audio exceeds the import size limit.",
         );
-      const analysis = await prepareAudio(bytes);
+      const { waveformDetail, ...analysis } = await prepareAudio(bytes);
       const source = await publish(
         request,
         { ...metadata, url: canonicalUrl },
@@ -262,6 +271,7 @@ export function registerAudioRoutes(
           origin: { kind: "url" },
         },
         bytes,
+        waveformDetail,
       );
       return reply.code(201).send(source);
     } catch (error) {
@@ -280,6 +290,16 @@ export function registerAudioRoutes(
     const { projectId, sourceId } = SourceParams.parse(request.params);
     reply.header("Cache-Control", "private, no-store");
     return catalog.library.getAudioManifest(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+  });
+
+  app.get(base + "/:sourceId/waveform", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    reply.header("Cache-Control", "private, no-store");
+    return catalog.library.getAudioWaveform(
       await authenticate(request),
       projectId,
       sourceId,

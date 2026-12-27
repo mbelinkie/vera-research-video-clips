@@ -33,6 +33,7 @@ import {
   projectPath,
   readResearch,
   researchRequest,
+  setSourceHidden,
   ResearchScopeError,
   ResearchRequestError,
   type ResearchAuth,
@@ -1402,6 +1403,15 @@ export function ResearchProject({
               key={source.id}
               onBack={onCloseSource}
               headingRef={sourceHeading}
+              onHide={
+                canHide
+                  ? async (signal) => {
+                      await setSourceHidden(request, source, true, signal);
+                      bump();
+                      onCloseSource();
+                    }
+                  : undefined
+              }
               openSelection={audioTarget}
               transcriptController={audioTranscripts}
               request={request}

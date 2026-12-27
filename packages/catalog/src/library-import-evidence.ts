@@ -64,8 +64,8 @@ export async function copySourceEvidence(
   // Copy completed evidence, not another project's transient recognition lease
   // or failure. Empty verified recognition is a result just like words.
   await tx.query(
-    `INSERT INTO library_audio_assets(project_id,source_id,object_version_id,playback_sha256,byte_size,mime_type,manifest,speech_transcript,speech_state,speech_identity,published_project_id,published_owner_id)
-    SELECT $1,$2,object_version_id,playback_sha256,byte_size,mime_type,manifest,speech_transcript,
+    `INSERT INTO library_audio_assets(project_id,source_id,object_version_id,playback_sha256,byte_size,mime_type,manifest,waveform_detail,speech_transcript,speech_state,speech_identity,published_project_id,published_owner_id)
+    SELECT $1,$2,object_version_id,playback_sha256,byte_size,mime_type,manifest,waveform_detail,speech_transcript,
       CASE WHEN speech_state='no_speech' THEN 'no_speech' ELSE 'pending' END,
       CASE WHEN speech_state='no_speech' THEN speech_identity END,
       coalesce(published_project_id,project_id),coalesce(published_owner_id,source_id)

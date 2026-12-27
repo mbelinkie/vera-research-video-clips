@@ -1,3 +1,4 @@
+import { syntheticSound } from "./sound-fixture.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 /**
  * Fixed sample data for the design-fidelity app host (RS-DF-01, #249). It
@@ -14,7 +15,6 @@ import type {
 } from "@research-video/catalog";
 import { prepareStill } from "@research-video/media/still-images";
 import {
-  audioPeakCount,
   TranscriptionJobPayloadSchema,
   type ClaimedTranscriptionJob,
   type CreateItemRequest,
@@ -419,51 +419,23 @@ export const SAMPLE_STILLS = [
 ] as const;
 
 /**
- * The interview's kept audio (RS-DF-18, #261), published through the
- * catalog's own audio path so the Sources view opens a real waveform. The
- * waveform is a fixed synthetic shape. The kept recording has the same
- * duration as the manifest, so Sound transport is genuinely playable.
+ * The interview's kept audio (RS-DF-18, #261), published through the catalog's
+ * own audio path so the Sources view opens a waveform and a recording of the
+ * same length.
  */
-function sampleAudioAnalysis(durationMs: number) {
-  return {
-    durationMs,
-    peaks: Array.from(
-      { length: audioPeakCount(durationMs) },
-      (_, index) =>
-        Math.round((0.35 + 0.3 * Math.sin(index / 5) ** 2) * 1000) / 1000,
-    ),
-    playbackDurationMs: durationMs,
-    origin: { kind: "url" as const },
-    mimeType: "audio/wav" as const,
-  };
-}
-
-/** Synthetic PCM, 8 kHz, mono, 8-bit; no real recording or external fetch. */
-export function sampleAudioPlayback(durationMs: number, silence = false) {
-  const dataSize = durationMs * 8;
-  const wav = Buffer.alloc(44 + dataSize, 128);
-  wav.write("RIFF", 0, "ascii");
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8, "ascii");
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24);
-  wav.writeUInt32LE(8000, 28);
-  wav.writeUInt16LE(1, 32);
-  wav.writeUInt16LE(8, 34);
-  wav.write("data", 36, "ascii");
-  wav.writeUInt32LE(dataSize, 40);
-  if (!silence) {
-    const second = Buffer.from(
-      Array.from({ length: 8000 }, (_, i) =>
-        Math.round(128 + 32 * Math.sin((i * Math.PI * 440) / 8000)),
-      ),
-    );
-    for (let offset = 44; offset < wav.length; offset += second.length)
-      second.copy(wav, offset);
-  }
-  return wav;
+function interviewAudio(durationMs: number) {
+  const sound = syntheticSound(durationMs);
+  return [
+    {
+      durationMs,
+      peaks: sound.peaks,
+      playbackDurationMs: durationMs,
+      origin: { kind: "url" as const },
+      mimeType: "audio/wav" as const,
+    },
+    sound.recording(),
+    sound.waveformDetail,
+  ] as const;
 }
 
 /** Create the sample project for `actor`. Runs once, in order, at host start. */
@@ -530,10 +502,7 @@ export async function seedSampleProject(
             creators[creator],
             project.id,
             { ...source, idempotencyKey: `fidelity-audio:${key}` },
-            sampleAudioAnalysis(
-              (source.details as { durationMs: number }).durationMs,
-            ),
-            sampleAudioPlayback(
+            ...interviewAudio(
               (source.details as { durationMs: number }).durationMs,
             ),
           )
@@ -662,6 +631,7 @@ export async function seedSampleProject(
   }
   pinClock(null);
   return {
+    creators,
     project,
     pageSourceId: ids.get("shade-came-back")!,
     hearingSourceId: ids.get("council-hearing")!,

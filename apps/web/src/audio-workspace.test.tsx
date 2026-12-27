@@ -156,6 +156,7 @@ function fakeRead(
     if (path.includes("/items?")) return Response.json([saved]);
     if (path.endsWith("/members") || path.endsWith("/clip-tags"))
       return Response.json([]);
+    if (path.endsWith("/waveform")) return Response.json({ detail: null });
     if (path.endsWith("/audio/" + sourceId)) return Response.json(manifest);
     throw new Error("Unexpected request " + path);
   });
@@ -333,7 +334,9 @@ describe("approved Sound layout values", () => {
       const bound = () =>
         panel.find('[aria-label="In handle"]').getAttribute("aria-valuenow");
       expect(bound()).toBe("500");
-      await act(async () => panel.click(panel.find('[aria-label="In later"]')));
+      await act(async () =>
+        panel.click(panel.find('[aria-label="In a little later"]')),
+      );
       expect(bound()).toBe("600");
       await panel.rerender(workspace(request, true, { ...target }));
       expect(bound()).toBe("600");
@@ -622,10 +625,14 @@ describe("live automatic Sound workspace", () => {
         writer.host
           .querySelector(".audio-overview")
           ?.getAttribute("aria-valuemax"),
-      ).toBe("1000");
+      ).toBe("12000");
+      // Opens on the part that still plays; the strip shows the whole sound.
       expect(
-        writer.host.querySelector(".audio-window-times")?.textContent,
-      ).toBe("0:00.0 – 0:01.0");
+        writer.host.querySelector(".audio-window-start")?.textContent,
+      ).toBe("0:00.0");
+      expect(writer.host.querySelector(".audio-window-end")?.textContent).toBe(
+        "0:01.0",
+      );
       expect(writer.host.querySelector(".audio-range-handle")).toBeNull();
       expect(writer.host.querySelector(".audio-saved-play")).toBeNull();
       expect(writer.host.querySelector('input[type="file"]')).not.toBeNull();

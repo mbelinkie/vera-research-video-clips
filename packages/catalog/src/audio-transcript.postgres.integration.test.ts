@@ -9,6 +9,8 @@ import {
   runCloudMigrations,
 } from "@research-video/db-cloud";
 import {
+  AudioWaveformDetailCount,
+  encodeAudioWaveformDetail,
   CreateSourceRequestSchema,
   AudioTranscriptClaimSchema,
   type AudioTranscriptIdentity,
@@ -115,7 +117,10 @@ it.skipIf(!enabled)(
         model: "fixture",
         segments: [{ startMs: 100, endMs: 500, text: "First verified result" }],
       };
-      const create = () =>
+      const waveformDetail = encodeAudioWaveformDetail(
+        Array.from({ length: AudioWaveformDetailCount }, (_, i) => (i % 9) / 8),
+      );
+      const create = (detail?: string) =>
         left.library.publishAudio(
           owner,
           project.id,
@@ -135,6 +140,7 @@ it.skipIf(!enabled)(
             mimeType: "audio/wav",
           },
           bytes,
+          detail,
         );
       const legacy = await create();
       const source = await create();
@@ -163,6 +169,23 @@ it.skipIf(!enabled)(
       expect(
         await right.library.getAudioTranscript(editor, project.id, legacy.id),
       ).toEqual(transcript);
+      // A sound saved before this change opens with its own 256 peaks. A new
+      // one keeps that same strict manifest, with its detail stored beside it.
+      const detailed = await create(waveformDetail);
+      const manifests = await Promise.all(
+        [legacy, detailed].map(({ id }) =>
+          right.library.getAudioManifest(editor, project.id, id),
+        ),
+      );
+      expect(manifests[1]).toEqual(manifests[0]);
+      expect(manifests[0]!.peaks).toHaveLength(256);
+      expect(
+        await right.library.getAudioWaveform(editor, project.id, legacy.id),
+      ).toEqual({ detail: null });
+      expect(
+        await right.library.getAudioWaveform(editor, project.id, detailed.id),
+      ).toEqual({ detail: waveformDetail });
+      await expect(create("AAAA")).rejects.toThrow();
 
       const claim = (
         catalog: SharedProjectCatalog,

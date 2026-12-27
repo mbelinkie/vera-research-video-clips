@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   audioPointerTime,
-  audioVisiblePeaks,
+  audioBarsPath,
+  audioRangeView,
   audioWindow,
   moveAudioBound,
   validAudioRange,
@@ -41,13 +42,49 @@ describe("Sound range and viewport", () => {
       startMs: 1740000,
       endMs: duration,
     });
-    const peaks = Array.from({ length: 256 }, (_, i) => i / 256);
-    const bins = audioVisiblePeaks(peaks, duration, {
-      startMs: 1000000,
-      endMs: 1001000,
+  });
+  it("opens on about a minute around a selection", () => {
+    const duration = 1800000;
+    expect(audioRangeView({ startMs: 70400, endMs: 77200 }, duration)).toEqual({
+      startMs: 50000,
+      endMs: 110000,
     });
-    expect(bins.length).toBeLessThanOrEqual(2);
-    expect(bins.reduce((sum, bin) => sum + bin.width, 0)).toBeCloseTo(100);
-    expect(bins.every((bin) => bin.peak === peaks[bin.index])).toBe(true);
+    expect(audioRangeView({ startMs: 1000, endMs: 3000 }, duration)).toEqual({
+      startMs: 0,
+      endMs: 60000,
+    });
+    expect(audioRangeView({ startMs: 0, endMs: duration }, duration)).toEqual({
+      startMs: 0,
+      endMs: duration,
+    });
+    expect(audioRangeView({ startMs: 2000, endMs: 4000 }, 12000)).toEqual({
+      startMs: 0,
+      endMs: 12000,
+    });
+  });
+  it("draws one thin bar every 3 px from the stored peaks alone", () => {
+    const duration = 1800000;
+    const minute = { startMs: 50000, endMs: 110000 };
+    const heights = (peaks: readonly number[], window = minute) =>
+      [
+        ...audioBarsPath(peaks, duration, window, 388, 100).matchAll(
+          /M(\d+) ([\d.]+)V([\d.]+)/gu,
+        ),
+      ].map((bar) => [Number(bar[1]), Number(bar[3]) - Number(bar[2])]);
+    const detail = Array.from({ length: 16384 }, (_, i) => (i % 17) / 16);
+    const bars = heights(detail);
+    expect(bars).toHaveLength(129);
+    expect(bars.slice(0, 3).map(([x]) => x)).toEqual([1, 4, 7]);
+    // A minute of a half-hour sound still rises and falls bar by bar.
+    expect(
+      new Set(bars.map(([, height]) => Math.round(height!))).size,
+    ).toBeGreaterThan(10);
+    // An older sound's 256 peaks repeat; nothing between them is made up.
+    const coarse = Array.from({ length: 256 }, (_, i) => (i % 2 ? 0.25 : 0.75));
+    expect(
+      new Set(heights(coarse).map(([, height]) => Math.round(height!))),
+    ).toEqual(new Set([23, 69]));
+    expect(heights(detail, { startMs: 0, endMs: duration })).toHaveLength(129);
+    expect(audioBarsPath([], duration, minute, 388, 100)).toBe("");
   });
 });

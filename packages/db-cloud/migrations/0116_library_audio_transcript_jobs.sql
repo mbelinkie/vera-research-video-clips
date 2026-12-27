@@ -1,6 +1,9 @@
 -- Old verified speech_transcript values are authoritative; other old assets
 -- begin pending. Never regenerate an already completed transcript.
 ALTER TABLE library_audio_assets
+  -- Optional fine waveform peaks (16,384 bytes as base64). Kept out of the
+  -- strict manifest so installed apps and a rolled-back server still read it.
+  ADD COLUMN waveform_detail text CHECK (length(waveform_detail) = 21848),
   ADD COLUMN speech_state text NOT NULL DEFAULT 'pending'
     CHECK (speech_state IN ('pending', 'no_speech', 'unavailable')),
   ADD COLUMN speech_attempt integer NOT NULL DEFAULT 0 CHECK (speech_attempt >= 0),

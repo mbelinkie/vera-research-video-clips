@@ -13,6 +13,8 @@ import {
 import { z } from "zod";
 import {
   AudioAssetManifestSchema,
+  AudioWaveformSchema,
+  decodeAudioWaveformDetail,
   AudioSpeechTranscriptSchema,
   AudioTranscriptStatusSchema,
   type AudioTranscriptStatus as TranscriptJobStatus,
@@ -31,7 +33,9 @@ import {
 } from "@research-video/transcript";
 import {
   AudioPlayer,
+  PlayIcon,
   audioRoles,
+  clockTenths,
   soundTime,
   type AudioRange,
 } from "./audio-player.tsx";
@@ -126,9 +130,7 @@ export function AudioTranscriptStatus({
           ? "No speech"
           : unavailable
             ? "Transcript unavailable"
-            : status?.active
-              ? "Transcribing…"
-              : "Transcript pending"}
+            : "Transcript pending"}
       </strong>
       <p>
         {silent
@@ -215,6 +217,99 @@ function SoundTimeInput({
   );
 }
 
+function SoundMenu({
+  actions,
+}: {
+  actions: readonly { label: string; busy: boolean; run(): void }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    const outside = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  function close() {
+    setOpen(false);
+    button.current?.focus();
+  }
+  return (
+    <div
+      className="audio-original-menu"
+      ref={root}
+      onKeyDown={(event) => {
+        if (!open) return;
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          close();
+        } else if (event.key === "Tab") setOpen(false);
+        else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const items = Array.from(
+            root.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ??
+              [],
+          );
+          const at = items.indexOf(document.activeElement as HTMLElement);
+          items[
+            (at + (event.key === "ArrowDown" ? 1 : -1) + items.length) %
+              items.length
+          ]?.focus();
+        }
+      }}
+    >
+      <button
+        type="button"
+        ref={button}
+        aria-label="More for this sound"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        ⋯
+      </button>
+      {open && (
+        <div role="menu">
+          {actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              role="menuitem"
+              disabled={action.busy}
+              onClick={() => {
+                close();
+                action.run();
+              }}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function savedDetails(item: Extract<LibraryItem, { kind: "audio" }>) {
+  const { role, speaker, text, title } = item.content;
+  return [
+    role && audioRoles[role],
+    speaker,
+    text !== title && text,
+    item.notes,
+    item.topics.join(" · "),
+  ].filter((detail): detail is string => Boolean(detail));
+}
+
+/** "6.8 s"; exact milliseconds only when the bounds are that fine. */
+function soundLength(ms: number) {
+  return `${(ms / 1000).toFixed(ms % 100 === 0 ? 1 : 3)} s`;
+}
+
 type Selection = AudioRange & {
   excerpt?: (AudioRange & { text: string }) | undefined;
 };
@@ -231,6 +326,7 @@ export function AudioWorkspace({
   openSelection,
   transcriptController,
   onBack,
+  onHide,
   headingRef,
 }: {
   request: ResearchRequest;
@@ -244,6 +340,8 @@ export function AudioWorkspace({
   openSelection?: AudioSelectionTarget | undefined;
   transcriptController?: AudioTranscriptController | undefined;
   onBack?: (() => void) | undefined;
+  /** Hides the source for the whole project; only for those who may. */
+  onHide?: ((signal: AbortSignal) => Promise<void>) | undefined;
   headingRef?: RefObject<HTMLHeadingElement | null> | undefined;
 }) {
   const { id, projectId } = source;
@@ -338,6 +436,21 @@ export function AudioWorkspace({
     true,
     sourceRetry,
   );
+  // Sounds saved before fine detail was kept, or a failed read, fall back to
+  // the manifest's own peaks.
+  const loadPeaks = useCallback(
+    async (signal: AbortSignal) => {
+      const { detail } = await readResearch(
+        request,
+        path + "/waveform",
+        AudioWaveformSchema,
+        { signal },
+      );
+      return detail === null ? null : decodeAudioWaveformDetail(detail);
+    },
+    [request, path],
+  );
+  const { data: detailPeaks } = useResearchRead(loadPeaks, Boolean(manifest));
   useEffect(() => {
     if (
       !manifest ||
@@ -571,15 +684,26 @@ export function AudioWorkspace({
   }
   function mark(bound: AudioBound) {
     const audio = player.current;
-    if (manifest && audio && audio.readyState > 0)
-      editBounds(
-        moveAudioBound(
-          selection,
-          bound,
-          Math.round(audio.currentTime * 1000),
-          manifest.durationMs,
-        ),
-      );
+    if (!manifest || !audio || audio.readyState === 0) return;
+    const now = Math.min(
+      manifest.durationMs,
+      Math.round(audio.currentTime * 1000),
+    );
+    // Out before In would be no selection; In after Out starts a new one.
+    if (bound === "endMs" && now <= selection.startMs) return;
+    if (bound === "startMs" && now >= selection.endMs) {
+      if (now < manifest.durationMs)
+        editBounds({
+          startMs: now,
+          endMs: Math.min(manifest.durationMs, now + 5000),
+        });
+      return;
+    }
+    editBounds({
+      startMs: selection.startMs,
+      endMs: selection.endMs,
+      [bound]: now,
+    });
   }
   function selectWords(
     anchor: TranscriptSelectionBoundary,
@@ -681,6 +805,26 @@ export function AudioWorkspace({
   const findOriginal = () =>
     reference ? void original.relink() : filePicker.current?.click();
   const canFindOriginal = canWrite && (!reference || Boolean(original.path));
+  const canRelink =
+    manifest?.origin.kind === "file" && canFindOriginal && !missingOriginal;
+  const [hiding, setHiding] = useState(false);
+  const hideRequest = useResearchMutation();
+  async function hide() {
+    if (!onHide || hideRequest.current) return;
+    const controller = new AbortController();
+    hideRequest.current = controller;
+    setHiding(true);
+    setError("");
+    try {
+      await onHide(controller.signal);
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setError(researchError(caught, "Could not hide the source."));
+    } finally {
+      hideRequest.current = null;
+      if (!controller.signal.aborted) setHiding(false);
+    }
+  }
   const keywords = useProjectKeywords(
     request,
     projectId,
@@ -779,49 +923,52 @@ export function AudioWorkspace({
         </h2>
         <span className="audio-heading-kind">
           Audio
-          {manifest ? ` · ${soundTime(manifest.durationMs).split(".")[0]}` : ""}
+          {manifest
+            ? ` · ${clockTenths(manifest.durationMs).split(".")[0]}`
+            : ""}
         </span>
-        <details className="audio-original-menu">
-          <summary aria-label="Sound actions">⋯</summary>
-          {manifest?.origin.kind === "file" &&
-          canFindOriginal &&
-          !missingOriginal ? (
-            <button
-              type="button"
-              disabled={relinking || original.pending}
-              onClick={findOriginal}
-            >
-              Find the file…
-            </button>
-          ) : (
-            <span>No actions available</span>
-          )}
-        </details>
+        {(canRelink || onHide) && (
+          <SoundMenu
+            actions={[
+              ...(canRelink
+                ? [
+                    {
+                      label: "Relink the original file…",
+                      busy: relinking || original.pending,
+                      run: findOriginal,
+                    },
+                  ]
+                : []),
+              ...(onHide
+                ? [{ label: "Hide this source", busy: hiding, run: hide }]
+                : []),
+            ]}
+          />
+        )}
       </header>
       {missingOriginal && manifest && (
         <div className="audio-missing-original" role="status">
           <span>
-            The original file has moved. You can still listen to{" "}
+            {canFindOriginal
+              ? "The original file has moved."
+              : "The original file isn’t on this computer."}{" "}
+            You can still listen to{" "}
             {manifest.playbackDurationMs === 15000
               ? "the first 15 seconds"
               : `the first ${soundTime(manifest.playbackDurationMs)}`}{" "}
             here.{" "}
             {canFindOriginal
               ? "Find the file to hear the rest and log clips."
-              : "The full recording is not available here."}
+              : "The rest plays where the file is kept."}
           </span>
           {canFindOriginal && (
             <button
               type="button"
+              className="audio-find"
               disabled={relinking || original.pending}
               onClick={findOriginal}
             >
               Find the file…
-            </button>
-          )}
-          {reference && original.status === "unavailable" && (
-            <button type="button" onClick={original.refresh}>
-              Check again
             </button>
           )}
         </div>
@@ -942,6 +1089,7 @@ export function AudioWorkspace({
                 request={request}
                 path={path}
                 manifest={manifest}
+                peaks={detailPeaks ?? undefined}
                 player={player}
                 file={file}
                 originalUrl={original.url}
@@ -999,7 +1147,7 @@ export function AudioWorkspace({
                   <h3>New clip</h3>
                   <span>
                     {validRange
-                      ? `${(selection.endMs - selection.startMs) / 1000} s`
+                      ? soundLength(selection.endMs - selection.startMs)
                       : "—"}
                   </span>
                 </div>
@@ -1012,7 +1160,9 @@ export function AudioWorkspace({
                       <div className="audio-nudge">
                         <button
                           type="button"
-                          aria-label={(index ? "Out" : "In") + " earlier"}
+                          aria-label={
+                            (index ? "Out" : "In") + " a little earlier"
+                          }
                           onClick={() =>
                             editBounds(
                               moveAudioBound(
@@ -1039,7 +1189,9 @@ export function AudioWorkspace({
                         />
                         <button
                           type="button"
-                          aria-label={(index ? "Out" : "In") + " later"}
+                          aria-label={
+                            (index ? "Out" : "In") + " a little later"
+                          }
                           onClick={() =>
                             editBounds(
                               moveAudioBound(
@@ -1077,6 +1229,7 @@ export function AudioWorkspace({
                     <input
                       name="speaker"
                       value={speaker}
+                      placeholder="Optional"
                       maxLength={300}
                       onChange={(event) => {
                         setSpeaker(event.target.value);
@@ -1108,6 +1261,7 @@ export function AudioWorkspace({
                     rows={1}
                     name="note"
                     value={notes}
+                    placeholder="Optional"
                     maxLength={20000}
                     onChange={(event) => {
                       setNotes(event.target.value);
@@ -1165,7 +1319,7 @@ export function AudioWorkspace({
         {openError && <p role="alert">{openError}</p>}
         {error && <p role="alert">{error}</p>}
         {message && <p role="status">{message}</p>}
-        <section aria-label="Saved audio selections">
+        <section className="audio-logged" aria-label="Saved audio selections">
           <h3>
             Logged from this sound
             {page === 0 && selections.data
@@ -1180,9 +1334,6 @@ export function AudioWorkspace({
               </button>
             </p>
           )}
-          {selections.data?.length === 0 && (
-            <p className="muted">No clips logged yet.</p>
-          )}
           {Boolean(selections.data?.length) && (
             <ul className="audio-selections">
               {selections.data?.map(
@@ -1191,6 +1342,7 @@ export function AudioWorkspace({
                     <li key={item.id}>
                       <button
                         type="button"
+                        title={savedDetails(item).join("\n") || undefined}
                         aria-description={recordAuthorDescription(
                           item.createdBy,
                           userId,
@@ -1230,12 +1382,9 @@ export function AudioWorkspace({
                             </time>
                           )}
                         </span>
-                        <span>
-                          {soundTime(item.content.startMs)} –{" "}
-                          {soundTime(item.content.endMs)}
-                          {item.content.role
-                            ? ` · ${audioRoles[item.content.role]}`
-                            : ""}
+                        <span className="audio-saved-range">
+                          {clockTenths(item.content.startMs)} –{" "}
+                          {clockTenths(item.content.endMs)}
                         </span>
                         {!missingOriginal && manifest && (
                           <button
@@ -1253,24 +1402,17 @@ export function AudioWorkspace({
                               savedPlayback.current?.(item.content)
                             }
                           >
-                            ▶
+                            <PlayIcon size={11} />
                           </button>
                         )}
                       </div>
-                      {item.content.speaker && <p>{item.content.speaker}</p>}
-                      {item.content.text &&
-                        item.content.text !== item.content.title && (
-                          <details className="audio-saved-excerpt">
-                            <summary>Transcript excerpt</summary>
-                            <p>{item.content.text}</p>
-                          </details>
-                        )}
-                      {item.notes && <p>{item.notes}</p>}
-                      {item.topics.length > 0 && (
-                        <p className="research-topics">
-                          {item.topics.join(" · ")}
+                      {/* The card is the approved two lines; the Library
+                          shows the rest, and it is read out and on hover here. */}
+                      {savedDetails(item).map((detail, index) => (
+                        <p key={index} className="audio-saved-detail">
+                          {detail}
                         </p>
-                      )}
+                      ))}
                     </li>
                   ),
               )}

@@ -9,7 +9,8 @@
 
 import {
   AudioPeakCount,
-  audioPeakCount,
+  AudioWaveformDetailCount,
+  encodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -33,6 +34,7 @@ export type AudioBufferLike = {
 type AudioAnalysis = {
   durationMs: number;
   peaks: number[];
+  waveformDetail: string;
 };
 
 export type PreparedLocalAudio = AudioAnalysis & {
@@ -375,9 +377,9 @@ function analyzeDecodedAudio(decoded: AudioBufferLike): AudioAnalysis {
 
   return {
     durationMs: Math.max(1, Math.round(durationSeconds * 1_000)),
-    peaks: extractWaveformPeaks(
-      channels,
-      audioPeakCount(durationSeconds * 1000),
+    peaks: extractWaveformPeaks(channels),
+    waveformDetail: encodeAudioWaveformDetail(
+      extractWaveformPeaks(channels, AudioWaveformDetailCount),
     ),
   };
 }

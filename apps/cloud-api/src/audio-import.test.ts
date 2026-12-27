@@ -8,6 +8,8 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   AudioPeakCount,
+  AudioWaveformDetailCount,
+  encodeAudioWaveformDetail,
   MaxAudioBytes,
   type AudioSpeechTranscript,
   AudioTranscriptClaimSchema,
@@ -27,6 +29,9 @@ const durationMs = 25_000;
 const peaks = Array.from(
   { length: AudioPeakCount },
   (_, i) => i / AudioPeakCount,
+);
+const waveformDetail = encodeAudioWaveformDetail(
+  Array.from({ length: AudioWaveformDetailCount }, (_, i) => (i % 256) / 255),
 );
 const originalSha256 = "f".repeat(64);
 const sourceUrl = "https://audio.example.org/room-tone.wav";
@@ -57,6 +62,7 @@ const prepare = vi.fn(async (_bytes: Buffer) => ({
   mimeType: "audio/wav" as const,
   durationMs,
   peaks,
+  waveformDetail,
 }));
 
 const publicTranscriber = vi.fn(async (_sourceId: string, bytes: Buffer) => ({
@@ -257,9 +263,12 @@ it("maps InvalidAudio from preparation to 422 without publishing", async () => {
     expect(await audioPublicationRows()).toEqual(before);
   } finally {
     reader.mockClear();
-    prepare
-      .mockReset()
-      .mockResolvedValue({ mimeType: "audio/wav", durationMs, peaks });
+    prepare.mockReset().mockResolvedValue({
+      mimeType: "audio/wav",
+      durationMs,
+      peaks,
+      waveformDetail,
+    });
   }
 });
 
@@ -427,6 +436,29 @@ it("publishes only the preview for a file and saves a named Library selection", 
     (await cloud.inject({ url: manifestPath, headers: auth(outsider) }))
       .statusCode,
   ).toBe(403);
+
+  // This import, like one from an app installed before #1006, sent no detail.
+  const waveform = (url: string, member: string) =>
+    cloud.inject({ url: url + "/waveform", headers: auth(member) });
+  const older = await waveform(manifestPath, viewer);
+  expect(older.statusCode, older.body).toBe(200);
+  expect(older.headers["cache-control"]).toBe("private, no-store");
+  expect(older.json()).toEqual({ detail: null });
+  expect((await waveform(manifestPath, outsider)).statusCode).toBe(403);
+  expect(
+    (await importFile("file-bad-detail", { waveformDetail: "AAAA" }))
+      .statusCode,
+  ).toBe(400);
+  const detailed = await importFile("file-detail", { waveformDetail });
+  expect(detailed.statusCode, detailed.body).toBe(201);
+  const detailedPath = `${audioPath}/${detailed.json().id}`;
+  expect((await waveform(detailedPath, viewer)).json()).toEqual({
+    detail: waveformDetail,
+  });
+  // The manifest an installed app parses strictly does not change.
+  expect(
+    (await cloud.inject({ url: detailedPath, headers: auth(viewer) })).json(),
+  ).toEqual(manifest.json());
 
   const playback = await cloud.inject({
     url: manifestPath + "/playback",

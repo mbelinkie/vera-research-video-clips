@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  audioPeakCount,
+  AudioPeakCount,
+  AudioWaveformDetailCount,
+  encodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -68,6 +70,7 @@ export class InvalidAudio extends Error {
 export async function preparePublicAudio(bytes: Buffer): Promise<{
   durationMs: number;
   peaks: number[];
+  waveformDetail: string;
   mimeType: PublicAudioMimeType;
 }> {
   const { pcm, durationMs, mimeType } = await decodeAudio(
@@ -76,11 +79,7 @@ export async function preparePublicAudio(bytes: Buffer): Promise<{
   );
   return {
     durationMs,
-    peaks: calculatePeaks(
-      pcm,
-      pcm.byteLength / PCM_BYTES_PER_SAMPLE,
-      audioPeakCount(durationMs),
-    ),
+    ...waveform(pcm),
     mimeType,
   };
 }
@@ -151,11 +150,7 @@ function referencePreview(
   return {
     durationMs,
     mimeType,
-    peaks: calculatePeaks(
-      pcm,
-      pcm.length / PCM_BYTES_PER_SAMPLE,
-      audioPeakCount(durationMs),
-    ),
+    ...waveform(pcm),
     preview,
   };
 }
@@ -532,6 +527,16 @@ function runFfmpeg(
   });
 }
 
+function waveform(pcm: Buffer) {
+  const samples = pcm.length / PCM_BYTES_PER_SAMPLE;
+  return {
+    peaks: calculatePeaks(pcm, samples, AudioPeakCount),
+    waveformDetail: encodeAudioWaveformDetail(
+      calculatePeaks(pcm, samples, AudioWaveformDetailCount),
+    ),
+  };
+}
+
 function calculatePeaks(
   pcm: Buffer,
   sampleCount: number,
@@ -550,9 +555,7 @@ function calculatePeaks(
         Math.abs(pcm.readInt16LE(sample * PCM_BYTES_PER_SAMPLE)) / 32_768;
       if (value > peak) peak = value;
     }
-    peaks[bin] = Number.isFinite(peak)
-      ? Math.round(Math.min(1, Math.max(0, peak)) * 1000) / 1000
-      : 0;
+    peaks[bin] = Number.isFinite(peak) ? Math.min(1, Math.max(0, peak)) : 0;
   }
   return peaks;
 }

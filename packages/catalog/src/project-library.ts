@@ -43,6 +43,7 @@ import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError, requirePermission } from "@research-video/auth";
 import {
   AudioAssetManifestSchema,
+  AudioWaveformDetailSchema,
   AudioSpeechTranscriptSchema,
   AudioTranscriptClaimRequestSchema,
   AudioTranscriptLeaseSchema,
@@ -1827,6 +1828,7 @@ export class ProjectLibrary {
     input: CreateSourceRequest,
     analysis: Omit<AudioAssetManifest, "playbackSha256">,
     bytes: Uint8Array,
+    waveformDetail?: string,
   ) {
     if (input.kind !== "audio" || !input.idempotencyKey)
       throw new CatalogConflictError(
@@ -1877,6 +1879,7 @@ export class ProjectLibrary {
       id,
       manifest,
       bytes,
+      AudioWaveformDetailSchema.optional().parse(waveformDetail),
     );
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
@@ -1906,6 +1909,20 @@ export class ProjectLibrary {
     const ref = await readAudioReference(this.db, projectId, sourceId);
     if (!ref) throw new CatalogNotFoundError("This source has no kept audio.");
     return ref.manifest;
+  }
+
+  /** Null for a sound saved before fine waveform detail was kept. */
+  async getAudioWaveform(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    const {
+      rows: [row],
+    } = await this.db.query<{ detail: string | null }>(
+      `SELECT waveform_detail AS detail FROM library_audio_assets
+       WHERE project_id=$1 AND source_id=$2`,
+      [projectId, sourceId],
+    );
+    if (!row) throw new CatalogNotFoundError("This source has no kept audio.");
+    return { detail: row.detail };
   }
 
   async publishLocalVisual(

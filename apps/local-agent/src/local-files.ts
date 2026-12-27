@@ -249,6 +249,7 @@ async function deriveRegistration(
     originalSha256: identity.sha256,
     durationMs: decoded.durationMs,
     peaks: decoded.peaks,
+    waveformDetail: decoded.waveformDetail,
     previewBase64: decoded.preview.toString("base64"),
     idempotencyKey: localFileRegistrationKey(localFile),
   };
@@ -641,6 +642,7 @@ export function registerLocalFileRoutes(
                   originalSha256: registration.originalSha256,
                   durationMs: registration.durationMs,
                   peaks: registration.peaks,
+                  waveformDetail: registration.waveformDetail,
                   previewBase64: registration.previewBase64,
                   idempotencyKey: registration.idempotencyKey,
                 },

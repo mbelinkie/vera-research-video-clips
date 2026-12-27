@@ -38,7 +38,9 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
   MaxAudioBytes,
-  AudioDetailedPeakCount,
+  AudioPeakCount,
+  AudioWaveformDetailCount,
+  decodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxSpeechWavBytes,
   type LibrarySource,
@@ -2443,10 +2445,15 @@ describe("files registered by reference", () => {
       durationMs: 300_000,
       playbackDurationMs: AudioPreviewLimitMs,
     });
-    expect(manifest.json().peaks).toHaveLength(AudioDetailedPeakCount);
+    expect(manifest.json().peaks).toHaveLength(AudioPeakCount);
     expect(
       manifest.json().peaks.every((peak: number) => peak > 0 && peak <= 1),
     ).toBe(true);
+    const waveform = await request(`/audio/${source.id}/waveform`, viewer);
+    expect(waveform.statusCode, waveform.body).toBe(200);
+    const detail = decodeAudioWaveformDetail(waveform.json().detail);
+    expect(detail).toHaveLength(AudioWaveformDetailCount);
+    expect(detail.every((peak) => peak > 0 && peak <= 1)).toBe(true);
     const playback = await request(`/audio/${source.id}/playback`, viewer);
     expect(playback.statusCode).toBe(200);
     expect(playback.rawPayload.length).toBe(44 + AudioPreviewLimitMs * 16);

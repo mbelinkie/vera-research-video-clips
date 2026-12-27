@@ -141,57 +141,54 @@ describe("Sound media transport", () => {
       await panel.unmount();
     }
   });
-  it("accepts real high-resolution peaks and bounds whole-source DOM work", async () => {
-    expect(AudioAssetManifestSchema.safeParse(manifest).success).toBe(true);
-    expect(
-      AudioAssetManifestSchema.safeParse({
-        ...manifest,
-        peaks: Array(8193).fill(0),
-      }).success,
-    ).toBe(false);
-    expect(
-      AudioAssetManifestSchema.safeParse({
-        ...manifest,
-        peaks: Array(8192).fill(1.1),
-      }).success,
-    ).toBe(false);
-    const dense = AudioAssetManifestSchema.parse({
-      ...manifest,
-      peaks: Array.from({ length: 8192 }, (_, i) => (i % 17) / 16),
-    });
-    const panel = await renderPanel(
-      <SoundWaveform
-        manifest={dense}
-        range={{ startMs: 70000, endMs: 76800 }}
-        position={0}
-        onSeek={vi.fn()}
-        onRange={vi.fn()}
-      />,
-    );
+  it("draws the fine detail beside an unchanged strict manifest", async () => {
+    // The shape installed apps parse: 256 peaks and nothing else.
+    for (const changed of [
+      { peaks: Array(8192).fill(0) },
+      { waveformDetail: "" },
+    ])
+      expect(
+        AudioAssetManifestSchema.safeParse({ ...manifest, ...changed }).success,
+      ).toBe(false);
+    const props = {
+      manifest,
+      range: { startMs: 70400, endMs: 77200 },
+      position: 0,
+      onSeek: vi.fn(),
+      onRange: vi.fn(),
+    };
+    const panel = await renderPanel(<SoundWaveform {...props} />);
     try {
-      const overview = panel.find('[aria-label="Whole sound overview"]');
-      expect(overview.getAttribute("aria-valuetext")).toBe(
-        "0:43.400 to 1:43.400",
+      const heights = () =>
+        new Set(
+          panel
+            .find(".audio-waveform-picture > svg path")
+            .getAttribute("d")!
+            .split("M")
+            .map((bar) => bar.split(" ")[1]),
+        ).size;
+      expect(
+        panel
+          .find('[aria-label="Whole sound overview"]')
+          .getAttribute("aria-valuetext"),
+      ).toBe("0:50.000 to 1:50.000");
+      expect(heights()).toBeLessThanOrEqual(2);
+      await panel.rerender(
+        <SoundWaveform
+          {...props}
+          peaks={Array.from({ length: 16384 }, (_, i) => (i % 17) / 16)}
+        />,
       );
+      expect(heights()).toBeGreaterThan(10);
+      // The same bars again, in violet, inside the selection only.
       expect(
-        overview.querySelectorAll(".audio-waveform-peaks span").length,
-      ).toBeLessThanOrEqual(256);
-      const bars = panel.host.querySelectorAll(
-        ".audio-editable-waveform .audio-waveform-peaks span",
+        panel.find(".audio-waveform-selection svg path").getAttribute("d"),
+      ).toBe(
+        panel.find(".audio-waveform-picture > svg path").getAttribute("d"),
       );
-      expect(bars.length).toBeGreaterThan(200);
-      expect(bars.length).toBeLessThanOrEqual(320);
-      expect(
-        panel.host.querySelectorAll(
-          ".audio-editable-waveform .audio-waveform-peaks .selected",
-        ).length,
-      ).toBeGreaterThan(0);
-      await act(async () => panel.click(panel.button("Whole sound")));
-      expect(
-        panel.host.querySelectorAll(
-          ".audio-editable-waveform .audio-waveform-peaks span",
-        ).length,
-      ).toBeLessThanOrEqual(320);
+      expect(panel.host.querySelectorAll(".audio-range-handle")).toHaveLength(
+        2,
+      );
     } finally {
       await panel.unmount();
     }
@@ -220,17 +217,12 @@ describe("Sound media transport", () => {
     try {
       const overview = panel.find('[aria-label="Whole sound overview"]');
       expect(overview.getAttribute("aria-valuetext")).toBe(
-        "16:12.500 to 17:12.500",
+        "16:20.000 to 17:20.000",
       );
       await act(async () => panel.click(panel.button("Fit selection")));
       expect(overview.getAttribute("aria-valuetext")).toBe(
-        "16:40.000 to 16:45.000",
+        "16:37.000 to 16:48.000",
       );
-      expect(
-        panel.host.querySelectorAll(
-          ".audio-editable-waveform .audio-waveform-peaks span",
-        ).length,
-      ).toBeLessThanOrEqual(2);
       expect(changed).not.toHaveBeenCalled();
       const handle = panel.find('[aria-label="In handle"]');
       const keyboard = Object.assign(

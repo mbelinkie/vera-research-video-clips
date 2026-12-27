@@ -9282,7 +9282,9 @@ test.describe("Research #276 live arrivals", () => {
       const saved = workspace.getByRole("region", {
         name: "Saved audio selections",
       });
-      await expect(saved.getByText("No clips logged yet.")).toBeVisible();
+      await expect(saved.getByRole("heading")).toHaveText(
+        "Logged from this sound · 0",
+      );
       // A file-backed preview alone cannot create a new clip in the approved Sound screen.
       await expect(
         workspace.getByText(

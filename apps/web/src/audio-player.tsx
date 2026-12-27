@@ -3,6 +3,7 @@ import { offReason } from "./off-reason.ts";
 import {
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,7 +21,8 @@ import type { ResearchRequest } from "./research-library-data.ts";
 import {
   validAudioRange,
   audioPointerTime,
-  audioVisiblePeaks,
+  audioBarsPath,
+  audioRangeView,
   audioWindow,
   moveAudioBound,
   type AudioBound,
@@ -53,35 +55,18 @@ export function AudioWaveform({
   manifest,
   range,
   position,
-  limitMs = manifest.durationMs,
 }: {
   manifest: AudioAssetManifest;
   range?: AudioRange | undefined;
   position?: number | undefined;
-  limitMs?: number;
 }) {
   const percent = (ms: number) =>
-    `${(Math.max(0, Math.min(ms, limitMs)) / limitMs) * 100}%`;
-  const peaks = useMemo(
-    () =>
-      audioVisiblePeaks(
-        manifest.peaks,
-        manifest.durationMs,
-        { startMs: 0, endMs: limitMs },
-        256,
-      ).map(({ peak, index }) => (
-        <span
-          key={index}
-          style={{ "--peak": `${Math.max(2, peak * 100)}%` } as CSSProperties}
-        />
-      )),
-    [manifest.peaks, manifest.durationMs, limitMs],
-  );
+    `${(Math.max(0, Math.min(ms, manifest.durationMs)) / manifest.durationMs) * 100}%`;
   return (
     <div
       className="audio-waveform"
       role="img"
-      aria-label={`Waveform, ${audioTime(limitMs)}`}
+      aria-label={`Waveform, ${audioTime(manifest.durationMs)}`}
     >
       {range && (
         <div
@@ -93,7 +78,12 @@ export function AudioWaveform({
         />
       )}
       <div className="audio-waveform-peaks" aria-hidden="true">
-        {peaks}
+        {manifest.peaks.map((peak, index) => (
+          <span
+            key={index}
+            style={{ "--peak": `${Math.max(2, peak * 100)}%` } as CSSProperties}
+          />
+        ))}
       </div>
       {position !== undefined && (
         <div
@@ -105,8 +95,66 @@ export function AudioWaveform({
   );
 }
 
+/** Times on the Sound screen's waveform, play row and cards: tenths. */
+export function clockTenths(ms: number) {
+  const tenths = Math.round(ms / 100);
+  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, "0")}`;
+}
+
+export function PlayIcon({
+  playing = false,
+  size,
+}: {
+  playing?: boolean;
+  size: number;
+}) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24">
+      <path
+        fill="currentColor"
+        d={playing ? "M6 5h4v14H6zM14 5h4v14h-4z" : "M7 4l13 8-13 8z"}
+      />
+    </svg>
+  );
+}
+
+function useWidth(ref: RefObject<HTMLElement | null>) {
+  const [width, setWidth] = useState(388);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setWidth(element.clientWidth || 388);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
+}
+
+function Bars({
+  d,
+  width,
+  height,
+}: {
+  d: string;
+  width: number;
+  height: number;
+}) {
+  return (
+    <svg aria-hidden="true" width={width} height={height}>
+      <path d={d} fill="none" />
+    </svg>
+  );
+}
+
+const overviewHeight = 26;
+const waveformHeight = 96;
+
 export function SoundWaveform({
   manifest,
+  peaks = manifest.peaks,
   range,
   position,
   onRange,
@@ -114,50 +162,54 @@ export function SoundWaveform({
   previewOnly = false,
 }: {
   manifest: AudioAssetManifest;
+  /** Fine detail when the sound has it, else the manifest's 256 peaks. */
+  peaks?: readonly number[] | undefined;
   range: AudioRange | undefined;
   position: number;
   onRange(range: AudioRange): void;
   onSeek(ms: number): void;
+  /** Without the original, open on the part that can still play. */
   previewOnly?: boolean;
 }) {
-  const duration = previewOnly
-    ? manifest.playbackDurationMs
-    : manifest.durationMs;
+  const duration = manifest.durationMs;
   const whole = { startMs: 0, endMs: duration };
-  const [viewport, setViewport] = useState(() =>
-    range && validAudioRange(range, duration)
-      ? audioWindow(
-          duration,
-          Math.max(60000, range.endMs - range.startMs),
-          (range.startMs + range.endMs) / 2,
-        )
-      : whole,
-  );
-  const priorRange = useRef(range);
+  const opening = () =>
+    previewOnly
+      ? { startMs: 0, endMs: Math.min(duration, manifest.playbackDurationMs) }
+      : range
+        ? audioRangeView(range, duration)
+        : whole;
+  const [view, setView] = useState(opening);
+  const moved = useRef(false);
+  const show = (next: AudioRange) => {
+    moved.current = true;
+    setView(next);
+  };
+  // Bring a new selection into view at a useful zoom. Moving one bound keeps
+  // the view the person chose while any of the selection still shows in it.
+  const shown = useRef(range);
   useEffect(() => {
-    const previous = priorRange.current;
-    priorRange.current = range;
-    // A new short selection in the whole-source view gets a useful zoom;
-    // preserve the user's current zoom while they adjust brackets.
-    if (
-      range &&
-      (!previous || previous.endMs - previous.startMs >= duration / 3) &&
-      range.endMs - range.startMs < duration / 3
-    ) {
-      setViewport(
-        audioWindow(
-          duration,
-          Math.max(60000, range.endMs - range.startMs),
-          (range.startMs + range.endMs) / 2,
-        ),
-      );
-    }
-  }, [range, duration]);
-  const view = audioWindow(
-    duration,
-    viewport.endMs - viewport.startMs,
-    (viewport.startMs + viewport.endMs) / 2,
-  );
+    if (!range) return;
+    const previous = shown.current;
+    shown.current = range;
+    const replaced =
+      previous &&
+      previous.startMs !== range.startMs &&
+      previous.endMs !== range.endMs;
+    const length = range.endMs - range.startMs;
+    setView((current) => {
+      const span = current.endMs - current.startMs;
+      const legible = span <= 60_000 || length >= span / 20;
+      const keep = replaced
+        ? range.startMs >= current.startMs &&
+          range.endMs <= current.endMs &&
+          legible
+        : range.startMs < current.endMs &&
+          range.endMs > current.startMs &&
+          (moved.current || legible);
+      return keep ? current : audioRangeView(range, duration);
+    });
+  }, [range?.startMs, range?.endMs, duration]);
   const span = view.endMs - view.startMs;
   const [preview, setPreview] = useState<AudioRange>();
   const drag = useRef<
@@ -170,44 +222,28 @@ export function SoundWaveform({
     | undefined
   >(undefined);
   const waveform = useRef<HTMLDivElement>(null);
+  const width = useWidth(waveform);
   const selection = preview ?? range;
-  const peaks = useMemo(
-    () =>
-      audioVisiblePeaks(manifest.peaks, manifest.durationMs, view).map(
-        ({ index, peak, left, width }) => (
-          <span
-            key={index}
-            className={
-              selection &&
-              left + width / 2 >=
-                ((selection.startMs - view.startMs) / span) * 100 &&
-              left + width / 2 <=
-                ((selection.endMs - view.startMs) / span) * 100
-                ? "selected"
-                : undefined
-            }
-            style={
-              {
-                position: "absolute",
-                left: left + "%",
-                width: width + "%",
-                "--peak": Math.max(2, peak * 100) + "%",
-              } as CSSProperties
-            }
-          />
-        ),
-      ),
-    [
-      manifest.peaks,
-      manifest.durationMs,
-      view.startMs,
-      view.endMs,
-      selection,
-      span,
-    ],
+  const overviewBars = useMemo(
+    () => audioBarsPath(peaks, duration, whole, width, overviewHeight),
+    [peaks, duration, width],
+  );
+  const bars = useMemo(
+    () => audioBarsPath(peaks, duration, view, width, waveformHeight),
+    [peaks, duration, view.startMs, view.endMs, width],
   );
   const pct = (ms: number) => ((ms - view.startMs) / span) * 100;
-  const pan = (ms: number) => setViewport(audioWindow(duration, span, ms));
+  const pan = (ms: number) => show(audioWindow(duration, span, ms));
+  const zoom = (next: number) =>
+    show(
+      audioWindow(
+        duration,
+        next,
+        range && range.startMs < view.endMs && range.endMs > view.startMs
+          ? (range.startMs + range.endMs) / 2
+          : (view.startMs + view.endMs) / 2,
+      ),
+    );
   function pointerTime(event: PointerEvent, window: AudioRange) {
     const box = event.currentTarget.getBoundingClientRect();
     return audioPointerTime(window, event.clientX, box.left, box.width);
@@ -238,10 +274,11 @@ export function SoundWaveform({
     setPreview(undefined);
   }
   return (
-    <>
+    <div className="audio-sound-waveform">
       <div
         className="audio-overview"
         aria-label="Whole sound overview"
+        title="The whole sound"
         role="slider"
         tabIndex={0}
         aria-valuemin={0}
@@ -268,24 +305,20 @@ export function SoundWaveform({
           }
         }}
       >
-        <AudioWaveform
-          manifest={manifest}
-          range={range}
-          position={position}
-          limitMs={duration}
-        />
+        <Bars d={overviewBars} width={width} height={overviewHeight} />
         <div
           className="audio-overview-window"
           style={{
-            left: (view.startMs / duration) * 100 + "%",
+            left: `min(${(view.startMs / duration) * 100}%, 100% - 5px)`,
             width: (span / duration) * 100 + "%",
           }}
         />
       </div>
       <div
-        className="audio-waveform audio-editable-waveform"
+        className="audio-editable-waveform"
         ref={waveform}
         tabIndex={0}
+        role="group"
         aria-label="Sound waveform"
         onPointerDown={(event) => {
           if (
@@ -297,28 +330,32 @@ export function SoundWaveform({
           onSeek(pointerTime(event, view));
         }}
       >
-        {selection &&
-          selection.endMs > view.startMs &&
-          selection.startMs < view.endMs && (
-            <div
-              className="audio-waveform-selection"
-              style={{
-                left: Math.max(0, pct(selection.startMs)) + "%",
-                right: Math.max(0, 100 - pct(selection.endMs)) + "%",
-              }}
-            />
-          )}
-        <div className="audio-waveform-peaks" aria-hidden="true">
-          {peaks}
+        <div
+          className="audio-waveform-picture"
+          role="img"
+          aria-label={`Waveform, ${audioTime(duration)}`}
+        >
+          <Bars d={bars} width={width} height={waveformHeight} />
+          {selection &&
+            selection.endMs > view.startMs &&
+            selection.startMs < view.endMs && (
+              <div
+                className="audio-waveform-selection"
+                style={{
+                  left: Math.max(0, pct(selection.startMs)) + "%",
+                  right: Math.max(0, 100 - pct(selection.endMs)) + "%",
+                }}
+              >
+                <div
+                  style={{
+                    marginLeft: `${(-Math.max(0, pct(selection.startMs)) / 100) * width}px`,
+                  }}
+                >
+                  <Bars d={bars} width={width} height={waveformHeight} />
+                </div>
+              </div>
+            )}
         </div>
-        {(!previewOnly || position > 0) &&
-          position >= view.startMs &&
-          position <= view.endMs && (
-            <div
-              className="audio-waveform-position"
-              style={{ left: pct(position) + "%" }}
-            />
-          )}
         {selection &&
           (["startMs", "endMs"] as const).map(
             (bound) =>
@@ -346,6 +383,7 @@ export function SoundWaveform({
                     const box = waveform.current?.getBoundingClientRect();
                     if (!box) return;
                     event.currentTarget.setPointerCapture(event.pointerId);
+                    moved.current = true;
                     drag.current = {
                       bound,
                       range: selection,
@@ -382,20 +420,21 @@ export function SoundWaveform({
                 />
               ),
           )}
+        {position >= view.startMs && position <= view.endMs && (
+          <div
+            className="audio-waveform-position"
+            style={{ left: pct(position) + "%" }}
+          />
+        )}
       </div>
       <div className="audio-zoom">
-        <span className="audio-window-times">
-          {soundTime(view.startMs)} – {soundTime(view.endMs)}
-        </span>
+        <span className="audio-window-start">{clockTenths(view.startMs)}</span>
+        <span className="audio-window-end">{clockTenths(view.endMs)}</span>
         <button
           type="button"
           aria-label="Zoom out"
           disabled={span >= duration}
-          onClick={() =>
-            setViewport(
-              audioWindow(duration, span * 2, (view.startMs + view.endMs) / 2),
-            )
-          }
+          onClick={() => zoom(span * 2)}
         >
           −
         </button>
@@ -403,15 +442,7 @@ export function SoundWaveform({
           type="button"
           aria-label="Zoom in"
           disabled={span <= Math.min(1000, duration)}
-          onClick={() =>
-            setViewport(
-              audioWindow(
-                duration,
-                Math.max(1000, span / 2),
-                (view.startMs + view.endMs) / 2,
-              ),
-            )
-          }
+          onClick={() => zoom(Math.max(1000, span / 2))}
         >
           +
         </button>
@@ -420,26 +451,27 @@ export function SoundWaveform({
             <button
               type="button"
               disabled={!range}
-              onClick={() =>
-                range &&
-                setViewport(
-                  audioWindow(
-                    duration,
-                    range.endMs - range.startMs,
-                    (range.startMs + range.endMs) / 2,
-                  ),
-                )
-              }
+              onClick={() => {
+                if (!range) return;
+                const room = Math.max(
+                  2000,
+                  (range.endMs - range.startMs) * 0.6,
+                );
+                show({
+                  startMs: Math.round(Math.max(0, range.startMs - room)),
+                  endMs: Math.round(Math.min(duration, range.endMs + room)),
+                });
+              }}
             >
               Fit selection
             </button>
-            <button type="button" onClick={() => setViewport(whole)}>
+            <button type="button" onClick={() => show(whole)}>
               Whole sound
             </button>
           </>
         )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -447,6 +479,7 @@ export function AudioPlayer({
   request,
   path,
   manifest,
+  peaks,
   file,
   originalUrl,
   range,
@@ -467,6 +500,7 @@ export function AudioPlayer({
   request: ResearchRequest;
   path: string;
   manifest: AudioAssetManifest;
+  peaks?: readonly number[] | undefined;
   file?: File | undefined;
   onOriginalError?: (() => void) | undefined;
   /** Completed availability checks; a newer one lets a failed original retry. */
@@ -698,6 +732,7 @@ export function AudioPlayer({
         <SoundWaveform
           key={path + (missingOriginal ? ":preview" : ":full")}
           manifest={manifest}
+          peaks={peaks}
           previewOnly={missingOriginal}
           range={missingOriginal ? undefined : range}
           position={position}
@@ -734,14 +769,14 @@ export function AudioPlayer({
                   .catch(() => setError("This recording could not be played."));
             }}
           >
-            {playing ? "❚❚" : "▶"}
+            <PlayIcon playing={playing} size={14} />
           </button>
           <output
             className="audio-current-time"
             aria-label="Current audio time"
           >
-            {soundTime(position)} /{" "}
-            {soundTime(manifest.durationMs).split(".")[0]}
+            {clockTenths(position)}{" "}
+            <span>/ {clockTenths(manifest.durationMs).split(".")[0]}</span>
           </output>
           {onMark && !missingOriginal && (
             <>

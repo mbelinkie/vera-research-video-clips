@@ -130,6 +130,22 @@ async function attachAudioEvidence(page: Page, state: string) {
   });
 }
 
+/** Thin bars every 3 px that rise and fall, drawn from the stored peaks. */
+async function expectWaveformBars(waveform: Locator) {
+  const drawn = await waveform.evaluate((element) => ({
+    width: element.clientWidth,
+    heights: [
+      ...element
+        .querySelector(":scope > svg path")!
+        .getAttribute("d")!
+        .matchAll(/M\d+ ([\d.]+)V([\d.]+)/gu),
+    ].map((bar) => Math.round(Number(bar[2]) - Number(bar[1]))),
+  }));
+  expect(drawn.heights).toHaveLength(Math.floor(drawn.width / 3));
+  expect(new Set(drawn.heights).size).toBeGreaterThan(3);
+  expect(Math.max(...drawn.heights)).toBeLessThanOrEqual(96);
+}
+
 async function research(
   page: Page,
   options: {
@@ -841,6 +857,12 @@ async function research(
         },
       });
     }
+    // Saved before fine waveform detail was kept: the 256 peaks still draw.
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/waveform`
+    )
+      return route.fulfill({ json: { detail: null } });
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
@@ -1151,10 +1173,7 @@ test("a second member plays a shared audio preview without the original", async 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
   await expect(workspace.locator(".audio-missing-original")).toHaveCount(1);
   await expect(workspace.locator(".audio-missing-original")).toContainText(
-    "shared preview (0:12.0)",
-  );
-  await expect(workspace.locator(".audio-missing-original")).toContainText(
-    "read any transcript and saved clips",
+    "The original file isn’t on this computer. You can still listen to the first 0:12.0 here.",
   );
   await expect(
     workspace.getByRole("img", { name: "Waveform, 0:32.000" }),
@@ -1389,7 +1408,7 @@ for (const surface of ["Library", "workspace"] as const) {
             detail.getByText("Original available on this Mac"),
           ).toBeVisible();
         else if (!persistent)
-          await expect(detail.getByLabel("Sound actions")).toBeVisible();
+          await expect(detail.getByLabel("More for this sound")).toBeVisible();
       } catch (error) {
         // Distinguish a guard regression from unrelated browser/setup failures.
         console.error(
@@ -9415,18 +9434,20 @@ for (const viewport of [
     await expect(
       saved.getByText("Other source selection", { exact: true }),
     ).toHaveCount(0);
-    await expect(row("Roleless interview")).toContainText("0:01.250–0:03.750");
+    await expect(row("Roleless interview")).toContainText("0:01.3 – 0:03.8");
     await expect(row("Roleless interview")).toContainText(
       "Evidence · Interview",
     );
-    await expect(row("Second range")).toContainText("0:04.125–0:06.875");
+    await expect(row("Second range")).toContainText("0:04.1 – 0:06.9");
     await expect(row("Roleless interview")).toContainText("Synthetic speaker");
     await expect(row("Roleless interview")).toContainText("Synthetic note");
     await expect(row("Ambient audio")).toContainText("Ambience");
     await expect(row("Second range")).toContainText("Room · Evidence");
     await attachAudioEvidence(page, "saved-role-snapshots");
 
-    await row("Second range").getByRole("button").click();
+    await row("Second range")
+      .getByRole("button", { name: "Second range", exact: true })
+      .click();
     await expect(form.getByLabel("In", { exact: true })).toHaveValue(
       "0:04.125",
     );
@@ -9450,9 +9471,7 @@ for (const viewport of [
     const form = workspace.locator("form.audio-form");
     const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
     await expect(waveform).toBeVisible();
-    await expect(
-      waveform.locator(".audio-waveform-peaks span").nth(4),
-    ).toHaveCSS("--peak", "50%");
+    await expectWaveformBars(waveform);
     await expect(
       workspace.getByText("Transcript pending", { exact: true }),
     ).toBeVisible();
@@ -9587,20 +9606,14 @@ for (const viewport of [
     await expect(unavailable).toBeVisible();
     await expect(play).toBeDisabled();
     await expect(player).toHaveCount(0);
-    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
-      256,
-    );
-    await expect(
-      waveform.locator(".audio-waveform-peaks span").nth(4),
-    ).toHaveCSS("--peak", "50%");
+    await expectWaveformBars(waveform);
     await expect(form.getByLabel("Name", { exact: true })).toBeVisible();
     await expect(form.getByLabel("Speaker")).toBeVisible();
     await expect(form.getByLabel("Note")).toBeVisible();
     await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await expect(saved.getByRole("listitem")).toHaveCount(1);
-    await expect(saved.getByRole("listitem")).toContainText(
-      "0:00.010–0:01.000 · Ambience",
-    );
+    await expect(saved.getByRole("listitem")).toContainText("0:00.0 – 0:01.0");
+    await expect(saved.getByRole("listitem")).toContainText("Ambience");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
@@ -9743,9 +9756,7 @@ for (const viewport of [
     await retry.click();
     await expect(retry).toHaveCount(0);
     await expect(waveform).toHaveAttribute("aria-label", "Waveform, 0:12.000");
-    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
-      256,
-    );
+    await expectWaveformBars(waveform);
     await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
     await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
     await expect(
