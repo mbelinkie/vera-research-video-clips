@@ -22912,16 +22912,18 @@ describe("project rights basis", () => {
       f.batch("PaidSpeech1", { transcriptionExecutionPolicy: cloudPolicy }),
     );
     await f.refuse(() =>
-      f.batch("PaidTransl1", { translationConsent: consent }),
+      f.batch("PaidTransl1", { translationConsent: consent }, "ro"),
     );
 
     await confirmRightsBasis(f.catalog, f.owner, f.project.id);
     const paid = await f.batch("PaidSpeech1", {
       transcriptionExecutionPolicy: cloudPolicy,
     });
-    const translated = await f.batch("PaidTransl1", {
-      translationConsent: consent,
-    });
+    const translated = await f.batch(
+      "PaidTransl1",
+      { translationConsent: consent },
+      "ro",
+    );
     const asking = await f.batch(
       "PaidAsking1",
       { transcriptionExecutionPolicy: cloudPolicy },
