@@ -635,6 +635,16 @@ export function WebPageWorkspace({
     (!!page.data ||
       retainedPage ||
       ((picture.loaded || picture.error) && !asset));
+  // Once shown it stays, out of sight, while a quote's own picture or words
+  // are read or take its place: the place, zoom and an unsaved box survive.
+  const [openedWorkspace, setOpenedWorkspace] = useState<ReaderScope>();
+  useEffect(() => {
+    if (showPageWorkspace)
+      setOpenedWorkspace({ request, projectId, sourceId, userId });
+  }, [showPageWorkspace, request, projectId, sourceId, userId]);
+  const keepPageWorkspace =
+    showPageWorkspace ||
+    (retainedPage && sameReaderScope(openedWorkspace, pictureScope));
 
   useEffect(() => {
     if (
@@ -653,12 +663,13 @@ export function WebPageWorkspace({
     if (!focusQuoteId) return;
     const target = Array.from(
       workspace.current?.querySelectorAll<HTMLElement>(
-        "[data-open], [data-lq]",
+        "[data-open], [data-lq], [data-saved-quote]",
       ) ?? [],
     ).find(
       (card) =>
         !card.closest("[hidden]") &&
-        (card.dataset.open ?? card.dataset.lq) === focusQuoteId,
+        (card.dataset.open ?? card.dataset.lq ?? card.dataset.savedQuote) ===
+          focusQuoteId,
     );
     if (target) {
       target.focus();
@@ -943,6 +954,8 @@ export function WebPageWorkspace({
         }
         onView={(next) => {
           if (next === view) return;
+          // A saved quote still waiting for its card doesn't take the focus.
+          setFocusQuoteId(undefined);
           // Only return the secondary records scroller to its reader.
           // The reader's own text/picture and rail scroll positions stay put.
           if (readerScroll.current) readerScroll.current.scrollTop = 0;
@@ -953,7 +966,12 @@ export function WebPageWorkspace({
           setView(next);
         }}
         detailsOpen={detailsOpen}
-        onDetails={setDetailsOpen}
+        onDetails={(open) => {
+          setDetailsOpen(open);
+          // A note read or saved here doesn't open again in the header.
+          // Escape keeps an unsaved draft, which the header then shows.
+          if (!open && reasonHead.state.open) reasonHead.controller.escape();
+        }}
         comments={comments?.(() => setDetailsOpen(false))}
         details={
           <>
@@ -1089,7 +1107,7 @@ export function WebPageWorkspace({
                   onReload={onLogged}
                 />
               )}
-            {showPageWorkspace && (
+            {keepPageWorkspace && (
               <PagePictureWorkspace
                 key={JSON.stringify([projectId, sourceId, userId])}
                 page={page.data ?? null}
@@ -1119,7 +1137,7 @@ export function WebPageWorkspace({
                           : "Looking for this page’s words…",
                     })}
                 headReadFailed={!!page.error}
-                hidden={view !== "picture"}
+                hidden={view !== "picture" || !showPageWorkspace}
               />
             )}
             <div
@@ -1273,6 +1291,7 @@ export function WebPageWorkspace({
                     <li key={quote.id}>
                       <button
                         type="button"
+                        data-saved-quote={quote.id}
                         aria-pressed={
                           selectedQuote?.id === quote.id && !topPicture
                         }

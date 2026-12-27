@@ -66,8 +66,29 @@ export function WebPageSourceView({
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (detailsOpen) closeButton.current?.focus({ preventScroll: true });
+  }, [detailsOpen]);
+
+  // The panel ends inside the workspace, which clips what is below it: a
+  // banner above or a short window leaves less room than the window suggests.
+  useLayoutEffect(() => {
+    const element = panel.current;
+    const strip = element?.parentElement;
+    const frame = strip?.parentElement;
+    if (!detailsOpen || !element || !strip || !frame) return;
+    const fit = () => {
+      const room =
+        frame.getBoundingClientRect().bottom -
+        strip.getBoundingClientRect().bottom;
+      element.style.setProperty("--details-room", `${Math.max(0, room)}px`);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(frame);
+    observer.observe(strip);
+    return () => observer.disconnect();
   }, [detailsOpen]);
 
   function close() {
@@ -113,6 +134,7 @@ export function WebPageSourceView({
       </div>
       <section
         id={panelId}
+        ref={panel}
         hidden={!detailsOpen}
         className="web-page-source-details"
         role="dialog"

@@ -8477,7 +8477,7 @@ for (const viewport of [
     // The approved window uses the rebuilt app chrome, not the taller
     // development credential/project picker. Keep the existing half-window
     // picture-pane assertion on the actual desktop-frame fixture.
-    const { sent } = await research(page, {
+    const { sent, items } = await research(page, {
       desktop: true,
       reader,
       articleTitle: title,
@@ -8486,6 +8486,15 @@ for (const viewport of [
         (_, index) => `Paragraph ${index + 1}: ${articleText}`,
       ).join("\n\n"),
     });
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(807),
+        sourceId: articleId,
+        kind: "quote",
+        content: { text: "Paragraph 2:" },
+      }),
+    );
     const pageId = id(901);
     const revisionHash = "sha256:" + "9".repeat(64);
     const prefix = `/cloud-api/api/projects/${projectId}`;
@@ -8806,6 +8815,10 @@ for (const viewport of [
     await expect(details).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
     await expect(details).toHaveCSS("background-color", "rgb(38, 33, 23)");
     await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    // The whole panel stays in a short window, so its last field is reachable.
+    await page.setViewportSize({ width: resized.width, height: 420 });
+    await expect(detailsPanel).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize(resized);
     await page.keyboard.press("Escape");
     await expect(detailsPanel).toBeHidden();
     await expect(details).toBeFocused();
@@ -8815,6 +8828,46 @@ for (const viewport of [
     await expect(picture).toBeVisible();
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+
+    // Past the article's end the wheel goes on to the records below it.
+    await textButton.click();
+    const records = page.getByRole("region", {
+      name: "Reader and source records",
+    });
+    expect(await records.evaluate((el) => el.scrollTop)).toBe(0);
+    await textScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await textScroll.hover({ position: { x: 60, y: 120 } });
+    await expect
+      .poll(async () => {
+        await page.mouse.wheel(0, 200);
+        return records.evaluate((el) => el.scrollTop);
+      })
+      .toBeGreaterThan(0);
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+
+    // Opening a quote in Text reads that quote's picture. The page picture
+    // still keeps its place and zoom for when the reader comes back.
+    await pictureButton.click();
+    await panel.getByRole("button", { name: "100%", exact: true }).click();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    await pane.evaluate((el) => {
+      el.scrollLeft = 150;
+      el.scrollTop = 300;
+    });
+    await textButton.click();
+    await page.locator("[data-open]").first().click();
+    await pictureButton.click();
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    const kept = (await scroll()).paneScroll;
+    expect([kept.x, kept.y]).toEqual([150, 300]);
     expect(sent).toEqual([]);
   });
 }

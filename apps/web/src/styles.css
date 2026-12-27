@@ -4581,9 +4581,6 @@ h1 {
 .web-page-reading-area > [hidden] {
   display: none;
 }
-.research-web-page-workspace .web-page-body-frame div:has(> [data-text]) {
-  overscroll-behavior: contain;
-}
 .research-web-page-workspace
   .research-page-view
   > :is(p, .research-page-legacy-navigation) {
@@ -4597,7 +4594,6 @@ h1 {
   flex: 1 1 0;
   min-block-size: 0;
   overflow: auto;
-  overscroll-behavior: contain;
 }
 .research-web-page-workspace .research-web-page-records {
   margin-inline: 20px;
@@ -4733,7 +4729,6 @@ h1 {
   flex: 1 1 0;
   min-block-size: 0;
   max-block-size: none;
-  overscroll-behavior: contain;
 }
 .research-web-page-workspace .saved-page-records {
   flex: 0 0 auto;
@@ -5493,7 +5488,8 @@ h1 {
   right: 12px;
   top: 100%;
   width: min(400px, calc(100% - 58px));
-  max-height: min(65dvh, 560px);
+  /* Less its own padding and border, and a gap below. */
+  max-height: min(65dvh, 560px, calc(var(--details-room, 100dvh) - 42px));
   overflow: auto;
   padding: 14px 16px;
   border: 1px solid #2f3540;
