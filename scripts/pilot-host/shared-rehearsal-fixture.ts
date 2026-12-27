@@ -653,6 +653,7 @@ export async function startRehearsal() {
   const { identity, journal } = await activateSharedCatalog({
     gate,
     deployment,
+    operation: randomUUID(),
     database,
     operatorLogin: "operator",
     connectOperator: () => connectOperatorTo(live),

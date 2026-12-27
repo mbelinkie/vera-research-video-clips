@@ -13950,6 +13950,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       let status = first;
       let published = false;
       const asked: string[] = [];
+      let pausedReads = 0;
       let subtitles: unknown;
       let held: Promise<void> | undefined;
       const column = await openVideo(
@@ -13990,7 +13991,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 languageName: "Korean",
                 ...status,
               };
-              if (request.method() === "GET") await held;
+              if (request.method() === "GET") {
+                if (json.state === "paused") pausedReads += 1;
+                await held;
+              }
               // A held read may have been given up by then.
               await route.fulfill({ json }).catch(() => undefined);
             },
@@ -14026,6 +14030,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         column,
         text,
         asked,
+        pausedReads: () => pausedReads,
         strip: column.locator('[data-f="translation"]'),
         now: (next: Status) => (status = next),
         publish: () => {
@@ -14090,6 +14095,75 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Paused translation has no estimate and follows resumed work", async ({
+      page,
+    }) => {
+      test.setTimeout(45_000);
+      const f = await openForeign(page, {
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
+      await expect(f.strip).toContainText("about 7 min left");
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "50",
+      );
+      f.now({ state: "paused" });
+      await expect(f.strip).toContainText("Translation is paused", {
+        timeout: 12_000,
+      });
+      // Observe another actual status read rather than sleeping.
+      await expect
+        .poll(f.pausedReads, { timeout: 12_000 })
+        .toBeGreaterThanOrEqual(2);
+      await expect(f.strip).toContainText("Translation is paused");
+      await expect(f.strip).not.toContainText("left");
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      await expect(f.text).toContainText(lines[0]!);
+      await expect(
+        f.strip.getByRole("button", { name: "Cancel" }),
+      ).toBeVisible();
+      await expect(f.strip.getByRole("button")).toHaveCount(1);
+      f.now({
+        state: "translating",
+        progress: { percent: 25, reachedMs: 60_000, elapsedMs: 65_000 },
+      });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "25",
+      );
+      expect(f.asked).toEqual([]);
+      f.publish();
+      await expect(f.text).toContainText("Hello everyone", { timeout: 12_000 });
+      await expect(f.strip).toContainText(
+        "Translated from Korean by computer.",
+      );
+      expect(f.asked).toEqual([]);
+    });
+
+    test("Paused translation has no estimate when first opened", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "paused" });
+      await expect(f.strip).toContainText("Translation is paused");
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      await expect(f.strip).not.toContainText("left");
+      await expect(f.text).toContainText(lines[0]!);
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "0",
+      );
+      await expect(f.strip).not.toContainText("left");
+      expect(f.asked).toEqual([]);
     });
 
     test("Cancel says so at once while the worker is still stopping", async ({
