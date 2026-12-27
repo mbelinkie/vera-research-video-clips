@@ -4,7 +4,7 @@ Read `PROJECT_GUIDE.md` for how this project is built and verified.
 
 ## Supervised implementation
 
-Read [VERA’s shared plan](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/SUPERVISED_ZODEX.md) before choosing, starting or taking over work. It says who takes which tickets and who reviews. The page explains how to open it. If you can't, do only the ticket you were given.
+Read [VERA’s shared plan](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/SUPERVISED_ZODEX.md) before choosing, starting or taking over work. It says who takes which tickets and who reviews. On Matthew's Mac, run `python3 ~/.local/share/vera/plan/plan.py`; the page explains how to open it anywhere else. If you can't, do only the ticket you were given.
 
 ## Issue policy
 
