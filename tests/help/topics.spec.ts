@@ -31,6 +31,13 @@ async function checkTopic(page: Page, screen: string, topic: string) {
   await page.keyboard.press("Escape");
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
+  await page.keyboard.type(topic);
+  await help.getByRole("button", { name: new RegExp(title) }).first().click();
+  await expect(
+    help.getByRole("heading", { name: title, exact: true }),
+  ).toBeFocused();
+  await help.getByRole("button", { name: "‹ All help" }).click();
+  await expect(search).toBeFocused();
   await recommended.focus();
   await page.keyboard.press("Enter");
   await expect(
@@ -112,7 +119,7 @@ test("Members and Keywords have contextual Help", async ({ app, open }) => {
   await page.locator("[data-gear]").click();
   const settings = page.locator("#tl-settings");
   await expect(settings.locator("[data-set-close]")).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
   await expect(helpButton(page)).toBeFocused();
   await checkTopic(page, "Project settings · Members", "project roster");
   await settings.locator('[data-set-sub="keywords"]').click();

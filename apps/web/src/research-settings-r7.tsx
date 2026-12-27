@@ -617,7 +617,7 @@ export function ResearchSettingsR7({
         ? "settings-keywords"
         : "settings",
     3,
-    { ref: dialog, after: ".ps-role" },
+    { ref: dialog, after: "[data-set-close]" },
   );
   const body = useRef<HTMLDivElement>(null);
   const section =
