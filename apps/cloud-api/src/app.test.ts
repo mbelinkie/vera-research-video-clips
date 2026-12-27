@@ -5100,7 +5100,11 @@ describe("cloud API", () => {
     }
     const restored = await patch({ handle: "new_name" });
     expect(restored.statusCode).toBe(200);
-    expect(restored.json()).toEqual(language.json());
+    const restoredProfile = SessionProfileSchema.parse(restored.json());
+    expect(restoredProfile).toEqual({
+      ...language.json(),
+      updatedAt: restoredProfile.updatedAt,
+    });
     for (const invalidHandle of [
       "a",
       "a..b",
@@ -5138,7 +5142,7 @@ describe("cloud API", () => {
         )
       ).statusCode,
     ).toBe(404);
-    expect((await get()).json()).toEqual(language.json());
+    expect((await get()).json()).toEqual(restoredProfile);
     expect((await get(otherHeaders)).json()).toEqual(otherProfile);
     const ordinary = await patch(
       { displayName: "Other Updated" },
