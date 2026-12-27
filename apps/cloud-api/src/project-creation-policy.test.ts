@@ -176,6 +176,46 @@ test("Research access distinguishes configured Administrator from actual members
       effectiveRole: "owner",
       membership: { role: "owner" },
     });
+    const captions = {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: randomUUID(),
+    };
+    const processing = {
+      state: "paused" as const,
+      expectedVersion: 1,
+      idempotencyKey: randomUUID(),
+    };
+    await expect(
+      hosted.updateProjectSourceCaptions(outsider, project.id, captions),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      local.updateProjectLocalProcessing(administrator, project.id, processing),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await hosted.updateProjectSourceCaptions(
+        administrator,
+        project.id,
+        captions,
+      ),
+    ).toMatchObject({
+      preferred: false,
+      version: 2,
+      updatedBy: { userId: administrator.userId },
+    });
+    expect(
+      await hosted.updateProjectLocalProcessing(
+        administrator,
+        project.id,
+        processing,
+      ),
+    ).toMatchObject({
+      policy: {
+        state: "paused",
+        version: 2,
+        updatedBy: { userId: administrator.userId },
+      },
+    });
     const sourceInput = CreateSourceRequestSchema.parse({
       kind: "offline",
       bibliography: {
@@ -254,6 +294,44 @@ test("Research access distinguishes configured Administrator from actual members
       { userId: owner.userId, role: "owner" },
       { userId: administrator.userId, role: "viewer" },
     ]);
+    const restoreCaptions = {
+      preferred: true,
+      expectedVersion: 2,
+      idempotencyKey: randomUUID(),
+    };
+    const restoreProcessing = {
+      state: "automatic" as const,
+      expectedVersion: 2,
+      idempotencyKey: randomUUID(),
+    };
+    await expect(
+      local.updateProjectSourceCaptions(
+        administrator,
+        project.id,
+        restoreCaptions,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      local.updateProjectLocalProcessing(
+        administrator,
+        project.id,
+        restoreProcessing,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await hosted.updateProjectSourceCaptions(
+        administrator,
+        project.id,
+        restoreCaptions,
+      ),
+    ).toMatchObject({ preferred: true, version: 3 });
+    expect(
+      await hosted.updateProjectLocalProcessing(
+        administrator,
+        project.id,
+        restoreProcessing,
+      ),
+    ).toMatchObject({ policy: { state: "automatic", version: 3 } });
     const second = await hosted.library.createSource(
       administrator,
       project.id,
@@ -271,6 +349,22 @@ test("Research access distinguishes configured Administrator from actual members
       [administrator.userId],
     );
     expect((await get(administrator)).statusCode).toBe(403);
+    await expect(
+      hosted.updateProjectSourceCaptions(administrator, project.id, {
+        ...restoreCaptions,
+        expectedVersion: 3,
+        idempotencyKey: randomUUID(),
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 404,
+      message: "User is not registered.",
+    });
+    expect(
+      await hosted.getProjectSourceCaptions(owner, project.id),
+    ).toMatchObject({
+      preferred: true,
+      version: 3,
+    });
     expect((await get(administrator, "members")).statusCode).toBe(403);
     expect((await list(administrator)).statusCode).not.toBe(200);
   } finally {

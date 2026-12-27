@@ -11041,11 +11041,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE",
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const locked = await this.database.query<DbRow>(
         "SELECT source_captions_version FROM projects WHERE id=$1 FOR UPDATE",
         [projectId],
@@ -11121,13 +11117,7 @@ export class SharedProjectCatalog {
 
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const selected = await this.database.query<DbRow>(
         `SELECT local_processing_version FROM projects
          WHERE id = $1 FOR UPDATE`,
