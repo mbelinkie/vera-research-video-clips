@@ -83,6 +83,7 @@ import { PlatformArtifactLauncher } from "./artifact-launcher.ts";
 import { LocalClipLibraryService } from "./clip-library.ts";
 import { createLocalClipOriginalChecker } from "./local-files.ts";
 import {
+  ClipLibraryExportOperationError,
   ClipLibraryExportOperationService,
   createFileSystemStorageCapacityProvider,
   createPostAcquisitionExportStorageGuard,
@@ -382,6 +383,19 @@ const localFileCatalog =
         locations: new LocalFileLocations(database),
       }
     : undefined;
+const bindClipLibraryExport = (command: CreateClipExportRequest) => {
+  if (!isDesktopRuntime || command.requestOrigin !== "clip_library")
+    return command;
+  const identity = workerIdentity.get();
+  if (!identity) {
+    throw new ClipLibraryExportOperationError(
+      "The local export worker is unavailable.",
+      "provider_unavailable",
+      503,
+    );
+  }
+  return { ...command, targetWorkerId: identity.workerId };
+};
 const clipLibraryExports = new ClipLibraryExportOperationService({
   // Export calls use the same authorization as getClip. On desktop this is
   // a launch secret for the credential proxy, never a public catalog bearer.
@@ -407,7 +421,12 @@ const clipLibraryExports = new ClipLibraryExportOperationService({
       await capabilityProvider.discover(),
     ),
   createIndividual: ({ projectId, clipId, authorization, command }) =>
-    callCloudClipExport(projectId, clipId, command, authorization),
+    callCloudClipExport(
+      projectId,
+      clipId,
+      bindClipLibraryExport(command),
+      authorization,
+    ),
   createReexport: ({
     projectId,
     clipId,
@@ -419,11 +438,21 @@ const clipLibraryExports = new ClipLibraryExportOperationService({
       projectId,
       clipId,
       artifactVersionId,
-      command,
+      bindClipLibraryExport(command),
       authorization,
     ),
   createBatch: ({ projectId, authorization, command }) =>
-    callCloudExportBatch(projectId, command, authorization),
+    callCloudExportBatch(
+      projectId,
+      {
+        ...command,
+        items: command.items.map((item) => ({
+          ...item,
+          export: bindClipLibraryExport(item.export),
+        })),
+      },
+      authorization,
+    ),
   capacity: exportStorageCapacity,
 });
 const executeLocalExport = (input: {

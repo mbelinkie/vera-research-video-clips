@@ -5465,7 +5465,10 @@ function requireSourceRightsSnapshot(
 }
 
 export const CreateClipExportRequestSchema = createExportRequestBaseSchema
-  .safeExtend({ sourceRights: ExportSourceRightsSnapshotSchema })
+  .safeExtend({
+    sourceRights: ExportSourceRightsSnapshotSchema,
+    targetWorkerId: IdSchema.optional(),
+  })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
 export const ReexportArtifactVersionRequestSchema =
