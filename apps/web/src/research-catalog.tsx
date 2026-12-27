@@ -2659,13 +2659,18 @@ function LibraryDetail({
   // A kept still's manifest carries its alt text (r14 D.alt).
   const keptStill = item.kind === "still" && !!source && !reference;
   const loadManifest = useCallback(
-    (signal: AbortSignal) =>
-      readResearch(
+    async (signal: AbortSignal) => {
+      // Shared source metadata can be ready on the detail's first mount.
+      // Let StrictMode dispose its throwaway reader before requesting assets.
+      await Promise.resolve();
+      signal.throwIfAborted();
+      return readResearch(
         request,
         `${projectPath(projectId)}/stills/${item.id}/assets`,
         StillAssetManifestSchema,
         { signal },
-      ),
+      );
+    },
     [item.id, projectId, request],
   );
   const { data: manifest } = useResearchRead(loadManifest, keptStill);
