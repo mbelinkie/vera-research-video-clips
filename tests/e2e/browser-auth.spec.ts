@@ -20,6 +20,7 @@ import {
 import {
   confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
+  libraryPageSize,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
   type ProjectRightsBasis,
@@ -5224,69 +5225,135 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
   }
 });
 
-test("1052 populated Sources stays below the shared Research read limit", async ({
-  browser,
-}, testInfo) => {
-  const p = await sharedProject(browser, ["alice"]);
-  try {
-    const { context, page } = p.actors[0]!;
-    const seeded = await context.request.post(
-      `/__fixture/projects/${p.id}/transcript`,
-    );
-    expect(seeded.ok()).toBe(true);
-    // Measure a fresh load of the actual Sources page, including the shell's
-    // reads. Leave requests and responses on their normal path through Fastify.
-    const inFlight = new Set<Request>();
-    const observed = new Set<Request>();
-    const responses = new Map<Request, Response>();
-    let peak = 0;
-    page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (request.method() !== "GET" || !path.startsWith("/cloud-api/api/"))
-        return;
-      observed.add(request);
-      inFlight.add(request);
-      peak = Math.max(peak, inFlight.size);
-    });
-    page.on("response", (response) =>
-      responses.set(response.request(), response),
-    );
-    page.on("requestfinished", (request) => inFlight.delete(request));
-    page.on("requestfailed", (request) => inFlight.delete(request));
+for (const view of ["Sources", "Library"] as const) {
+  test(`1052 full ${view} stays below the shared Research read limit`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser, ["alice"]);
+    try {
+      const actor = p.actors[0]!;
+      const { page } = actor;
+      const items: SharedItem[] = [];
+      for (let i = 0; i < libraryPageSize; i++)
+        items.push(
+          accepted<SharedItem>(
+            await publishStill274(
+              actor,
+              p.root,
+              `Read load still ${i}`,
+              randomUUID(),
+            ),
+            201,
+          ),
+        );
+      expect(new Set(items.map((item) => item.sourceId)).size).toBe(
+        libraryPageSize,
+      );
 
-    await page.reload();
-    const sources = page.getByRole("region", { name: "Research sources" });
-    await expect(
-      sources.getByText("Synthetic browser transcript"),
-    ).toBeVisible();
-    await page.waitForLoadState("networkidle");
-    const paths = [...observed].map(
-      (request) => new URL(request.url()).pathname,
-    );
-    expect(paths).toContain(`/cloud-api/api/projects/${p.id}/sources`);
-    expect(paths).toContain(`/cloud-api/api/projects/${p.id}/sources/snapshot`);
-    expect(inFlight.size).toBe(0);
-    const limit = usageLimits.writes.inFlight.perPerson;
-    const measurement = `Populated Sources peak: ${peak} concurrent reads (limit ${limit})`;
-    console.info(measurement);
-    await testInfo.attach("Sources read peak", {
-      body: measurement,
-      contentType: "text/plain",
-    });
-    expect(peak).toBeGreaterThan(0);
-    expect(peak).toBeLessThan(limit);
-    for (const request of observed) {
-      const response = responses.get(request);
-      expect(response?.status(), request.url()).toBe(200);
-      expect(
-        response?.headers()["x-fixture-research-place"],
-        request.url(),
-      ).toBe("taken");
+      const sources = view === "Sources";
+      if (!sources)
+        await page
+          .getByRole("navigation", { name: "Research" })
+          .locator('[data-restab="library"], button:text-is("Library")')
+          .click();
+
+      const region = page.getByRole("region", {
+        name: `Research ${view.toLowerCase()}`,
+      });
+      const rows = region.locator(sources ? "[data-srow]" : "[data-row]");
+      await expect(rows).toHaveCount(libraryPageSize);
+
+      // Start at fetch() so the peak includes reads the browser has queued
+      // behind its HTTP/1.1 connection limit. Keep the real responses and lock.
+      await page.addInitScript(() => {
+        const counts = { pending: 0, peak: 0 };
+        Object.assign(window, { researchReadCounts: counts });
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : input,
+            location.href,
+          );
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          if (
+            method !== "GET" ||
+            url.origin !== location.origin ||
+            !url.pathname.startsWith("/cloud-api/api/")
+          )
+            return fetch(input, init);
+          counts.pending++;
+          counts.peak = Math.max(counts.peak, counts.pending);
+          try {
+            return await fetch(input, init);
+          } finally {
+            counts.pending--;
+          }
+        };
+      });
+
+      const observed = new Set<Request>();
+      const responses = new Map<Request, Response>();
+      page.on("request", (request) => {
+        if (
+          request.method() === "GET" &&
+          new URL(request.url()).pathname.startsWith("/cloud-api/api/")
+        )
+          observed.add(request);
+      });
+      page.on("response", (response) =>
+        responses.set(response.request(), response),
+      );
+
+      await page.reload();
+      await expect(rows).toHaveCount(libraryPageSize);
+      await page.waitForLoadState("networkidle");
+
+      const urls = [...observed].map((request) => new URL(request.url()));
+      const rowReads = new Set(
+        urls.flatMap(({ pathname, searchParams }) => {
+          if (sources && pathname === p.root + "/items")
+            return searchParams.get("sourceId") ?? [];
+          const prefix = p.root + "/sources/";
+          if (!sources && pathname.startsWith(prefix))
+            return pathname.slice(prefix.length);
+          return [];
+        }),
+      );
+      for (const { sourceId } of items) expect(rowReads).toContain(sourceId);
+
+      const { pending, peak } = await page.evaluate(
+        () =>
+          (
+            window as Window & {
+              researchReadCounts: { pending: number; peak: number };
+            }
+          ).researchReadCounts,
+      );
+      expect(pending).toBe(0);
+      const limit = usageLimits.writes.inFlight.perPerson;
+      const measurement = `Full ${view} peak: ${peak} concurrent reads (limit ${limit})`;
+      console.info(measurement);
+      await testInfo.attach(`${view} read peak`, {
+        body: measurement,
+        contentType: "text/plain",
+      });
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThan(limit);
+      for (const request of observed) {
+        const response = responses.get(request);
+        expect(response?.status(), request.url()).toBe(200);
+        expect(
+          response?.headers()["x-fixture-research-place"],
+          request.url(),
+        ).toBe("taken");
+      }
+    } finally {
+      await p.close();
     }
-  } finally {
-    await p.close();
-  }
-});
+  });
+}
 
 test("signed-in Sources owns typed source search, offline types and saved pictures", async ({
   browser,
