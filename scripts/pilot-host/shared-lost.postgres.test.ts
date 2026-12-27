@@ -13,6 +13,7 @@ import {
   realAuthoring,
   type AuthoringSide,
 } from "./shared-rehearsal-fixture.ts";
+import { generationBlock } from "./shared-promotion.ts";
 import { createSharedResearchDatabase } from "./shared-research-database.ts";
 import type { SharedRecord } from "./shared-state.ts";
 import {
@@ -523,10 +524,12 @@ run("a restore when the original database is lost", () => {
       ]),
     );
     expect(code, output).toBe(0);
-    // Nowhere near what the first such restore gave the same Owner.
-    expect(Math.abs((await member(owner))!.version - first)).toBeGreaterThan(
-      100,
-    );
+    // Nowhere near what the first such restore gave the same Owner, and not a
+    // whole number of blocks away: 400 fixed steps would repeat sooner or later.
+    const apart = Math.abs((await member(owner))!.version - first);
+    expect(apart).toBeGreaterThan(10_000);
+    const past = apart % generationBlock;
+    expect(Math.min(past, generationBlock - past)).toBeGreaterThan(50);
     // A project left shut does not stand in the way of later work.
     expect((await mac.pilot("backup")).code).toBe(0);
     const next = await mac.pilot("restore", await latestBackup());

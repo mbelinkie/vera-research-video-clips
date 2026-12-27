@@ -32,7 +32,8 @@ If a step cannot be proved, both services stay closed. That is deliberate.
 - Anyone removed cannot join again when the project is opened to join. Invite them.
 - If the command says some accounts were made after the backup and removed or shut out
   since, the restored copy has never heard of them. First check that none of them was
-  invited back, because the journal does not record invitations. Then block the others in
+  invited back, because the journal does not record invitations, or is still in another
+  project, because leaving one project is enough to be counted. Then block the others in
   Cloudflare Access or Cognito.
 - A project deleted after the backup is closed in the restored copy too, whoever
   was in it. It needs no owner named (#286).
@@ -98,7 +99,7 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
 10. Take a backup at once. Invite everyone else again.
 
 Without the journal, membership numbers restart at a random place in a range of 500 million,
-so old ones are not met again in practice. There is room for about eight such restores.
+so old ones are not met again in practice. There is room for at least four such restores.
 
 If it is cut off, run `shared-recover`: it finishes the restore or takes all of it back.
 Countdown clips are not in the backup, so a new Mac does not have them.
