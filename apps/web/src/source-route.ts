@@ -154,7 +154,10 @@ export type PdfSourceTarget = Readonly<{
 }>;
 
 export type SourceOpenTarget =
-  RebuiltSourceTarget | LocalClipTarget | AudioSelectionTarget | PdfSourceTarget;
+  | RebuiltSourceTarget
+  | LocalClipTarget
+  | AudioSelectionTarget
+  | PdfSourceTarget;
 
 export function pdfQuotePage(item: LibraryEntry): number | undefined {
   return item.kind === "quote"
