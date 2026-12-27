@@ -58,8 +58,8 @@ const checks = [
   [
     "order",
     people,
-    'const removeOrder = ["membership", "account", "access"]',
-    'const removeOrder = ["account", "membership", "access"]',
+    'const removeOrder = ["membership", "account"]',
+    'const removeOrder = ["account", "membership"]',
     pureTest,
     "uses the required independent invite and removal order",
   ],

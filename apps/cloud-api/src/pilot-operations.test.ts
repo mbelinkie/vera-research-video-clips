@@ -695,7 +695,7 @@ it("private people operator binds deployment, token and maintenance admission, w
     people: {
       issuer,
       publicOrigin,
-      audience,
+      protocol: 2,
       producerSubject,
       token,
       sessions: { invalidateSubject },
@@ -706,7 +706,8 @@ it("private people operator binds deployment, token and maintenance admission, w
   const payload = {
     issuer,
     publicOrigin,
-    audience,
+    protocol: 2,
+    producerSubject,
     subject,
     projectId: randomUUID(),
     action: "remove",
@@ -741,6 +742,13 @@ it("private people operator binds deployment, token and maintenance admission, w
     expect(
       (await post({}, { ...payload, subject: "cognito:other#invalid" }))
         .statusCode,
+    ).toBe(403);
+    expect(
+      (await post({}, { ...payload, protocol: 1, audience })).statusCode,
+    ).toBe(400);
+    expect((await post({}, { ...payload, audience })).statusCode).toBe(400);
+    expect(
+      (await post({}, { ...payload, producerSubject: subject })).statusCode,
     ).toBe(403);
     expect((await post({}, payload, "/health")).statusCode).toBe(404);
     await mkdir(join(root, ".vera-backup-writes-blocked"));
@@ -799,7 +807,12 @@ it("private transcription operator strictly binds Producer and deployment; reads
   const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
   const producerSubject = "cognito:" + issuer + "#" + randomUUID();
   const publicOrigin = "https://research.example";
-  const binding = { issuer, publicOrigin, audience, producerSubject };
+  const binding = {
+    issuer,
+    publicOrigin,
+    protocol: 2 as const,
+    producerSubject,
+  };
   const token = "a".repeat(43);
   const list = vi.fn(async () => ({ jobs: [], truncated: false }));
   const cancel = vi.fn(async () => {
@@ -864,9 +877,10 @@ it("private transcription operator strictly binds Producer and deployment; reads
         })
       ).statusCode,
     ).toBe(403);
-    expect((await post({ ...payload, audience: "wrong" })).statusCode).toBe(
-      403,
+    expect((await post({ ...payload, protocol: 1, audience })).statusCode).toBe(
+      400,
     );
+    expect((await post({ ...payload, audience })).statusCode).toBe(400);
     expect(
       (await post({ ...payload, publicOrigin: "https://wrong.example" }))
         .statusCode,

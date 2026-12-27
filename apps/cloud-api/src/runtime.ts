@@ -738,20 +738,18 @@ async function startCloudApiRuntime(
   const peopleTokenFile = pilot
     ? process.env.PILOT_PEOPLE_TOKEN_FILE
     : undefined;
-  // Phase 3 replaces the legacy audience-bound People protocol. Until then,
-  // explicit VERA public mode cannot activate that private protocol.
   const people =
     peopleTokenFile &&
     peopleProducerSubject &&
     browserAuth &&
     config.cognitoIssuer &&
     config.browserPublicOrigin &&
-    config.cloudflareAccessAud
+    config.pilotPublicAuthMode === "vera"
       ? {
           token: await readPilotPeopleToken(peopleTokenFile),
           issuer: config.cognitoIssuer,
           publicOrigin: config.browserPublicOrigin,
-          audience: config.cloudflareAccessAud,
+          protocol: 2 as const,
           producerSubject: peopleProducerSubject,
           catalog,
           ...(pilotAdmission ? { queue: catalog } : {}),

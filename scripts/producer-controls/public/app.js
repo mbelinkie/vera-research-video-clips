@@ -1391,8 +1391,8 @@ async function peopleChange(action, record) {
     action === "remove" ||
     action === "undo" ||
     (action === "retry" && record?.goal === "remove")
-      ? "This may disable the VERA account and remove its Access entry, not just project membership. Other project grants and protected accounts are refused."
-      : "This may add the exact Access email, create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
+      ? "This may disable the VERA account, not just project membership. Other project grants and protected accounts are refused."
+      : "This may create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
   const request = {
     action,
     deployment: peopleView.deployment,
@@ -1445,7 +1445,7 @@ function renderPeople() {
     h(
       "p",
       { class: "detail" },
-      "This Mac only. Check the three layers explicitly. Remove is account-wide; protected and multi-project accounts are refused. No other guests are signed out.",
+      "This Mac only. Check the account and project membership explicitly. Remove is account-wide; protected and multi-project accounts are refused. No other guests are signed out.",
     ),
     h(
       "p",
@@ -1587,7 +1587,7 @@ function renderPeople() {
         h(
           "tr",
           {},
-          ["Person", "Access", "Account", "Project", "Status"].map((t) =>
+          ["Person", "Account", "Project", "Status"].map((t) =>
             h("th", { scope: "col" }, t),
           ),
         ),
@@ -1600,7 +1600,6 @@ function renderPeople() {
             "tr",
             {},
             h("td", {}, r.email || "Unmatched catalog subject"),
-            h("td", {}, r.layers.access),
             h("td", {}, r.accountStatus),
             h("td", {}, r.membershipRole || r.layers.membership),
             h(
@@ -1631,7 +1630,7 @@ function renderPeople() {
   if (fresh && view.records?.length) {
     root.append(h("h3", {}, "Recorded operations"));
     for (const record of view.records) {
-      const statuses = ["access", "account", "membership"]
+      const statuses = ["account", "membership"]
         .map((layer) => {
           const step = record.steps[layer],
             undo = record.undo[layer];

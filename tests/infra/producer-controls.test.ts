@@ -1300,7 +1300,6 @@ describe("local-only server", () => {
           (r: { email: string }) => r.email === email,
         ).layers,
       ).toEqual({
-        access: "present",
         account: "present",
         membership: "present",
       });

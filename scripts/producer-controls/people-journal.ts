@@ -4,6 +4,7 @@ import { lstat, mkdir, open, rename, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
+  migrateLegacyRecord,
   parsePeopleTarget,
   validateRecord,
   type PeopleJournal,
@@ -12,17 +13,27 @@ import {
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const stateSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   records: z.array(z.unknown()).max(1000),
   confirmations: z.record(z.string(), z.string()),
 });
+const legacyStateSchema = stateSchema.extend({ version: z.literal(1) });
+export class LegacyPeopleJournalError extends Error {
+  constructor() {
+    super(
+      "legacy-people-journal: private reconciliation or verified migration required",
+    );
+  }
+}
 type State = {
-  version: 1;
+  version: 2;
   records: PeopleRecord[];
   confirmations: Record<string, string>;
 };
-const empty = (): State => ({ version: 1, records: [], confirmations: {} });
+const empty = (): State => ({ version: 2, records: [], confirmations: {} });
 function decode(raw: unknown): State {
+  if (legacyStateSchema.safeParse(raw).success)
+    throw new LegacyPeopleJournalError();
   const parsed = stateSchema.parse(raw);
   const records = parsed.records.map((value) => {
     const header = z
@@ -125,7 +136,8 @@ export class FilePeopleJournal implements PeopleStore {
     }
     try {
       return decode(JSON.parse(raw));
-    } catch {
+    } catch (error) {
+      if (error instanceof LegacyPeopleJournalError) throw error;
       throw new Error("journal");
     }
   }
@@ -143,8 +155,10 @@ export class FilePeopleJournal implements PeopleStore {
     }
   }
   private async write(state: State) {
+    await this.writePrivate(this.path, JSON.stringify(decode(state)));
+  }
+  private async writePrivate(path: string, data: string) {
     if (!this.held) throw new Error("journal");
-    const data = JSON.stringify(decode(state));
     if (Buffer.byteLength(data) > MAX_BYTES) throw new Error("journal");
     const temp = join(this.directory, `.${randomUUID()}.tmp`);
     const file = await open(temp, "wx", 0o600);
@@ -155,7 +169,7 @@ export class FilePeopleJournal implements PeopleStore {
       } finally {
         await file.close();
       }
-      await rename(temp, this.path);
+      await rename(temp, path);
       const dir = await open(this.directory, "r");
       try {
         await dir.sync();
@@ -165,6 +179,45 @@ export class FilePeopleJournal implements PeopleStore {
     } finally {
       await rm(temp, { force: true });
     }
+  }
+  /** Explicit offline migration under the same exclusive journal lock. Archive
+   * the exact v1 bytes before atomically replacing the active file. A crash
+   * between writes can retry only against the identical archived bytes. */
+  async migrateLegacy(
+    oldDeployment: string,
+    newDeployment: string,
+    issuer: string,
+  ) {
+    await this.exclusive(async () => {
+      const original = await privateText(this.path);
+      const parsed = legacyStateSchema.parse(JSON.parse(original));
+      const records = parsed.records.map((r) =>
+        migrateLegacyRecord(r, oldDeployment, newDeployment),
+      );
+      const confirmations: Record<string, string> = {};
+      const prefix = "signout:" + oldDeployment + ":";
+      for (const [key, revision] of Object.entries(parsed.confirmations)) {
+        const subject = key.slice(prefix.length);
+        if (
+          !key.startsWith(prefix) ||
+          !subject.startsWith("cognito:" + issuer + "#") ||
+          !z.uuid().safeParse(subject.slice(issuer.length + 9)).success ||
+          !/^[a-f0-9]{64}$/u.test(revision)
+        )
+          throw new Error("journal");
+        confirmations["signout:" + newDeployment + ":" + subject] = revision;
+      }
+      const state = decode({ version: 2, records, confirmations });
+      const archive = join(this.directory, "journal.v1.json");
+      try {
+        if ((await privateText(archive)) !== original)
+          throw new Error("journal");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await this.writePrivate(archive, original);
+      }
+      await this.write(state);
+    });
   }
   async records() {
     return structuredClone((await this.read()).records);
