@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { SharedProjectCatalog } from "@research-video/catalog";
-import type { AuthenticatedActor } from "@research-video/contracts";
+import {
+  VideoTranslationStatusSchema,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
 import { normalizeGeneratedTranscript } from "@research-video/transcript";
 import { HttpTranscriptPublicationClient } from "../../worker/src/pipeline.ts";
 import { createCloudApi } from "./app.ts";
@@ -31,7 +34,7 @@ it("serves the translation offer to a worker and to the page", async () => {
     keepOriginalTranscript: vi.fn(async () => undefined),
     readKeptOriginalForJob: vi.fn(async () => transcript),
     readKeptOriginalTranscript: vi.fn(async () => transcript),
-    getVideoTranslationStatus: vi.fn(async () => offered),
+    getVideoTranslationStatus: vi.fn(async (): Promise<unknown> => offered),
     startVideoTranslation: vi.fn(async () => offered),
     cancelVideoTranslation: vi.fn(async () => offered),
     addEnglishSubtitles: vi.fn(async () => undefined),
@@ -70,6 +73,21 @@ it("serves the translation offer to a worker and to the page", async () => {
   const status = await app.inject({ url: `${base}/translation/${videoId}` });
   expect(status.json()).toEqual(offered);
   expect(status.headers["cache-control"]).toBe("no-store");
+  const paused = { ...offered, state: "paused" };
+  catalog.getVideoTranslationStatus.mockResolvedValueOnce(paused);
+  const pausedReply = await app.inject({
+    url: `${base}/translation/${videoId}`,
+  });
+  expect(pausedReply.statusCode).toBe(200);
+  expect(pausedReply.headers["cache-control"]).toBe("no-store");
+  expect(VideoTranslationStatusSchema.parse(pausedReply.json())).toEqual(
+    paused,
+  );
+  expect(catalog.getVideoTranslationStatus).toHaveBeenLastCalledWith(
+    actor,
+    projectId,
+    videoId,
+  );
   expect(
     (await app.inject({ url: `${base}/original/${videoId}` })).json(),
   ).toEqual(transcript);

@@ -357,6 +357,7 @@ export function TranslationStrip({
       `Translating to English${running?.left ? ` · ${running.left}` : ""}`,
       cancel,
     ],
+    paused: ["Translation is paused", cancel],
     canceling: ["Canceling the translation…", undefined],
     failed: [
       `Translation didn't finish. The ${name} transcript is still here.`,
