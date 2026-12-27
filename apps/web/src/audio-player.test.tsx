@@ -1,11 +1,8 @@
 import { act, createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AudioAssetManifestSchema } from "@research-video/contracts";
-import {
-  AudioPlayer,
-  SoundWaveform,
-  type AudioRange,
-} from "./audio-player.tsx";
+import { AudioPlayer, type AudioRange } from "./audio-player.tsx";
+import { SoundWaveform } from "./sound-waveform.tsx";
 import { renderPanel } from "./test-support/render-panel.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 

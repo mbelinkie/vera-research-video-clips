@@ -105,3 +105,8 @@ export function audioBarsPath(
   }
   return path;
 }
+
+export function audioTime(ms: number) {
+  const seconds = (ms % 60000) / 1000;
+  return `${Math.floor(ms / 60000)}:${seconds.toFixed(3).padStart(6, "0")}`;
+}

@@ -55,7 +55,6 @@ import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
-import { AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import {
   offlineVideoTarget,
@@ -110,6 +109,11 @@ import {
 import { VeraLoading } from "./vera-logo.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
+const AudioWorkspace = lazy(() =>
+  import("./audio-workspace.tsx").then(({ AudioWorkspace }) => ({
+    default: AudioWorkspace,
+  })),
+);
 const PdfWorkspace = lazy(() =>
   import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
     default: PdfWorkspace,
@@ -1399,34 +1403,38 @@ export function ResearchProject({
             </>
           )}
           {source?.kind === "audio" && (
-            <AudioWorkspace
-              key={source.id}
-              onBack={onCloseSource}
-              headingRef={sourceHeading}
-              onHide={
-                canHide
-                  ? async (signal) => {
-                      await setSourceHidden(request, source, true, signal);
-                      bump();
-                      onCloseSource();
-                    }
-                  : undefined
-              }
-              openSelection={audioTarget}
-              transcriptController={audioTranscripts}
-              request={request}
-              source={source}
-              canWrite={canWrite}
-              userId={userId}
-              refreshFromProject={refresh}
-              file={
-                localAudio?.sourceId === source.id ? localAudio.file : undefined
-              }
-              onRelinked={(file) =>
-                setLocalAudio({ sourceId: source.id, file })
-              }
-              onLogged={bump}
-            />
+            <Suspense fallback={<VeraLoading>Loading sound…</VeraLoading>}>
+              <AudioWorkspace
+                key={source.id}
+                onBack={onCloseSource}
+                headingRef={sourceHeading}
+                onHide={
+                  canHide
+                    ? async (signal) => {
+                        await setSourceHidden(request, source, true, signal);
+                        bump();
+                        onCloseSource();
+                      }
+                    : undefined
+                }
+                openSelection={audioTarget}
+                transcriptController={audioTranscripts}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                userId={userId}
+                refreshFromProject={refresh}
+                file={
+                  localAudio?.sourceId === source.id
+                    ? localAudio.file
+                    : undefined
+                }
+                onRelinked={(file) =>
+                  setLocalAudio({ sourceId: source.id, file })
+                }
+                onLogged={bump}
+              />
+            </Suspense>
           )}
           {source &&
             (source.kind === "image" || source.kind === "local_video") &&

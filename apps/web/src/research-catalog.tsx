@@ -8,6 +8,8 @@ import {
   type ClipNotificationTarget,
 } from "./notification-navigation.ts";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -55,7 +57,6 @@ import {
   type TranscriptionBatchItem,
   type ProjectMemberSummary,
 } from "@research-video/contracts";
-import { AudioPlayer } from "./audio-player.tsx";
 import { LibraryClipTimes } from "./approximate-times.tsx";
 import {
   YouTubePlayer,
@@ -161,6 +162,12 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+
+const AudioPlayer = lazy(() =>
+  import("./audio-player.tsx").then(({ AudioPlayer }) => ({
+    default: AudioPlayer,
+  })),
+);
 
 export const sourceKinds: Record<SourceKind, string> = {
   youtube: "YouTube",
@@ -3065,17 +3072,19 @@ function AudioItemPlayer({
     );
   if (!data) return <p role="status">Loading waveform…</p>;
   return (
-    <AudioPlayer
-      request={request}
-      path={path}
-      manifest={data}
-      file={file}
-      originalUrl={originalUrl}
-      onOriginalError={onOriginalError}
-      originalChecks={originalChecks}
-      player={player}
-      range={item.content}
-    />
+    <Suspense fallback={<p role="status">Loading waveform…</p>}>
+      <AudioPlayer
+        request={request}
+        path={path}
+        manifest={data}
+        file={file}
+        originalUrl={originalUrl}
+        onOriginalError={onOriginalError}
+        originalChecks={originalChecks}
+        player={player}
+        range={item.content}
+      />
+    </Suspense>
   );
 }
 

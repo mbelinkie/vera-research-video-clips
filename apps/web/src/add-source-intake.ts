@@ -14,8 +14,7 @@ import {
   StillUploadSchema,
   StillUrlImportSchema,
 } from "@research-video/contracts";
-import { originalChecksum } from "./audio-workspace.tsx";
-import { prepareLocalAudio } from "./audio-waveform.ts";
+import { originalChecksum } from "./audio-original.ts";
 import {
   createResearchSource,
   jsonWrite,
@@ -222,6 +221,8 @@ export async function addAudio(
     input = body.data;
   } else {
     const originalSha256 = await originalChecksum(audio);
+    // Only adding a sound file needs the decoder, so it loads then.
+    const { prepareLocalAudio } = await import("./audio-waveform.ts");
     const { preview, ...analysis } = await prepareLocalAudio(audio);
     input = AudioFileImportSchema.parse({
       ...fields,

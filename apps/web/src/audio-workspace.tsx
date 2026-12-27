@@ -21,7 +21,6 @@ import {
   type AudioTranscriptStatus as TranscriptJobStatus,
   CreateItemRequestSchema,
   LibraryItemSchema,
-  MaxAudioBytes,
   type LibrarySource,
   type LibraryItem,
   type NormalizedTranscript,
@@ -58,6 +57,7 @@ import {
   useMemberNames,
   recordAuthorDescription,
 } from "./video-rail-records.ts";
+import { SoundWaveform } from "./sound-waveform.tsx";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
 import { registeredFile, useLocalOriginal } from "./local-file-player.tsx";
 
@@ -75,18 +75,8 @@ import {
   type AudioTranscriptController,
   type AudioTranscriptHold,
 } from "./audio-transcript-controller.ts";
+import { acceptAudio, originalChecksum } from "./audio-original.ts";
 import "./audio-workspace.css";
-
-export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
-
-export async function originalChecksum(file: File) {
-  if (file.size === 0 || file.size > MaxAudioBytes)
-    throw new Error("Select a nonempty audio file of 50 MiB or less.");
-  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return Array.from(new Uint8Array(hash), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 /** The catalog deduplicates topics and uses project dictionary capitalization. */
 function normalizedAudioTopics(topics: readonly string[]) {
@@ -370,6 +360,11 @@ export function AudioWorkspace({
     projectId,
     reference ? id : undefined,
   );
+
+  // This screen loads after its source, so take the focus the plain heading had.
+  useEffect(() => {
+    if (document.activeElement === document.body) headingRef?.current?.focus();
+  }, [headingRef]);
 
   const project = projectPath(projectId);
   const path = `${project}/audio/${id}`;
@@ -1150,6 +1145,7 @@ export function AudioWorkspace({
                 onOriginalFallback={setOriginalPlaybackFallback}
                 range={validRange ? selection : undefined}
                 onRange={editBounds}
+                Waveform={SoundWaveform}
                 seekTarget={seekTarget}
                 onMark={mark}
                 missingOriginal={missingOriginal}

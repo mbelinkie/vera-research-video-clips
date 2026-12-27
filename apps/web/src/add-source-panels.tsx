@@ -3,7 +3,7 @@
  * Typed: the two-column group, its labels and fields, the segmented choice and
  * the line that says what is still needed. */
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import { acceptAudio } from "./audio-workspace.tsx";
+import { acceptAudio } from "./audio-original.ts";
 import type { AddDetails } from "./add-source-intake.ts";
 import {
   addChoiceStyle,
