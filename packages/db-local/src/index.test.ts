@@ -3221,7 +3221,7 @@ describe("derived transcript timing persistence", () => {
     const database = openLocalDatabase(join(directory, "test.sqlite"));
     runLocalMigrations(database);
     try {
-      const source = await normalizeWebVttCaption({
+      const captions = await normalizeWebVttCaption({
         contents: readFileSync(
           new URL(
             "../../../tests/fixtures/transcripts/auto-word-timed.vtt",
@@ -3233,6 +3233,12 @@ describe("derived transcript timing persistence", () => {
         source: "youtube-auto",
         provider: "yt-dlp",
       });
+      // The third word's captions gave it no start of its own.
+      const { id, segmentId, ordinal, text } = captions.tokens[2]!;
+      const source = {
+        ...captions,
+        tokens: captions.tokens.with(2, { id, segmentId, ordinal, text }),
+      };
       const aligned = await applyAcousticAlignment(source, {
         artifactId: "recognition-fixture",
         audio: {
@@ -3271,14 +3277,19 @@ describe("derived transcript timing persistence", () => {
         alignment_fingerprint: aligned.track.alignment?.fingerprint,
         alignment_source_content_sha256: source.track.contentSha256,
       });
-      expect(
-        database
-          .prepare(
-            "SELECT alignment_status, start_ms, end_ms FROM transcript_tokens WHERE id = ?",
-          )
-          .get(aligned.tokens[1]!.id),
-      ).toEqual({
+      const timing = database.prepare(
+        "SELECT alignment_status, end_timing, start_ms, end_ms FROM transcript_tokens WHERE id = ?",
+      );
+      // A missed word keeps its caption start, never as acoustic.
+      expect(timing.get(aligned.tokens[1]!.id)).toEqual({
+        alignment_status: null,
+        end_timing: "derived",
+        start_ms: source.tokens[1]!.startMs,
+        end_ms: source.tokens[1]!.endMs,
+      });
+      expect(timing.get(aligned.tokens[2]!.id)).toEqual({
         alignment_status: "unaligned",
+        end_timing: null,
         start_ms: null,
         end_ms: null,
       });
