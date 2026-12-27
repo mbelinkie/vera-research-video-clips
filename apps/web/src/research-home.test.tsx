@@ -29,6 +29,8 @@ test("611 renders admitted projects rather than the first-project card", () => {
     expect(markup).toContain('data-popen="viewer-project"');
     expect(markup).toContain("Read only project");
     expect(markup).not.toContain("data-home-empty");
+    // The marker works (#306), also when this person's own data didn't load.
+    expect(markup).toContain("New since you last opened that mode</span>");
   } finally {
     vi.unstubAllGlobals();
   }
