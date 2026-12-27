@@ -57,6 +57,7 @@ export function SelectedQuoteForm<Body>({
   onSaved(quote: Quote): void;
   pdfRail?: {
     hasSelection: boolean;
+    confirming?: boolean;
     onStage(): void;
     preflight?(proceed: () => void): void;
     copyAction: ReactNode;
@@ -105,7 +106,11 @@ export function SelectedQuoteForm<Body>({
   const [more, setMore] = useState(false);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (write.current || (pdfRail && !pdfRail.hasSelection)) return;
+    if (
+      write.current ||
+      (pdfRail && (!pdfRail.hasSelection || pdfRail.confirming))
+    )
+      return;
     const fields = new FormData(event.currentTarget);
     const proceed = () => void save(fields);
     if (pdfRail?.preflight) pdfRail.preflight(proceed);
@@ -205,7 +210,7 @@ export function SelectedQuoteForm<Body>({
         <blockquote>{text}</blockquote>
       )}
       {place && <p>{place}</p>}
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy || pdfRail?.confirming}>
         {pdfRail && (
           <span className="pdf-rail-field-heading">
             Who is quoted <small>· optional</small>

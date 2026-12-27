@@ -296,6 +296,8 @@ export function PdfWorkspace({
   const pdfKey = `pdf:${sourceId}:${source.version}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
   const readerWindow = useRef<HTMLDivElement>(null);
+  const scrollCarry = useRef<number | undefined>(undefined);
+  const previousScrollTop = useRef(0);
   const [visible, setVisible] = useState<number[]>([]);
   const [zoom, setZoom] = useExpiryField<PdfZoom>(pdfKey + ":zoom", "fit");
   const [{ content: selected, outside, problem, lastPage }, dispatchSelection] =
@@ -309,6 +311,7 @@ export function PdfWorkspace({
   const [quotePage, setQuotePage] = useState(0);
 
   const [query, setQuery] = useState("");
+  const [searchMode, setSearchMode] = useState<"find" | "keyword">("find");
   const [findCursor, setFindCursor] = useState<SearchCursor>();
   const [keywordCursor, setKeywordCursor] = useState<SearchCursor>();
   const [jump, setJump] = useState<SearchJump>();
@@ -548,10 +551,45 @@ export function PdfWorkspace({
       ? previewPage
       : (visible[0] ?? page);
   useLayoutEffect(() => {
-    if (jump?.state !== "moving")
-      readerWindow.current?.scrollTo({ top: 0, left: 0 });
-    setVisible([]);
+    const reader = readerWindow.current;
+    const carry = scrollCarry.current;
+    scrollCarry.current = undefined;
+    if (reader && carry !== undefined) {
+      reader.scrollTo({ top: carry, left: reader.scrollLeft });
+      previousScrollTop.current = reader.scrollTop;
+      setVisible([page]);
+    } else {
+      if (jump?.state !== "moving") reader?.scrollTo({ top: 0, left: 0 });
+      previousScrollTop.current = reader?.scrollTop ?? 0;
+      setVisible([]);
+    }
   }, [page, pdf, zoom, previewPage]);
+  const measureVisible = useCallback((reader: HTMLElement) => {
+    const pane = reader.getBoundingClientRect();
+    const shown = Array.from(
+      reader.querySelectorAll<HTMLElement>("[data-pdf-page]"),
+    )
+      .filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return (
+          rect.height > 0 && rect.bottom > pane.top && rect.top < pane.bottom
+        );
+      })
+      .map((el) => Number(el.dataset.pdfPage));
+    setVisible((previous) =>
+      previous.join(",") === shown.join(",") ? previous : shown,
+    );
+  }, []);
+  useEffect(() => {
+    const reader = readerWindow.current;
+    if (!reader) return;
+    const measure = () => measureVisible(reader);
+    const observer = new ResizeObserver(measure);
+    observer.observe(reader);
+    for (const sheet of reader.children) observer.observe(sheet);
+    measure();
+    return () => observer.disconnect();
+  }, [pdf, page, previewPage, zoom, measureVisible]);
   useEffect(() => {
     const reader = readerWindow.current;
     if (!reader || pending) return;
@@ -644,6 +682,7 @@ export function PdfWorkspace({
     ) => {
       const match = list[position];
       if (!match || pending) return;
+      setSearchMode(mode);
       clearTransientSelection();
       setSaved(undefined);
       setPage(match.page);
@@ -727,6 +766,16 @@ export function PdfWorkspace({
     });
   }, [registry, canWrite, pdfKey, sha256, pending]);
 
+  const selection = pdfQuoteRailSelection({
+    readable: Boolean(pdf && !view?.error && (!saved || pending)),
+    canWrite,
+    pending,
+    selected,
+  });
+  const selectedLabel =
+    selection && labels?.pdf === pdf
+      ? labels?.values?.[selection.highlight.page - 1]
+      : undefined;
   const [confirmation, setConfirmation] = useState<
     PdfCrossPageIntent & { proceed(): void }
   >();
@@ -739,27 +788,31 @@ export function PdfWorkspace({
   ]);
   useEffect(() => setConfirmation(undefined), [confirmationScope, pdf]);
   function preflight(action: "log" | "copy", proceed: () => void) {
-    if (!lastPage || pending) {
+    if (action === "log" && !canWrite) return;
+    if (pending) {
       proceed();
       return;
     }
-    const native = readerWindow.current?.ownerDocument.getSelection();
-    const actual =
-      readerWindow.current && readPdfReaderSelection(readerWindow.current);
+    const reader = readerWindow.current;
+    const native = reader?.ownerDocument.getSelection();
+    const actual = reader ? readPdfReaderSelection(reader) : undefined;
+    if (actual?.kind !== "cross-page") {
+      // Do not use stale first-page content if the native range has changed.
+      if (!lastPage) proceed();
+      return;
+    }
+    if (!native?.anchorNode || !native.focusNode) return;
     if (
-      !native?.anchorNode ||
-      !native.focusNode ||
-      actual?.kind !== "cross-page" ||
-      !selected ||
-      JSON.stringify(actual.content) !== JSON.stringify(selected) ||
-      actual.lastPage !== lastPage ||
-      (action === "log" && !canWrite)
+      action === "log" &&
+      (!selected ||
+        lastPage !== actual.lastPage ||
+        JSON.stringify(actual.content) !== JSON.stringify(selected))
     )
       return;
     setConfirmation({
       action,
-      content: selected,
-      lastPage,
+      content: actual.content,
+      lastPage: actual.lastPage,
       scope: confirmationScope,
       anchor: native.anchorNode,
       focus: native.focusNode,
@@ -768,12 +821,69 @@ export function PdfWorkspace({
       proceed,
     });
   }
+  const confirmationDialog = useRef<HTMLElement>(null);
+  function cancelConfirmation() {
+    const intent = confirmation;
+    setConfirmation(undefined);
+    const reader = readerWindow.current;
+    const native = reader?.ownerDocument.getSelection();
+    if (
+      !intent ||
+      !reader ||
+      !native ||
+      !pdfCrossPageIntentIsCurrent(
+        intent,
+        confirmationScope,
+        canWrite,
+        readPdfReaderSelection(reader),
+        native,
+      )
+    )
+      return;
+    reader.focus({ preventScroll: true });
+    if (
+      native.isCollapsed &&
+      intent.anchor.isConnected &&
+      intent.focus.isConnected
+    )
+      native.setBaseAndExtent(
+        intent.anchor,
+        intent.anchorOffset,
+        intent.focus,
+        intent.focusOffset,
+      );
+  }
+  useLayoutEffect(() => {
+    if (!confirmation || !confirmationDialog.current) return;
+    const native = readerWindow.current?.ownerDocument.getSelection();
+    if (
+      !native ||
+      native.anchorNode !== confirmation.anchor ||
+      native.focusNode !== confirmation.focus ||
+      native.anchorOffset !== confirmation.anchorOffset ||
+      native.focusOffset !== confirmation.focusOffset
+    )
+      return;
+    confirmationDialog.current.focus({ preventScroll: true });
+    if (
+      native.isCollapsed &&
+      confirmation.anchor.isConnected &&
+      confirmation.focus.isConnected
+    )
+      native.setBaseAndExtent(
+        confirmation.anchor,
+        confirmation.anchorOffset,
+        confirmation.focus,
+        confirmation.focusOffset,
+      );
+  }, [confirmation]);
   function confirmSelection() {
     const intent = confirmation;
     setConfirmation(undefined);
     const native = readerWindow.current?.ownerDocument.getSelection();
-    const actual =
-      readerWindow.current && readPdfReaderSelection(readerWindow.current);
+    const actual = readerWindow.current
+      ? readPdfReaderSelection(readerWindow.current)
+      : undefined;
     if (
       !intent ||
       !pdfCrossPageIntentIsCurrent(
@@ -810,6 +920,49 @@ export function PdfWorkspace({
     return () =>
       reader.ownerDocument.removeEventListener("selectionchange", changed);
   }, [confirmation, confirmationScope, canWrite]);
+  useEffect(() => {
+    const reader = readerWindow.current;
+    if (!reader || pending) return;
+    const doc = reader.ownerDocument;
+    const editable = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      !!target.closest(
+        "input, textarea, [contenteditable]:not([contenteditable=false])",
+      );
+    const keydown = (event: KeyboardEvent) => {
+      if (confirmation && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelConfirmation();
+      } else if (
+        isPdfCopyShortcut(
+          event,
+          editable(event.target) || editable(doc.activeElement),
+        ) &&
+        readPdfReaderSelection(reader).kind === "cross-page"
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        copySelection();
+      }
+    };
+    const copy = (event: ClipboardEvent) => {
+      if (
+        editable(event.target) ||
+        editable(doc.activeElement) ||
+        readPdfReaderSelection(reader).kind !== "cross-page"
+      )
+        return;
+      event.preventDefault();
+      copySelection();
+    };
+    doc.addEventListener("keydown", keydown, true);
+    doc.addEventListener("copy", copy, true);
+    return () => {
+      doc.removeEventListener("keydown", keydown, true);
+      doc.removeEventListener("copy", copy, true);
+    };
+  });
   if (quotes.refused) return <p role="alert">{quotes.error}</p>;
 
   function openPage(next: number) {
@@ -822,21 +975,19 @@ export function PdfWorkspace({
     setSaved(undefined);
   }
 
-  const selection = pdfQuoteRailSelection({
-    readable: Boolean(pdf && !view?.error && (!saved || pending)),
-    canWrite,
-    pending,
-    selected,
-  });
-  const selectedLabel =
-    selection && labels?.pdf === pdf
-      ? labels?.values?.[selection.highlight.page - 1]
-      : undefined;
   function copySelection() {
-    if (!selection) return;
+    const reader = readerWindow.current;
+    const actual =
+      !pending && reader ? readPdfReaderSelection(reader) : undefined;
+    const content = actual?.kind === "cross-page" ? actual.content : selection;
+    if (!content) return;
+    const label =
+      labels?.pdf === pdf
+        ? labels?.values?.[content.highlight.page - 1]
+        : undefined;
     preflight("copy", () => {
       const id = ++copyToken.current;
-      const citation = pdfCitationText(source, selection, selectedLabel);
+      const citation = pdfCitationText(source, content, label);
       const clipboard = navigator.clipboard;
       void copyPdfCitation(
         citation,
@@ -857,6 +1008,7 @@ export function PdfWorkspace({
     </button>
   );
   function clearQuote() {
+    setConfirmation(undefined);
     setFormEpoch((value) => value + 1);
     setPending(undefined);
     clearTransientSelection();
@@ -867,29 +1019,6 @@ export function PdfWorkspace({
       aria-label="PDF workspace"
       ref={workspace}
       onKeyDown={(event) => {
-        if (confirmation && event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          setConfirmation(undefined);
-          return;
-        }
-        if (
-          lastPage &&
-          !pending &&
-          isPdfCopyShortcut(
-            event.nativeEvent,
-            !(event.target instanceof HTMLElement) ||
-              !!event.target.closest(
-                "input, textarea, [contenteditable]:not([contenteditable=false])",
-              ),
-          ) &&
-          readerWindow.current &&
-          readPdfReaderSelection(readerWindow.current).kind === "cross-page"
-        ) {
-          event.preventDefault();
-          copySelection();
-          return;
-        }
         if (
           !(event.target instanceof HTMLElement) ||
           !event.target.closest(".pdf-reader-scroll") ||
@@ -999,6 +1128,7 @@ export function PdfWorkspace({
                 setZoom(next);
               }}
               onQuery={(next) => {
+                setSearchMode("find");
                 setJump(undefined);
                 setFindCursor(undefined);
                 initialFind.current = undefined;
@@ -1098,21 +1228,49 @@ export function PdfWorkspace({
                 tabIndex={0}
                 aria-label="PDF page reader"
                 onScroll={(event) => {
-                  const pane = event.currentTarget.getBoundingClientRect();
-                  const pages = Array.from(
-                    event.currentTarget.querySelectorAll<HTMLElement>(
-                      "[data-pdf-page]",
-                    ),
+                  const reader = event.currentTarget;
+                  measureVisible(reader);
+                  const down = reader.scrollTop > previousScrollTop.current;
+                  previousScrollTop.current = reader.scrollTop;
+                  // Keep both live layers while a native drag/range or staged
+                  // quote is active. Otherwise advance the two-page window
+                  // only once the first page is entirely above the viewport.
+                  if (
+                    !down ||
+                    pending ||
+                    confirmation ||
+                    moving ||
+                    page + 1 >= pdf.numPages
+                  )
+                    return;
+                  const native = reader.ownerDocument.getSelection();
+                  if (
+                    native &&
+                    !native.isCollapsed &&
+                    (reader.contains(native.anchorNode) ||
+                      reader.contains(native.focusNode))
+                  )
+                    return;
+                  if (reader.matches(":active")) return;
+                  const pane = reader.getBoundingClientRect();
+                  const first = reader.querySelector<HTMLElement>(
+                    `[data-pdf-page="${page}"]`,
                   );
-                  const shown = pages
-                    .filter((el) => {
-                      const rect = el.getBoundingClientRect();
-                      return rect.bottom > pane.top && rect.top < pane.bottom;
-                    })
-                    .map((el) => Number(el.dataset.pdfPage));
-                  setVisible((previous) =>
-                    previous.join(",") === shown.join(",") ? previous : shown,
+                  const next = reader.querySelector<HTMLElement>(
+                    `[data-pdf-page="${page + 1}"]`,
                   );
+                  if (
+                    !first ||
+                    !next ||
+                    first.getBoundingClientRect().bottom > pane.top ||
+                    next.getBoundingClientRect().height <= 0
+                  )
+                    return;
+                  scrollCarry.current = Math.max(
+                    0,
+                    pane.top - next.getBoundingClientRect().top,
+                  );
+                  setPage(page + 1);
                 }}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return;
@@ -1211,12 +1369,19 @@ export function PdfWorkspace({
                     : []
                 }
                 matches={
-                  currentJump?.mode === "keyword" ||
-                  (!currentJump && currentKeyword)
-                    ? (currentJump?.list ?? currentKeyword?.list ?? [])
+                  searchMode === "keyword"
+                    ? currentJump?.mode === "keyword"
+                      ? currentJump.list
+                      : (currentKeyword?.list ?? [])
                     : (findMatches ?? [])
                 }
-                activePage={currentJump?.match.page ?? activeFind?.page}
+                activePage={
+                  searchMode === "keyword"
+                    ? currentJump?.mode === "keyword"
+                      ? currentJump.match.page
+                      : currentKeyword?.list[currentKeyword.position]?.page
+                    : activeFind?.page
+                }
                 unavailable={Array.from(
                   new Set([
                     ...(index?.unavailablePages ?? []),
@@ -1279,6 +1444,7 @@ export function PdfWorkspace({
                   key={`${source.version}:${sha256}:${formEpoch}`}
                   pdfRail={{
                     hasSelection: Boolean(selection),
+                    confirming: Boolean(confirmation),
                     onStage: () => {
                       if (selection && !lastPage) setPending(selection);
                     },
@@ -1350,6 +1516,8 @@ export function PdfWorkspace({
               {confirmation && (
                 <section
                   role="dialog"
+                  ref={confirmationDialog}
+                  tabIndex={-1}
                   aria-label="Selection crosses a page break"
                   className="pdf-cross-page-confirm"
                 >
@@ -1367,7 +1535,7 @@ export function PdfWorkspace({
                   <button
                     type="button"
                     onPointerDown={(e) => e.preventDefault()}
-                    onClick={() => setConfirmation(undefined)}
+                    onClick={cancelConfirmation}
                   >
                     Change selection
                   </button>

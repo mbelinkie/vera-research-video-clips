@@ -497,6 +497,7 @@
 
 .pdf-reader-window {
   overflow: auto;
+  overflow-anchor: none;
   position: relative;
 }
 .pdf-reader-sheet + .pdf-reader-sheet {
