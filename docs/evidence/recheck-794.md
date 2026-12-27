@@ -54,6 +54,51 @@ handoff covers the old panels still visible below the current workspace.
 Real YouTube, native Electron, the packaged Mac app and independent visual
 acceptance remain open.
 
+### Video walkthrough by role
+
+The same synthetic video walkthrough ran at 1280×800 on Web as Producer,
+Editor and Researcher, and in the Desktop renderer as Producer and Editor.
+It used Chromium 151.0.7922.34 and the app built from
+`f8a984c916a7a0bc4ca823296b7165a9473afe10` after merging `origin/main`.
+
+`node scripts/capture-video-recheck.mjs video- --all` passed 120 of 120 rows,
+24 in each lane. The [capture report](794/video-role-report.json) records the
+individual outcomes for all five lanes. The two role runs added for this
+recheck are detailed below.
+
+| Capture row                                       | Web Researcher | Desktop Editor | Observed in both                                                                                                                                           |
+| ------------------------------------------------- | -------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ← Sources, focus returns to the row               | PASS           | PASS           | Focus returned to Cooling cities in Sources. Enter reopened the video.                                                                                     |
+| Why this?: show, Escape, Cancel                   | PASS           | PASS           | The note opened, Escape closed it and returned focus, and Cancel discarded the edit.                                                                       |
+| Why this?: edit, save, reload                     | PASS           | PASS           | The saved note survived reload. Escape after Save closed the note and returned focus.                                                                      |
+| Search, Next, Previous, Enter, no match, Escape   | PASS           | PASS           | Canopy showed three matches. Next, Previous and Enter changed the match. Zebra showed no match, and Escape focused the transcript.                         |
+| Keyword chips step through every mention          | PASS           | PASS           | Canopy advanced from 1/3 through 3/3 and wrapped to 1/3 with focus on the chip.                                                                            |
+| Click a word: it plays from there                 | PASS           | PASS           | Clicking “instruments” began playback at 0:22.                                                                                                             |
+| Play, Pause, and seek by key and by pointer       | PASS           | PASS           | Home sought to 0:00, Right Arrow sought to 0:05, and clicking the midpoint sought to about 7:11. The clock advanced on Play and held on Pause.             |
+| Mute and volume                                   | PASS           | PASS           | The stand-in reported mute and a volume setting of 30.                                                                                                     |
+| Moments: jump, cue, Start clip here               | PASS           | PASS           | The jump focused Moments. Cue moved to 1:43.0, and Start clip here set In to 1:43.0 with Out blank.                                                        |
+| Select words with the mouse                       | PASS           | PASS           | Dragging across the passage opened the clip form with the selected words. Escape cleared it.                                                               |
+| Select words with the keyboard, Escape clears     | PASS           | PASS           | Shift+Right created a range of 2:10.4–2:11.9. Escape cleared it and focused the transcript.                                                                |
+| In and Out, steppers, typed times, a bad time     | PASS           | PASS           | The steppers moved both bounds. An invalid Out showed an alert and disabled Log clip. Entering 1:52.5 cleared the alert.                                   |
+| Preview plays In to Out and stops                 | PASS           | PASS           | Preview started at the typed In and stopped at 1:52.5 after the stand-in was advanced near Out.                                                            |
+| Speech status: each option asks for what it needs | PASS           | PASS           | Speech, No speech (attest), and Transcript unavailable each asked for a description and kept Log clip off. Attaching verified words for Speech enabled it. |
+| Log a clip with no speech, reload                 | PASS           | PASS           | Logged “Trucks, wide shot” at 1:45.0–1:55.0. The description and range were still present after reload.                                                    |
+| Copy with citation                                | PASS           | PASS           | The clipboard held the selected passage, its timestamps and the fixture source citation.                                                                   |
+| Topics, Context, Log clip                         | PASS           | PASS           | Log clip added a saved row at 2:07.0–2:10.8. The saved item retained both topics and the context.                                                          |
+| Logged clip: plays its range, stops at Out        | PASS           | PASS           | The saved card started playback at 2:07.0. Clicking it again paused playback and kept focus on the card. The row checks the card's play and pause actions. |
+| C logs the clip from the transcript               | PASS           | PASS           | Pressing C with a keyboard selection added a saved row.                                                                                                    |
+| After logging, View in Library is offered         | PASS           | PASS           | View in Library appeared after logging.                                                                                                                    |
+| Comments: post, Escape, reload                    | PASS           | PASS           | The reply appeared after posting. Escape closed the dialog and restored focus. The dialog reopened after reload.                                           |
+| Reload, reopen from Library: the exact range      | PASS           | PASS           | The stored range was 127000–130800 ms. Library showed 2:07.0–2:10.8 after reload and played from near 127 seconds.                                         |
+| Library's Open source goes to the clip's range    | PASS           | PASS           | Open source restored the selected words and both bounds.                                                                                                   |
+| No page errors                                    | PASS           | PASS           | Neither walkthrough recorded an uncaught page error.                                                                                                       |
+
+The full-window pictures show the match count, selected words, the Speech
+status and its required description, the logged clip and Library action, the
+open Comments dialog, and the restored range. The form pictures include the
+scrolled position for the lower controls. [Web Researcher](794/web-researcher-walkthrough.jpg),
+[Desktop Editor](794/desktop-editor-walkthrough.jpg).
+
 ## Original recheck
 
 **Result:** a clip can be logged from a YouTube video and from a local video, on
