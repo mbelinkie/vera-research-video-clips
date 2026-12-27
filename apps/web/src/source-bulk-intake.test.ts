@@ -549,13 +549,37 @@ describe("canonical bulk intake", () => {
       "abcdefghijk",
     ]);
   });
-  it.each([undefined, "019fbb95-cd76-7920-93fa-e23ba755ee44"])(
-    "posts exact reviewed options and inputs, with optional review ID %s",
-    async (reviewId) => {
+  const reviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+  it.each([
+    {
+      id: undefined,
+      requested: "prefer-existing",
+      resolved: "prefer-existing",
+    },
+    { id: reviewId, requested: "prefer-existing", resolved: "prefer-existing" },
+    { id: reviewId, requested: undefined, resolved: "prefer-existing" },
+    { id: reviewId, requested: undefined, resolved: "force-generate" },
+  ] as const)(
+    "posts the requested options with policy $requested resolved to $resolved and review ID $id",
+    async ({ id, requested, resolved }) => {
+      const options = BatchRequestOptionsSchema.parse(
+        requested ? { sourcePolicy: requested } : {},
+      );
       const request = vi
         .fn<ResearchRequest>()
-        .mockResolvedValueOnce(Response.json({ ...reviewed, reviewId }))
-        .mockResolvedValueOnce(Response.json(receipt));
+        .mockResolvedValueOnce(
+          Response.json({
+            ...reviewed,
+            reviewId: id,
+            options: { ...options, sourcePolicy: resolved },
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...receipt,
+            batch: { ...receipt.batch, sourcePolicy: resolved },
+          }),
+        );
       const result = await preflightBulkSources(
         request,
         projectId,
@@ -564,6 +588,7 @@ describe("canonical bulk intake", () => {
         signal(),
       );
       expect(request).toHaveBeenCalledTimes(1);
+      expect(result.options.sourcePolicy).toBe(resolved);
       expect(request.mock.calls[0]?.[0]).toBe(
         `/api/projects/${projectId}/videos/preflight`,
       );
@@ -581,7 +606,9 @@ describe("canonical bulk intake", () => {
           result,
           signal(),
         ),
-      ).toMatchObject({ batch: { id: batchId, projectId } });
+      ).toMatchObject({
+        batch: { id: batchId, projectId, sourcePolicy: resolved },
+      });
       expect(request.mock.calls[1]?.[0]).toBe(
         `/api/projects/${projectId}/transcription-batches`,
       );
@@ -589,7 +616,7 @@ describe("canonical bulk intake", () => {
         ...options,
         inputs,
         name: "Research batch",
-        ...(reviewId ? { reviewId } : {}),
+        ...(id ? { reviewId: id } : {}),
       });
     },
   );
@@ -598,6 +625,7 @@ describe("canonical bulk intake", () => {
     { ...reviewed, items: [] },
     { ...reviewed, items: [{ ...reviewed.items[0]!, input: "lmnopqrstuv" }] },
     { ...reviewed, options: { ...options, priority: "high" } },
+    { ...reviewed, options: { ...options, sourcePolicy: "force-generate" } },
   ])("refuses mismatched preflight receipt %#", async (payload) => {
     const request = vi
       .fn<ResearchRequest>()
