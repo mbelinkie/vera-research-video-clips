@@ -443,10 +443,16 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
     expect(start.request().headers()["x-vera-csrf"]).toBe(
       (await session(owner)).csrfToken,
     );
-    const destination = new URL((await start.json()).authorizeUrl);
-    expect(destination.origin).toBe("https://discord.com");
-    expect(destination.searchParams.get("scope")).toBe("identify");
+    // Navigation may retire the POST response body before Playwright can
+    // read it. Check the actual intercepted provider navigation instead.
     await ownerPage.waitForURL("https://discord.com/**");
+    const destination = new URL(ownerPage.url());
+    expect(destination.origin).toBe("https://discord.com");
+    expect(destination.pathname).toBe("/oauth2/authorize");
+    expect(destination.searchParams.get("scope")).toBe("identify");
+    expect(destination.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(destination.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(destination.searchParams.get("state")?.length).toBe(43);
     const link =
       "/cloud-api/auth/discord/callback?state=" +
       encodeURIComponent(destination.searchParams.get("state")!);
