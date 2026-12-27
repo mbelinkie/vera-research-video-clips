@@ -393,6 +393,8 @@ Avoid overriding browser/operating-system shortcuts and provide a shortcut refer
 
 A project is a named, access-controlled research collection, not merely a tag. Let the user create a project with a required name and optional description, members/roles, output directory override, and optional external catalog bindings.
 
+On a hosted VERA, starting a project needs an account permission, "Can start projects" (#944). It is off by default and is not a project role. The one configured VERA Administrator (`PILOT_PEOPLE_PRODUCER_SUBJECT`; in code never `administrator`, which is the Producer role) always has it, gives and takes it, and takes over the projects of anyone removed from VERA. Local, desktop and managed-local installs are unrestricted.
+
 - Show the current target project in the workspace toolbar and again in the selection action bar.
 - Permit browsing a video without choosing a project.
 - Require a project before `Queue / log only` or `Export + log` can complete.
@@ -1254,7 +1256,7 @@ The authenticated still routes share the base `/api/projects/:projectId/stills`:
 - POST `/from-url` accepts JSON with the public image URL, a title and an idempotency key. The server downloads anonymously through the same public URL guard as web-page imports.
 - POST `/from-file` and `/from-page-picture` accept multipart with one `metadata` JSON field and one `image` file. A page picture also supplies the web-page `sourceId` and a crop measured from 0 to 1 on the oriented image.
 - POST `/from-capture-picture` accepts JSON metadata, `sourceId`, `captureId`, `role` (top or passage), the exact `revisionId` and a normalized crop. The service reads the verified pinned capture PNG and publishes a new kept still on the original page source, recording the saved page URL, capture lineage and input checksum. It never alters the capture or quote.
-- POST `/:itemId/crop` crops the saved image into a new item. Each creation uses the project, actor, request and submitted bytes to detect mismatched replays.
+- POST `/:itemId/crop` crops the saved image into a new item. File and crop creation use the project, actor, request and submitted bytes to detect mismatched replays. Ordinary PDF and still URL imports instead replay the committed result for the original submitted link and metadata under the same project, actor and key, without contacting the origin again. A different request under that key conflicts; a new key downloads and validates a new copy. Current write permission is required for either path.
 - GET `/:itemId/assets` returns version IDs, checksums, sizes, dimensions, MIME types and provenance. GET `/:itemId/assets/:role` returns the verified bytes for `original`, `display` or `thumbnail`. Build consumers should use `original` and the matching checksum. The original keeps exact source bytes for direct imports and the full cropped raster for crops. The display derivative applies orientation and strips metadata. The thumbnail fits within 320 × 320 pixels.
 
 Image ingress is limited to 20 MiB and 25 megapixels. Storage uses the existing private, versioned object store. Publication makes the image and thumbnail reachable only after each asset verifies. A missing or corrupt kept object is unavailable even if the source URL still works. Older still items remain readable and report that they have no kept copy.

@@ -299,6 +299,70 @@ describe("browser BFF configuration boundary", () => {
     COGNITO_CLIENT_SECRET: "test-only-not-real",
     PILOT_PUBLIC_AUTH_MODE: "vera",
   };
+  it("keeps Discord sign-in disabled without credentials and ignores nonexact flags", () => {
+    expect(loadConfig({}).discordSignInEnabled).toBe(false);
+    for (const flag of [undefined, "false", "TRUE", "1", "yes", " true", ""]) {
+      expect(
+        loadConfig({
+          ...valid,
+          DISCORD_SIGN_IN_ENABLED: flag,
+          DISCORD_CLIENT_ID: "synthetic-client",
+          DISCORD_CLIENT_SECRET: "synthetic-secret",
+        }),
+      ).toMatchObject({
+        discordSignInEnabled: false,
+        discordClientId: undefined,
+        discordClientSecret: undefined,
+        discordCallbackUrl: undefined,
+      });
+    }
+  });
+  it("requires complete server credentials and derives the only Discord callback from the browser origin", () => {
+    const enabled = {
+      ...valid,
+      DISCORD_SIGN_IN_ENABLED: "true",
+      DISCORD_CLIENT_ID: "synthetic-client",
+      DISCORD_CLIENT_SECRET: "synthetic-secret",
+    };
+    expect(
+      loadConfig({
+        ...enabled,
+        DISCORD_CALLBACK_URL: "https://wrong.example/auth/callback",
+      }),
+    ).toMatchObject({
+      discordSignInEnabled: true,
+      discordClientId: "synthetic-client",
+      discordClientSecret: "synthetic-secret",
+      discordCallbackUrl:
+        "https://research.example/cloud-api/auth/discord/callback",
+    });
+    for (const invalid of [
+      undefined,
+      "",
+      " ",
+      "bad:credential",
+      "bad\ncredential",
+    ]) {
+      expect(() =>
+        loadConfig({ ...enabled, DISCORD_CLIENT_ID: invalid }),
+      ).toThrow("DISCORD_CLIENT_ID");
+      expect(() =>
+        loadConfig({ ...enabled, DISCORD_CLIENT_SECRET: invalid }),
+      ).toThrow("DISCORD_CLIENT_SECRET");
+    }
+    expect(() =>
+      loadConfig({ ...enabled, APP_RUNTIME_ROLE: "desktop-local" }),
+    ).toThrow("requires browser cloud API mode");
+    expect(() =>
+      loadConfig({ ...enabled, CLOUD_AUTH_MODE: "development" }),
+    ).toThrow("requires browser cloud API mode");
+    expect(() =>
+      loadConfig({
+        ...enabled,
+        BROWSER_PUBLIC_ORIGIN: "http://research.example",
+      }),
+    ).toThrow("exact bare HTTPS origin");
+  });
   it("serves no Authoring address unless both settings are given, and never by default through the tunnel", () => {
     const on = {
       ...valid,

@@ -40,6 +40,13 @@ The independent public-path security review (#278) must cover this boundary
 before outsiders are invited. The separate account request page (#875) stays
 disabled until its own approval.
 
+**Discord sign-in (#1047) remains separately gated.**
+The server foundation is disabled by default (`DISCORD_SIGN_IN_ENABLED` is
+off unless exactly `true`); the Cognito pool, People operator and origin checks remain required. Do not
+enable it on the pilot until the approved ingress cutover, screens #1045 and
+security review #278 are complete. See [the gate decision](../research/discord-sign-in.md).
+No public bypass, real Discord credentials or additional service is approved.
+
 The pilot uses its own port (`CLOUD_API_PORT=43211`); the tools refuse the
 development default 43111. The tunnel runs under a supervisor that starts
 `cloudflared` only after confirming, on the operator port, that the pilot API
@@ -121,6 +128,7 @@ descriptions, not credentials.
 | `PILOT_PEOPLE_TOKEN_FILE`       | Absolute path to a separate owner-private regular file (0600), containing a random base64url token of 43–128 characters. The service and controls read it independently; never use a browser token or Cognito client secret. |
 | `PILOT_PEOPLE_AWS_ACCOUNT`      | Expected 12-digit AWS account for the configured Cognito pool.                                                                                                                                                               |
 | `PILOT_PEOPLE_AWS_PROFILE`      | Existing named, authorized AWS CLI profile on the Mac. The profile must be usable from the Finder-launched process; no automatic login or credential discovery.                                                              |
+| `PILOT_PEOPLE_SOLE_WRITER` | Set to `yes` only when the Producer confirms no other operator changes the same account or membership during People operations. Otherwise mutations are refused. |
 | `PILOT_PEOPLE_AWS_CLI`          | Absolute path to the installed AWS CLI v2 executable.                                                                                                                                                                        |
 
 Leave the private token file outside the repository, and do not paste their contents
@@ -150,23 +158,50 @@ management providers. The roster is a dated private observation, not an
 authorization token. Unknown is not absent; a mismatch is not proof that a
 grant should be created or removed. Choose the exact email and role, check
 the project and deployment in the confirmation, then Invite or Remove.
-Editor and Researcher both currently store Researcher; Viewer is read-only.
+Editor and Researcher currently have the same Research permissions; Viewer is read-only.
 No owner/admin invitation, password reset, automatic resend or self-sign-up
 is offered. The initial Cognito account may require an initial password
 change; the panel does not claim that the invitation email was received.
 
-Removal fences catalog membership and browser admission first, then disables
-the account and confirms Cognito global sign-out. It retains research history
-and immutable account identity. An account with another project membership,
-a pending invitation, a protected role or an ambiguous identity is refused.
-The VERA catalog/session fence rejects the removed subject on its next
-request. Already admitted work is not promised to be cancelled mid-request.
+The configured VERA Administrator can grant or revoke **Can start projects** in
+People. It applies to the account across projects, not its project role.
+The Administrator always has permission. An unchecked invitation leaves existing
+account permission unchanged; newly invited accounts default to off.
+Checking the invitation box records the grant in the durable invite intent.
+For an existing member, use the roster checkbox instead. Unknown account
+permission cannot be edited; refresh to obtain a verified observation.
+
+**Remove** takes a person out of VERA, not only out of the selected project.
+Before you confirm, the panel names every project you will take over and every
+other project they will leave. You become the owner of each project they owned,
+including private and archived ones; their other memberships end, **Can start
+projects** goes off and their sign-in is disabled. Projects and research stay.
+Only the configured Administrator can do this, and never to themselves.
+
+If the person starts, joins or leaves a project while you are reading, nothing
+is removed; press **Retry** and confirm the new list. A removal that stops part
+way never leaves a project without an owner:
+
+- If it stopped before they were shut out, they keep working and you may already
+  be a Producer in their projects. You stay one until you finish or leave.
+- If it stopped after, they have no access and you own the projects. They can't
+  be invited again until **Retry** has finished.
+
+Retry works from any shared project you own. After the catalog, removal disables
+the Cognito account, confirms its global sign-out. Research history and the account's identity are kept. Invitations the
+person sent are revoked. Transcriptions they queued stay in the queue, where you
+can cancel them.
+
+A pending invitation or an ambiguous identity is still refused. If somebody
+else's project has invited the person, ask its Producer to withdraw that first. The VERA catalog/session fence rejects the removed subject on its next request.
+Already admitted work is not promised to be cancelled mid-request.
 
 A failed operation stops at the recorded layer. Refresh and inspect the
-recorded operation; Retry uses the exact original target and confirmed
-baseline, and Undo reverses only the changes proven to belong to that invite.
+recorded operation. Retrying an invitation uses the exact original target and
+confirmed baseline. Retrying a removal continues from what it finds, because
+taking access away twice is harmless. Undo reverses only the changes proven to belong to that invite.
 If an account was created but grant failed, Undo first attempts the local
-admission fence. A response lost after a provider write without independent
+admission fence. For an invitation, a response lost after a provider write without independent
 ownership proof, or a concurrent external edit, requires manual reconciliation;
 never start a new invitation to circumvent an unresolved journal entry.
 Only a previously confirmed, locally fenced disabled account with matching
@@ -726,7 +761,9 @@ Matthew's explicit approval and the #278 review of the new boundary.
 2. Prepare a separate mode-0600 new environment. Set
    `PILOT_PUBLIC_AUTH_MODE=vera`; remove `CF_ACCESS_TEAM_DOMAIN`,
    `CF_ACCESS_AUD`, the retired `PILOT_PEOPLE_CF_*` settings,
-   `PILOT_PEOPLE_SOLE_WRITER`, and `PILOT_MONITOR_ACCESS_CLIENT_*`.
+   and `PILOT_MONITOR_ACCESS_CLIENT_*`. Retain the explicit
+   `PILOT_PEOPLE_SOLE_WRITER=yes` attestation only when the sole-writer
+   prerequisite remains satisfied.
    Keep the outbound tunnel identity/credential, exact origin, ports,
    Cognito client/pool, immutable Producer identity, private operator token,
    AWS account/profile, backups and monitoring check IDs/management key.

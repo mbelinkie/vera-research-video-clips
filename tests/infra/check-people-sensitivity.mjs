@@ -37,7 +37,7 @@ const staleCookie =
 const privateOperator =
   "private people operator binds deployment, token and maintenance admission";
 const crossScope =
-  "refuses cross-project global removal and mismatched immutable subject";
+  "removes across projects but refuses a mismatched immutable subject";
 const checks = [
   [
     "identity",
@@ -90,10 +90,10 @@ const checks = [
   [
     "protected scope",
     people,
-    'mode !== "invite" && o.otherMemberships !== 0',
+    'mode === "undo" && o.otherMemberships !== 0',
     "false",
     pureTest,
-    crossScope,
+    "rejects undo after membership/version drift or other membership",
   ],
   [
     "operator authentication",
