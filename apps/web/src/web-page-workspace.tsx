@@ -4,6 +4,8 @@ import {
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -81,13 +83,19 @@ import {
 } from "./still-workspace-values.ts";
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
-import { SavedPageWorkspace } from "./saved-page-workspace.tsx";
 import {
   readingViewOf,
   sameReaderScope,
   WebPageSourceView,
   type ReaderScope,
 } from "./web-page-source-view.tsx";
+
+/** Only a page saved with its words needs this, once Page picture is opened. */
+const SavedPageWorkspace = lazy(() =>
+  import("./saved-page-workspace.tsx").then(({ SavedPageWorkspace }) => ({
+    default: SavedPageWorkspace,
+  })),
+);
 
 const failedControls =
   '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4, [data-f="lq-edit"]';
@@ -1089,35 +1097,37 @@ export function WebPageWorkspace({
             )}
             {(showWords || sameReaderScope(wordsOpened, pictureScope)) &&
               wordsPage && (
-                <SavedPageWorkspace
-                  key={JSON.stringify(["words", projectId, sourceId, userId])}
-                  request={request}
-                  source={source}
-                  canWrite={canWrite}
-                  newest={wordsPage}
-                  quote={openQuote}
-                  words={quoteWords.data}
-                  wordsError={quoteWords.error}
-                  quotes={quotes.data ?? []}
-                  tools={pictureTools}
-                  hidden={!showWords}
-                  onCloseQuote={() => {
-                    setSelectedQuote(undefined);
-                    setPictureChoice({ quoteId: undefined, words: true });
-                  }}
-                  onOpenQuote={(quote) => {
-                    setSelectedQuote(quote);
-                    setTopPicture(false);
-                  }}
-                  onSaved={(quote) => {
-                    setSelectedQuote(quote);
-                    setTopPicture(false);
-                    setQuotePage(0);
-                    setPictureChoice({ quoteId: quote.id, words: true });
-                    onLogged();
-                  }}
-                  onReload={onLogged}
-                />
+                <Suspense fallback={<p role="status">Loading picture…</p>}>
+                  <SavedPageWorkspace
+                    key={JSON.stringify(["words", projectId, sourceId, userId])}
+                    request={request}
+                    source={source}
+                    canWrite={canWrite}
+                    newest={wordsPage}
+                    quote={openQuote}
+                    words={quoteWords.data}
+                    wordsError={quoteWords.error}
+                    quotes={quotes.data ?? []}
+                    tools={pictureTools}
+                    hidden={!showWords}
+                    onCloseQuote={() => {
+                      setSelectedQuote(undefined);
+                      setPictureChoice({ quoteId: undefined, words: true });
+                    }}
+                    onOpenQuote={(quote) => {
+                      setSelectedQuote(quote);
+                      setTopPicture(false);
+                    }}
+                    onSaved={(quote) => {
+                      setSelectedQuote(quote);
+                      setTopPicture(false);
+                      setQuotePage(0);
+                      setPictureChoice({ quoteId: quote.id, words: true });
+                      onLogged();
+                    }}
+                    onReload={onLogged}
+                  />
+                </Suspense>
               )}
             {keepPageWorkspace && (
               <PagePictureWorkspace
