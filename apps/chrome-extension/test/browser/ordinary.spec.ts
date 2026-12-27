@@ -51,6 +51,79 @@ test("control: comparing the fixed sidebar across screens loses it on a retry", 
   );
 });
 
+test("a sparse sidebar keeps its shadow without extra captures", async ({
+  lab,
+}) => {
+  const page = await lab.open("sparse-sidebar");
+  await page.addStyleTag({ content: "#side { box-shadow: 45px 0 0 #222; }" });
+  await lab.worker.evaluate(() => {
+    const env = globalThis as any;
+    const real = env.chrome.tabs.captureVisibleTab.bind(env.chrome.tabs);
+    env.sidebarPhotos = 0;
+    env.chrome.tabs.captureVisibleTab = (...args: unknown[]) => {
+      env.sidebarPhotos++;
+      return real(...args);
+    };
+  });
+  const saved = accepted(await lab.capture(page));
+  const { wrong, missing, found, raster } = await judge(
+    saved,
+    await wordsOn(page),
+  );
+  expect({ wrong, missing, found }).toEqual({
+    wrong: 0,
+    missing: 0,
+    found: 16,
+  });
+  expect(codes(saved)).toEqual([]);
+  expect(raster.at(30, 100)[2]).toBeGreaterThan(190);
+  expect(raster.at(Math.floor(raster.width / 4) + 15, 100)[0]).toBeLessThan(60);
+  expect(
+    await lab.worker.evaluate(() => (globalThis as any).sidebarPhotos),
+  ).toBe(5);
+});
+
+test("a stale picture under a transparent sidebar is taken again", async ({
+  lab,
+}) => {
+  const page = await lab.open("sparse-sidebar");
+  await page.addStyleTag({
+    content: `
+    html {background: repeating-linear-gradient(90deg, #fff 0 50px, #ddd 50px 100px, #888 100px 150px);}
+    body {margin-left:0; background:none;}
+    #side {background: linear-gradient(transparent, transparent); pointer-events:none;}
+    section {width:190px;}
+  `,
+  });
+  await lab.worker.evaluate(async () => {
+    const { chrome } = globalThis as any;
+    const [tab] = await chrome.tabs.query({ active: true });
+    const real = chrome.tabs.captureVisibleTab.bind(chrome.tabs);
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () =>
+        scrollTo(0, innerHeight - Math.round(innerHeight * 0.25) + 150),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const stale = await real(tab.windowId, { format: "png" });
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => scrollTo(0, 0),
+    });
+    let calls = 0;
+    chrome.tabs.captureVisibleTab = (...args: any[]) =>
+      ++calls === 3 ? stale : real(...args);
+  });
+  const outcome = await lab.capture(page);
+  const saved = accepted(outcome);
+  const { wrong, missing, found } = await judge(saved, await wordsOn(page));
+  expect({ wrong, missing, found }).toEqual({
+    wrong: 0,
+    missing: 0,
+    found: 16,
+  });
+});
+
 test("a bottom bar belongs in the picture when the page fits on one screen", async ({
   lab,
 }) => {

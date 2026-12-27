@@ -321,3 +321,81 @@ test("saved again from the same page: the newer save wins, and both say so", asy
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
   expect(await page.evaluate(() => scrollY)).toBe(900);
 });
+
+test("deadline expires with a page call in flight", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      [
+        "src/long-page.mjs",
+        "within(page.call(name, input), ms);",
+        'within(name === "at" && !input.first ? new Promise(() => {}) : page.call(name, input), name === "at" && !input.first ? 250 : ms);',
+      ],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = Date.now() + 100;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("long"));
+    const window = await press(real, page, "page");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "Part of the page ready",
+      { timeout: 15000 },
+    );
+    await expect(window.locator("#whole-page-detail")).not.toContainText(
+      "Chrome’s picture didn’t match",
+    );
+  } finally {
+    await real.close();
+  }
+});
+
+test("deadline still reports the quote below the saved picture", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = 0;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("zoom"));
+    await page.evaluate(() => {
+      const last = [...document.querySelectorAll("[data-w]")].at(-1)!;
+      last.scrollIntoView({ block: "center" });
+      const range = document.createRange();
+      range.selectNodeContents(last);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    });
+    const window = await press(real, page, "quote");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "Part of the page ready",
+      { timeout: 15000 },
+    );
+    await window.locator("#submit").click();
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page saved",
+    );
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(codes(saved)).toContain("quote_below_capture");
+    await expect(window.locator("#whole-page-detail")).toContainText(
+      "Your quote is further down. It’s in the quick picture.",
+    );
+  } finally {
+    await real.close();
+  }
+});
