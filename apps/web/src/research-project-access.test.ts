@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  administratorEntry,
+  researchEntry,
+  sameResearchEntry,
   linkedProjectAccess,
   projectAccessFrom,
   scopedProjectAccess,
@@ -89,5 +92,80 @@ describe("projectAccessFrom (TL1104 r2 Not a member)", () => {
     expect(linkedProjectAccess("unknown", "loaded", true)).toBe("unknown");
     expect(linkedProjectAccess("member", "unknown", true)).toBe("unknown");
     expect(linkedProjectAccess("denied", "unknown", false)).toBe("unknown");
+  });
+});
+
+describe("administrator Research entry separate from membership", () => {
+  const admin = { ...scope, administrator: true };
+  const payload = {
+    kind: "vera-administrator",
+    effectiveRole: "owner",
+    userId: scope.userId,
+    project: {
+      id: scope.projectId,
+      name: "Fixture",
+      version: 1,
+      state: "active",
+    },
+    membership: null,
+  };
+  it("admits a verified nonmember without an admission epoch", () => {
+    expect(projectAccessFrom(200, payload, admin)).toBe("member");
+    const entry = researchEntry(administratorEntry(payload, admin), 4);
+    expect(entry).toEqual({ generation: 4, role: "owner", visit: scope });
+    expect(entry?.membership).toBeUndefined();
+    expect(
+      sameResearchEntry(
+        entry,
+        researchEntry(administratorEntry(payload, admin), 4),
+      ),
+    ).toBe(true);
+    expect(
+      sameResearchEntry(
+        entry,
+        researchEntry(administratorEntry(payload, admin), 5),
+      ),
+    ).toBe(false);
+    expect(projectAccessFrom(200, payload, scope)).toBe("unknown");
+    expect(
+      projectAccessFrom(200, { ...payload, userId: scope.projectId }, admin),
+    ).toBe("unknown");
+    expect(
+      projectAccessFrom(
+        200,
+        { ...payload, project: { ...payload.project, id: scope.userId } },
+        admin,
+      ),
+    ).toBe("unknown");
+    expect(projectAccessFrom(403, denied, admin)).toBe("denied");
+  });
+  it("retains an actual Viewer membership's epoch, and treats archived visits as read only", () => {
+    const visit = researchEntry(administratorEntry(payload, admin), 4);
+    const memberPayload = {
+      ...payload,
+      membership: { ...membership, role: "viewer", admissionEpoch: 2 },
+    };
+    const member = researchEntry(administratorEntry(memberPayload, admin), 4);
+    expect(member).toEqual({
+      generation: 4,
+      role: "owner",
+      membership: { ...scope, admissionEpoch: 2 },
+    });
+    expect(sameResearchEntry(visit, member)).toBe(false);
+    expect(
+      administratorEntry(
+        { ...payload, project: { ...payload.project, state: "archived" } },
+        admin,
+      ),
+    ).toMatchObject({ status: "administrator", role: "viewer" });
+    expect(
+      administratorEntry(
+        {
+          ...memberPayload,
+          membership: { ...memberPayload.membership, userId: scope.projectId },
+        },
+        admin,
+      ),
+    ).toEqual({ status: "unavailable" });
   });
 });

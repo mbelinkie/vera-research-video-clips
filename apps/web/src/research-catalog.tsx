@@ -249,6 +249,7 @@ export function ResearchCatalog({
   canHide = false,
   onOpenSources,
   userId,
+  personalMarkers = true,
   libraryTarget,
   onLibraryTargetHandled,
   notificationTarget,
@@ -273,6 +274,7 @@ export function ResearchCatalog({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
+  personalMarkers?: boolean;
   canWrite?: boolean;
   /** The member's role is Viewer, not merely unconfirmed yet. */
   viewer?: boolean;
@@ -350,7 +352,7 @@ export function ResearchCatalog({
     );
   }, [visitScope]);
   useEffect(() => {
-    if (sources || !active || !visible) return;
+    if (!personalMarkers || sources || !active || !visible) return;
     let canceled = false;
     // StrictMode's throwaway effect must not advance the marker twice.
     const start = window.setTimeout(() => {
@@ -387,7 +389,15 @@ export function ResearchCatalog({
       canceled = true;
       window.clearTimeout(start);
     };
-  }, [visitScope, sources, active, visible, request, projectId]);
+  }, [
+    visitScope,
+    sources,
+    active,
+    visible,
+    request,
+    projectId,
+    personalMarkers,
+  ]);
   const updatedSince = currentVisit?.receipt ? filters.updatedSince : undefined;
   const emptyNew = !sources && updatedSince === null;
   const cutoff =
@@ -2057,6 +2067,12 @@ export function ResearchCatalog({
                 filters: { ...filters, updatedSince },
                 previousSeenAt,
                 onNewUnavailable: () => {
+                  if (!personalMarkers) {
+                    setItemNote(
+                      "New since last visit is available only to project members.",
+                    );
+                    return;
+                  }
                   if (!currentVisit?.error) pendingNew.current = visitScope;
                   setItemNote(
                     currentVisit?.error
