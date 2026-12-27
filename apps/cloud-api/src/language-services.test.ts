@@ -633,8 +633,10 @@ describe("provider-neutral language-service API", () => {
       translationConsent,
     });
     expect(mixed.statusCode).toBe(200);
+    // Either video can reach the translator. The transcription estimate is
+    // 92 micros and translation adds 2,250 and 26 estimated characters.
     expect(mixed.json().paidEstimate).toMatchObject({
-      estimateMicros: 118,
+      estimateMicros: 2_368,
       fits: false,
     });
     const localTranslation = await preflight({
