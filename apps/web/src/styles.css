@@ -4487,6 +4487,9 @@ h1 {
     > [role="row"]
     > :nth-last-child(2) {
     grid-area: 2 / 2;
+    /* Off the middle of the row, where a click must open the project. */
+    justify-self: end;
+    width: min(200px, 100%);
   }
 
   .research-frame-page

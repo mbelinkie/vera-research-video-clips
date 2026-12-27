@@ -10460,6 +10460,21 @@ test("801 narrow Home keeps project names readable and draws no text over other 
       });
       expect(overlaps, `at ${viewport.width}`).toEqual([]);
       expect(
+        await table.locator("[data-popen]").evaluateAll((links) =>
+          links
+            .filter((link) => {
+              const box = link.getBoundingClientRect();
+              const y = box.y + box.height / 2;
+              return (
+                y < innerHeight &&
+                document.elementFromPoint(box.x + box.width / 2, y) !== link
+              );
+            })
+            .map((link) => link.getAttribute("aria-label")),
+        ),
+        `not opened from its middle at ${viewport.width}`,
+      ).toEqual([]);
+      expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth - window.innerWidth,
         ),
