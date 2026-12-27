@@ -390,7 +390,6 @@ describe("durable pilot access", () => {
         "api",
         async () => output,
         readAccessIntent,
-        requirePublicResponse,
         (detail) => seen.push(detail),
       );
     const key = labelFor("api");
