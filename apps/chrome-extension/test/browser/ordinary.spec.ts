@@ -181,6 +181,27 @@ test("control: trimming the first screen cuts off a one-screen bottom bar", asyn
   );
 });
 
+for (const animated of [true, false])
+  test(
+    animated
+      ? "a sparse page with a bottom bar and a running ticker saves to the end"
+      : "control: the sparse bottom-bar page with the ticker hidden saves to the end",
+    async ({ lab }) => {
+      const page = await lab.open("sparse-bottombar-ticker");
+      if (!animated)
+        await page.locator("#ticker").evaluate((el) => el.remove());
+      const saved = accepted(await lab.capture(page));
+      expect(codes(saved)).toEqual([]);
+      expect(saved.raster.height).toBe(saved.documentHeight);
+      const { wrong, missing, found } = await judge(saved, await wordsOn(page));
+      expect({ wrong, missing, found }).toEqual({
+        wrong: 0,
+        missing: 0,
+        found: 5,
+      });
+    },
+  );
+
 /** Saved to the end, with nothing to warn about. */
 const WHOLE = [
   "news",
