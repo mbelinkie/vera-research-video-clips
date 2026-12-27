@@ -149,6 +149,30 @@ const cases = [
     tt,
   ],
   [
+    "archive-discovery",
+    cache,
+    "WHERE i.project_id=$1 AND p.state='active' AND i.content_key IS NOT NULL",
+    "WHERE i.project_id=$1 AND i.content_key IS NOT NULL",
+    text,
+    tt,
+  ],
+  [
+    "archive-publication",
+    cache,
+    "AND p.state='active'\n    ON CONFLICT",
+    "AND true\n    ON CONFLICT",
+    text,
+    tt,
+  ],
+  [
+    "archive-trigger",
+    "packages/db-cloud/migrations/0122_source_keyword_text_hits.sql",
+    "CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON source_keyword_text_hits\n  FOR EACH ROW EXECUTE FUNCTION guard_project_content();",
+    "-- intentionally omitted derived-cache write guard",
+    text,
+    tt,
+  ],
+  [
     "alias-dedup",
     transcript,
     "!used.has(candidate.aliasId) &&",
@@ -206,7 +230,9 @@ function check(label, file, title, mutated) {
     (t) =>
       t.status === "failed" &&
       t.failureMessages.some((m) =>
-        /AssertionError|expected .* (to|not to) |promise resolved/i.test(m),
+        /AssertionError|expected .* (to|not to) |promise resolved|promise rejected .* instead of resolving/i.test(
+          m,
+        ),
       ),
   );
   const ok = mutated

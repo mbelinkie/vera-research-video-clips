@@ -381,11 +381,11 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
     await db.query("UPDATE projects SET state='archived' WHERE id=$1", [id]);
     expect(await discoverSourceTextInputs(db, id)).toEqual([]);
     expect(
-      await publishSourceTextHits(db, inFlight, {
+      publishSourceTextHits(db, inFlight, {
         state: "complete",
         counts: [],
       }),
-    ).toBe(false);
+    ).resolves.toBe(false);
     await expect(
       db.query(
         "UPDATE source_keyword_text_hits SET state=state WHERE project_id=$1",

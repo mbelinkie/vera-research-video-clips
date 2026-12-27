@@ -6259,6 +6259,17 @@ describe("project local processing policy", () => {
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [replacementTranscript, project.id, sources[2]],
     );
+    // Even an old completed scan with zero occurrences is not a current
+    // zero: the new active transcript is pending until its own scan completes.
+    const replacementProjection = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      replacementProjection.rows.find(({ source }) => source.id === sources[2])
+        ?.hits,
+    ).toEqual({ state: "pending", total: null, counts: [], identity: null });
     const currentOnly = await catalog.listSourceKeywordHits(owner, project.id, {
       selectedKeywordIds: [keywordId],
       sort: "hits",
@@ -6290,7 +6301,7 @@ describe("project local processing policy", () => {
     const other = await catalog.createProject(owner, {
       name: "Other scan tenant",
     });
-    await catalog.addVideo(
+    const otherVideo = await catalog.addVideo(
       owner,
       other.id,
       {
@@ -6305,6 +6316,23 @@ describe("project local processing policy", () => {
     expect(await catalog.library.listSources(owner, other.id, filter)).toEqual(
       [],
     );
+    // An authorized read of the other tenant must succeed and report exactly
+    // its own source; sharing the provider video never duplicates or imports
+    // rows or active scan identity from the first tenant.
+    await expect(
+      catalog.listSourceKeywordHits(owner, other.id, projection.query),
+    ).resolves.toMatchObject({
+      projectId: other.id,
+      visibleSourceCount: 1,
+      matchedSourceCount: 1,
+      totals: [],
+      rows: [
+        {
+          source: { id: otherVideo.id, projectId: other.id },
+          hits: { state: "no_text", total: null, counts: [], identity: null },
+        },
+      ],
+    });
     // The selection itself is project-scoped, not only the queries around it.
     expect(
       (
