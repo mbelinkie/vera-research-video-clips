@@ -10455,6 +10455,82 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.locator('[data-f="search"]')).toBeFocused();
 });
 
+test("Research #1031 delayed Library Hide preserves the next item and focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { items } = await research(page);
+  const a = items[2]!;
+  const b = items[1]!;
+  const path = `**/cloud-api/api/projects/${projectId}/items/${a.id}/hidden`;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const writes: unknown[] = [];
+  await page.route(path, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    if (body.hidden === true) {
+      entered();
+      await held;
+    }
+    return route.fallback();
+  });
+  try {
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    const rowA = rows.and(page.locator(`[data-row="${a.id}"]`));
+    const rowB = rows.and(page.locator(`[data-row="${b.id}"]`));
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    const more = detail.locator('[data-f="item-menu"]');
+    await expect(rows).toHaveCount(3);
+    await rowA.click();
+    await expect(detail).toBeVisible();
+    await more.click();
+    await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+    await started;
+    await expect(rowA).toBeVisible();
+    await rowB.click();
+    await expect(rowB).toHaveAttribute("aria-selected", "true");
+    await expect(detail).toContainText("Ambient audio");
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    release();
+    const undo = library.locator('[data-f="lib-undo"]');
+    await expect(undo).toBeVisible();
+    await expect(rowA).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+    await expect(rowB).toHaveAttribute("aria-selected", "true");
+    await expect(detail).toContainText("Ambient audio");
+    await expect(more).toBeFocused();
+    await expect(undo).not.toBeFocused();
+    expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+
+    await undo.click();
+    await expect(rowA).toBeVisible();
+    await expect(rows).toHaveCount(3);
+    await expect(undo).toHaveCount(0);
+    await expect(rowA).toBeFocused();
+    expect(writes).toEqual([
+      { hidden: true, includeHideReceipt: true },
+      { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+    ]);
+  } finally {
+    release();
+  }
+});
+
 test("the Library item menu closes on a press or a Tab outside it (#793)", async ({
   page,
 }) => {
