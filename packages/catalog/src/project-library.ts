@@ -271,11 +271,19 @@ async function readCreateReplay(...args: Parameters<typeof readCreateReceipt>) {
   return (await readCreateReceipt(...args))?.id;
 }
 
+type PreparedPdfCropPage = {
+  document: Awaited<ReturnType<typeof readPdfDocumentRow>>;
+  page: number;
+  bytes: Uint8Array;
+  geometry: QualifiedPdfPageGeometry | null;
+};
+
 type StillPublication = {
   metadata: StillUpload;
   source: { create: CreateSourceRequest } | { id: string };
   provenance: StillAssetManifest["provenance"];
   images: StillImages;
+  pdfCropPage?: PreparedPdfCropPage;
 };
 
 // Keep the pre-existing serialization order, including omitted optional fields.
@@ -1747,7 +1755,7 @@ export class ProjectLibrary {
 
   /** A PDF still uses the same canonical, qualification-safe page picture as a quote.
    * No browser-supplied bytes or page identity can become its provenance. */
-  async keepPdfCropPage(
+  async preparePdfCropPage(
     actor: Actor,
     projectId: string,
     sourceId: string,
@@ -1790,37 +1798,24 @@ export class ProjectLibrary {
       prepared.ref.pageCount <= 100
         ? await inspect(original.bytes, page).catch(() => null)
         : null;
-    return this.write(actor, projectId, async (tx) => {
-      const locked = await readPdfDocumentRow(tx, projectId, sourceId, true);
-      if (
-        locked.key !== original.key ||
-        locked.versionId !== original.versionId ||
-        locked.sha256 !== original.sha256 ||
-        locked.byteSize !== original.bytes.byteLength ||
-        locked.pageCount !== prepared.ref.pageCount
-      )
-        throw conflict();
-      let ref = await readPdfPageRow(tx, projectId, sourceId, page);
-      if (!ref) {
-        if (!picture) throw conflict();
-        await insertPdfAsset(tx, this.store, projectId, sourceId, picture, {
+    // Do not create a page record until the still itself is committed.
+    const bytes =
+      picture ??
+      (
+        await readPdfAsset(
+          this.store,
+          projectId,
+          sourceId,
+          prepared.picture!,
           page,
-        });
-        if (geometry)
-          await retainQualifiedPdfObservation(
-            tx,
-            projectId,
-            sourceId,
-            page,
-            locked,
-            picture,
-            geometry,
-          );
-        ref = await readPdfPageRow(tx, projectId, sourceId, page);
-      }
-      if (!ref) throw conflict();
-      return readPdfAsset(this.store, projectId, sourceId, ref, page);
-    });
+        )
+      ).bytes;
+    return {
+      document: prepared.ref,
+      page,
+      bytes,
+      geometry,
+    } satisfies PreparedPdfCropPage;
   }
 
   async capturePdfQuote(
@@ -2694,8 +2689,11 @@ export class ProjectLibrary {
     } = input.provenance;
     // Capture lineage is server-derived; independently bind it to the exact
     // immutable receipt inside both replay and final publication transactions.
-    const validateCapture = async (tx: Session) => {
-      if (kind === "pdf_page_crop" || pdfPage) {
+    const validateCapture = async (
+      tx: Session,
+      mode: "admit" | "replay" | "publish" = "admit",
+    ) => {
+      if (kind === "pdf_page_crop" || pdfPage || input.pdfCropPage) {
         const conflict = () =>
           new CatalogConflictError(
             "The retained PDF page changed. Reopen it before cropping.",
@@ -2703,6 +2701,7 @@ export class ProjectLibrary {
         if (
           kind !== "pdf_page_crop" ||
           !pdfPage ||
+          !input.pdfCropPage ||
           !crop ||
           parentItemId ||
           capturePicture ||
@@ -2721,15 +2720,55 @@ export class ProjectLibrary {
           source.id,
           pdfPage.page,
         );
+        const proof = input.pdfCropPage;
         if (
           doc.sha256 !== pdfPage.documentSha256 ||
-          !ref ||
-          ref.sha256 !== inputSha256 ||
-          pdfPage.page > doc.pageCount
+          doc.sha256 !== proof.document.sha256 ||
+          doc.key !== proof.document.key ||
+          doc.versionId !== proof.document.versionId ||
+          doc.byteSize !== proof.document.byteSize ||
+          doc.pageCount !== proof.document.pageCount ||
+          doc.published_project_id !== proof.document.published_project_id ||
+          doc.published_owner_id !== proof.document.published_owner_id ||
+          pdfPage.page !== proof.page ||
+          pdfPage.page > doc.pageCount ||
+          pdfDigest(proof.bytes) !== inputSha256 ||
+          (ref && ref.sha256 !== inputSha256)
         )
           throw conflict();
         await readPdfAsset(this.store, projectId, source.id, doc);
-        await readPdfAsset(this.store, projectId, source.id, ref, pdfPage.page);
+        if (ref) {
+          await readPdfAsset(
+            this.store,
+            projectId,
+            source.id,
+            ref,
+            pdfPage.page,
+          );
+        } else {
+          if (mode === "replay") throw conflict();
+          assertPdfPagePicture(proof.bytes);
+          if (mode === "publish") {
+            await insertPdfAsset(
+              tx,
+              this.store,
+              projectId,
+              source.id,
+              proof.bytes,
+              { page: pdfPage.page },
+            );
+            if (proof.geometry)
+              await retainQualifiedPdfObservation(
+                tx,
+                projectId,
+                source.id,
+                pdfPage.page,
+                doc,
+                proof.bytes,
+                proof.geometry,
+              );
+          }
+        }
         return;
       }
       if (!capturePicture) return;
@@ -2797,7 +2836,9 @@ export class ProjectLibrary {
     };
     const existing = await this.write(actor, projectId, async (tx) => {
       await validateCapture(tx);
-      return replay(tx);
+      const saved = await replay(tx);
+      if (saved && pdfPage) await validateCapture(tx, "replay");
+      return saved;
     });
     if (existing) return existing;
 
@@ -2815,7 +2856,11 @@ export class ProjectLibrary {
       await lockSourceIdentity(tx, projectId);
       await validateCapture(tx);
       const winner = await replay(tx);
-      if (winner) return winner;
+      if (winner) {
+        if (pdfPage) await validateCapture(tx, "replay");
+        return winner;
+      }
+      if (pdfPage) await validateCapture(tx, "publish");
 
       let sourceId: string;
       if ("id" in input.source) {

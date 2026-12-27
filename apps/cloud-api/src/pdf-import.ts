@@ -414,7 +414,7 @@ export function registerPdfRoutes(
     const { page, documentSha256, crop, ...metadata } =
       PdfCropRequestSchema.parse(request.body);
     const actor = writer(request);
-    const kept = await catalog.library.keepPdfCropPage(
+    const kept = await catalog.library.preparePdfCropPage(
       actor,
       projectId,
       sourceId,
@@ -437,6 +437,7 @@ export function registerPdfRoutes(
         pdfPage: { page, documentSha256 },
       },
       sourceId,
+      kept,
     );
     return reply.code(201).send(still);
   });

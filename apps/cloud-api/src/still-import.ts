@@ -151,6 +151,9 @@ export async function publishKeptStill(
   bytes: Buffer,
   provenance: Omit<StillAssetManifest["provenance"], "inputSha256">,
   sourceId?: string,
+  pdfCropPage?: Awaited<
+    ReturnType<CloudApiDependencies["catalog"]["library"]["preparePdfCropPage"]>
+  >,
 ) {
   if (bytes.byteLength > MAX_STILL_BYTES)
     throw new StillImportError(413, "This image exceeds the size limit.");
@@ -191,6 +194,7 @@ export async function publishKeptStill(
     images,
     provenance: { altText: metadata.altText, ...provenance, inputSha256 },
     source,
+    ...(pdfCropPage && { pdfCropPage }),
   });
 }
 

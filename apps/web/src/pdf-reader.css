@@ -265,6 +265,18 @@
   grid-column: 1 / -1;
   padding-inline: 12px;
 }
+.pdf-preparation {
+  grid-column: 1 / -1;
+  padding: 16px;
+  border-bottom: 1px solid #262b33;
+}
+.pdf-preparation progress {
+  display: block;
+  width: min(100%, 32rem);
+}
+.pdf-preparation button + button {
+  margin-inline-start: 8px;
+}
 .pdf-reader-pane {
   min-width: 0;
   padding: 8px;

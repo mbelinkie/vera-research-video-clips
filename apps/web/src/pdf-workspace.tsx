@@ -804,13 +804,9 @@ export function PdfWorkspace({
           onRemove={onRemoved && source.version === 1 ? removePdf : undefined}
         />
       )}
-      {!view && !prep.error && (
+      {!view && !prep.error && (mayOpen || !preparation) && (
         <p role="status">
-          {mayOpen
-            ? "Opening PDF…"
-            : preparation
-              ? ""
-              : "Checking PDF preparation…"}
+          {mayOpen ? "Opening PDF…" : "Checking PDF preparation…"}
         </p>
       )}
       <div className="pdf-reader-pane">

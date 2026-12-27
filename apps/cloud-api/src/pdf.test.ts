@@ -1944,6 +1944,29 @@ it("publishes scoped PDF stills from canonical page bytes and rejects tampered o
   expect(
     (await submit(owner, { ...payload, bytes: "forged" })).statusCode,
   ).toBe(400);
+  await database.exec(`
+    CREATE FUNCTION reject_pdf_still_asset() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'reject still asset'; END;
+    $$;
+    CREATE TRIGGER reject_pdf_still_asset BEFORE INSERT ON library_still_assets
+      FOR EACH ROW EXECUTE FUNCTION reject_pdf_still_asset();
+  `);
+  try {
+    expect((await submit()).statusCode).toBe(500);
+    expect(await pageRows(sourceId)).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await database.exec(
+      "DROP TRIGGER reject_pdf_still_asset ON library_still_assets; DROP FUNCTION reject_pdf_still_asset()",
+    );
+  }
   const saved = await submit();
   expect(saved.statusCode, saved.body).toBe(201);
   const item = saved.json();
@@ -1954,6 +1977,7 @@ it("publishes scoped PDF stills from canonical page bytes and rejects tampered o
   });
   expect((await submit()).json().id).toBe(item.id);
   expect((await submit(owner, { ...payload, page: 2 })).statusCode).toBe(409);
+  expect(await pageRows(sourceId)).toHaveLength(1);
   const manifest = await cloud.inject({
     url: base + "/stills/" + item.id + "/assets",
     headers: auth(viewer),
