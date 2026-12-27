@@ -147,6 +147,7 @@ export function ResearchProject({
   readAgain = 0,
   keywordSources,
   onClearKeywordSources,
+  onEditKeywords,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -185,6 +186,7 @@ export function ResearchProject({
   readAgain?: number;
   keywordSources?: { id: string; label: string } | undefined;
   onClearKeywordSources?: (() => void) | undefined;
+  onEditKeywords?: (() => void) | undefined;
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
@@ -891,6 +893,7 @@ export function ResearchProject({
         tab="sources"
         keywordSources={keywordSources}
         onClearKeywordSources={onClearKeywordSources}
+        onEditKeywords={onEditKeywords}
         textSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         viewer={viewer}

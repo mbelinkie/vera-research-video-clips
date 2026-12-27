@@ -842,6 +842,8 @@ export const SourceKeywordHitsPageSchema = z
     query: SourceKeywordHitsQuerySchema,
     revision: z.string().regex(/^[a-f0-9]{64}$/),
     visibleSourceCount: SourceKeywordCountSchema,
+    visiblePendingSourceCount: SourceKeywordCountSchema,
+    visibleErrorSourceCount: SourceKeywordCountSchema,
     matchedSourceCount: SourceKeywordCountSchema,
     totals: z.array(SourceKeywordTotalSchema).max(200),
     rows: z
@@ -862,6 +864,8 @@ export const SourceKeywordHitsPageSchema = z
     );
     return (
       enabled.size === page.totals.length &&
+      page.visiblePendingSourceCount + page.visibleErrorSourceCount <=
+        page.visibleSourceCount &&
       page.totals.every(
         (total) =>
           total.sourceCount <= page.visibleSourceCount &&

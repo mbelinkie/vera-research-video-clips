@@ -125,6 +125,8 @@ export async function readSourceKeywordHits(
      )
      SELECT p.keyword_set_version,
        (SELECT count(*)::integer FROM identities WHERE hidden_at IS NULL) AS visible_count,
+       (SELECT count(*)::integer FROM identities WHERE hidden_at IS NULL AND state='pending') AS visible_pending_count,
+       (SELECT count(*)::integer FROM identities WHERE hidden_at IS NULL AND state='error') AS visible_error_count,
        (SELECT count(*)::integer FROM matched) AS matched_count,
        COALESCE((SELECT jsonb_agg(jsonb_build_object(
            'keywordId',keyword_id,'label',label,'occurrenceCount',occurrence_count,
@@ -155,6 +157,8 @@ export async function readSourceKeywordHits(
     keywordSetVersion: result.keyword_set_version,
     query,
     visibleSourceCount: result.visible_count,
+    visiblePendingSourceCount: result.visible_pending_count,
+    visibleErrorSourceCount: result.visible_error_count,
     matchedSourceCount: result.matched_count,
     totals: result.totals,
     rows: (result.page_rows as Record<string, unknown>[]).map((row) => ({

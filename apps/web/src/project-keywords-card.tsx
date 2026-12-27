@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   normalizeProjectKeywordPhrase,
   type ProjectKeyword,
@@ -15,7 +15,6 @@ import {
   keywordLanguages,
   keywordLanguageName,
   sameKeywordDetails,
-  hasKeywordCountLink,
   type KeywordDraft,
   type KeywordShow,
   type KeywordSort,
@@ -37,6 +36,12 @@ import {
   type KeywordReview,
   type KeywordScope,
 } from "./project-keywords-model.ts";
+
+import {
+  readSourceKeywordHits,
+  researchRequest,
+} from "./research-library-data.ts";
+import { useResearchRead } from "./research-refresh.ts";
 
 const POLL_MS = 3000;
 
@@ -372,17 +377,105 @@ export function ProjectKeywordsCard({
 
   // Do not display old data during the render before effect cleanup.
   const current = active.current && valid(active.current) ? catalog : undefined;
+  const loadVisibleCounts = useCallback(
+    async (signal: AbortSignal) => {
+      const scope = active.current;
+      if (!scope || !valid(scope)) throw new Error("Settings closed.");
+      const page = await readSourceKeywordHits(
+        researchRequest({
+          ...scope.auth,
+          isCurrent: () => valid(scope),
+        }),
+        scope.projectId,
+        {
+          limit: 1,
+          offset: 0,
+          hidden: "exclude",
+          selectedKeywordIds: [],
+          sort: "date",
+          direction: "desc",
+        },
+        signal,
+      );
+      if (!valid(scope)) throw new Error("Settings closed.");
+      return page;
+      // The current scope and exact catalog version own this reader.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [
+      source.projectId,
+      source.selfUserId,
+      source.auth.authorization,
+      source.auth.csrfToken,
+      source.archived,
+      role,
+      current,
+    ],
+  );
+  const visibleRead = useResearchRead(loadVisibleCounts, !!current, 0, true);
+  const visibleCounts =
+    !visibleRead.error &&
+    visibleRead.data?.keywordSetVersion === current?.keywordSetVersion
+      ? visibleRead.data
+      : undefined;
+  useEffect(() => {
+    if (
+      !current ||
+      !visibleRead.data ||
+      visibleRead.error ||
+      visibleRead.data.keywordSetVersion <= current.keywordSetVersion ||
+      operation.current ||
+      pending ||
+      draft
+    )
+      return;
+    const scope = active.current;
+    if (scope && valid(scope)) void load(scope);
+    // Only a newly verified, different set can trigger a catalog refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleRead.data, current, pending, draft, visibleRead.error]);
+  const visibleById = new Map(
+    visibleCounts?.totals.map((total) => [total.keywordId, total]),
+  );
+  function visibleKeywordCount(k: ProjectKeyword) {
+    const total = visibleById.get(k.id);
+    if (!k.enabled) return keywordCount(k, false);
+    if (!total) return visibleRead.error ? "Count unavailable" : "Counting…";
+    const counted = {
+      ...k,
+      matchCount: total.occurrenceCount,
+      sourceCount: total.sourceCount,
+    };
+    return keywordCount(
+      counted,
+      !!visibleCounts?.visiblePendingSourceCount,
+      !!visibleCounts?.visibleErrorSourceCount,
+    );
+  }
   const locked = busy || Boolean(pending);
   const disabledReason = "Wait for the current keyword request to finish.";
   const disabled = {
     disabled: locked,
     "aria-description": locked ? disabledReason : undefined,
   };
-  const counts = current?.counts;
+  const counts = visibleCounts;
   const off = current?.keywords.filter((k) => !k.enabled).length ?? 0;
   // Only for people the server lets answer them.
   const suggestions = current && writable ? pendingSuggestions(current) : [];
-  const rows = current ? visibleKeywords(current, find, show, sort) : [];
+  const rows = current
+    ? visibleKeywords(
+        {
+          ...current,
+          keywords: current.keywords.map((k) => ({
+            ...k,
+            matchCount: visibleById.get(k.id)?.occurrenceCount ?? 0,
+          })),
+        },
+        find,
+        show,
+        sort,
+      ).map((k) => current.keywords.find((original) => original.id === k.id)!)
+    : [];
   const displayed =
     draft?.original && current && !rows.some((k) => k.id === draft.original!.id)
       ? [
@@ -632,25 +725,24 @@ export function ProjectKeywordsCard({
         </span>
       )}
       {(notice ||
-        counts?.updating ||
-        Boolean(counts?.failedSourceCount) ||
-        Boolean(counts?.notCurrentSourceCount)) && (
+        counts?.visiblePendingSourceCount ||
+        Boolean(counts?.visibleErrorSourceCount) ||
+        !!visibleRead.error) && (
         <div role="status" className="ps-kw-status" data-kw-status="1">
           {notice && <span>{notice}</span>}
-          {counts?.updating && (
+          {counts?.visiblePendingSourceCount && (
             <span className="ps-note">
-              Updating match counts. Until it finishes, counts show the last
-              scan.
+              Updating match counts. Counts show completed current sources.
             </span>
           )}
-          {!!counts?.failedSourceCount && (
+          {!!counts?.visibleErrorSourceCount && (
             <span className="ps-note">
-              Could not count {counts.failedSourceCount} sources.
+              Could not count {counts.visibleErrorSourceCount} sources.
             </span>
           )}
-          {!!counts?.notCurrentSourceCount && (
+          {visibleRead.error && (
             <span className="ps-note">
-              Counts are not current for {counts.notCurrentSourceCount} sources.
+              Could not read current Sources counts.
             </span>
           )}
         </div>
@@ -902,31 +994,25 @@ export function ProjectKeywordsCard({
                   )}
                 </div>
                 <div className="ps-row ps-kw-actions">
-                  {hasKeywordCountLink(k, current) &&
+                  {k.enabled &&
+                  (visibleById.get(k.id)?.occurrenceCount ?? 0) > 0 &&
                   source.onOpenKeywordSources ? (
                     <button
                       type="button"
                       className="ps-kw-count ps-kw-mono"
                       data-kw-count={k.id}
-                      aria-label={`Open Research filtered to “${k.label}”: ${keywordCount(k, false)}`}
+                      aria-label={`Open Research filtered to “${k.label}”: ${visibleKeywordCount(k)}`}
                       disabled={!!draft || locked}
                       onClick={() => {
                         if (active.current && valid(active.current))
                           source.onOpenKeywordSources?.(k);
                       }}
                     >
-                      {keywordCount(k, false)}
+                      {visibleKeywordCount(k)}
                     </button>
                   ) : (
                     <span className="ps-kw-mono ps-kw-count-plain">
-                      {keywordCount(
-                        k,
-                        current.counts.updating,
-                        Boolean(
-                          current.counts.failedSourceCount ||
-                          current.counts.notCurrentSourceCount,
-                        ),
-                      )}
+                      {visibleKeywordCount(k)}
                     </span>
                   )}
                   {writable && (

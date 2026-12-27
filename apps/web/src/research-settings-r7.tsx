@@ -619,8 +619,12 @@ export function ResearchSettingsR7({
   /** Returns true when Escape closed something inside the panel instead. */
   onEscape?: (() => boolean) | undefined;
 }) {
-  const [sectionId, setSection] = useState("members");
-  const [sub, setSub] = useState<{ id: string }>();
+  const [sectionId, setSection] = useState(
+    source.initialKeywords ? "script" : "members",
+  );
+  const [sub, setSub] = useState<{ id: string } | undefined>(
+    source.initialKeywords ? { id: "keywords" } : undefined,
+  );
   const dialog = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const section =

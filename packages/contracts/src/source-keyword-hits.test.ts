@@ -123,6 +123,8 @@ describe("#1046 source keyword hit contracts", () => {
       query,
       revision: "a".repeat(64),
       visibleSourceCount: 1,
+      visiblePendingSourceCount: 0,
+      visibleErrorSourceCount: 0,
       matchedSourceCount: 1,
       totals: [
         { keywordId, label: "Canopy", occurrenceCount: 1, sourceCount: 1 },
