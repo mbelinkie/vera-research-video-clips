@@ -51,32 +51,72 @@ async function press(
   const { context, id } = lab;
   const helper = ready ?? (await openHelper(lab, page));
   await page.bringToFront();
+  // A previous confirmation is a separate Chrome window. Activating the
+  // page's CDP target alone need not update Chrome's last-focused window.
+  // Focus the actual source window, without activating the helper tab.
+  await lab.worker.evaluate(async (url) => {
+    const { chrome } = globalThis as any;
+    const tabs = (await chrome.tabs.query({})).filter(
+      (tab: { url?: string }) => tab.url === url,
+    );
+    if (tabs.length !== 1) throw new Error("Expected one source tab");
+    const [tab] = tabs;
+    await chrome.windows.update(tab.windowId, { focused: true });
+    if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
+    const [active] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (active?.id !== tab.id) throw new Error("Source tab is not active");
+  }, page.url());
+  // The first popup closes asynchronously after opening its confirmation.
+  // Never click a leftover view when starting a second capture.
+  await helper.waitForFunction(
+    () =>
+      (window as any).chrome.extension.getViews({ type: "popup" }).length === 0,
+    undefined,
+    { polling: 100, timeout: 10_000 },
+  );
   const cdp = await context.browser()!.newBrowserCDPSession();
   const { targetInfos } = await cdp.send("Target.getTargets", {
     filter: [{ type: "tab" }],
   });
-  const opened = context.waitForEvent("page", {
-    predicate: (candidate) => candidate.url().includes("confirm.html"),
-    timeout: 20_000,
-  });
+  const existing = new Set(context.pages());
   await cdp.send("Extensions.triggerAction", {
     id,
     targetId: targetInfos.find(({ url }) => url === page.url())!.targetId,
   });
-  await helper.waitForFunction((wanted) => {
-    const [popup] = (window as any).chrome.extension.getViews({
-      type: "popup",
-    }) as Window[];
-    const button =
-      popup?.document.readyState === "complete" &&
-      popup.document.querySelector<HTMLButtonElement>(
-        `button[data-kind="${wanted}"]`,
+  await helper.waitForFunction(
+    (wanted) => {
+      const [popup] = (window as any).chrome.extension.getViews({
+        type: "popup",
+      }) as Window[];
+      const button =
+        popup?.document.readyState === "complete" &&
+        popup.document.querySelector<HTMLButtonElement>(
+          `button[data-kind="${wanted}"]`,
+        );
+      if (!button || button.hidden || button.disabled) return false;
+      button.click();
+      return true;
+    },
+    kind,
+    // The helper is a background tab; requestAnimationFrame may be paused.
+    { polling: 100, timeout: 20_000 },
+  );
+  const newConfirmation = () =>
+    context
+      .pages()
+      .find(
+        (candidate) =>
+          !existing.has(candidate) &&
+          candidate.url().startsWith(`chrome-extension://${id}/confirm.html#`),
       );
-    if (!button || button.hidden || button.disabled) return false;
-    button.click();
-    return true;
-  }, kind);
-  const window = await opened;
+  // A page event can arrive before its initial URL has committed.
+  await expect
+    .poll(() => Boolean(newConfirmation()), { timeout: 20_000 })
+    .toBe(true);
+  const window = newConfirmation()!;
   if (!ready) await helper.close();
   await cdp.detach();
   return window;
