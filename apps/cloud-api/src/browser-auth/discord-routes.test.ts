@@ -2,7 +2,11 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthenticationError } from "@research-video/auth";
 import { createBrowserAuth, type BrowserAuthOptions } from "./routes.ts";
-import { LOGIN_COOKIE, SESSION_COOKIE } from "./sessions.ts";
+import {
+  loginCookieName,
+  MAX_PENDING_LOGINS,
+  SESSION_COOKIE,
+} from "./sessions.ts";
 import type {
   CognitoVerifiedTokens,
   DiscordVerifiedTokens,
@@ -167,7 +171,7 @@ function fixture(enabled = true) {
         ? response.json().authorizeUrl
         : response.headers.location!,
     ).searchParams.get("state");
-    return { state, binding: cookie(response, LOGIN_COOKIE) };
+    return { state, binding: cookie(response, loginCookieName(state!)) };
   }
   function callback(
     attempt: Awaited<ReturnType<typeof begin>>,
@@ -243,6 +247,45 @@ describe("disabled-by-default Discord browser routes", () => {
     expect(f.discord.exchange).not.toHaveBeenCalled();
     expect((await f.login(true)).state.registered).toBe(true);
   });
+  it("isolates Discord and Cognito pending bindings and bounds their shared cookie budget", async () => {
+    const f = fixture();
+    f.approve();
+    const cognito = await f.begin("/auth/login");
+    const discord = await f.begin("/auth/discord/login", {
+      cookie: cognito.binding,
+    });
+    expect(discord.binding).not.toBe(cognito.binding);
+    const both = `${cognito.binding}; ${discord.binding}`;
+    const cancelled = await f.callback(
+      discord,
+      "error=access_denied",
+      cognito.binding,
+    );
+    expect(cancelled.json().error.code).toBe("discord_cancelled");
+    expect(
+      cancelled.cookies.filter((c) => c.maxAge === 0).map((c) => c.name),
+    ).toEqual([loginCookieName(discord.state!)]);
+    expect(
+      (await f.callback(cognito, "code=ok", discord.binding, "/auth/callback"))
+        .statusCode,
+    ).toBe(303);
+    const fresh = await f.begin();
+    const completed = await f.callback(fresh, "code=ok", both);
+    expect(completed.statusCode).toBe(303);
+    expect(
+      completed.cookies.filter((c) => c.maxAge === 0).map((c) => c.name),
+    ).toEqual([loginCookieName(fresh.state!)]);
+    expect(f.cookie(completed, SESSION_COOKIE)).not.toBe("");
+    const names = Array.from({ length: MAX_PENDING_LOGINS }, (_, i) =>
+      loginCookieName(`older-${i}`),
+    );
+    const crowded = names.map((name) => `${name}=${"x".repeat(43)}`).join("; ");
+    const next = await f.request("/auth/discord/login", { cookie: crowded });
+    expect(next.statusCode).toBe(303);
+    expect(
+      next.cookies.filter((c) => c.maxAge === 0).map((c) => c.name),
+    ).toEqual([names[0]]);
+  });
   it("consumes attempts once, binds browser/provider, checks issuer and separates cancellation, outage and expiry", async () => {
     const f = fixture();
     const cancelled = await f.begin();
@@ -284,7 +327,7 @@ describe("disabled-by-default Discord browser routes", () => {
       (
         await f.callback({
           ...wrongBinding,
-          binding: LOGIN_COOKIE + "=" + "x".repeat(43),
+          binding: loginCookieName(wrongBinding.state!) + "=" + "x".repeat(43),
         })
       ).json().error.code,
     ).toBe("discord_invalid");

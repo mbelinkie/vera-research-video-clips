@@ -18,13 +18,15 @@ import {
   type LoginAttemptStore,
 } from "./flow.ts";
 import {
-  LOGIN_COOKIE,
+  loginCookieName,
+  loginCookieNames,
   SESSION_COOKIE,
   MemorySessionStore,
   SIGNED_IN_MS,
   clearCookie,
   cookieHeader,
   readCookie,
+  surplusLoginCookies,
   type ServerSession,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
@@ -313,7 +315,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     await sessions.invalidate(id);
     reply.header("set-cookie", [
       clearCookie(SESSION_COOKIE),
-      clearCookie(LOGIN_COOKIE),
+      ...loginCookieNames(request.headers.cookie).map(clearCookie),
     ]);
     return { logoutUrl: provider?.logoutUrl() ?? options.publicOrigin + "/" };
   };
@@ -436,10 +438,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const admissionClock = await options.catalog.pilotAdmissionClock();
         const login = beginLogin(now(), query.returnTo);
         await attempts.put({ ...login.pending, admissionClock });
-        reply.header(
-          "set-cookie",
-          cookieHeader(LOGIN_COOKIE, login.browserBinding, 300),
-        );
+        reply.header("set-cookie", [
+          cookieHeader(loginCookieName(login.state), login.browserBinding, 300),
+          ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+        ]);
         return reply.code(303).redirect(
           options.provider.authorizeUrl({
             state: login.state,
@@ -449,8 +451,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
       });
       app.get("/auth/callback", async (request, reply) => {
-        // Clear transaction binding on *every* callback result, including failures.
-        reply.header("set-cookie", clearCookie(LOGIN_COOKIE));
+        // Only a well-formed state identifies a binding to clear. Even a
+        // malformed code or failed exchange must not clear another flow.
+        const stateSchema = z.string().regex(/^[\w-]{43}$/u);
+        const state = z.object({ state: stateSchema }).safeParse(request.query);
+        if (state.success)
+          reply.header(
+            "set-cookie",
+            clearCookie(loginCookieName(state.data.state)),
+          );
         const refuse = () => {
           // This fixed presentation hint grants no authority. Preserve the JSON
           // contract for API clients; never reflect code, state or returnTo.
@@ -465,7 +474,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const query = z
           .object({
             code: z.string().min(1).max(4096),
-            state: z.string().regex(/^[\w-]{43}$/u),
+            state: stateSchema,
           })
           .safeParse(request.query);
         if (!query.success) return refuse();
@@ -478,7 +487,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           !matchesCallback(
             pending,
             query.data.state,
-            readCookie(request.headers.cookie, LOGIN_COOKIE),
+            readCookie(
+              request.headers.cookie,
+              loginCookieName(query.data.state),
+            ),
             now(),
           )
         )
@@ -535,14 +547,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             throw error;
           }
           await sessions.flush();
-          reply.header("set-cookie", [
-            clearCookie(LOGIN_COOKIE),
+          reply.header(
+            "set-cookie",
             cookieHeader(
               SESSION_COOKIE,
               id,
               Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
             ),
-          ]);
+          );
           return reply.code(303).redirect(pending.returnTo);
         } catch {
           return refuse();
@@ -596,10 +608,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             admissionClock,
             ...(binding ? { link: binding } : {}),
           });
-          reply.header(
-            "set-cookie",
-            cookieHeader(LOGIN_COOKIE, login.browserBinding, 300),
-          );
+          reply.header("set-cookie", [
+            cookieHeader(
+              loginCookieName(login.state),
+              login.browserBinding,
+              300,
+            ),
+            ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+          ]);
           const authorizeUrl = discord.authorizeUrl({
             state: login.state,
             nonce: login.pending.nonce,
@@ -618,7 +634,6 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           startDiscord(request, reply, true),
         );
         app.get("/auth/discord/callback", async (request, reply) => {
-          reply.header("set-cookie", clearCookie(LOGIN_COOKIE));
           const messages = {
             discord_invalid:
               "Discord sign-in could not be completed. Try again.",
@@ -649,6 +664,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             .object({ state: z.string().regex(/^[\w-]{43}$/u) })
             .safeParse(request.query);
           if (!state.success) return result("discord_invalid");
+          reply.header(
+            "set-cookie",
+            clearCookie(loginCookieName(state.data.state)),
+          );
           const pending = await attempts.take(digestSecret(state.data.state));
           if (
             !pending ||
@@ -671,7 +690,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             !matchesCallback(
               pending,
               query.data.state,
-              readCookie(request.headers.cookie, LOGIN_COOKIE),
+              readCookie(
+                request.headers.cookie,
+                loginCookieName(query.data.state),
+              ),
               now(),
             ) ||
             (query.data.iss !== undefined && query.data.iss !== DISCORD_ISSUER)
@@ -798,14 +820,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               throw error;
             }
             retainTokens = true;
-            reply.header("set-cookie", [
-              clearCookie(LOGIN_COOKIE),
+            reply.header(
+              "set-cookie",
               cookieHeader(
                 SESSION_COOKIE,
                 id,
                 Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
               ),
-            ]);
+            );
             return reply.code(303).redirect(pending.returnTo);
           } catch (error) {
             if (
