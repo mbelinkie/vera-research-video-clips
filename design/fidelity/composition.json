@@ -535,6 +535,10 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"authoring\""
+        },
+        {
+          "file": "lifted/vera-home-values.ts",
+          "text": "not available yet"
         }
       ]
     },
@@ -547,18 +551,6 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"view\""
-        }
-      ]
-    },
-    {
-      "id": "home.activity",
-      "area": "home",
-      "control": "Authoring column",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1103",
-      "sites": [
-        {
-          "file": "lifted/vera-home-values.ts",
-          "text": "Coming later"
         }
       ]
     },

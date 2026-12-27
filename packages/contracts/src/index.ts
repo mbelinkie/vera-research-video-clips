@@ -1165,8 +1165,9 @@ export const HomeLastChangeSchema = z.discriminatedUnion("who", [
     at: UtcTimestampSchema,
   }),
 ]);
-/** The person's own home (#306). A null `updated` means the mode reports
- * nothing yet; a null last change means nobody has changed it. */
+/** The person's own home (#306). A null last change means nobody has changed
+ * that side. What Authoring did not say, or may not be told to this person, has
+ * a null `authoringUpdated` and no `authoringLastChange` at all. */
 export const OwnHomeStateSchema = z.strictObject({
   authoringGated: z.boolean(),
   /** What the creator's next project can't be called. Advisory: the server decides. */
@@ -1179,6 +1180,7 @@ export const OwnHomeStateSchema = z.strictObject({
       researchUpdated: z.boolean(),
       researchLastChange: HomeLastChangeSchema.nullable(),
       authoringUpdated: z.boolean().nullable(),
+      authoringLastChange: HomeLastChangeSchema.nullable().optional(),
     }),
   ),
 });

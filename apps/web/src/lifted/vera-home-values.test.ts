@@ -53,8 +53,8 @@ test("611 lists Viewer and owner using verified metadata; no invented activity o
     rWho: "Last update unavailable",
     aNA: false,
     aSeen: true,
-    aWho: "Coming later",
-    aLine: "Coming later",
+    aWho: "Last update unavailable",
+    aLine: "Last update unavailable",
     writers: [],
     readers: "2 members · Roster unavailable",
   });
@@ -178,7 +178,16 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
           name: "Wren Okafor",
           at: "2026-12-07T09:42:00",
         },
-        authoringUpdated: null,
+        ...(authoringGated
+          ? { authoringUpdated: null }
+          : {
+              authoringUpdated: true,
+              authoringLastChange: {
+                who: "member" as const,
+                name: "Mira Chen",
+                at: "2026-12-06T08:15:00",
+              },
+            }),
       },
     ],
   });
@@ -191,7 +200,13 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
   expect(free).toMatchObject({
     href: "/p/own/authoring",
     opensLabel: "Opens in Authoring",
-    aria: "Open Alpha in Authoring. Research: Wren Okafor · Today 09:42, new. Authoring: Coming later.",
+    aria: "Open Alpha in Authoring. Research: Wren Okafor · Today 09:42, new. Authoring: Mira Chen · Yesterday 08:15, new.",
+    aNew: true,
+    aSeen: false,
+    aWho: "Mira Chen",
+    aSep: "\u00a0·\u00a0",
+    aWhen: "Yesterday 08:15",
+    aLine: "Mira Chen · Yesterday 08:15",
     rWho: "Wren Okafor",
     rSep: "\u00a0·\u00a0",
     rWhen: "Today 09:42",
@@ -213,7 +228,7 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
       href: `/p/${row.id}/research`,
       opensLabel: "Opens in Research",
       aria: expect.stringMatching(
-        / in Research\..*Authoring: Not available yet\.$/u,
+        / in Research\..*Authoring: not available yet\.$/u,
       ),
       aNA: true,
       aNew: false,
@@ -263,4 +278,54 @@ test("1103 says who last changed Research and when, in the design's words", () =
   expect(
     cell({ who: "member", name: "Priya", at: "2025-12-07T00:05:00" }),
   ).toBe("Priya · 7 Dec 2025 00:05");
+});
+
+test("1103 tells no script yet from an Authoring that did not answer, and never tells a gated person", () => {
+  const cell = (
+    authoringGated: boolean,
+    reported: Pick<
+      OwnHomeState["projects"][number],
+      "authoringUpdated" | "authoringLastChange"
+    >,
+  ) => {
+    const { aWho, aWhen, aLine, aNA, aNew, aSeen } = veraHomeValues(
+      input({
+        now: new Date("2026-12-07T10:24:00"),
+        own: {
+          authoringGated,
+          ownProjectNames: [],
+          projects: [
+            {
+              projectId: "own",
+              lastMode: null,
+              opensIn: "research",
+              researchUpdated: false,
+              researchLastChange: null,
+              ...reported,
+            },
+          ],
+        },
+      }),
+    ).rows.find((row) => row.id === "own")!;
+    return [aNA, aNew, aSeen, aWho, aWhen, aLine];
+  };
+  const change = { who: "you" as const, at: "2026-12-07T08:15:00" };
+  expect(cell(false, { authoringUpdated: null })).toEqual([
+    false,
+    false,
+    true,
+    "Last update unavailable",
+    "",
+    "Last update unavailable",
+  ]);
+  expect(
+    cell(false, { authoringUpdated: false, authoringLastChange: null }),
+  ).toEqual([false, false, true, "No script yet", "", "No script yet"]);
+  expect(
+    cell(false, { authoringUpdated: false, authoringLastChange: change }),
+  ).toEqual([false, false, true, "You", "Today 08:15", "You · Today 08:15"]);
+  // Even if a server did say something, a gated page would not repeat it.
+  expect(
+    cell(true, { authoringUpdated: true, authoringLastChange: change }),
+  ).toEqual([true, false, false, "", "", undefined]);
 });

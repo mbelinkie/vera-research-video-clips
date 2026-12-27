@@ -197,6 +197,14 @@ the project exists. It does so without Authoring configured too. `/api/session` 
 `/api/home` report the same answer as `authoringGated`; there is no second switch
 and no list of people.
 
+Home also says who last changed each script (#1103). Research asks Authoring with a
+signed `control` message, `POST /front-door/last-changes?person=<id>`, and never for a
+gated person. The answer is, for each open project of that person, the id of whoever
+made the latest change and its time. Research names only a current member and stores
+nothing. Without a good answer within half a second, home says "Last update
+unavailable". An older Authoring refuses the message, which reads the same. "New"
+counts from when the person last opened that project's Authoring page.
+
 ## 7. Configuration, off by default
 
 | Research setting                   | Meaning                                                        |

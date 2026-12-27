@@ -52,6 +52,8 @@ async function setup(
     origin?: string;
     authoringStatus?: number;
     writesPaused?: boolean;
+    /** What Authoring says about last changes; nothing leaves it an older one. */
+    report?: (answer: import("node:http").ServerResponse) => unknown;
     limits?: Partial<WriteLimits>;
   } = {},
 ) {
@@ -73,8 +75,26 @@ async function setup(
   );
 
   const served: string[] = [];
+  const asked: Record<string, unknown>[] = [];
   const authoring: Server = createServer((incoming, outgoing) => {
     served.push(incoming.url!);
+    if (incoming.url!.startsWith("/front-door/last-changes")) {
+      const statement = String(incoming.headers[FRONT_DOOR_HEADER]);
+      asked.push(
+        JSON.parse(
+          Buffer.from(statement.split(".")[1]!, "base64url").toString(),
+        ) as Record<string, unknown>,
+      );
+      if (!options.report) return outgoing.writeHead(403).end();
+      outgoing.setHeader(
+        ANSWER_HEADER,
+        createHmac("sha256", secret)
+          .update("vera-front-door-answer/v1\n")
+          .update(statement)
+          .digest("base64url"),
+      );
+      return options.report(outgoing);
+    }
     outgoing
       .writeHead(options.authoringStatus ?? 200, {
         "content-type": "text/html",
@@ -86,7 +106,10 @@ async function setup(
       .end("<title>Authoring</title>");
   });
   await new Promise<void>((done) => authoring.listen(0, "127.0.0.1", done));
-  cleanup.push(() => new Promise((done) => authoring.close(done)));
+  cleanup.push(() => {
+    authoring.closeAllConnections();
+    return new Promise((done) => authoring.close(done));
+  });
 
   const provider = { logoutUrl: () => "https://idp.example/logout" } as never;
   const sessions = new MemorySessionStore(provider, Date.now);
@@ -207,6 +230,8 @@ async function setup(
     catalog,
     database,
     served,
+    asked,
+    authoring,
     person,
     get,
     change,
@@ -330,12 +355,7 @@ it("1103 names who last changed Research and when, new until the reader opens it
   // Someone who left is called what every other screen calls them.
   await f.addSource(mira, id);
   const left = await f.catalog.getOwnMembership(mira.actor, id);
-  await f.catalog.removeMember(
-    alex.actor,
-    id,
-    mira.actor.userId,
-    left.version,
-  );
+  await f.catalog.removeMember(alex.actor, id, mira.actor.userId, left.version);
   expect(await research(alex)).toEqual([true, { who: "former", at: moment }]);
   expect(JSON.stringify(await f.homeOf(alex))).not.toMatch(
     new RegExp(`mira|${mira.actor.userId}`, "u"),
@@ -350,6 +370,152 @@ it("1103 names who last changed Research and when, new until the reader opens it
     true,
     { who: "unknown", at: "2026-12-26T18:30:00.123Z" },
   ]);
+});
+
+it("1103 names who last changed Authoring from its report, only to people it is open to", async () => {
+  let report: { projectId: string; actorId: string; at: string }[] = [];
+  const f = await setup({
+    authoring: "Mac only",
+    origin: "http://127.0.0.1:43999",
+    report: (answer) => answer.end(JSON.stringify({ projects: report })),
+  });
+  const [alex, jonah, eve] = [
+    await f.person("alex"),
+    await f.person("jonah"),
+    await f.person("eve"),
+  ];
+  const { id } = await f.catalog.createProject(alex.actor, { name: "Harbor" });
+  const secretProject = await f.catalog.createProject(eve.actor, {
+    name: "Eve's own",
+  });
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    alex.actor,
+    id,
+    jonah.actor.userId,
+    "editor",
+  );
+  const authoring = async (who: Person, extra: object = {}) => {
+    const { authoringUpdated, authoringLastChange } = f.row(
+      await f.homeOf(who, extra),
+      id,
+    );
+    return [authoringUpdated, authoringLastChange];
+  };
+  // Authoring answered, and nobody has changed this script.
+  expect(await authoring(alex)).toEqual([false, null]);
+  expect(f.served.at(-1)).toBe(
+    `/front-door/last-changes?person=${alex.actor.userId}`,
+  );
+  expect(f.asked.at(-1)).toMatchObject({
+    kind: "control",
+    method: "POST",
+    path: f.served.at(-1),
+  });
+  expect(f.asked.at(-1)).not.toHaveProperty("personId");
+
+  const changed = (at: number, who = jonah, projectId = id) => ({
+    projectId,
+    actorId: who.actor.userId,
+    at: new Date(at).toISOString(),
+  });
+  const first = Date.now() - 60_000;
+  // Told twice, and about a project the reader is not in.
+  report = [
+    changed(first),
+    changed(first),
+    changed(first, eve, secretProject.id),
+  ];
+  const by = { who: "member", name: "jonah", at: changed(first).at };
+  expect(await authoring(alex)).toEqual([true, by]);
+  expect(await authoring(jonah)).toEqual([
+    false,
+    { who: "you", at: changed(first).at },
+  ]);
+  expect(JSON.stringify(await f.homeOf(alex))).not.toMatch(
+    new RegExp(`eve|${secretProject.id}`, "iu"),
+  );
+
+  // New until this person opens Authoring; an older answer is not new again.
+  expect((await f.get(alex, `/p/${id}/authoring`)).statusCode).toBe(200);
+  expect(await authoring(alex)).toEqual([false, by]);
+  report = [changed(first - 1_000)];
+  expect((await authoring(alex))[0]).toBe(false);
+  const later = Date.now() + 1_000;
+  report = [changed(later)];
+  expect(await authoring(alex)).toEqual([
+    true,
+    { ...by, at: changed(later).at },
+  ]);
+
+  // Through the tunnel Authoring is closed: it is not even asked.
+  const before = f.asked.length;
+  expect(await authoring(alex, tunnel)).toEqual([null, undefined]);
+  expect((await f.get(alex, "/api/home", tunnel)).body).not.toMatch(
+    /jonah|authoringLastChange/u,
+  );
+  expect(f.asked).toHaveLength(before);
+
+  const left = await f.catalog.getOwnMembership(jonah.actor, id);
+  await f.catalog.removeMember(
+    alex.actor,
+    id,
+    jonah.actor.userId,
+    left.version,
+  );
+  expect(await authoring(alex)).toEqual([
+    true,
+    { who: "former", at: changed(later).at },
+  ]);
+  expect(JSON.stringify(await f.homeOf(alex))).not.toMatch(
+    new RegExp(`jonah|${jonah.actor.userId}`, "u"),
+  );
+});
+
+it("1103 says nothing about Authoring when it does not answer properly, and does not wait long", async () => {
+  const good = JSON.stringify({ projects: [] });
+  let answer: ((r: import("node:http").ServerResponse) => unknown) | undefined;
+  const f = await setup({
+    authoring: "through tunnel",
+    report: (response) => answer!(response),
+  });
+  const alex = await f.person("alex");
+  const { id } = await f.catalog.createProject(alex.actor, { name: "P" });
+  await f.addSource(alex, id);
+  const unknown = async () => {
+    const started = performance.now();
+    const project = f.row(await f.homeOf(alex), id);
+    expect(project).toMatchObject({
+      authoringUpdated: null,
+      researchLastChange: { who: "you" },
+    });
+    expect(project).not.toHaveProperty("authoringLastChange");
+    return performance.now() - started;
+  };
+  const bad: (typeof answer)[] = [
+    (r) => r.writeHead(503).end(good),
+    (r) => r.writeHead(200, { [ANSWER_HEADER]: "another program" }).end(good),
+    (r) => r.end("not JSON"),
+    (r) =>
+      r.end(JSON.stringify({ projects: [{ projectId: id, actorId: "x" }] })),
+    (r) => r.end(JSON.stringify({ projects: [], pad: "x".repeat(300_000) })),
+    (r) => r.destroy(),
+  ];
+  for (answer of bad) await unknown();
+  // Silent, and answering a little at a time: neither holds home for long.
+  answer = () => {};
+  expect(await unknown()).toBeLessThan(2_000);
+  answer = (r) => {
+    const more = setInterval(() => r.write(" "), 50);
+    r.once("close", () => clearInterval(more));
+  };
+  expect(await unknown()).toBeLessThan(2_000);
+  answer = (r) => r.end(good);
+  expect(f.row(await f.homeOf(alex), id).authoringLastChange).toBeNull();
+  // Stopped.
+  f.authoring.closeAllConnections();
+  await new Promise((done) => f.authoring.close(done));
+  await unknown();
 });
 
 it("306 accepts an opened project only from its member, for the current membership and for Research", async () => {
@@ -520,8 +686,15 @@ it.each([
     expect(await ask(deleted.id)).toEqual(answers);
     expect(answers[0]).toMatch(/^\[200,.*<title>VERA<\/title>/u);
     expect(answers[1]).toMatch(/^\[303,.*"location":"\/p\/<id>\/research"/u);
-    // Authoring is never asked about someone else's project.
-    expect(f.served).toEqual([]);
+    // Authoring is never asked about someone else's project. Home asks only
+    // about the reader, and only where Authoring is open to them (#1103).
+    expect(new Set(f.served)).toEqual(
+      new Set(
+        authoring === "through tunnel"
+          ? [`/front-door/last-changes?person=${eve.actor.userId}`]
+          : [],
+      ),
+    );
   },
 );
 

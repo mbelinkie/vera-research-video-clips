@@ -173,7 +173,12 @@ export function veraHomeValues(
             "Nothing logged yet",
             now,
           );
-          const aLine = gated ? "Not available yet" : "Coming later";
+          const authoring = lastUpdate(
+            own?.authoringLastChange,
+            "No script yet",
+            now,
+          );
+          const aNew = !gated && own?.authoringUpdated === true;
           return {
             id: p.id,
             released: Boolean(p.release),
@@ -194,7 +199,9 @@ export function veraHomeValues(
               research.line +
               (rNew ? ", new" : "") +
               ". Authoring: " +
-              aLine +
+              (gated
+                ? "not available yet"
+                : authoring.line + (aNew ? ", new" : "")) +
               ".",
             open: (event) => {
               event.preventDefault();
@@ -206,15 +213,13 @@ export function veraHomeValues(
             rLine: research.line,
             rSep: research.sep,
             rWhen: research.when,
-            // Nothing says yet who changed what in Authoring, or when. Reuse the
-            // muted text slot, not a fabricated activity timestamp.
             aNA: gated,
-            aNew: false,
-            aSeen: !gated,
-            aLine,
-            aWho: aLine,
-            aSep: "",
-            aWhen: "",
+            aNew,
+            aSeen: !gated && !aNew,
+            aLine: gated ? undefined : authoring.line,
+            aWho: gated ? "" : authoring.who,
+            aSep: gated ? "" : authoring.sep,
+            aWhen: gated ? "" : authoring.when,
             rowStyle,
             writers,
             hasReaders: !members || readerCount > 0,

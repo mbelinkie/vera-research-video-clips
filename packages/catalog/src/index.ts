@@ -4141,17 +4141,34 @@ export class SharedProjectCatalog {
    * for this person's open projects only. What is new to them is named before
    * their own later work. Only current members are named, as on every other
    * screen. Authoring keeps its scripts where Research may not read them, so
-   * its updates stay unknown (null) until Authoring reports them. */
+   * `authoring` is what it reported about each script's latest change, or
+   * undefined when that is unknown. A project it reported that is not this
+   * person's own open one is dropped here. */
   async getOwnHomeState(
     actor: AuthenticatedActor,
     authoringGated: boolean,
+    authoring?: readonly { projectId: string; actorId: string; at: string }[],
   ): Promise<OwnHomeState> {
+    const reported = [
+      ...new Map(
+        (authoringGated ? [] : (authoring ?? [])).map((change) => [
+          change.projectId.toLowerCase(),
+          change,
+        ]),
+      ).values(),
+    ];
+    const known = !authoringGated && authoring !== undefined;
     const ownProjectNames = await this.listOwnProjectNames(actor);
     const { rows } = await this.database.query<DbRow>(
       `SELECT p.id, s.last_mode, COALESCE(research.is_new, false) AS research_updated,
               research.at AS research_at, research.actor AS research_actor,
               COALESCE(NULLIF(BTRIM(changer.display_name), ''), 'Registered member') AS research_name,
-              changer.id IS NOT NULL AS research_member
+              changer.id IS NOT NULL AS research_member,
+              authoring.at AS authoring_at, authoring.actor AS authoring_actor,
+              COALESCE(NULLIF(BTRIM(author.display_name), ''), 'Registered member') AS authoring_name,
+              author.id IS NOT NULL AS authoring_member,
+              COALESCE(authoring.actor <> $1::uuid
+                AND ${revisionOf("authoring.at")} > COALESCE(s.authoring_seen_revision, -1), false) AS authoring_updated
        FROM projects p JOIN project_members m ON m.project_id=p.id
        JOIN users u ON u.id=m.user_id
        LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
@@ -4165,18 +4182,33 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members changer_member
          ON changer_member.project_id=p.id AND changer_member.user_id=research.actor
        LEFT JOIN users changer ON changer.id=changer_member.user_id
+       LEFT JOIN unnest($3::uuid[], $4::uuid[], $5::timestamptz[])
+         AS authoring(project_id, actor, at) ON authoring.project_id=p.id
+       LEFT JOIN project_members author_member
+         ON author_member.project_id=p.id AND author_member.user_id=authoring.actor
+       LEFT JOIN users author ON author.id=author_member.user_id
        WHERE m.user_id=$1 AND u.external_subject=$2
          AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
        ORDER BY p.id`,
-      [actor.userId, actor.externalSubject],
+      [
+        actor.userId,
+        actor.externalSubject,
+        reported.map((change) => change.projectId),
+        reported.map((change) => change.actorId),
+        reported.map((change) => change.at),
+      ],
     );
-    const lastChange = (row: DbRow): HomeLastChange | null => {
-      if (!row.research_at) return null;
-      const at = iso(row.research_at);
-      if (row.research_actor === actor.userId) return { at, who: "you" };
-      if (row.research_member)
-        return { at, who: "member", name: String(row.research_name) };
-      return { at, who: row.research_actor ? "former" : "unknown" };
+    const lastChange = (
+      row: DbRow,
+      mode: "research" | "authoring",
+    ): HomeLastChange | null => {
+      if (!row[`${mode}_at`]) return null;
+      const at = iso(row[`${mode}_at`]);
+      const by = row[`${mode}_actor`];
+      if (by === actor.userId) return { at, who: "you" };
+      if (row[`${mode}_member`])
+        return { at, who: "member", name: String(row[`${mode}_name`]) };
+      return { at, who: by ? "former" : "unknown" };
     };
     return OwnHomeStateSchema.parse({
       authoringGated,
@@ -4189,8 +4221,9 @@ export class SharedProjectCatalog {
             ? "authoring"
             : "research",
         researchUpdated: row.research_updated,
-        researchLastChange: lastChange(row),
-        authoringUpdated: null,
+        researchLastChange: lastChange(row, "research"),
+        authoringUpdated: known ? row.authoring_updated : null,
+        ...(known && { authoringLastChange: lastChange(row, "authoring") }),
       })),
     });
   }
