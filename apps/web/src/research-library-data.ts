@@ -572,14 +572,28 @@ export async function setSourceHidden(
   );
 }
 
-/** Delete only a logged quote, at the exact version the user confirmed. */
-export async function deleteLibraryQuote(
+/** Why the server kept an item: hiding it still works (#1058). */
+const keptReasons: Record<string, (noun: string) => string> = {
+  library_item_in_use: (noun) =>
+    `A script uses this ${noun}, so it can’t be deleted.`,
+  library_item_exported: (noun) =>
+    `This ${noun} has been exported, so its record is kept and it can’t be deleted.`,
+  library_item_use_unknown: (noun) =>
+    `VERA couldn’t check whether a script uses this ${noun}, so it wasn’t deleted.`,
+};
+export function keptItemReason(caught: unknown, noun: string) {
+  return caught instanceof ResearchRequestError && caught.code
+    ? keptReasons[caught.code]?.(noun)
+    : undefined;
+}
+
+/** Delete one logged item, at the exact version the user confirmed. */
+export async function deleteLibraryItem(
   request: ResearchRequest,
   item: LibraryItem,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
-  if (item.kind !== "quote") throw new Error("Only quotes can be deleted.");
   let status = 0;
   await readResearch(
     async (...args) => {
@@ -597,7 +611,7 @@ export async function deleteLibraryQuote(
       signal,
     },
   );
-  if (status !== 204) throw new Error("Unexpected quote deletion status.");
+  if (status !== 204) throw new Error("Unexpected item deletion status.");
 }
 
 /** Hide an item from the default Library view for the whole project, or show it. */

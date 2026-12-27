@@ -1821,7 +1821,7 @@ describe("project Library API", () => {
           expectedVersion: 1,
         })
       ).statusCode,
-    ).toBe(404);
+    ).toBe(503);
     expect(
       (await request("DELETE", item, { expectedVersion: 4 })).statusCode,
     ).toBe(204);

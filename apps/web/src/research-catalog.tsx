@@ -175,7 +175,8 @@ import {
   type CountedSource,
   projectPath,
   setItemHidden,
-  deleteLibraryQuote,
+  deleteLibraryItem,
+  keptItemReason,
   setSourceHidden,
   readResearch,
   researchPageSize,
@@ -499,13 +500,13 @@ export function ResearchCatalog({
   );
   const [focusTarget, setFocusTarget] = useState("");
   const visibilityWrite = useRef<AbortController | null>(null);
-  const quoteDeletion = useRef<AbortController | null>(null);
-  const [deletingQuote, setDeletingQuote] = useState(false);
+  const itemDeletion = useRef<AbortController | null>(null);
+  const [deletingItem, setDeletingItem] = useState(false);
   useLayoutEffect(() => {
-    setDeletingQuote(false);
+    setDeletingItem(false);
     return () => {
-      quoteDeletion.current?.abort();
-      quoteDeletion.current = null;
+      itemDeletion.current?.abort();
+      itemDeletion.current = null;
     };
   }, [projectId, request, userId, canWrite, active, visible, sources]);
   // A permission, request or view change invalidates any pending acknowledgement.
@@ -1344,31 +1345,32 @@ export function ResearchCatalog({
     );
     setRetry((value) => value + 1);
   }
-  async function deleteQuote(item: LibraryEntry) {
+  async function deleteItem(item: LibraryEntry) {
     if (
       !canWrite ||
       !active ||
       !visible ||
       sources ||
-      item.kind !== "quote" ||
+      item.kind === "page" ||
       item.projectId !== projectId ||
       selectedItemId !== item.id ||
-      quoteDeletion.current
+      itemDeletion.current
     )
       return;
+    const noun = item.kind === "audio" ? "audio item" : item.kind;
     if (
       !window.confirm(
-        "Delete this quote? This removes only the logged Library item. Its source and other items are unchanged. This can’t be undone.",
+        `Delete this ${noun}? This removes only the logged Library item. Its source and other items are unchanged. This can’t be undone.`,
       )
     )
       return;
     const controller = new AbortController();
-    quoteDeletion.current = controller;
-    setDeletingQuote(true);
+    itemDeletion.current = controller;
+    setDeletingItem(true);
     setItemNote("");
     setUndoItem(undefined);
     try {
-      await deleteLibraryQuote(request, item, controller.signal);
+      await deleteLibraryItem(request, item, controller.signal);
       if (controller.signal.aborted) return;
       if (selectedId.current === item.id) {
         selectedId.current = "";
@@ -1376,17 +1378,30 @@ export function ResearchCatalog({
         setFocusTarget('[data-f="search"]');
       }
       if (item.hidden && libHidden && hiddenItems === 1) setLibHidden(false);
-      setItemNote("Quote deleted from Library.");
+      setItemNote(
+        `${noun[0]?.toUpperCase()}${noun.slice(1)} deleted from Library.`,
+      );
       setRetry((value) => value + 1);
     } catch (caught) {
       if (!controller.signal.aborted) {
-        setItemNote(researchError(caught, "Could not delete the quote."));
+        const kept = keptItemReason(caught, noun);
+        setItemNote(
+          kept ?? researchError(caught, `Could not delete the ${noun}.`),
+        );
         setRetry((value) => value + 1);
+        if (
+          kept &&
+          !item.hidden &&
+          window.confirm(
+            `${kept} Hide it from Library and Authoring pickers instead?`,
+          )
+        )
+          await hideItem(item, true);
       }
     } finally {
-      if (quoteDeletion.current === controller) {
-        quoteDeletion.current = null;
-        setDeletingQuote(false);
+      if (itemDeletion.current === controller) {
+        itemDeletion.current = null;
+        setDeletingItem(false);
       }
     }
   }
@@ -2555,9 +2570,9 @@ export function ResearchCatalog({
                             canWrite &&
                             active &&
                             visible &&
-                            selectedItem.kind === "quote" &&
-                            !deletingQuote
-                              ? () => void deleteQuote(selectedItem)
+                            selectedItem.kind !== "page" &&
+                            !deletingItem
+                              ? () => void deleteItem(selectedItem)
                               : undefined
                           }
                           onMetadataSaved={() => setRetry((value) => value + 1)}
@@ -3084,7 +3099,7 @@ function LibraryDetail({
       );
     }
     const remove = root?.querySelector<HTMLElement>('[data-f="mi-delete"]');
-    if (onDelete && canWrite && item.kind === "quote") {
+    if (onDelete && canWrite) {
       remove?.removeAttribute("aria-disabled");
       remove?.removeAttribute("aria-description");
     } else {
@@ -3094,7 +3109,7 @@ function LibraryDetail({
         libraryUnavailableReason("delete", canWrite),
       );
     }
-  }, [canHide, menuOpen, onDelete, canWrite, item.kind]);
+  }, [canHide, menuOpen, onDelete, canWrite]);
   // The lifted Previous and Next have no slot for why they are off.
   useLayoutEffect(() => {
     for (const [name, reason] of [
@@ -3148,7 +3163,7 @@ function LibraryDetail({
         onHide(hidden);
       },
       onDelete:
-        onDelete && canWrite && item.kind === "quote"
+        onDelete && canWrite
           ? () => {
               setMenuOpen(false);
               onDelete();

@@ -109,7 +109,6 @@ import {
 } from "./update.ts";
 
 import {
-  activateShared,
   assertPasswordsAreChecked,
   recoverShared,
   sharedBackup,
@@ -125,6 +124,7 @@ import {
   type LostInput,
   type LostReport,
 } from "./shared-lost.ts";
+import { activateShared } from "./shared-opening.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
@@ -1323,7 +1323,7 @@ const RESTORE_EFFECTS =
 const warnUnknownAccounts = (ids: readonly string[]) => {
   if (ids.length)
     process.stderr.write(
-      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then block the others in Cloudflare Access or Cognito.\n`,
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back or is still in another project. Then block the others in Cloudflare Access or Cognito.\n`,
     );
 };
 

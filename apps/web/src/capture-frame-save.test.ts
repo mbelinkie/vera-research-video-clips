@@ -11,6 +11,16 @@ import {
   captureSaveCommand,
   type CaptureSaveInput,
 } from "./capture-frame-save.ts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  CaptureFrameTools,
+  captureRecoveryMetadataVisible,
+} from "./capture-frame-tools.tsx";
+import {
+  validatedExpiryDraft,
+  draftFromSelection,
+} from "./youtube-source-view.tsx";
 import type { ResearchRequest } from "./research-library-data.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -85,6 +95,100 @@ const item: LibraryItem = {
   notes: "Context",
   topics: ["trees", "streets", "heat"],
 };
+describe("expiry recovery uses the current save preview", () => {
+  const published: PublishedClipEvidenceTracks = {
+    transcriptVersionId: trackId,
+    preferredLanguage: "en",
+    english: transcript,
+    original: transcript,
+  };
+  it("keeps metadata visible until a fresh selection, and hides it after discard", () => {
+    expect(captureRecoveryMetadataVisible(false, true)).toBe(true);
+    expect(captureRecoveryMetadataVisible(true, false)).toBe(true);
+    expect(captureRecoveryMetadataVisible(false, false)).toBe(false);
+  });
+  it("renders recovered text with no selected range, log, copy or preview action", () => {
+    const markup = renderToStaticMarkup(
+      createElement(CaptureFrameTools, {
+        data: {
+          marks: {},
+          durationMs: input.durationMs,
+          compact: false,
+          inText: "",
+          outText: "",
+          previewing: false,
+        },
+        actions: {
+          clear: vi.fn(),
+          change: vi.fn(),
+          commit: vi.fn(),
+          nudge: vi.fn(),
+          preview: vi.fn(),
+        },
+        input: {
+          ...input,
+          marks: {},
+          inText: "",
+          outText: "",
+          selection: undefined,
+        },
+        context: {
+          request: vi.fn(),
+          canWrite: true,
+          userId,
+          providerMediaId: videoId,
+          actor: undefined,
+          onSaved: vi.fn(),
+          onPublicationStale: vi.fn(),
+        },
+        projectName: "Fixture project",
+        onLock: vi.fn(),
+        initialMetadata: {
+          description: "Recovered note",
+          topics: "original topics",
+        },
+        requiresSelection: true,
+      }),
+    );
+    expect(markup).toContain("Recovered note");
+    expect(markup).toContain("original topics");
+    expect(markup).toContain("Discard recovered text");
+    expect(markup).toContain("select the passage again");
+    expect(markup).not.toContain("Log clip");
+    expect(markup).not.toContain("Copy with citation");
+    expect(markup).not.toContain("▶ Preview");
+    expect(markup).not.toContain("Speech status");
+    expect(markup).not.toContain("Real fixture words");
+  });
+  it("restores canonical selection only with the current verified publication", () => {
+    expect(validatedExpiryDraft(selection, { ...input, published })).toEqual(
+      draftFromSelection(selection),
+    );
+  });
+  it("withholds malformed, stale, unauthorized or beyond-duration evidence", () => {
+    expect(
+      validatedExpiryDraft(undefined, { ...input, published }),
+    ).toBeUndefined();
+    for (const candidate of [
+      { ...selection, text: "wrong words" },
+      { ...selection, transcriptVersion: 2 },
+      { ...selection, transcriptEndMs: 3000 },
+    ])
+      expect(
+        validatedExpiryDraft(candidate, { ...input, published }),
+      ).toBeUndefined();
+    expect(
+      validatedExpiryDraft(selection, {
+        ...input,
+        published,
+        durationMs: 1500,
+      }),
+    ).toBeUndefined();
+    expect(
+      validatedExpiryDraft(selection, { ...input, published, canWrite: false }),
+    ).toBeUndefined();
+  });
+});
 function response(value: unknown = item, status = 201) {
   return new Response(JSON.stringify(value), {
     status,

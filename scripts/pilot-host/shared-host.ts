@@ -13,7 +13,6 @@ import {
   readAccessIntent,
   type AccessLaunchd,
 } from "./access-intent.ts";
-import { initializeAuthorityJournal } from "./authority-journal.ts";
 import { signInsPath, syncDirectory, writeState } from "./files.ts";
 import {
   sha256File,
@@ -29,11 +28,9 @@ import {
 import {
   SharedAdmissionGate,
   type AdmissionFence,
-  type SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
 import type { DatabaseFenceConnection } from "./shared-database-fence.ts";
 import {
-  activateSharedCatalog,
   releaseMigrator,
   reopenSharedOriginal,
   runSharedNightlyBackup,
@@ -45,6 +42,7 @@ import {
   type SharedHost,
 } from "./shared-release.ts";
 import { recoverRebuild } from "./shared-lost.ts";
+import { recoverOpening } from "./shared-opening.ts";
 import { journalOf, versionProblems } from "./shared-start.ts";
 import {
   adoptOperation,
@@ -74,7 +72,7 @@ import {
 
 /** Both services and the broker, which must outlive the writers it serves. */
 const writers = ["worker", "api", "authoring"] as const;
-const services = [...writers, "broker"] as const;
+export const services = [...writers, "broker"] as const;
 const serviceNames = {
   research: "Research",
   authoring: "Authoring",
@@ -559,7 +557,7 @@ const migratorFor = (shared: SharedSettings, roots: ReleasePair) =>
   );
 
 export type StagedPair = { research: PilotRelease; authoring: PilotRelease };
-const pairOf = (staged: StagedPair) => ({
+export const pairOf = (staged: StagedPair) => ({
   releases: {
     research: staged.research.commit,
     authoring: staged.authoring.commit,
@@ -785,6 +783,9 @@ export async function recoverShared(
         kind: "recover",
         ...(record && { from: record }),
       });
+  // With a record people may already have been in, and what follows is for that.
+  if (operation.kind === "activate" && !record)
+    return recoverOpening(ctx, operation);
   // Login may have reloaded every entry since. Stop them all, then prove that
   // nobody is left who could own a lock, a lease or a journal write.
   await stopServices(ctx);
@@ -864,7 +865,7 @@ export async function recoverShared(
   return reopen(ctx, record, operation);
 }
 
-const unknownState = () =>
+export const unknownState = () =>
   new Error(
     "The gate, the host's record and the operation do not belong together. Nothing was changed; keep both services closed and look at state/shared-*.json and shared/gate/fence.json.",
   );
@@ -916,18 +917,6 @@ function recordFor(
     operation: fence.operation,
     openedAt: new Date().toISOString(),
   };
-  if (operation.kind === "activate") {
-    if (
-      record ||
-      fence.epoch !== 1 ||
-      !to?.objects ||
-      !to.pictures ||
-      fence.database.databaseName !== to.candidateName
-    )
-      throw unknownState();
-    const { releases, roots, approved, objects, pictures } = to;
-    return { ...base, releases, roots, approved, objects, pictures };
-  }
   if (
     !from ||
     !record ||
@@ -1051,94 +1040,6 @@ async function clearAbandonedAccessLock(ctx: SharedHostContext) {
     }
     await sleep(500);
   }
-}
-
-/** The very first opening of a provisioned catalog. Only the cutover runs it. */
-export async function activateShared(
-  ctx: SharedHostContext,
-  input: {
-    database: string;
-    pictures: string;
-    staged: StagedPair;
-    journalKey: Uint8Array;
-    rehearse: (
-      from: undefined,
-      to: ReleasePair,
-      database: string,
-    ) => Promise<ReleaseDigests>;
-  },
-): Promise<string[]> {
-  const { home } = ctx.settings;
-  await assertNoSharedOperation(home);
-  if (
-    (await readRecord(home)) ||
-    (await new SharedAdmissionGate(ctx.shared.gateRoot).current())
-  )
-    throw new Error("The shared catalog was already opened on this Mac.");
-  await assertPasswordsAreChecked(ctx.shared);
-  const pair = pairOf(input.staged);
-  const mismatch = await versionProblems(pair);
-  if (mismatch.length) throw new SharedRefusal(mismatch, "Nothing was opened:");
-  for (const job of services)
-    if (await ctx.launchd.loaded(job))
-      throw new Error(
-        "Stop Research and Authoring before the shared catalog is opened.",
-      );
-  const approved = await input.rehearse(undefined, pair.roots, input.database);
-  const operator = await connectOperator(ctx.shared, input.database);
-  let database: SharedDatabaseIdentity;
-  try {
-    const { rows } = await operator.query<SharedDatabaseIdentity>(
-      `SELECT system_identifier::text AS "systemIdentifier",current_database()::text AS "databaseName",
-         (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS "databaseOid" FROM pg_control_system()`,
-    );
-    database = rows[0]!;
-  } finally {
-    operator.release();
-  }
-  const operation = await beginOperation(home, {
-    operation: randomUUID(),
-    kind: "activate",
-    to: {
-      ...pair,
-      approved,
-      candidateName: input.database,
-      objects: ctx.settings.objectRoot,
-      pictures: input.pictures,
-    },
-  });
-  const deployment = randomUUID();
-  const { identity } = await activateSharedCatalog({
-    gate: new SharedAdmissionGate(ctx.shared.gateRoot),
-    deployment,
-    database,
-    operatorLogin: ctx.shared.operatorLogin,
-    connectOperator: () => connectOperator(ctx.shared, input.database),
-    approved,
-    journal: {
-      initialize: async (ceiling) => {
-        await initializeAuthorityJournal(
-          {
-            primary: ctx.shared.journalPrimary,
-            independent: ctx.shared.journalSecond,
-            deployment,
-          },
-          input.journalKey,
-          ceiling,
-        );
-        return journalOf(ctx.shared, deployment);
-      },
-    },
-  });
-  const fence = await new SharedAdmissionGate(ctx.shared.gateRoot).current();
-  if (!fence || !sameOpening(fence, identity)) throw unknownState();
-  const record = recordFor(ctx, fence, operation, undefined);
-  await rm(pendingReleasePath(record.roots.research), { force: true });
-  await writeRecord(home, record);
-  await ctx.writePlists(record);
-  const problems = await startServices(ctx, record);
-  await clearOperation(home);
-  return problems;
 }
 
 /** For `status`: which listed backups there are, newest first. */
