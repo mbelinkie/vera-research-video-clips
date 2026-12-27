@@ -59,8 +59,7 @@ const app = createCloudApi({
       videoId,
       title: "Authority fixture",
       channel: "Fixture channel",
-      // Foreign, so paid translation always has something to translate.
-      sourceLanguage: "fr",
+      sourceLanguage: videoId === "English0001" ? "en" : "fr",
       durationMs: 60_000,
     }),
   },
@@ -257,6 +256,44 @@ describe.each(services)("project authority for paid %s", (service) => {
         ? ("direct_upload" as const)
         : ("text_segments" as const),
   });
+
+  if (service === "translation")
+    it("does not grant paid translation when the reviewed videos appear English", async () => {
+      await setPolicy(service, "producers");
+      const inputs = ["English0001"];
+      const options = paidOptions(service);
+      const review = await post("owner", "videos/preflight", {
+        inputs,
+        ...options,
+      });
+      expect(review.status).toBe(200);
+      expect(review.body.paidEstimate).toBeNull();
+      const before = await recorded();
+      const request = {
+        name: "Reported as English",
+        inputs,
+        ...options,
+        reviewId: review.body.reviewId,
+      };
+      const refused = await post("owner", "transcription-batches", request);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatchObject({
+        code: "paid_estimate_unavailable",
+        message:
+          "The paid service estimate is unavailable. Use the free local route instead.",
+      });
+      expect(await recorded()).toEqual(before);
+
+      const free = await post("owner", "transcription-batches", {
+        ...request,
+        translationConsent: undefined,
+      });
+      expect(free.status).toBe(201);
+      expect(free.body.items[0].state).toBe("queued");
+      expect((await recorded()).cloud_provider_launch_grants).toBe(
+        before.cloud_provider_launch_grants,
+      );
+    });
 
   it.each([
     ["owner", "producers"],
