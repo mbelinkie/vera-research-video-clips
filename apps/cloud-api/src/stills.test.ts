@@ -836,7 +836,7 @@ describe("retained Library still HTTP API", () => {
     const viewer = await register("receipt viewer");
     const outsider = await register("receipt outsider");
     const projectId = await project(owner);
-    const another = await project(owner);
+    const another = await project(owner, "Second receipt project");
     await addViewer(projectId, owner, viewer);
     await inviteAndAcceptHttpFixtureMember(
       fixtureHttpRequest(cloud, auth(owner)),
