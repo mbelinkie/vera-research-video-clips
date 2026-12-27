@@ -145,6 +145,8 @@ export function ResearchProject({
   onCounts,
   onSync,
   readAgain = 0,
+  keywordSources,
+  onClearKeywordSources,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -181,6 +183,8 @@ export function ResearchProject({
   onSync?(sync: ProjectSync): void;
   /** A new number asks for everything on screen again. */
   readAgain?: number;
+  keywordSources?: { id: string; label: string } | undefined;
+  onClearKeywordSources?: (() => void) | undefined;
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
@@ -885,6 +889,8 @@ export function ResearchProject({
         request={request}
         projectId={projectId}
         tab="sources"
+        keywordSources={keywordSources}
+        onClearKeywordSources={onClearKeywordSources}
         textSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         viewer={viewer}

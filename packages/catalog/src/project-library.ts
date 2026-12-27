@@ -195,14 +195,13 @@ function createRetry(
       };
 }
 
-async function readCreateReceipt(
+async function findCreateReceipt(
   tx: Session,
   table: "library_sources" | "library_items",
   projectId: string,
   actorId: string,
-  retry: ReturnType<typeof createRetry>,
+  key: string,
 ) {
-  if (!retry) return undefined;
   const actorColumn =
     table === "library_sources" ? "create_actor_id" : "created_by";
   const reuseReceipts =
@@ -218,9 +217,26 @@ async function readCreateReceipt(
     `SELECT id,create_fingerprint,'created' AS disposition FROM ${table}
      WHERE project_id=$1 AND ${actorColumn}=$2 AND create_idempotency_key=$3
      ${reuseReceipts}`,
-    [projectId, actorId, retry.key],
+    [projectId, actorId, key],
   );
-  const existing = result.rows[0];
+  return result.rows[0];
+}
+
+async function readCreateReceipt(
+  tx: Session,
+  table: "library_sources" | "library_items",
+  projectId: string,
+  actorId: string,
+  retry: ReturnType<typeof createRetry>,
+) {
+  if (!retry) return undefined;
+  const existing = await findCreateReceipt(
+    tx,
+    table,
+    projectId,
+    actorId,
+    retry.key,
+  );
   if (existing && existing.create_fingerprint !== retry.fingerprint)
     throw new CatalogConflictError(
       "This idempotency key was already used for a different request.",
@@ -1910,19 +1926,38 @@ export class ProjectLibrary {
     const retry = {
       key: localFileRegistrationKey(identity),
       fingerprint: createHash("sha256")
-        .update(JSON.stringify({ kind: input.kind, identity }))
+        .update(
+          JSON.stringify({
+            kind: input.kind,
+            sha256: identity.sha256,
+            byteSize: identity.byteSize,
+          }),
+        )
         .digest("hex"),
     };
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
-      const existing = await readCreateReplay(
+      const existing = await findCreateReceipt(
         tx,
         "library_sources",
         projectId,
         actor.userId,
-        retry,
+        retry.key,
       );
-      if (existing) return readLibrarySource(tx, projectId, existing);
+      if (existing) {
+        const source = await readLibrarySource(tx, projectId, existing.id);
+        // Legacy receipt fingerprints included the extension-derived format.
+        const saved = "localFile" in source.details && source.details.localFile;
+        if (
+          source.kind === input.kind &&
+          saved &&
+          sameLocalFile(saved, identity)
+        )
+          return source;
+        throw new CatalogConflictError(
+          "This idempotency key was already used for a different request.",
+        );
+      }
       const id = randomUUID();
       if (
         !(await insertLibrarySource(

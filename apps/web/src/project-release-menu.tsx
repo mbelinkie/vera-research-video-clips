@@ -70,6 +70,7 @@ export function ProjectReleaseMenu({
 }) {
   const trigger = useRef<HTMLButtonElement>(null),
     menu = useRef<HTMLDivElement>(null);
+  const triggerAtOpen = useRef<DOMRect>(undefined);
   const [position, setPosition] = useState({ top: 0, left: 0 });
   const [error, setError] = useState(false);
   const role = project.currentUserRole;
@@ -86,6 +87,7 @@ export function ProjectReleaseMenu({
   useLayoutEffect(() => {
     if (!open || !trigger.current || !menu.current) return;
     const rect = trigger.current.getBoundingClientRect();
+    triggerAtOpen.current = rect;
     const height = menu.current.offsetHeight;
     setPosition({
       top: Math.max(
@@ -112,11 +114,21 @@ export function ProjectReleaseMenu({
       )
         dismiss();
     };
-    // The page may scroll inside itself; the menu's own scrolling is not that.
+    // Focus can scroll the trigger into view before opening, with the scroll
+    // event arriving afterward. Dismiss only if the trigger has since moved.
     const scrolled = (event: Event) => {
       if (
-        !(event.target instanceof window.Node) ||
-        !menu.current?.contains(event.target)
+        event.target instanceof window.Node &&
+        menu.current?.contains(event.target)
+      )
+        return;
+      const atOpen = triggerAtOpen.current;
+      const current = trigger.current?.getBoundingClientRect();
+      if (
+        !atOpen ||
+        !current ||
+        current.top !== atOpen.top ||
+        current.left !== atOpen.left
       )
         dismiss();
     };

@@ -6279,6 +6279,241 @@
           }
         }
       ]
+    },
+    {
+      "id": "session-expired-research-words",
+      "difference": "Four lines of the notice are written for Research: “this tab” for “this browser”, “Source address” and “Source reason” for the two sample script rows, and “Sign in again as Jonah Lee. VERA brings them back … this project.” for “Sign in again as jonah@harborlights.org. VERA saves them … this script.”",
+      "reason": "Producer sign-off of the four Research lines, December 24, 2026. The design's words are about an Authoring script. Research's drafts live in one tab, its session has no email address, and nothing is saved automatically (#772, PR #897).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/903#issuecomment-8049382835"
+      },
+      "applies": [
+        {
+          "region": "research.account.signin-session-expired",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 17,
+                "y": 67,
+                "width": 193,
+                "height": 11
+              },
+              {
+                "x": 35,
+                "y": 93,
+                "width": 319,
+                "height": 13
+              },
+              {
+                "x": 35,
+                "y": 114,
+                "width": 345,
+                "height": 13
+              },
+              {
+                "x": 117,
+                "y": 140,
+                "width": 417,
+                "height": 13
+              },
+              {
+                "x": 173,
+                "y": 159,
+                "width": 46,
+                "height": 13
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+                    "app": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 4 · “The tide gauge has read high since spring”",
+                    "app": "Source address"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 318.98,
+                    "app": 96.38
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 9 · “Two readings a day, logged by hand until 2019”",
+                    "app": "Source reason"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 345.25,
+                    "app": 89.19
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+                    "app": "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 517.25,
+                    "app": 473.84
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.signin-session-expired",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 17,
+                "y": 67,
+                "width": 193,
+                "height": 11
+              },
+              {
+                "x": 35,
+                "y": 93,
+                "width": 319,
+                "height": 13
+              },
+              {
+                "x": 35,
+                "y": 114,
+                "width": 345,
+                "height": 13
+              },
+              {
+                "x": 117,
+                "y": 140,
+                "width": 417,
+                "height": 13
+              },
+              {
+                "x": 173,
+                "y": 159,
+                "width": 46,
+                "height": 13
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+                    "app": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 4 · “The tide gauge has read high since spring”",
+                    "app": "Source address"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 318.98,
+                    "app": 96.38
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 9 · “Two readings a day, logged by hand until 2019”",
+                    "app": "Source reason"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 345.25,
+                    "app": 89.19
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+                    "app": "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 517.25,
+                    "app": 473.84
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }
