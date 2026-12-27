@@ -203,7 +203,7 @@ export class UsageControl {
   async takePlace(
     request: FastifyRequest,
     person: string,
-    scope: "person" | "project" | "access" | "signOut" = "person",
+    scope: "person" | "project" | "access" = "person",
     key = person,
   ) {
     const state = work.get(request);
@@ -224,7 +224,7 @@ export class UsageControl {
     if (release === "full")
       throw new UsageLimitError(
         scope === "project" ? "project_busy" : "person_busy",
-        scope !== "signOut" && changes.has(request.method)
+        changes.has(request.method)
           ? "Too many requests are still running. This one was not saved. Try again shortly."
           : "Too many requests are still running. Try again shortly.",
         5,

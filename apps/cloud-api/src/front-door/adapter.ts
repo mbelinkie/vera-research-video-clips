@@ -8,14 +8,19 @@ import {
   type OutgoingHttpHeaders,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { SharedProcessAdmission } from "../../../../scripts/pilot-host/shared-process-admission.ts";
+import { enterSharedHttp } from "../shared-http-admission.ts";
+import { InFlightLimit, usageLimits } from "../usage-limits.ts";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import type { OwnProjectMembership } from "@research-video/contracts";
 import { constantEqual, digestSecret } from "../browser-auth/flow.ts";
 import type {
   FrontDoorSession,
   FrontDoorSessions,
+  SignOutHandler,
 } from "../browser-auth/routes.ts";
+import { isResearchPageFile } from "./web-app.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
 import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
@@ -46,6 +51,7 @@ export type AuthoringFrontDoorOptions = {
   /** Q6: off until milestone 5. */
   throughTunnel: boolean;
   sessions: FrontDoorSessions;
+  sharedSignOut?: SignOutHandler;
   catalog: Pick<SharedProjectCatalog, "getOwnMembership">;
   /** The same per-person and per-project budget as Research. */
   usage?: UsageControl;
@@ -129,6 +135,11 @@ const researchDownloads = new Set([
   "/api/projects/:projectId/clip-comments.csv",
 ]);
 
+const researchOriginals = new Set([
+  "/api/projects/:projectId/stills/:itemId/assets/:role",
+  "/api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId/:role",
+]);
+
 /**
  * Takes a running place before the request reaches the maintenance lock.
  * Memory and the verified Access identity tell us whom to count, never who
@@ -143,25 +154,32 @@ export function authoringPlaces(
     const route = request.routeOptions.url ?? "";
     const authoringRoute =
       authoring && frontDoorRoutes.includes(route) && route !== PROBLEM_REPORTS;
-    if (authoringRoute && isAuthoringPageFile(request)) return;
-    const signOut =
-      request.method === "POST" &&
-      ["/auth/logout", "/authoring/account/sign-out"].includes(route);
-    if (signOut && !shared) return;
+    if (
+      isResearchPageFile(request) ||
+      (authoringRoute && isAuthoringPageFile(request))
+    )
+      return;
+    if (
+      isSharedSignOut(request) ||
+      (request.method === "POST" &&
+        !shared &&
+        ["/auth/logout", "/authoring/account/sign-out"].includes(route))
+    )
+      return;
 
     const known = sessions?.known(request);
     const access = shared && !known ? accessIdentity(request) : undefined;
-    if (signOut && (known || access))
-      return {
-        person: known?.subject ?? `access:${access}`,
-        scope: "signOut",
-      } as const;
     if (access) return { person: `access:${access}`, scope: "access" } as const;
 
     const read = request.method === "GET" || request.method === "HEAD";
+    const download =
+      read &&
+      (researchDownloads.has(route) ||
+        (researchOriginals.has(route) &&
+          (request.params as { role: string }).role === "original"));
     const researchRoute =
       shared &&
-      ((route.startsWith("/api/") && !(read && researchDownloads.has(route))) ||
+      ((route.startsWith("/api/") && !download) ||
         route.startsWith("/auth/") ||
         (!read && route === "/__objects/:token"));
     if (known && (authoringRoute || researchRoute))
@@ -175,6 +193,89 @@ export function authoringPlaces(
     },
   };
 }
+declare module "fastify" {
+  interface FastifyContextConfig {
+    sharedSignOut?: boolean;
+  }
+}
+
+export const isSharedSignOut = (request: FastifyRequest) =>
+  request.method === "POST" &&
+  request.routeOptions.config.sharedSignOut === true;
+
+/** The route's normal checks must pass before a request can join a sign-out. */
+export function sharedSignOut(
+  app: FastifyInstance,
+  lifetime: SharedProcessAdmission,
+  research: FrontDoorSessions | undefined,
+  authoring: FrontDoorSessions | undefined,
+): SignOutHandler {
+  const known = new WeakMap<
+    FastifyRequest,
+    { key: string; subject: string; signOut: SignOutHandler }
+  >();
+  app.addHook("onRequest", async (request) => {
+    if (!isSharedSignOut(request)) return;
+    const sessions =
+      request.routeOptions.url === "/auth/logout" ? research : authoring;
+    const session = sessions?.known(request);
+    if (sessions && session)
+      known.set(request, {
+        key: session.key,
+        subject: session.subject,
+        signOut: (request, reply) => sessions.signOut(request, reply),
+      });
+  });
+  const running = new InFlightLimit();
+  const revoke = async (
+    subject: string,
+    signOut: SignOutHandler,
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) => {
+    // The wait is bounded by validated sessions, one operation per session.
+    // Finish revoking even if the request that started it disconnects.
+    const release = await running.enterInTurn(
+      subject,
+      usageLimits.ingress.signOut,
+      subject,
+      Infinity,
+      () => {},
+    );
+    if (typeof release !== "function")
+      throw new Error("Missing sign-out place");
+    try {
+      const lease = await enterSharedHttp(lifetime);
+      try {
+        const result = await signOut(request, reply);
+        return { result, cookies: reply.getHeader("set-cookie") };
+      } finally {
+        await lease.complete();
+      }
+    } finally {
+      release();
+    }
+  };
+  const pending = new Map<string, ReturnType<typeof revoke>>();
+  return async (request, reply) => {
+    const session = known.get(request);
+    if (!session) throw signedOut();
+    const existing = pending.get(session.key);
+    if (existing) {
+      const { result, cookies } = await existing;
+      if (cookies) reply.header("set-cookie", cookies);
+      return result;
+    }
+    const operation = revoke(session.subject, session.signOut, request, reply);
+    pending.set(session.key, operation);
+    try {
+      return (await operation).result;
+    } finally {
+      pending.delete(session.key);
+    }
+  };
+}
+
 /** Any other `Upgrade` request stays the ordinary request it always was. */
 export const isLiveConnection = (request: IncomingMessage) =>
   request.headers.upgrade?.toLowerCase() === "websocket" &&
@@ -442,7 +543,8 @@ export function registerAuthoringFrontDoor(
         }
         return;
       }
-      if (kind === "sign-out") return sessions.signOut(request, reply);
+      if (kind === "sign-out")
+        return (options.sharedSignOut ?? sessions.signOut)(request, reply);
       const target = new URL(request.raw.url!, authoringOrigin);
       let opened: (() => Promise<unknown>) | undefined;
       if (kind === "page" && session) {
@@ -477,6 +579,8 @@ export function registerAuthoringFrontDoor(
         url,
         exposeHeadRoute: false,
         bodyLimit: MAX_BODY_BYTES,
+        ...(url === "/authoring/account/sign-out" &&
+          options.sharedSignOut && { config: { sharedSignOut: true } }),
         handler,
       });
   });

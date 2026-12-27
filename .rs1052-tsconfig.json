@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.base.json","include":["apps/cloud-api/src/**/*.ts","apps/web/src/vite-env.d.ts","tests/e2e/browser-auth*.ts"]}

@@ -8,6 +8,7 @@ import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { isResearchPageFile } from "./front-door/web-app.ts";
 import { installSharedHttpAdmission } from "./shared-http-admission.ts";
 import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
@@ -262,6 +263,8 @@ import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
+  isSharedSignOut,
+  sharedSignOut,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
@@ -293,7 +296,7 @@ export interface CloudApiDependencies {
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
-    "catalog" | "writesPaused" | "usage" | "opened"
+    "catalog" | "writesPaused" | "usage" | "opened" | "sharedSignOut"
   >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
@@ -469,19 +472,26 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  const researchSessions = dependencies?.browserAuth?.frontDoor;
+  const authoringSessions = dependencies?.authoring?.sessions;
+  const frontDoor = authoringSessions ?? researchSessions;
+  const signOut =
+    dependencies?.sharedAdmission && frontDoor
+      ? sharedSignOut(
+          app,
+          dependencies.sharedAdmission,
+          researchSessions,
+          authoringSessions,
+        )
+      : undefined;
   const places =
     usage &&
     dependencies?.browserAuth &&
     (dependencies.authoring || dependencies.sharedAdmission)
-      ? authoringPlaces(
-          usage,
-          dependencies.authoring?.sessions ??
-            dependencies.browserAuth.frontDoor,
-          {
-            authoring: Boolean(dependencies.authoring),
-            shared: Boolean(dependencies.sharedAdmission),
-          },
-        )
+      ? authoringPlaces(usage, frontDoor, {
+          authoring: Boolean(dependencies.authoring),
+          shared: Boolean(dependencies.sharedAdmission),
+        })
       : undefined;
   trackRequestWork(app, usage, places?.tracks);
   // Nor may one person's queue for that lease be everybody's queue (#890).
@@ -490,7 +500,10 @@ export function createCloudApi(
     installSharedHttpAdmission(
       app,
       dependencies.sharedAdmission,
-      dependencies.authoring ? isAuthoringPageFile : undefined,
+      (request) =>
+        isResearchPageFile(request) ||
+        isSharedSignOut(request) ||
+        (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
     );
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -581,7 +594,12 @@ export function createCloudApi(
   }
   const authoringGated = (request: FastifyRequest) =>
     isAuthoringGated(dependencies?.authoring, request);
-  browserAuth?.routes(app, dependencies?.plannedDowntime, authoringGated);
+  browserAuth?.routes(
+    app,
+    dependencies.plannedDowntime,
+    authoringGated,
+    researchSessions && signOut,
+  );
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;
@@ -757,6 +775,7 @@ export function createCloudApi(
   if (browserAuth && dependencies.authoring)
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
+      ...(signOut && { sharedSignOut: signOut }),
       catalog,
       opened: (actor, { projectId, admissionEpoch }) =>
         catalog.recordOwnObservedShellMode(actor, projectId, {

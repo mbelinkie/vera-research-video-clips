@@ -24,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharedAdmissionGate } from "../../../../scripts/pilot-host/shared-admission-fence.ts";
 import { SharedProcessAdmission } from "../../../../scripts/pilot-host/shared-process-admission.ts";
 import { createCloudApi, type CloudApiDependencies } from "../app.ts";
+import { digestSecret } from "../browser-auth/flow.ts";
 import { createOwnerEntry } from "../browser-auth/owner.ts";
 import { createBrowserAuth } from "../browser-auth/routes.ts";
 import {
@@ -255,13 +256,14 @@ function fakeCatalog() {
     generation: 0,
     disabled: false,
     members: new Set<string>([project]),
+    revokedSessions: new Set<string>(),
   };
-  const revoked = new Set<string>();
   const catalog = {
     revokeBrowserSession: async (key: string) => {
-      revoked.add(key);
+      state.revokedSessions.add(key);
     },
-    isBrowserSessionRevoked: async (key: string) => revoked.has(key),
+    isBrowserSessionRevoked: async (key: string) =>
+      state.revokedSessions.has(key),
     subjectAdmission: async () => ({
       disabled: state.disabled,
       generation: state.generation,
@@ -273,6 +275,14 @@ function fakeCatalog() {
     }),
     listProjects: async () => [],
     library: {
+      getStillObject: async () => ({
+        contentType: "image/png",
+        bytes: Buffer.from("synthetic still bytes"),
+      }),
+      getReferencePictureObject: async () => ({
+        contentType: "image/png",
+        bytes: Buffer.from("synthetic reference picture bytes"),
+      }),
       getAudioPlayback: async () => ({
         contentType: "audio/mpeg",
         bytes: Buffer.from("synthetic audio bytes"),
@@ -1068,92 +1078,95 @@ async function sharedLock() {
 describe("Research request places with the maintenance lock (#1052)", () => {
   const reads = "/api/projects";
 
-  it("keeps the Research page and Authoring script responsive during 512 reads", async () => {
-    const { lifetime, lockPath } = await sharedLock();
-    const enter = vi.spyOn(lifetime, "enter");
-    const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
-    f.state.members.add(other);
-    const web = await mkdtemp(
-      join(await realpath(tmpdir()), "vera-research-page-"),
-    );
-    cleanup.push(() => rm(web, { recursive: true, force: true }));
-    await writeFile(join(web, "index.html"), "<main>Research</main>");
-    await registerWebApp(f.app, web);
-    await f.start();
-    const someoneElse = f.headers(f.signIn("two"));
-    const open = async (...paths: string[]) => {
-      const start = performance.now();
-      for (const path of paths)
-        expect((await send(f.port, "GET", path, someoneElse)).status).toBe(200);
-      return Math.round(performance.now() - start);
-    };
-    const measure = () =>
-      Promise.all([
-        open(`/p/${other}/research`, reads),
-        open(`/p/${other}/authoring`, `/authoring/projects/${other}/document`),
-      ]);
-    const baseline = await measure();
-
-    const who = f.headers(f.signIn());
-    const { inFlight, waiting } = usageLimits.writes;
-    await vi.waitFor(() => mkdir(lockPath, { mode: 0o700 }));
-    enter.mockClear();
-    let refused = 0;
-    const flood = Promise.all(
-      Array.from({ length: 512 }, async () => {
-        const response = await send(f.port, "GET", reads, who);
-        if (response.status === 429) refused++;
-        return response;
-      }),
-    );
-    let neighbour: ReturnType<typeof measure> | undefined;
-    try {
-      await vi.waitFor(() =>
-        expect(refused).toBe(512 - inFlight.perPerson - waiting.perPerson),
+  it.each(["API reads", "Research reloads"])(
+    "keeps Research and Authoring responsive during 512 %s",
+    async (traffic) => {
+      const reloads = traffic === "Research reloads";
+      const { lifetime, lockPath } = await sharedLock();
+      const enter = vi.spyOn(lifetime, "enter");
+      const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
+      f.state.members.add(other);
+      const web = await mkdtemp(
+        join(await realpath(tmpdir()), "vera-research-page-"),
       );
-      expect(enter).toHaveBeenCalledTimes(inFlight.perPerson);
-      neighbour = measure();
-      await vi.waitFor(
-        () => expect(enter).toHaveBeenCalledTimes(inFlight.perPerson + 2),
-        { interval: 5, timeout: 400 },
-      );
-    } finally {
-      await rmdir(lockPath);
-    }
-    const underLoad = (await neighbour)!;
-    console.info("Research, Authoring opening ms", { baseline, underLoad });
-    for (const [index, elapsed] of underLoad.entries())
-      expect(elapsed - baseline[index]!).toBeLessThan(500);
-    const replies = await flood;
-    expect(replies.filter((reply) => reply.status === 200)).toHaveLength(
-      inFlight.perPerson + waiting.perPerson,
-    );
-    for (const reply of replies.filter((reply) => reply.status === 429))
-      expect(reply.headers["retry-after"]).toBe("5");
-  }, 20_000);
+      cleanup.push(() => rm(web, { recursive: true, force: true }));
+      await writeFile(join(web, "index.html"), "<main>Research</main>");
+      await writeFile(join(web, "research-test.js"), "void 0;");
+      await registerWebApp(f.app, web);
+      await f.start();
+      const someoneElse = f.headers(f.signIn("two"));
+      const open = async (...paths: string[]) => {
+        const start = performance.now();
+        for (const path of paths)
+          expect((await send(f.port, "GET", path, someoneElse)).status).toBe(
+            200,
+          );
+        return Math.round(performance.now() - start);
+      };
+      const measure = () =>
+        Promise.all([
+          open(`/p/${other}/research`, "/research-test.js", reads),
+          open(
+            `/p/${other}/authoring`,
+            `/authoring/projects/${other}/document`,
+          ),
+        ]);
+      const baseline = await measure();
 
-  it("admits all eight concurrent reads measured on Sources without waiting for a place", async () => {
-    const { lifetime, lockPath } = await sharedLock();
-    const enter = vi.spyOn(lifetime, "enter");
-    const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
-    const who = f.headers(f.signIn());
-    // Replay the measured concurrency, with the disk lock holding every read
-    // open so none of these requests can recycle another's running place.
-    await mkdir(lockPath, { mode: 0o700 });
-    const page = Promise.all(
-      Array.from({ length: 8 }, () =>
-        f.app.inject({ method: "GET", url: reads, headers: who }),
-      ),
-    );
-    try {
-      await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(8));
-    } finally {
-      await rmdir(lockPath);
-    }
-    expect((await page).map((reply) => reply.statusCode)).toEqual(
-      Array(8).fill(200),
-    );
-  });
+      const who = f.headers(f.signIn());
+      const { inFlight, waiting } = usageLimits.writes;
+      await vi.waitFor(() => mkdir(lockPath, { mode: 0o700 }));
+      enter.mockClear();
+      let refused = 0;
+      let finished = 0;
+      const flood = Promise.all(
+        Array.from({ length: 512 }, async () => {
+          const path = reloads ? `/p/${project}/research` : reads;
+          const response = await send(f.port, "GET", path, who);
+          if (reloads) {
+            const asset = await send(f.port, "GET", "/research-test.js", who);
+            expect(asset.status).toBe(200);
+          }
+          if (response.status === 429) refused++;
+          finished++;
+          return response;
+        }),
+      );
+      let neighbour: ReturnType<typeof measure> | undefined;
+      try {
+        const holding = reloads ? 0 : inFlight.perPerson;
+        if (reloads)
+          await vi.waitFor(() => expect(finished).toBe(512), {
+            timeout: 5_000,
+          });
+        else
+          await vi.waitFor(() =>
+            expect(refused).toBe(512 - inFlight.perPerson - waiting.perPerson),
+          );
+        expect(enter).toHaveBeenCalledTimes(holding);
+        neighbour = measure();
+        await vi.waitFor(
+          () => expect(enter).toHaveBeenCalledTimes(holding + 2),
+          { interval: 5, timeout: 400 },
+        );
+      } finally {
+        await rmdir(lockPath);
+        await Promise.allSettled([flood, neighbour]);
+      }
+      const underLoad = (await neighbour)!;
+      console.info("Research, Authoring opening ms", { baseline, underLoad });
+      for (const [index, elapsed] of underLoad.entries())
+        expect(elapsed - baseline[index]!).toBeLessThan(500);
+      const replies = await flood;
+      if (reloads) expect(enter).toHaveBeenCalledTimes(3);
+      expect(replies.filter((reply) => reply.status === 200)).toHaveLength(
+        reloads ? 512 : inFlight.perPerson + waiting.perPerson,
+      );
+      for (const reply of replies.filter((reply) => reply.status === 429))
+        expect(reply.headers["retry-after"]).toBe("5");
+    },
+    20_000,
+  );
 
   it("lets a Research save wait outside the lock while Authoring fills every place", async () => {
     const { lifetime } = await sharedLock();
@@ -1206,7 +1219,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     }
   }, 15_000);
 
-  it("keeps both sign-outs and media playback available with every ordinary place occupied", async () => {
+  it("keeps sign-out, playback and original downloads available with every ordinary place occupied", async () => {
     const { lifetime, lockPath } = await sharedLock();
     const enter = vi.spyOn(lifetime, "enter");
     const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
@@ -1216,12 +1229,10 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       const { "content-type": _json, ...headers } = f.headers(f.signIn(), true);
       return f.app.inject({ method: "POST", url, headers });
     };
-    const playback = async () =>
-      f.app.inject({
-        method: "GET",
-        url: `/api/projects/${project}/audio/${other}/playback`,
-        headers: f.headers(who),
-      });
+    const get = (url: string) =>
+      f.app.inject({ method: "GET", url, headers: f.headers(who) });
+    const still = `/api/projects/${project}/stills/${other}/assets`;
+    const picture = `/api/projects/${project}/library-reference-pictures/source/${other}`;
     await mkdir(lockPath, { mode: 0o700 });
     const busy = Promise.all(
       Array.from({ length: perPerson }, () =>
@@ -1232,19 +1243,22 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       Promise.all([
         signOut("/auth/logout"),
         signOut("/authoring/account/sign-out"),
-        playback(),
+        get(`/api/projects/${project}/audio/${other}/playback`),
+        get(still + "/original"),
+        get(picture + "/original"),
       ]);
     let independent: ReturnType<typeof open> | undefined;
     try {
       await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(perPerson));
       independent = open();
       await vi.waitFor(() =>
-        expect(enter).toHaveBeenCalledTimes(perPerson + 3),
+        expect(enter).toHaveBeenCalledTimes(perPerson + 5),
       );
     } finally {
       await rmdir(lockPath);
     }
-    const [research, authoring, audio] = (await independent)!;
+    const [research, authoring, audio, originalStill, originalPicture] =
+      (await independent)!;
     for (const reply of [research, authoring]) {
       expect(reply.statusCode).toBe(200);
       expect(reply.headers["set-cookie"]).toEqual(
@@ -1253,8 +1267,78 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     }
     expect(audio.statusCode).toBe(200);
     expect(audio.headers["content-type"]).toBe("audio/mpeg");
+    for (const [image, bytes] of [
+      [originalStill, "synthetic still bytes"],
+      [originalPicture, "synthetic reference picture bytes"],
+    ] as const) {
+      expect(image.statusCode).toBe(200);
+      expect(image.headers["content-disposition"]).toBe("attachment");
+      expect(image.body).toBe(bytes);
+    }
     await busy;
     expect(f.revoked).toHaveLength(2);
+  });
+
+  it("coalesces a saturated sign-out queue by validated session", async () => {
+    const { lifetime, lockPath } = await sharedLock();
+    const enter = vi.spyOn(lifetime, "enter");
+    const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
+    const browsers = [f.signIn(), f.signIn(), f.signIn()];
+    const signOut = (
+      who: (typeof browsers)[number],
+      index: number,
+      csrf = who.csrf,
+    ) => {
+      const { "content-type": _json, ...headers } = f.headers(
+        { ...who, csrf },
+        true,
+      );
+      return f.app
+        .inject({
+          method: "POST",
+          url: index % 2 ? "/authoring/account/sign-out" : "/auth/logout",
+          headers,
+        })
+        .then((reply) => reply);
+    };
+    const duplicateCount =
+      usageLimits.writes.waiting.perPerson + usageLimits.ingress.signOut;
+    let validated = 0;
+    // Runs after Research's global checks but before the sign-out handler.
+    f.app.addHook("preHandler", async () => {
+      validated++;
+    });
+    await mkdir(lockPath, { mode: 0o700 });
+    const duplicates = Array.from({ length: duplicateCount }, (_, index) =>
+      signOut(browsers[0]!, index),
+    );
+    let independent: typeof duplicates = [];
+    try {
+      await vi.waitFor(() => expect(validated).toBe(duplicateCount));
+      expect(enter).toHaveBeenCalledTimes(1);
+      const invalid = await signOut(browsers[0]!, 0, "wrong");
+      expect(invalid.statusCode).toBe(403);
+      expect(invalid.headers["set-cookie"]).toBeUndefined();
+      independent = [signOut(browsers[1]!, 0), signOut(browsers[2]!, 1)];
+      await vi.waitFor(() => expect(validated).toBe(duplicateCount + 2));
+      expect(enter).toHaveBeenCalledTimes(usageLimits.ingress.signOut);
+      expect(f.state.revokedSessions.size).toBe(0);
+    } finally {
+      await rmdir(lockPath);
+      await Promise.all([...duplicates, ...independent]);
+    }
+    for (const reply of await Promise.all([...duplicates, ...independent])) {
+      expect(reply.statusCode).toBe(200);
+      expect(
+        reply.cookies.filter(({ name }) => name === SESSION_COOKIE),
+      ).toEqual([expect.objectContaining({ value: "", maxAge: 0 })]);
+    }
+    expect(enter).toHaveBeenCalledTimes(browsers.length);
+    for (const { cookie } of browsers) {
+      const id = cookie.split("=")[1]!;
+      expect(f.state.revokedSessions.has(digestSecret(id))).toBe(true);
+      expect(f.sessions.held(id)).toBeUndefined();
+    }
   });
 
   it("shares a small allowance across anonymous requests from one Access identity", async () => {

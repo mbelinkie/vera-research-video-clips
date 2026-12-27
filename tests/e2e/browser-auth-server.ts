@@ -3,6 +3,7 @@ import { PlannedDowntime } from "../../apps/cloud-api/src/planned-downtime.ts";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -25,6 +26,9 @@ import {
   LocalTranscriptObjectStore,
 } from "@research-video/storage";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
+import { SharedAdmissionGate } from "../../scripts/pilot-host/shared-admission-fence.ts";
+import { SharedProcessAdmission } from "../../scripts/pilot-host/shared-process-admission.ts";
+import { UsageControl } from "../../apps/cloud-api/src/usage-control.ts";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { SqlYouTubeSearchBudget } from "../../apps/cloud-api/src/youtube-search-budget.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
@@ -225,7 +229,39 @@ const auth = createBrowserAuth({
   catalog,
   provider,
 });
+const sharedRoot = join(temp, "shared");
+mkdirSync(sharedRoot, { mode: 0o700 });
+const gate = new SharedAdmissionGate(sharedRoot);
+const identity = {
+  deployment: randomUUID(),
+  epoch: 1,
+  database: {
+    systemIdentifier: "12345",
+    databaseOid: "17890",
+    databaseName: "synthetic",
+  },
+};
+await gate.openVerified(
+  await gate.initializeClosed(identity, randomUUID()),
+  () => Promise.resolve("a".repeat(64)),
+);
+const sharedAdmission = await SharedProcessAdmission.start(
+  gate,
+  identity,
+  "research",
+);
+const ordinaryReads = new WeakSet();
+const usage = new (class extends UsageControl {
+  override async takePlace(...args: Parameters<UsageControl["takePlace"]>) {
+    await super.takePlace(...args);
+    const [request, , scope] = args;
+    if (scope === "person" && request.method === "GET")
+      ordinaryReads.add(request);
+  }
+})();
 const app = createCloudApi({
+  sharedAdmission,
+  usage,
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
@@ -290,6 +326,10 @@ const app = createCloudApi({
   },
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },
+});
+app.addHook("onSend", async (request, reply) => {
+  if (ordinaryReads.has(request))
+    reply.header("x-fixture-research-place", "taken");
 });
 app.post<{ Body: { down: boolean } }>(
   "/__fixture/identity-provider",
@@ -487,8 +527,11 @@ proxy.listen(43177, "127.0.0.1", () =>
 );
 const shutdown = () => {
   proxy.close();
-  void Promise.all([app.close(), operator.close()])
-    .then(() => database.close())
+  void sharedAdmission
+    .drain(async () => {
+      await Promise.all([app.close(), operator.close()]);
+      await database.close();
+    })
     .finally(() => {
       rmSync(temp, { recursive: true, force: true });
       process.exit(0);

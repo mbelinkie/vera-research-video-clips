@@ -30,6 +30,7 @@ import {
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
+import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
 
 type FakeCode =
@@ -4975,6 +4976,70 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
     );
   } finally {
     await Promise.all(clients.map((client) => client.dispose()));
+    await p.close();
+  }
+});
+
+test("1052 populated Sources stays below the shared Research read limit", async ({
+  browser,
+}, testInfo) => {
+  const p = await sharedProject(browser, ["alice"]);
+  try {
+    const { context, page } = p.actors[0]!;
+    const seeded = await context.request.post(
+      `/__fixture/projects/${p.id}/transcript`,
+    );
+    expect(seeded.ok()).toBe(true);
+    // Measure a fresh load of the actual Sources page, including the shell's
+    // reads. Leave requests and responses on their normal path through Fastify.
+    const inFlight = new Set<Request>();
+    const observed = new Set<Request>();
+    const responses = new Map<Request, Response>();
+    let peak = 0;
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() !== "GET" || !path.startsWith("/cloud-api/api/"))
+        return;
+      observed.add(request);
+      inFlight.add(request);
+      peak = Math.max(peak, inFlight.size);
+    });
+    page.on("response", (response) =>
+      responses.set(response.request(), response),
+    );
+    page.on("requestfinished", (request) => inFlight.delete(request));
+    page.on("requestfailed", (request) => inFlight.delete(request));
+
+    await page.reload();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await expect(
+      sources.getByText("Synthetic browser transcript"),
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const paths = [...observed].map(
+      (request) => new URL(request.url()).pathname,
+    );
+    expect(paths).toContain(`/cloud-api/api/projects/${p.id}/sources`);
+    expect(paths).toContain(`/cloud-api/api/projects/${p.id}/sources/snapshot`);
+    expect(inFlight.size).toBe(0);
+    const limit = usageLimits.writes.inFlight.perPerson;
+    const measurement = `Populated Sources peak: ${peak} concurrent reads (limit ${limit})`;
+    console.info(measurement);
+    await testInfo.attach("Sources read peak", {
+      body: measurement,
+      contentType: "text/plain",
+    });
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThan(limit);
+    for (const request of observed) {
+      const response = responses.get(request);
+      expect(response?.status(), request.url()).toBe(200);
+      expect(
+        response?.headers()["x-fixture-research-place"],
+        request.url(),
+      ).toBe("taken");
+    }
+  } finally {
     await p.close();
   }
 });
