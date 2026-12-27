@@ -1456,7 +1456,8 @@ export function AddSourceDialog({
     const keys = (event: globalThis.KeyboardEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest("[data-help-panel]")) wrapDialogTab(frame, event);
+      if (target.closest("[data-help-host], [data-help-btn]"))
+        wrapDialogTab(frame, event);
       if (
         event.key === "Escape" &&
         target.closest('[data-help-btn][aria-expanded="false"]')

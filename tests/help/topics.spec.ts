@@ -24,8 +24,7 @@ async function checkTopic(page: Page, screen: string, topic: string) {
     help.locator(".help-all").getByRole("button", { name: title, exact: true }),
   ).toBeVisible();
 
-  await search.click();
-  await search.fill(topic);
+  await page.keyboard.type(topic);
   await expect(
     help.getByRole("button", { name: new RegExp(title) }).first(),
   ).toBeVisible();
@@ -56,9 +55,15 @@ test("Projects, Sources, Add a source, Library and a Library item have contextua
 
   await page.getByRole("button", { name: "+ Add source" }).click();
   const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+  const addHelp = add.getByRole("button", { name: "Help", exact: true });
+  await expect(addHelp).toBeVisible();
+  await addHelp.focus();
+  await page.keyboard.press("Shift+Tab");
   await expect(
-    add.getByRole("button", { name: "Help", exact: true }),
-  ).toBeVisible();
+    add.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(addHelp).toBeFocused();
   await checkTopic(page, "Add a source", "add a source");
   await expect(add).toBeVisible();
   await page.keyboard.press("Escape");

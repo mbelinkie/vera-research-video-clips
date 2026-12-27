@@ -1,4 +1,11 @@
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +46,49 @@ it("builds the app without any help text while the setting is off", () => {
 it("reads every real help file", () => {
   // Throws with the file's name and the problem when one cannot be read.
   expect(() => loadHelp("on", helpFolder)).not.toThrow();
+});
+
+it("offers the matching topic first after the screen's placeholder is approved", () => {
+  const folder = join(helpFolder, "pages");
+  const { pages } = readHelp({
+    pages: readdirSync(folder)
+      .filter((name) => name.endsWith(".md"))
+      .map((name) =>
+        file(
+          readFileSync(join(folder, name), "utf8").replace(
+            /^status: placeholder$/mu,
+            "status: approved",
+          ),
+          name,
+        ),
+      ),
+    emptyScreens: [],
+  });
+  const topics = {
+    projects: "projects",
+    sources: "sources",
+    "add-source": "add-source",
+    video: "video",
+    page: "web-page",
+    library: "library",
+    "library-item": "library-item",
+    book: "book",
+    pdf: "pdf",
+    picture: "picture",
+    sound: "sound",
+    "settings-members": "settings-members",
+    "settings-keywords": "settings-keywords",
+    "your-settings": "your-settings",
+  } as const;
+  for (const screen of Object.keys(topics) as (keyof typeof topics)[]) {
+    const first = pages
+      .filter(
+        ({ area, screens }) =>
+          area === "research" && screens[screen] !== undefined,
+      )
+      .sort((a, b) => a.screens[screen]! - b.screens[screen]!)[0];
+    expect(first?.id, screen).toBe(topics[screen]);
+  }
 });
 
 it("never lets a placeholder out, even when Help is on", () => {

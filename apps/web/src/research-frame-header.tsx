@@ -184,15 +184,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           : props.tab && "sources",
     0,
   );
-  useHelpScreen(
-    nativeAccountOpen ? "your-settings" : undefined,
-    3,
-    {
-      ref: nativeAccountDialog,
-      after: ".section-heading > h2",
-      containPanel: true,
-    },
-  );
+  useHelpScreen(nativeAccountOpen ? "your-settings" : undefined, 3, {
+    ref: nativeAccountDialog,
+    after: ".section-heading > h2",
+    containPanel: true,
+  });
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
