@@ -27,6 +27,13 @@ const api = "apps/cloud-api/src/pdf.test.ts";
 const catalog = "packages/catalog/src/project-library.ts";
 const assets = "packages/catalog/src/library-pdf-assets.ts";
 const contract = "packages/contracts/src/library.ts";
+const worker = "packages/media/src/pdf-worker.mjs";
+const media = "packages/media/src/pdf-documents.test.ts";
+const threshold = "width.asNumber() * height.asNumber() > maxPdfImagePixels";
+const relaxedThreshold = "width.asNumber() * height.asNumber() > 100_000_000";
+const secondaryCatch = "  } catch {\n    // PDF.js has already opened";
+const fatalSecondaryCatch =
+  "  } catch (error) {\n    throw error;\n    // PDF.js has already opened";
 const scopeTest =
   "retains exact file bytes, verified page count, and scoped reads; rejects unsafe imports and replays";
 const captureTest =
@@ -95,6 +102,44 @@ const cases = [
     "if (false)",
     /expected 201 to be 409/,
   ],
+  ...["direct", "later page", "nested form", "inherited resources"].map(
+    (label) => [
+      `PDF image limit (${label})`,
+      worker,
+      media,
+      `refuses a 600 dpi letter scan ('${label}')`,
+      threshold,
+      relaxedThreshold,
+      /promise resolved.*instead of rejecting/is,
+    ],
+  ),
+  [
+    "PDF image limit before publication",
+    worker,
+    api,
+    "refuses an oversized scanned page before publishing a PDF source",
+    threshold,
+    relaxedThreshold,
+    /expected 201 to be 422/,
+  ],
+  [
+    "PDF optional secondary parser (media)",
+    worker,
+    media,
+    "imports a permission-restricted PDF with encrypted object streams",
+    secondaryCatch,
+    fatalSecondaryCatch,
+    /This PDF is damaged or could not be read\./,
+  ],
+  [
+    "PDF optional secondary parser (publication)",
+    worker,
+    api,
+    "publishes and retains an owner-password-only PDF with object streams",
+    secondaryCatch,
+    fatalSecondaryCatch,
+    /This PDF is damaged or could not be read.*expected 422 to be 201/s,
+  ],
 ];
 
 const scratch = mkdtempSync(join(tmpdir(), "research-pdf-mutations-"));
@@ -109,7 +154,7 @@ function run(suite, name) {
       "--maxWorkers=1",
       suite,
       "-t",
-      name,
+      name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
       "--reporter=json",
       "--outputFile=" + report,
     ],
@@ -165,7 +210,7 @@ try {
     console.log("RESTORED: " + label);
   }
   if (status()) throw Error("Mutation restoration left dirty checkout");
-  console.log("All seven PDF guard mutations rejected and restored.");
+  console.log(`All ${cases.length} PDF guard mutations rejected and restored.`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
