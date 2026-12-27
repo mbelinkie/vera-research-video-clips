@@ -276,13 +276,14 @@ const cases = [
     "packages/catalog/src/discord-identity.test.ts",
     "resolves exact adjacent snowflakes, preserves handle ownership, observes names only and leaves no email",
   ],
+  // Both post-body checks independently reject a retired account scope.
   [
     "1045 retired link response",
     "apps/web/src/browser-api.ts",
     "export async function startDiscordLink(",
     "",
     "requireCurrentResponse(response);\n  requireCurrent(current);",
-    "requireCurrentResponse(response);",
+    "// deliberately omit both post-body scope checks",
     "apps/web/src/browser-api.test.ts",
     "rejects a body that resolves after account scope changes",
   ],
