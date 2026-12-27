@@ -193,6 +193,7 @@ export function createRouteModel(
               lastMode: "research",
               opensIn: "research",
               researchUpdated: false,
+              researchLastChange: null,
               authoringUpdated: null,
             },
           ],

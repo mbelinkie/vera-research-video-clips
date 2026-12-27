@@ -42,6 +42,22 @@ const input = (
 });
 
 describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => {
+  it("renders a Discord-only member's name with truthful contact visibility", () => {
+    const members = [
+      ...HARBOR,
+      member("discord", "new.name", "researcher", null),
+    ];
+    const row = (selfUserId: string) =>
+      projectSettingsValues(input({ members, selfUserId }))
+        .memGroups.flatMap((g) => g.rows)
+        .find((r) => r.k === "discord");
+    expect(row("alex")).toMatchObject({
+      n: "new.name",
+      e: "Verified email unavailable",
+      roleAria: "Role for new.name",
+    });
+    expect(row("wren")).toMatchObject({ n: "new.name", e: "" });
+  });
   it("renders the truthful invite help directly in its approved text span", () => {
     const markup = renderToStaticMarkup(
       createElement(LiftedVeraProjectSettings, projectSettingsValues(input())),

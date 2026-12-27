@@ -120,11 +120,12 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
     menuOpen: !!menu?.canHide && menu.open,
     menuAria: `Actions for this ${libraryKindName[item.kind].toLowerCase()}`,
     menuHideLabel: hidden ? "Unhide" : "Hide",
-    // The catalog records no script uses yet, so never "Keeps its script use".
+    // Research learns of a script use only when an item is deleted (#1058), so
+    // never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
     menuHide: () => menu?.onHide(!hidden),
     menuDelete: () => {
-      if (menu?.canHide && item.kind === "quote") menu.onDelete?.();
+      if (menu?.canHide && item.kind !== "page") menu.onDelete?.();
     },
     menuKey: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {
@@ -171,9 +172,8 @@ export function liftedLibraryDetailValues(
   const quote = item.kind === "quote" ? item.content : undefined;
   const location = shownLocation(quote?.location);
   const speaker = quote?.speaker ?? timed?.speaker;
-  const who = speaker
-    ? speaker + (quote?.speakerTitle ? `, ${quote.speakerTitle}` : "")
-    : "";
+  // A role can be recorded without a name.
+  const who = [speaker, quote?.speakerTitle].filter(Boolean).join(", ");
   const textShown = libraryRowText(item);
   const row = source ? sourceRowData(source, state.sourceTitle, []) : undefined;
   // Without a publication or author, the design's "youtube.com" line.
@@ -331,8 +331,8 @@ export function liftedLibraryDetailValues(
       isQuote: !!quote,
       qpReading: true,
       qpText: who || "None recorded",
-      qpStyle: code.qpStyle({ who: speaker }),
-      qpEditLabel: speaker ? "Edit" : "Add quoted person",
+      qpStyle: code.qpStyle({ who }),
+      qpEditLabel: who ? "Edit" : "Add quoted person",
       qpEdit: () => {
         if (quote) state.onEditPerson?.();
       },

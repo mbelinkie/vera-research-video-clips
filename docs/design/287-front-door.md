@@ -172,6 +172,11 @@ either finds it registered, or is found by that check.
 Authoring remembers ended session ids until their last possible moment, so a
 request already in flight cannot open anything for a session that has just ended.
 
+**Is this Library item used? (#1058)** Research signs one more message for no
+person: `POST /front-door/library-item-use?item=<id>`, answered `{ "used": true }`
+or `{ "used": false }`. It covers every project's script and names none of them.
+Research takes only a signed answer within five seconds; anything else is "unknown".
+
 **Activity.** A session ends after 30 idle minutes, and typing travels on the live
 connection, where the front door's session clock cannot see it. Without care, a
 person who only types would be signed out mid-sentence. The relay therefore reads
@@ -196,6 +201,14 @@ The page address is the one exception (#306): it goes to the same project's
 the project exists. It does so without Authoring configured too. `/api/session` and
 `/api/home` report the same answer as `authoringGated`; there is no second switch
 and no list of people.
+
+Home also says who last changed each script (#1103). Research asks Authoring with a
+signed `control` message, `POST /front-door/last-changes?person=<id>`, and never for a
+gated person. The answer is, for each open project of that person, the id of whoever
+made the latest change and its time. Research names only a current member and stores
+nothing. Without a good answer within half a second, home says "Last update
+unavailable". An older Authoring refuses the message, which reads the same. "New"
+counts from when the person last opened that project's Authoring page.
 
 ## 7. Configuration, off by default
 

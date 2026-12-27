@@ -41,6 +41,12 @@ const NOT_A_CONTROL = [
   },
   // This page was saved without words to select. Draw box works.
   { file: "web-page-workspace.tsx", text: 'aria-disabled="true"', times: 1 },
+  // Log quote before the PDF has loaded. The working button then replaces it.
+  {
+    file: "pdf-workspace.tsx",
+    text: '<button type="button" disabled>',
+    times: 1,
+  },
   // A saved translation provider that is no longer offered.
   {
     file: "language-service-panels.tsx",

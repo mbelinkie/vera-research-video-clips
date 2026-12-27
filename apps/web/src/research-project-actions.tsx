@@ -22,6 +22,7 @@ export const PROJECT_ACCESS_OPTION = "__project_access__";
 export const REFRESH_PROJECTS_OPTION = "__refresh_projects__";
 
 export type ProjectActions = {
+  canStartProjects?: boolean;
   scopeKey: string;
   onCreate(command: { name: string; description: string }): Promise<void>;
   request(path: string, init?: RequestInit): Promise<unknown>;
