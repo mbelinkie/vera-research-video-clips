@@ -9943,8 +9943,10 @@ test("1006 every Sound control works: handles, keys, sentences, zoom, playing an
   await drag("In handle", 6);
   // In cannot pass Out.
   expect(await seconds(from)).toBeLessThan(await seconds(to));
+  // The brackets now stand side by side, so Out was grabbed a little to the
+  // right of its time and moves by exactly as far as the pointer did.
   await drag("Out handle", 9);
-  expect(await seconds(to)).toBeCloseTo(9, 1);
+  expect(Math.abs((await seconds(to)) - 9)).toBeLessThan(0.25);
   await drag("In handle", 3);
   expect(await seconds(from)).toBeCloseTo(3, 1);
   await workspace.locator(".audio-current-time").click();
@@ -10063,6 +10065,294 @@ test("1006 the project's Text size still sets the transcript's words", async ({
       pixels,
     );
     await page.getByRole("button", { name: "← Sources" }).click();
+  }
+});
+
+test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const recording = generatedAudio(1800);
+  await research(page, {
+    speech: true,
+    async beforeOpen() {
+      await page.route(/\/audio\/[^/]+$/u, async (route) => {
+        return route.fulfill({
+          json: {
+            durationMs: 1_800_000,
+            peaks: Array.from({ length: 256 }, (_, i) => (i % 8) / 8),
+            playbackDurationMs: 1_800_000,
+            mimeType: "audio/wav",
+            playbackSha256: createHash("sha256")
+              .update(recording)
+              .digest("hex"),
+            origin: { kind: "url" },
+          },
+        });
+      });
+      await page.route(/\/audio\/[^/]+\/playback$/u, (route) =>
+        route.fulfill({ contentType: "audio/wav", body: recording }),
+      );
+      await page.route(/\/audio\/[^/]+\/transcript$/u, (route) =>
+        route.fulfill({
+          json: {
+            transcript: {
+              audioSha256: "a".repeat(64),
+              language: "en",
+              model: "fixture",
+              segments: Array.from({ length: 1200 }, (_, i) => ({
+                startMs: i * 1500,
+                endMs: i * 1500 + 1400,
+                text: `Sentence ${i} about the shade on this block and the next one over`,
+              })),
+            },
+          },
+        }),
+      );
+    },
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const from = form.getByLabel("In", { exact: true });
+  const to = form.getByLabel("Out", { exact: true });
+  const words = workspace.locator(".transcript-list");
+  await expect(words.locator(".transcript-row")).toHaveCount(1200);
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeEnabled({ timeout: 30_000 });
+  await words
+    .locator(".transcript-row")
+    .nth(10)
+    .locator(".transcript-token")
+    .first()
+    .click();
+  await expect(from).toHaveValue("0:15.0");
+  await expect(to).toHaveValue("0:16.4");
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+
+  await workspace
+    .locator(".audio-overview")
+    .evaluate((element) => element.scrollIntoView({ block: "center" }));
+  // On the whole half hour this selection is a third of a pixel wide.
+  const box = async (locator: Locator) => (await locator.boundingBox())!;
+  const inHandle = workspace.locator(".audio-range-startMs");
+  const outHandle = workspace.locator(".audio-range-endMs");
+  const [left, right] = [await box(inHandle), await box(outHandle)];
+  expect(left.x + left.width).toBeLessThanOrEqual(right.x + 0.5);
+
+  await words.evaluate((element) => {
+    const state = { frames: [] as number[], redraws: 0 };
+    Reflect.set(window, "quick", state);
+    new MutationObserver((records) => {
+      state.redraws += records.length;
+    }).observe(element, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    let last = performance.now();
+    const tick = (now: number) => {
+      state.frames.push(now - last);
+      last = now;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const quick = async (label: string, act: () => Promise<void>) => {
+    await page.evaluate(() => {
+      const state = Reflect.get(window, "quick") as { frames: number[] };
+      state.frames = [];
+    });
+    await act();
+    const state = await page.evaluate(
+      () =>
+        Reflect.get(window, "quick") as { frames: number[]; redraws: number },
+    );
+    const frames = state.frames.toSorted((a, b) => a - b);
+    expect(frames.length, label).toBeGreaterThan(10);
+    // Smooth is about 17 ms. This allows a slow test machine, not a stall.
+    expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(100);
+    // The half hour of words must not be drawn again.
+    expect(state.redraws, label).toBe(0);
+  };
+  const drag = async (start: { x: number; y: number }, dx: number) => {
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    for (let step = 1; step <= 40; step++)
+      await page.mouse.move(start.x + (dx * step) / 40, start.y);
+    await page.mouse.up();
+  };
+  const middle = (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => ({
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+  });
+  await quick("trim In", () => drag(middle(left), -2));
+  await expect(from).not.toHaveValue("0:15.0");
+  await expect(to).toHaveValue("0:16.4");
+  await quick("trim Out", async () => drag(middle(await box(outHandle)), 100));
+  await expect(to).toHaveValue(/^[78]:/u);
+  const strip = await box(workspace.locator(".audio-overview"));
+  await workspace.getByRole("button", { name: "Fit selection" }).click();
+  await quick("move along the strip", () =>
+    drag({ x: strip.x + 40, y: strip.y + 10 }, 200),
+  );
+  await quick("zoom", async () => {
+    const zoomIn = middle(
+      await box(workspace.locator('[aria-label="Zoom in"]')),
+    );
+    for (let press = 0; press < 4; press++) {
+      await page.mouse.click(zoomIn.x, zoomIn.y);
+      await page.waitForTimeout(50);
+    }
+  });
+  await quick("scroll", async () => {
+    const list = middle(await box(words));
+    await page.mouse.move(list.x, list.y);
+    for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
+    await expect
+      .poll(() => words.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(2000);
+  });
+});
+
+test("1006 saving one clip keeps what is typed for the next", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: true });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/items$/u, async (route) => {
+    if (route.request().method() === "POST") await held;
+    return route.fallback();
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  await form.getByLabel("Name", { exact: true }).fill("First");
+  await form.getByLabel("Speaker").fill("First speaker");
+  await form.getByLabel("Note").fill("First note");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
+  await expect(form.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await form.getByLabel("Name", { exact: true }).fill("Second");
+  await form.getByLabel("Speaker").fill("Second speaker");
+  release();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  expect(sent[0]).toMatchObject({
+    content: { title: "First", speaker: "First speaker" },
+    notes: "First note",
+  });
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("Second");
+  await expect(form.getByLabel("Speaker")).toHaveValue("Second speaker");
+  await expect(form.getByLabel("Note")).toHaveValue("");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect((sent[1] as { idempotencyKey: string }).idempotencyKey).not.toBe(
+    (sent[0] as { idempotencyKey: string }).idempotencyKey,
+  );
+});
+
+test("1006 Library says why a sound's saved range could not be opened", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  await page.locator(LIBRARY_TAB).click();
+  await page.getByRole("option", { name: /Ambient audio/ }).click();
+  await page.route(/\/items\/[^/?]+$/u, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await expect(
+    detail.getByRole("status").filter({ hasText: /\S/u }).last(),
+  ).toContainText(/unable|could not|unavailable|try again/iu);
+});
+
+test("1006 leaving Research does not stop a sound's transcript", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  // The Mac app's local recognizer, standing in over the desktop bridge.
+  const { audioReads } = await research(page, {
+    desktop: true,
+    speech: "absent",
+    automaticAudio: { finish: completion },
+    async beforeOpen() {
+      await page.addInitScript(() => {
+        const bridge = Reflect.get(
+          window,
+          "researchVideoDesktop",
+        ) as unknown as {
+          request(input: {
+            target: string;
+            path: string;
+            method: string;
+          }): Promise<unknown>;
+          cancelAudioTranscript?(): Promise<void>;
+        };
+        Reflect.set(window, "canceled", 0);
+        bridge.cancelAudioTranscript = async () => {
+          Reflect.set(window, "canceled", 1);
+        };
+        const original = bridge.request.bind(bridge);
+        bridge.request = (input) =>
+          input.target === "local" &&
+          input.method === "POST" &&
+          input.path.endsWith("/transcript")
+            ? original({
+                ...input,
+                target: "cloud",
+                body: JSON.stringify({ mode: "url", retry: false }),
+              } as typeof input)
+            : original(input);
+      });
+    },
+  });
+  try {
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect.poll(() => audioReads.recognition).toBe(1);
+    // Research itself goes away here, as it does for Authoring.
+    await page.getByRole("button", { name: "← Sources" }).click();
+    await page
+      .getByRole("navigation", { name: "Project tools" })
+      .getByRole("button", { name: "Project Settings" })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Research sources" }),
+    ).toHaveCount(0);
+    finish();
+    expect(await page.evaluate(() => Reflect.get(window, "canceled"))).toBe(0);
+    await page.locator(SOURCES_TAB).click();
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    expect(audioReads.recognition).toBe(1);
+    expect(await page.evaluate(() => Reflect.get(window, "canceled"))).toBe(0);
+  } finally {
+    finish();
   }
 });
 

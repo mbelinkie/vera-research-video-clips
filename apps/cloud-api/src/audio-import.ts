@@ -140,6 +140,10 @@ export function registerAudioRoutes(
     dependencies.publicAudioPreparation ?? preparePublicAudio;
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
   const enterSlot = mediaSlots();
+  const recognizing = new Set<AbortController>();
+  app.addHook("preClose", async () => {
+    for (const job of recognizing) job.abort();
+  });
   const finish = (request: FastifyRequest) => writes.delete(request);
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
@@ -506,9 +510,10 @@ export function registerAudioRoutes(
       }
       const lease = claim.lease;
       const abort = new AbortController();
-      const cancel = () => abort.abort();
-      reply.raw.once("close", cancel);
-      if (reply.raw.destroyed || request.raw.aborted) cancel();
+      // The claim, not this connection, owns the work: someone who switches to
+      // Authoring or closes the tab still gets the words. Losing the claim or
+      // write access ends it at the next renewal; so does stopping the host.
+      recognizing.add(abort);
       let renewal: Promise<unknown> | undefined;
       let renewedAt = Date.now();
       const heartbeat = setInterval(() => {
@@ -608,7 +613,7 @@ export function registerAudioRoutes(
           : reply.send(null);
       } finally {
         clearInterval(heartbeat);
-        reply.raw.off("close", cancel);
+        recognizing.delete(abort);
       }
     },
   );

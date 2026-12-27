@@ -273,4 +273,56 @@ describe("several sounds in one project", () => {
       await panel.unmount();
     }
   });
+  it("picks unfinished sounds up again after the page went away, and forgets finished ones", async () => {
+    const stored = new Map<string, string>();
+    const tab = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    };
+    vi.stubGlobal("sessionStorage", tab);
+    const ids = [1, 2, 3].map((n) => `22222222-2222-4222-8222-22222222222${n}`);
+    const asked: string[] = [];
+    let first = deferredResponse();
+    const request = vi.fn<ResearchRequest>(async (path, init) => {
+      if (path.endsWith("local-processing"))
+        return Response.json(policy("automatic"));
+      if (init?.method === "POST") {
+        asked.push(path.split("/").at(-2)!);
+        return asked.length === 1 ? first.promise : Response.json(pending);
+      }
+      // The third is a private file: its original has to be opened again.
+      return Response.json(path.endsWith(ids[2]!) ? file : url);
+    });
+    try {
+      const left = await mount(request);
+      await act(async () => {
+        for (const name of ids) left.controller().start(sound(name));
+      });
+      expect(asked).toEqual([ids[0]]);
+      await left.panel.unmount();
+      // Unmounting the test page also takes its globals away.
+      vi.stubGlobal("sessionStorage", tab);
+      asked.length = 0;
+      first = deferredResponse();
+      const back = await mount(request);
+      try {
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(asked).toEqual([ids[0]]);
+          expect(back.controller().working(ids[1]!)).toBe(true);
+        });
+        await act(async () => first.resolve(Response.json(pending)));
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(asked).toEqual([ids[0], ids[1]]);
+          expect([...stored]).toEqual([]);
+        });
+      } finally {
+        await back.panel.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

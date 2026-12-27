@@ -508,7 +508,10 @@ opens a sound, unless the project's local processing is paused. It uses only
 local Whisper: the workstation that has a private file, or a workstation or the
 Research host for a kept URL asset. One device at a time holds a renewable
 two-minute claim in the catalog, and only the current claimant can publish words,
-"no speech" or a failure. The first transcript is never replaced. A failure is
+"no speech" or a failure. Leaving Research, or opening Authoring, does not stop a
+transcript that has started. The original of a private file is never uploaded, so a
+file added in a browser without the Mac app has no transcript until someone opens
+it in the Mac app and finds the file. The first transcript is never replaced. A failure is
 retried only when someone presses Try again. Transcript selections retain their
 excerpt and cue-level timing and can be trimmed before saving.
 

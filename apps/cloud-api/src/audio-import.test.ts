@@ -894,6 +894,53 @@ async function claimLease(
   return lease!;
 }
 
+it("finishes a transcript after the person leaves the page, unless the host stops", async () => {
+  const imported = await urlSpeech("left-the-page");
+  const path = `${audioPath}/${imported.json<{ id: string }>().id}/transcript`;
+  const words = transcriptFor(playbackHash(fullAudio));
+  let started!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let signal: AbortSignal | undefined;
+  publicTranscriber.mockImplementationOnce(
+    async (
+      _source: string,
+      _bytes: Buffer,
+      _ms?: number,
+      work?: AbortSignal,
+    ) => {
+      signal = work;
+      started();
+      await pending;
+      return words;
+    },
+  );
+  const origin = await cloud.listen({ host: "127.0.0.1", port: 0 });
+  const page = new AbortController();
+  const request = fetch(origin + path, {
+    method: "POST",
+    headers: { ...auth(owner), "content-type": "application/json" },
+    body: JSON.stringify({ mode: "url" }),
+    signal: page.signal,
+  }).catch((error: unknown) => error);
+  await entered;
+  page.abort();
+  expect(await request).toBeInstanceOf(Error);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(signal?.aborted).toBe(false);
+  finish();
+  await vi.waitFor(async () =>
+    expect(
+      (await cloud.inject({ url: path, headers: auth(viewer) })).json(),
+    ).toEqual({ transcript: words }),
+  );
+});
+
 it("keeps the words an older app already recognized, without replacing any", async () => {
   const imported = await urlSpeech("older-app-words");
   const path = `${audioPath}/${imported.json<{ id: string }>().id}/transcript`;

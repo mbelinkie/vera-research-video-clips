@@ -794,6 +794,10 @@ export function createLocalAgent(
   if (dependencies?.audioSpeech) {
     const { cloudOrigin, transcribe } = dependencies.audioSpeech;
     const { desktopSession } = dependencies;
+    const transcribing = new Set<AbortController>();
+    app.addHook("preClose", async () => {
+      for (const job of transcribing) job.abort();
+    });
     const contexts = new WeakMap<
       FastifyRequest,
       {
@@ -893,7 +897,11 @@ export function createLocalAgent(
             );
           const abort = new AbortController();
           const cancel = () => abort.abort();
-          reply.raw.once("close", cancel);
+          // The desktop app stops work itself, as at sign-out. A browser page
+          // goes away whenever someone opens Authoring, so there the claim
+          // keeps the work going until it is refused or this agent stops.
+          if (desktopSession) reply.raw.once("close", cancel);
+          transcribing.add(abort);
           try {
             reply.header("Cache-Control", "private, no-store");
             const bytes = request.body;
@@ -954,6 +962,7 @@ export function createLocalAgent(
             }
             return status;
           } finally {
+            transcribing.delete(abort);
             reply.raw.off("close", cancel);
           }
         },

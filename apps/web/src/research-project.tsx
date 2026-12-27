@@ -54,7 +54,10 @@ import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
-import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import {
+  useAudioTranscriptController,
+  type AudioTranscriptController,
+} from "./audio-transcript-controller.ts";
 import { desktopBridge } from "./api-client.ts";
 import {
   offlineVideoTarget,
@@ -133,6 +136,7 @@ export function ResearchProject({
   localImport,
   canWrite,
   viewer = false,
+  audioTranscriptRunner,
   canHide = false,
   tab,
   sourceId,
@@ -163,6 +167,8 @@ export function ResearchProject({
   canWrite: boolean;
   /** The member's role is Viewer, not merely unconfirmed yet. */
   viewer?: boolean;
+  /** The Mac app's own runner, which keeps going while Authoring is open. */
+  audioTranscriptRunner?: AudioTranscriptController | undefined;
   /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
@@ -202,13 +208,14 @@ export function ResearchProject({
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
   );
-  const audioTranscripts = useAudioTranscriptController(
+  const ownTranscripts = useAudioTranscriptController(
     request,
     projectId,
     userId,
-    canWrite,
+    canWrite && !audioTranscriptRunner,
     localImport,
   );
+  const audioTranscripts = audioTranscriptRunner ?? ownTranscripts;
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
   const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();

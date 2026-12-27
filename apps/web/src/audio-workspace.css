@@ -458,7 +458,13 @@
 .audio-workspace .audio-range-handle::after {
   content: "";
   position: absolute;
-  inset: 0 -5px;
+  inset: 0;
+}
+.audio-workspace .audio-range-startMs::after {
+  left: -6px;
+}
+.audio-workspace .audio-range-endMs::after {
+  right: -6px;
 }
 .audio-workspace .audio-range-startMs {
   border-right: 0;

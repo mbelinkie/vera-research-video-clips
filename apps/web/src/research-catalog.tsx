@@ -2939,7 +2939,7 @@ function LibraryDetail({
           )
         }
         platformActions={
-          item.kind === "clip" && (
+          item.kind === "clip" ? (
             <>
               {videoId && (
                 <LibraryClipTimes
@@ -2975,6 +2975,9 @@ function LibraryDetail({
                 topicSuggestions={topicSuggestions}
               />
             </>
+          ) : (
+            item.kind === "audio" &&
+            openNotice && <p role="status">{openNotice}</p>
           )
         }
         comments={null}

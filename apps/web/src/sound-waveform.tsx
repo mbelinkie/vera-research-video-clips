@@ -133,6 +133,21 @@ export function SoundWaveform({
     () => audioBarsPath(peaks, duration, view, width, waveformHeight),
     [peaks, duration, view.startMs, view.endMs, width],
   );
+  // Each bracket is 12 px wide. When the selection is narrower than that, set
+  // them side by side so both can still be seen and grabbed.
+  function handleLeft(bound: AudioBound, range: AudioRange) {
+    const x = (ms: number) => (pct(ms) / 100) * width;
+    const from = x(range.startMs);
+    const to = x(range.endMs);
+    const close =
+      Math.min(width - 6, Math.max(6, to)) -
+        Math.min(width - 6, Math.max(6, from)) <
+      12;
+    if (!close || from < 0 || to > width)
+      return Math.min(width - 6, Math.max(6, bound === "startMs" ? from : to));
+    const middle = Math.min(width - 12, Math.max(12, (from + to) / 2));
+    return bound === "startMs" ? middle - 6 : middle + 6;
+  }
   const pct = (ms: number) => ((ms - view.startMs) / span) * 100;
   const pan = (ms: number) => show(audioWindow(duration, span, ms));
   const zoom = (next: number) =>
@@ -284,7 +299,7 @@ export function SoundWaveform({
                   aria-valuenow={selection[bound]}
                   aria-valuetext={audioTime(selection[bound])}
                   style={{
-                    left: `clamp(6px, ${pct(selection[bound])}%, calc(100% - 6px))`,
+                    left: handleLeft(bound, selection),
                   }}
                   onPointerDown={(event) => {
                     event.stopPropagation();

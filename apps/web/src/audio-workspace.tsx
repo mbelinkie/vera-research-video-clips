@@ -111,7 +111,7 @@ export function AudioTranscriptStatus({
   error: string | undefined;
   status?: TranscriptJobStatus | undefined;
   /** Why this app is not writing out the words itself. */
-  hold?: AudioTranscriptHold | "original" | undefined;
+  hold?: AudioTranscriptHold | "original" | "file" | undefined;
   canWrite?: boolean;
   onRetry(): void;
 }) {
@@ -140,6 +140,7 @@ export function AudioTranscriptStatus({
                     "Automatic transcripts are paused for this project. You can listen and log clips now.",
                   elsewhere:
                     "VERA writes out the words in the Mac app. Open this sound there and they’ll appear here for everyone.",
+                  file: "This recording stays on its owner’s computer, so the Mac app writes out the words. Open this sound there and choose Find the file…, and they’ll appear here for everyone.",
                   original:
                     "VERA needs the original file to write out the words. Open this sound in the Mac app that has the file and they’ll appear here for everyone.",
                 }[hold]
@@ -797,9 +798,10 @@ export function AudioWorkspace({
           "The saved audio selection did not match this request. Try again.",
         );
       changeIntent();
-      setName("");
-      setSpeaker("");
-      setNotes("");
+      // Clear only what was logged: the next clip may already be typed.
+      setName((now) => (now === name ? "" : now));
+      setSpeaker((now) => (now === speaker ? "" : now));
+      setNotes((now) => (now === notes ? "" : now));
       setPage(0);
       setRefresh((value) => value + 1);
       setMessage("Audio selection saved.");
@@ -828,7 +830,9 @@ export function AudioWorkspace({
       : undefined;
   const hold =
     held === "elsewhere" && manifest?.origin.kind === "file"
-      ? "original"
+      ? reference
+        ? "original"
+        : "file"
       : held;
   const findOriginal = () =>
     reference ? void original.relink() : filePicker.current?.click();

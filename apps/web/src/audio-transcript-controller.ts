@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import {
+  AudioAssetManifestSchema,
   AudioSpeechTranscriptSchema,
   AudioTranscriptStatusSchema,
   ProjectLocalProcessingStatusSchema,
@@ -128,6 +129,35 @@ const attemptKey = ({ sourceId, manifest }: AudioTranscriptTarget) =>
     ? manifest.origin.originalSha256
     : manifest.playbackSha256);
 
+/**
+ * Sounds this tab was writing out or had waiting. Web Authoring is its own
+ * page, so they would otherwise be forgotten on the way there and back.
+ */
+function unfinishedSounds(key: string) {
+  const store = () =>
+    typeof sessionStorage === "undefined" ? undefined : sessionStorage;
+  return {
+    read(): string[] {
+      try {
+        return z
+          .array(z.uuid())
+          .max(200)
+          .parse(JSON.parse(store()?.getItem(key) ?? "[]"));
+      } catch {
+        return [];
+      }
+    },
+    write(ids: readonly string[]) {
+      try {
+        if (ids.length) store()?.setItem(key, JSON.stringify(ids));
+        else store()?.removeItem(key);
+      } catch {
+        // Without storage, a sound still starts again when it is opened.
+      }
+    },
+  };
+}
+
 // One project/session-scoped runner, independent of the currently open Sound
 // and the clip form. Server claims remain the cross-device authority.
 export function useAudioTranscriptController(
@@ -156,6 +186,18 @@ export function useAudioTranscriptController(
     [request, projectId, userId, canWrite, local],
   );
   const [revision, setRevision] = useState(0);
+  const unfinished = useMemo(
+    () => unfinishedSounds(`vera:unfinished-sounds:${userId}:${projectId}`),
+    [userId, projectId],
+  );
+  const remember = useCallback(
+    () =>
+      unfinished.write([
+        ...(scope.running ? [scope.running] : []),
+        ...scope.waiting.keys(),
+      ]),
+    [scope, unfinished],
+  );
   useEffect(() => {
     scope.closed = false;
     return () => {
@@ -179,6 +221,7 @@ export function useAudioTranscriptController(
       const controller = new AbortController();
       scope.controller = controller;
       scope.running = target.sourceId;
+      remember();
       setRevision((n) => n + 1);
       void startAudioTranscript(
         request,
@@ -229,6 +272,7 @@ export function useAudioTranscriptController(
             scope.running = undefined;
           }
           if (controller.signal.aborted || scope.closed) return;
+          remember();
           setRevision((n) => n + 1);
           clearTimeout(scope.timer);
           const next = () => {
@@ -241,7 +285,7 @@ export function useAudioTranscriptController(
           else next();
         });
     },
-    [local, projectId, request, scope],
+    [local, projectId, remember, request, scope],
   );
   const start = useCallback(
     (target: AudioTranscriptTarget, retry = false) => {
@@ -255,6 +299,7 @@ export function useAudioTranscriptController(
             target,
             retry: retry || Boolean(waiting?.retry),
           });
+          remember();
           setRevision((n) => n + 1);
         }
         return;
@@ -262,8 +307,32 @@ export function useAudioTranscriptController(
       if (!retry && previous && Date.now() - previous.at < 30_000) return;
       begin(target, retry);
     },
-    [begin, canWrite, local, scope],
+    [begin, canWrite, local, remember, scope],
   );
+  useEffect(() => {
+    if (!canWrite || !userId || !projectId) return;
+    const abort = new AbortController();
+    void (async () => {
+      for (const sourceId of unfinished.read()) {
+        const manifest = await readResearch(
+          request,
+          `${projectPath(projectId)}/audio/${sourceId}`,
+          AudioAssetManifestSchema,
+          { signal: abort.signal },
+        ).catch(() => undefined);
+        if (abort.signal.aborted) return;
+        // A private file needs its original in hand, so it waits to be opened.
+        if (manifest?.origin.kind === "url")
+          start({
+            sourceId,
+            manifest,
+            registered: false,
+            originalAvailable: false,
+          });
+      }
+    })();
+    return () => abort.abort();
+  }, [canWrite, projectId, request, start, unfinished, userId]);
   return {
     start,
     revision,
