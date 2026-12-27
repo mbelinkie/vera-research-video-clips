@@ -231,6 +231,29 @@ it("inserts and reads real scoped receipts, pins bytes and fails closed on broke
   await catalog.registerUser(actor, "Capture Assets");
   const a = await catalog.createProject(actor, { name: "Capture A" });
   const b = await catalog.createProject(actor, { name: "Capture B" });
+  const pdfUrl = "https://example.test/scope.pdf";
+  const keptPdf = await catalog.library.publishPdfWithDisposition(
+    actor,
+    a.id,
+    {
+      kind: "pdf",
+      idempotencyKey: randomUUID(),
+      bibliography: {
+        title: { value: "Fixture PDF", state: "automatic" },
+        url: { value: pdfUrl, state: "automatic" },
+      },
+      details: { pageCount: 1 },
+    },
+    1,
+    new TextEncoder().encode("%PDF-1.4\nfixture\n%%EOF"),
+  );
+  expect(
+    await catalog.library.lookupCaptureSource(actor, a.id, "pdf", pdfUrl),
+  ).toEqual({ sourceId: keptPdf.source.id, quoteCount: 0 });
+  expect(
+    await catalog.library.lookupCaptureSource(actor, b.id, "pdf", pdfUrl),
+  ).toEqual({ sourceId: null, quoteCount: 0 });
+
   const receipt = await catalog.library.createExtensionCapture(
     actor,
     a.id,
