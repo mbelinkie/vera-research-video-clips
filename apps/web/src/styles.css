@@ -3562,6 +3562,12 @@ h1 {
   all: revert;
 }
 
+/* Match the r14 keyword count's system monospace weight synthesis. The
+   app-wide reset disables it and can select a different Linux fallback. */
+.web-page-body-frame [data-kw] > span:last-child {
+  font-synthesis: weight style small-caps;
+}
+
 /* The browser selects the article's text; the app reads it as whole words. */
 .web-page-body-frame [data-text] {
   user-select: text !important;

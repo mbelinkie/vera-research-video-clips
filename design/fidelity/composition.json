@@ -535,10 +535,6 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"authoring\""
-        },
-        {
-          "file": "research-frame-header.tsx",
-          "text": "Coming later"
         }
       ]
     },
@@ -602,7 +598,7 @@
       "sites": [
         {
           "file": "page-picture-workspace.tsx",
-          "text": "Editing text regions is not available yet."
+          "text": "Text regions cannot be edited with Draw box."
         }
       ]
     },
