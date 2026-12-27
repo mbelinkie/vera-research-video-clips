@@ -152,19 +152,26 @@ export async function addWebPage(
   return { id: source.id, note, reusedUrl: reused ? url : undefined };
 }
 
+const pdfTooLarge = "This PDF is too large. VERA takes PDFs up to 20 MB.";
+
+/** The refusals another file can put right. */
+export const needsAnotherPdf = (error: string) =>
+  /^(?:This PDF is too large|Too many pages|This PDF is password-protected|This PDF can’t be opened)\./u.test(
+    error,
+  );
+
 /** Translate only known bounded importer refusals, not arbitrary parser output. */
 export function pdfImportRefusal(error: unknown): string | undefined {
   if (!(error instanceof ResearchRequestError)) return undefined;
-  if (error.status === 413)
-    return "This PDF is over 20 MB. Choose a smaller PDF file.";
+  if (error.status === 413) return pdfTooLarge;
   if (error.code === "invalid_pdf") {
     switch (error.message) {
       case "Password-protected PDFs cannot be imported.":
-        return "This PDF is password-protected. Remove the password from your copy, then add it again.";
+        return "This PDF is password-protected. Remove the password and add it again.";
       case "Choose a PDF with 1 to 1,000 pages.":
-        return "This PDF is over 1,000 pages or has no pages. Choose a PDF with 1 to 1,000 pages.";
+        return "Too many pages. VERA takes PDFs of 1 to 1,000 pages.";
       case "This PDF is damaged or could not be read.":
-        return "This PDF is damaged or could not be read. Choose another file or download a fresh copy.";
+        return "This PDF can’t be opened. The file is damaged or incomplete. Save it again from where it came from, then choose it here.";
     }
   }
   if (
@@ -189,7 +196,9 @@ export async function addPdf(
     init = jsonWrite("POST", body.data);
   } else {
     if (pdf.size > MaxPdfBytes)
-      throw new Error("This PDF is over 20 MB. Choose a smaller PDF file.");
+      throw new Error(
+        `${pdfTooLarge} This one is ${(pdf.size / 1024 / 1024).toFixed(1)} MB.`,
+      );
     const metadata = PdfFileImportSchema.safeParse({
       title: pdf.name,
       idempotencyKey: key,

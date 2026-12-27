@@ -259,18 +259,17 @@ function sourceStatus(
 ): SourceRowStatus {
   if (source.kind === "pdf" && evidence.pdfPreparation) {
     const p = evidence.pdfPreparation;
-    if (p.failed)
-      return {
-        text: `${p.failed} page${p.failed === 1 ? "" : "s"} failed`,
-        tone: "err",
-      };
+    if (p.failed) return { text: "Couldn’t prepare", tone: "err" };
     if (!p.open)
       return {
         text: `Preparing pages… ${p.ready} of ${p.pages.length}`,
         tone: "pend",
       };
     if (p.skipped)
-      return { text: `Ready · ${p.skipped} unavailable`, tone: "warn" };
+      return {
+        text: `Ready · ${p.skipped} page${p.skipped === 1 ? "" : "s"} unavailable`,
+        tone: "warn",
+      };
     if (p.pages.every((page) => page.state === "ready-no-text"))
       return { text: "Scanned · no text", tone: "warn" };
     return { text: "Ready", tone: "ok" };

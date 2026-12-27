@@ -52,9 +52,9 @@ it("uses durable progress and offers per-page repair only to writers", () => {
   const editor = renderToStaticMarkup(
     <PdfPreparationPanel {...props} canWrite />,
   );
-  expect(editor).toContain("Page 2 could not be prepared");
+  expect(editor).toContain("PDF page 2 couldn’t be prepared");
   expect(editor).toContain("Open without page 2");
-  expect(editor).toContain('value="1"');
+  expect(editor).toContain('aria-valuenow="1"');
   const viewer = renderToStaticMarkup(
     <PdfPreparationPanel {...props} canWrite={false} />,
   );
@@ -86,7 +86,7 @@ it("reads only the scoped preparation and displays its real thumbnail and status
     sourceRowData(source, "Report", [], undefined, {
       pdfPreparation: data.pdfPreparation,
     }).status,
-  ).toEqual({ text: "1 page failed", tone: "err" });
+  ).toEqual({ text: "Couldn’t prepare", tone: "err" });
   expect(
     sourceRowData(source, "Report", [], undefined, {
       pdfPreparation: {
@@ -112,14 +112,14 @@ it("offers specific safe next steps for the five PDF refusal classes", () => {
       422,
       "invalid_pdf",
       "This PDF is damaged or could not be read.",
-      "fresh copy",
+      "Save it again from where it came from",
     ],
     [422, "invalid_pdf", "Choose a PDF with 1 to 1,000 pages.", "1,000 pages"],
     [
       413,
       "pdf_request_failed",
       "The PDF exceeds the 20 MiB limit.",
-      "smaller PDF",
+      "VERA takes PDFs up to 20 MB",
     ],
     [422, "pdf_request_failed", "Choose a valid PDF file.", "not a PDF"],
   ] as const)

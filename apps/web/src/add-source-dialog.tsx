@@ -60,6 +60,7 @@ import {
   addImage,
   addPdf,
   addWebPage,
+  needsAnotherPdf,
   copyKind,
   emptyAddDetails,
   fileTitle,
@@ -1005,6 +1006,22 @@ export function AddSourceDialog({
       };
     return addIntent.current!.key;
   }
+  function chooseAnotherPdf() {
+    setKind("pdf");
+    setPdfMode("file");
+    setPdfFile(undefined);
+    setError("");
+    // The button goes with its message. Empty the field too, so the same
+    // file, saved again, still counts as a choice.
+    requestAnimationFrame(() => {
+      const field = root.current?.querySelector<HTMLInputElement>(
+        '[data-f="addpdf-pick"]',
+      );
+      if (!field) return;
+      field.value = "";
+      field.focus();
+    });
+  }
   async function runAdd(
     entry: unknown,
     file: File | undefined,
@@ -1760,14 +1777,21 @@ export function AddSourceDialog({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => {
-                          setKind("pdf");
-                          setPdfMode("file");
-                          setPdfFile(undefined);
-                          setError("");
-                        }}
+                        onClick={chooseAnotherPdf}
                       >
                         Choose a file
+                      </button>
+                    </div>
+                  )}
+                {needsAnotherPdf(error) &&
+                  (kind === "pdf" || kind === "link") && (
+                    <div className="research-add-actions">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={chooseAnotherPdf}
+                      >
+                        Choose another file
                       </button>
                     </div>
                   )}

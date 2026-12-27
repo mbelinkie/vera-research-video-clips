@@ -480,8 +480,10 @@ export function PdfPage({
     <>
       {!current && !currentError && <p role="status">Rendering page…</p>}
       {current && status === "image" && (
-        <div className="pdf-scan-note">
-          <p>This page has no selectable text.</p>
+        <div className="pdf-scan-note" role="note">
+          <p>
+            <b>Image-only page.</b> Text here can’t be selected or found.
+          </p>
           {scanActions}
         </div>
       )}

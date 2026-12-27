@@ -267,15 +267,82 @@
 }
 .pdf-preparation {
   grid-column: 1 / -1;
-  padding: 16px;
-  border-bottom: 1px solid #262b33;
+  width: min(460px, 100%);
+  margin-inline: auto;
+  padding: 32px;
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  color: #e7e4dd;
+  font:
+    500 12.5px/1.4 Inter,
+    sans-serif;
 }
-.pdf-preparation progress {
-  display: block;
-  width: min(100%, 32rem);
+.pdf-preparation h3 {
+  margin: 0;
+  color: #f2efe8;
+  font:
+    600 18px/1.3 Inter,
+    sans-serif;
 }
-.pdf-preparation button + button {
-  margin-inline-start: 8px;
+.pdf-preparation > p {
+  margin: 0;
+  color: #c3c8d0;
+  font:
+    400 13px/1.55 Inter,
+    sans-serif;
+}
+.pdf-preparation-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #262b33;
+  overflow: hidden;
+}
+.pdf-preparation-bar > div {
+  height: 100%;
+  background: #c49b50;
+}
+/* The approved gold and red notices: stalled, page break, failed page. */
+.pdf-notice {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #806a3f;
+  border-radius: 7px;
+  background: #262117;
+}
+.pdf-notice.failed {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+}
+.pdf-notice > strong {
+  color: #f4e1b9;
+  font:
+    600 13px/1.35 Inter,
+    sans-serif;
+}
+.pdf-notice.failed > strong {
+  color: #f6d4d4;
+}
+.pdf-notice > p {
+  margin: 0;
+  color: #e7dcc4;
+  font:
+    400 12.5px/1.5 Inter,
+    sans-serif;
+}
+.pdf-notice.failed > p {
+  color: #f0dede;
+}
+.pdf-notice > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pdf-notice button.primary {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
 }
 .pdf-reader-pane {
   min-width: 0;
@@ -504,14 +571,36 @@
   margin-block-start: 12px;
 }
 .pdf-unavailable-sheet {
-  min-height: 160px;
-  padding: 12px;
-}
-.pdf-cross-page-confirm {
-  border: 1px solid #c49b50;
-  padding: 12px;
+  min-height: 320px;
+  padding: 24px;
   display: grid;
-  gap: 8px;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.pdf-unavailable-sheet > strong {
+  color: #f2efe8;
+  font:
+    600 14px/1.4 Inter,
+    sans-serif;
+}
+.pdf-unavailable-sheet > p {
+  max-width: 340px;
+  margin: 0;
+  color: #c3c8d0;
+  font:
+    400 12.5px/1.5 Inter,
+    sans-serif;
+}
+.pdf-cross-page-confirm > blockquote {
+  max-height: 130px;
+  margin: 0;
+  padding: 7px 9px;
+  overflow: auto;
+  border: 1px solid #4a4433;
+  border-radius: 5px;
+  background: #0c0e12;
 }
 
 .pdf-reader-with-strip {

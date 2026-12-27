@@ -781,12 +781,15 @@ export function PdfWorkspace({
       : undefined;
   const currentFind = findCursor?.list === findMatches ? findCursor : undefined;
   const perPage = useMemo(() => {
-    const hits = Array.from(keywords?.values() ?? []).flat();
+    // Each keyword's matches are in page order; joined, they would not be.
+    const lists = Array.from(keywords?.values() ?? []);
     return new Map(
       [page, page + 1].map((number) => [
         number,
         {
-          keywords: mergePdfMatches(matchesForPdfPage(hits, number)),
+          keywords: mergePdfMatches(
+            lists.flatMap((list) => matchesForPdfPage(list, number)),
+          ),
           find: matchesForPdfPage(findMatches ?? [], number),
         },
       ]),
@@ -966,7 +969,7 @@ export function PdfWorkspace({
       proceed,
     });
   }
-  const confirmationDialog = useRef<HTMLElement>(null);
+  const confirmButton = useRef<HTMLButtonElement>(null);
   function cancelConfirmation() {
     const intent = confirmation;
     setConfirmation(undefined);
@@ -999,7 +1002,7 @@ export function PdfWorkspace({
       );
   }
   useLayoutEffect(() => {
-    if (!confirmation || !confirmationDialog.current) return;
+    if (!confirmation || !confirmButton.current) return;
     const native = readerWindow.current?.ownerDocument.getSelection();
     if (
       !native ||
@@ -1009,7 +1012,7 @@ export function PdfWorkspace({
       native.focusOffset !== confirmation.focusOffset
     )
       return;
-    confirmationDialog.current.focus({ preventScroll: true });
+    confirmButton.current.focus({ preventScroll: true });
     if (
       native.isCollapsed &&
       confirmation.anchor.isConnected &&
@@ -1497,9 +1500,15 @@ export function PdfWorkspace({
                       key={number}
                       data-pdf-page={number}
                       className="pdf-unavailable-sheet"
-                      role="status"
+                      role="note"
                     >
-                      <p>Page {number} is unavailable.</p>
+                      <strong>This page couldn’t be prepared</strong>
+                      <p>
+                        {canWrite
+                          ? "Text on this page can’t be read, found or quoted until it’s ready."
+                          : "Producers, Editors and Researchers can try it again."}{" "}
+                        The rest of the PDF works as normal.
+                      </p>
                       {canWrite && (
                         <button
                           type="button"
@@ -1811,30 +1820,42 @@ export function PdfWorkspace({
               )}
               {confirmation && (
                 <section
-                  role="dialog"
-                  ref={confirmationDialog}
-                  tabIndex={-1}
-                  aria-label="Selection crosses a page break"
-                  className="pdf-cross-page-confirm"
+                  role="alertdialog"
+                  aria-labelledby="pdf-confirm-title"
+                  aria-describedby="pdf-confirm-text"
+                  className="pdf-notice pdf-cross-page-confirm"
                 >
-                  <h3>Selection crosses a page break</h3>
-                  <p>Only the text on the earlier PDF page will be kept.</p>
-                  <blockquote>{confirmation.content.text}</blockquote>
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.preventDefault()}
-                    onClick={confirmSelection}
-                  >
-                    {confirmation.action === "log" ? "Log" : "Copy"} the page{" "}
-                    {confirmation.content.highlight.page} part
-                  </button>
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.preventDefault()}
-                    onClick={cancelConfirmation}
-                  >
-                    Change selection
-                  </button>
+                  <strong id="pdf-confirm-title">
+                    This selection runs onto page {confirmation.lastPage}
+                  </strong>
+                  <p id="pdf-confirm-text">
+                    A quote stays on one page. This is the text that will be{" "}
+                    {confirmation.action === "log" ? "logged" : "copied"},
+                    ending at the bottom of page{" "}
+                    {confirmation.content.highlight.page}:
+                  </p>
+                  <blockquote tabIndex={0} aria-label="Text that will be kept">
+                    {confirmation.content.text}
+                  </blockquote>
+                  <div>
+                    <button
+                      type="button"
+                      className="primary"
+                      ref={confirmButton}
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={confirmSelection}
+                    >
+                      {confirmation.action === "log" ? "Log" : "Copy"} the page{" "}
+                      {confirmation.content.highlight.page} part
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={cancelConfirmation}
+                    >
+                      Change selection
+                    </button>
+                  </div>
                 </section>
               )}
               {copyResult &&

@@ -701,7 +701,12 @@ export function PdfCaptureControls({
       role="group"
       aria-label="PDF capture tools"
     >
-      {allScanned && <span>Scanned PDF · No selectable text</span>}
+      {allScanned && (
+        <span>
+          <b>Scanned PDF.</b> These pages are pictures with no text layer, so
+          text can’t be selected or found.
+        </span>
+      )}
       {canWrite && (
         <>
           <button
@@ -720,14 +725,14 @@ export function PdfCaptureControls({
         </>
       )}
       {scan && (
-        <span
-          tabIndex={0}
+        <button
+          type="button"
           aria-disabled="true"
           title="Not available yet"
           aria-description="Not available yet"
         >
-          Recognize text (not available yet)
-        </span>
+          Recognize text
+        </button>
       )}
     </div>
   );
