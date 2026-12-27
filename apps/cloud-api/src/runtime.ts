@@ -88,6 +88,7 @@ import {
   readPilotPeopleToken,
   scopedSubject,
 } from "./pilot-operations.ts";
+import { hostedProjectCreationPolicy } from "./project-creation-policy.ts";
 import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
@@ -327,15 +328,10 @@ async function startCloudApiRuntime(
     await database.close();
     throw error;
   }
-  const configuredOwner = process.env.PILOT_PEOPLE_PRODUCER_SUBJECT;
-  const hostedProjectCreation =
-    config.cloudAuthMode === "browser" && config.runtimeMode !== "managed-local"
-      ? configuredOwner &&
-        config.cognitoIssuer &&
-        scopedSubject(config.cognitoIssuer, configuredOwner)
-        ? { ownerSubject: configuredOwner }
-        : {}
-      : undefined;
+  const hostedProjectCreation = hostedProjectCreationPolicy(
+    config,
+    process.env.PILOT_PEOPLE_PRODUCER_SUBJECT,
+  );
   const catalog = new SharedProjectCatalog(
     database,
     objectStore,

@@ -1377,6 +1377,31 @@ async function peopleRequest(input) {
   }
 }
 
+/** Everything an account removal does, by name, before it is confirmed. */
+function removalEffect(row) {
+  const list = (names) =>
+    (names.length === 1 ? "1 project: " : names.length + " projects: ") +
+    names.map((name) => "“" + name + "”").join(", ") +
+    ".";
+  const ends =
+    "This removes them from VERA: sign-in is disabled, their Access entry is removed and they can no longer start projects. Projects and research stay.";
+  if (!row?.removal)
+    return (
+      ends +
+      " VERA couldn’t list any projects for this person. If they have some, nothing is removed: refresh first."
+    );
+  const { takeOver, leave } = row.removal;
+  return [
+    takeOver.length
+      ? "You become the owner of " + list(takeOver)
+      : "They own no projects.",
+    leave.length
+      ? "They leave " + list(leave)
+      : "They are in no other projects.",
+    ends,
+  ].join(" ");
+}
+
 async function peopleChange(action, record) {
   if (
     !peopleView ||
@@ -1390,10 +1415,12 @@ async function peopleChange(action, record) {
   const project = peopleView.projects.find((p) => p.id === peopleProject);
   if (!project || !email) return;
   const label = action[0].toUpperCase() + action.slice(1);
-  const effect =
-    action === "remove" ||
-    action === "undo" ||
-    (action === "retry" && record?.goal === "remove")
+  const removes =
+    action === "remove" || (action === "retry" && record?.goal === "remove");
+  const row = peopleView.roster?.rows.find((r) => r.email === email);
+  const effect = removes
+    ? removalEffect(row)
+    : action === "undo"
       ? "This may disable the VERA account and remove its Access entry, not just project membership. Other project grants and protected accounts are refused."
       : "This may add the exact Access email, create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
   const request = {
@@ -1404,6 +1431,9 @@ async function peopleChange(action, record) {
     role,
     confirmed: true,
     ...(record ? { operationId: record.target.operationId } : {}),
+    ...(removes && row?.removal
+      ? { removalRevision: row.removal.revision }
+      : {}),
     ...(action === "invite" && peopleCanStartProjects
       ? { canStartProjects: true }
       : {}),
@@ -1486,7 +1516,7 @@ function renderPeople() {
     h(
       "p",
       { class: "detail" },
-      "This Mac only. Check the three layers explicitly. Remove is account-wide; protected and multi-project accounts are refused. No other guests are signed out.",
+      "This Mac only. Check the three layers explicitly. Remove is account-wide: you take over the projects the person owns. No other guests are signed out.",
     ),
     h(
       "p",

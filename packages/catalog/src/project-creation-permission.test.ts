@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
@@ -131,8 +131,8 @@ it("enforces a live account permission across project roles, with the configured
         canStartProjects: false,
       }),
     ).rejects.toMatchObject({ statusCode: 409 });
-    // Until the reviewed takeover workflow exists, the existing protected
-    // account removal must fail closed and leave the owned project intact.
+    // Undoing an invitation never removes an owner; only removing the whole
+    // account does (scripts/pilot-host/shared-account-removal.postgres.test.ts).
     await expect(
       hosted.changePilotPerson({
         projectId: project.id,
@@ -179,6 +179,112 @@ it("enforces a live account permission across project roles, with the configured
     expect(await noOwner.canStartProjects(producer)).toBe(true);
     const newcomer = await register("newcomer");
     expect(await noOwner.canStartProjects(newcomer)).toBe(false);
+  } finally {
+    await database.close();
+  }
+});
+
+it("lets nobody back in while their removal is unfinished, and clears someone who never signed in", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  try {
+    const store = new MemoryTranscriptObjectStore();
+    const producerSubject = "cognito:fixture#owner";
+    const policy = [undefined, undefined, undefined, undefined] as const;
+    const hosted = new SharedProjectCatalog(database, store, ...policy, {
+      ownerSubject: producerSubject,
+    });
+    const person = async (name: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: `cognito:fixture#${name}`,
+      };
+      await hosted.registerUser(actor, name);
+      return actor;
+    };
+    const owner = await person("owner");
+    const guest = await person("guest");
+    await database.query(
+      "UPDATE users SET can_start_projects=true WHERE id=$1",
+      [guest.userId],
+    );
+    const home = await hosted.createProject(owner, { name: "Home" });
+    const theirs = await hosted.createProject(guest, { name: "Theirs" });
+    const base = {
+      producerSubject,
+      projectId: home.id,
+      subject: guest.externalSubject,
+      role: "viewer" as const,
+    };
+    const revision = async (subject = base.subject) =>
+      (await hosted.pilotPeopleState(producerSubject, home.id, subject))
+        .revision;
+
+    const dying = new SharedProjectCatalog(database, store, ...policy, {
+      ownerSubject: producerSubject,
+    });
+    const steps = dying as unknown as {
+      pilotRemovalStep(...input: unknown[]): Promise<unknown>;
+    };
+    const step = steps.pilotRemovalStep.bind(dying);
+    vi.spyOn(steps, "pilotRemovalStep")
+      .mockImplementationOnce(step)
+      .mockImplementationOnce(step)
+      .mockRejectedValueOnce(new Error("crash"));
+    await expect(
+      dying.changePilotPerson({
+        ...base,
+        action: "remove",
+        wholeAccount: true,
+        expectedRevision: await revision(),
+      }),
+    ).rejects.toThrow("crash");
+    // Lowering the leftover role must not open the way back in.
+    await hosted.changeMemberRole(
+      owner,
+      theirs.id,
+      guest.userId,
+      "viewer",
+      Number(
+        (
+          await database.query<{ version: number }>(
+            "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+            [theirs.id, guest.userId],
+          )
+        ).rows[0]!.version,
+      ),
+    );
+    await expect(
+      hosted.changePilotPerson({
+        ...base,
+        action: "grant",
+        expectedRevision: await revision(),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await hosted.changePilotPerson({
+      ...base,
+      action: "remove",
+      wholeAccount: true,
+      expectedRevision: "",
+    });
+    // A finished removal can be followed by a fresh invitation, with nothing back.
+    expect(
+      await hosted.changePilotPerson({
+        ...base,
+        action: "grant",
+        expectedRevision: await revision(),
+      }),
+    ).toMatchObject({ otherMemberships: 0, canStartProjects: false });
+
+    const never = "cognito:fixture#never-signed-in";
+    expect(
+      await hosted.changePilotPerson({
+        ...base,
+        subject: never,
+        action: "remove",
+        wholeAccount: true,
+        expectedRevision: await revision(never),
+      }),
+    ).toMatchObject({ disabled: true, role: null, otherMemberships: 0 });
   } finally {
     await database.close();
   }

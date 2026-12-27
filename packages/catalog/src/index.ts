@@ -1605,10 +1605,12 @@ export class SharedProjectCatalog {
     ) {
       throw new CatalogConflictError("People state changed.");
     }
-    const memberships: [string, string][] = [
-      [projectId.toLowerCase(), producer],
-    ];
-    if (target) for (const id of projects) memberships.push([id, target]);
+    // Removing an account moves ownership in any of these projects, so the
+    // producer's own rows are held in all of them, not only the selected one.
+    const memberships = projects.flatMap((id): [string, string][] => [
+      [id, producer],
+      ...(target ? [[id, target] as [string, string]] : []),
+    ]);
     memberships.sort(([p1, u1], [p2, u2]) =>
       p1 < p2 ? -1 : p1 > p2 ? 1 : u1 < u2 ? -1 : u1 > u2 ? 1 : 0,
     );
@@ -1755,8 +1757,15 @@ export class SharedProjectCatalog {
     action: "grant" | "remove" | "permission";
     role: "editor" | "researcher" | "viewer";
     canStartProjects?: boolean;
+    /** Remove the person from VERA, taking over the projects they own (#944).
+     * Without it, `remove` only undoes an invitation to the selected project. */
+    wholeAccount?: true;
+    /** Called as soon as their sign-in has ended, even if a later step fails. */
+    onShutOut?: (generation: number) => void;
   }) {
     if (
+      (input.wholeAccount !== undefined &&
+        (input.wholeAccount !== true || input.action !== "remove")) ||
       !["editor", "researcher", "viewer"].includes(input.role) ||
       !["grant", "remove", "permission"].includes(input.action) ||
       (input.action === "permission" &&
@@ -1774,6 +1783,7 @@ export class SharedProjectCatalog {
       throw new AuthorizationError(
         "Only the VERA administrator can change project creation permission.",
       );
+    if (input.wholeAccount) return this.removePilotAccount(input);
     const { producerSubject, projectId, subject } = input;
     return withAuthorityWriter(
       this.database,
@@ -1813,6 +1823,13 @@ export class SharedProjectCatalog {
           (input.action === "remove" && before.otherMemberships !== 0)
         )
           throw new AuthorizationError("Protected or conflicting account.");
+        // A removal that still has rows to clear must finish first.
+        if (
+          input.action === "grant" &&
+          before.disabled &&
+          (before.role !== null || before.otherMemberships !== 0)
+        )
+          throw new CatalogConflictError("Their removal is unfinished.");
         const stored = input.role;
         if (
           input.action === "grant" &&
@@ -1841,18 +1858,7 @@ export class SharedProjectCatalog {
             "Shared account re-admission requires the reviewed admission path.",
           );
         if (!userId) {
-          userId = randomUUID();
-          const handle = normalizeUserHandle(
-            `user_${userId.replaceAll("-", "").slice(0, 20)}`,
-          );
-          const inserted = await this.database.query(
-            `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at, profile_pending)
-           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4, true)
-           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
-            [userId, subject, handle, this.now().toISOString()],
-          );
-          if (!inserted.rows[0])
-            throw new CatalogConflictError("People state changed.");
+          userId = await this.reservePilotAccount(subject);
         }
         if (input.action === "remove") {
           const actions: ExactAuthorityAction[] = [
@@ -1921,6 +1927,283 @@ export class SharedProjectCatalog {
         );
       },
     );
+  }
+
+  /** Reserve the canonical account for a subject that has never signed in. */
+  private async reservePilotAccount(subject: string): Promise<string> {
+    const userId = randomUUID();
+    const handle = normalizeUserHandle(
+      `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+    );
+    const inserted = await this.database.query(
+      `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at, profile_pending)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4, true)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+      [userId, subject, handle, this.now().toISOString()],
+    );
+    if (!inserted.rows[0])
+      throw new CatalogConflictError("People state changed.");
+    return userId;
+  }
+
+  /**
+   * Remove a person from VERA; the Administrator takes over what they own
+   * (#944). A permit can name each member once, and only a closure may remove
+   * an owner, so this is up to three transactions:
+   *
+   * 1. join: the Administrator joins the owned projects they aren't in;
+   * 2. shut out: ownership moves, every other membership and sign-in end;
+   * 3. clear: the rows left by the ownership change go.
+   *
+   * Each looks at the rows that are really there, so a retry carries on from
+   * wherever the last attempt stopped. Until the person is shut out, the
+   * account must still be exactly what the Administrator confirmed.
+   */
+  private async removePilotAccount(
+    input: Parameters<SharedProjectCatalog["changePilotPerson"]>[0],
+  ) {
+    if (
+      !this.hostedProjectCreation?.ownerSubject ||
+      input.producerSubject !== this.hostedProjectCreation.ownerSubject
+    )
+      throw new AuthorizationError(
+        "Only the VERA administrator can remove an account.",
+      );
+    let joins = 0;
+    for (let attempt = 1; ;) {
+      const permit = { asked: false };
+      try {
+        const step = await this.pilotRemovalStep(input, permit);
+        if (step.done) return step.state;
+        // Someone may take the Administrator out again before the next step.
+        if (step.joined && ++joins > 3)
+          throw new CatalogConflictError("People state changed.");
+        attempt = 1;
+      } catch (error) {
+        // Busy rows give way without a permit; see `changeProjectState`.
+        const code = (error as { code?: unknown }).code;
+        if (permit.asked || (code !== "55P03" && code !== "40P01")) throw error;
+        if (attempt === 5)
+          throw new CatalogProjectBusyError(
+            "VERA is busy. Try the removal again.",
+          );
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+        attempt += 1;
+      }
+    }
+  }
+
+  private async pilotRemovalStep(
+    input: Parameters<SharedProjectCatalog["changePilotPerson"]>[0],
+    permit: { asked: boolean },
+  ) {
+    const { producerSubject, projectId, subject } = input;
+    let shutOut: number | undefined;
+    const step = await withAuthorityWriter(
+      this.database,
+      this.authorityBroker,
+      async (prepare) => {
+        const tx = this.database;
+        await tx.query("SET LOCAL lock_timeout = '500ms'");
+        const locked = await this.lockPilotPeopleAuthority(
+          producerSubject,
+          projectId,
+          subject,
+          true,
+        );
+        const read = (userId: string | null) =>
+          this.readPilotPeopleState(
+            producerSubject,
+            projectId,
+            subject,
+            userId,
+          );
+        const before = await read(locked);
+        const now = this.now().toISOString();
+        const rows = async (user: string) =>
+          (
+            await tx.query<{
+              project: string;
+              role: ProjectRole;
+              version: number;
+            }>(
+              `SELECT project_id::text AS project, role, version FROM project_members
+               WHERE user_id = $1 ORDER BY project_id`,
+              [user],
+            )
+          ).rows.map((row) => ({ ...row, version: Number(row.version) }));
+        const theirs = locked ? await rows(locked) : [];
+        const owned = theirs.filter((row) => row.role === "owner");
+        const others = theirs.filter((row) => row.role !== "owner");
+        if (before.disabled && !theirs.length)
+          return { done: true, joined: false, state: before };
+
+        const administrator = (
+          await tx.query<{ id: string }>(
+            "SELECT id::text AS id FROM users WHERE external_subject = $1",
+            [producerSubject],
+          )
+        ).rows[0]!.id;
+        const removal = (
+          user: string,
+          row: (typeof theirs)[number],
+        ): ExactAuthorityAction => ({
+          kind: "member-remove",
+          project: row.project,
+          user,
+          generation: row.version,
+          priorRole: row.role,
+        });
+        // Everything that can fail or wait comes before the permit: an error
+        // after it closes VERA until the operator has reconciled it.
+        const leave = async (user: string, leaving: typeof theirs) => {
+          for (const row of leaving) {
+            await this.rememberRevocation(tx, row.project, user, row.version);
+            await this.advanceMemberGovernance(
+              tx,
+              row.project,
+              administrator,
+              "member_removed",
+              user,
+              now,
+            );
+          }
+        };
+        const permitted = async (actions: ExactAuthorityAction[]) => {
+          await tx.query("SET LOCAL lock_timeout TO DEFAULT");
+          permit.asked = true;
+          await prepare(actions);
+        };
+        const drop = async (user: string, leaving: typeof theirs) => {
+          for (const row of leaving)
+            await this.revokeMemberRow(
+              tx,
+              row.project,
+              user,
+              row.version,
+              true,
+            );
+        };
+
+        if (before.disabled && !owned.length) {
+          const user = locked!;
+          await leave(user, others);
+          await permitted(others.map((row) => removal(user, row)));
+          await drop(user, others);
+          return { done: true, joined: false, state: await read(user) };
+        }
+
+        if (before.revision !== input.expectedRevision)
+          throw new CatalogConflictError("People state changed.");
+        if (before.pending)
+          throw new AuthorizationError("Protected or conflicting account.");
+        if (this.authorityBroker && !locked)
+          throw new CatalogConflictError(
+            "Shared account creation requires the reviewed admission path.",
+          );
+        const mine = new Map(
+          (await rows(administrator)).map((row) => [row.project, row]),
+        );
+        const missing = owned.filter((row) => !mine.has(row.project));
+        if (missing.length) {
+          for (const row of missing)
+            await tx.query(
+              `INSERT INTO project_members (project_id, user_id, role, created_at, updated_at)
+               VALUES ($1, $2, 'administrator', $3, $3)`,
+              [row.project, administrator, now],
+            );
+          return { done: false, joined: true, state: before };
+        }
+
+        const user = locked ?? (await this.reservePilotAccount(subject));
+        // Nobody could accept these any more, and they block a fresh one.
+        await tx.query(
+          `UPDATE project_invitations SET state = 'revoked', version = version + 1, updated_at = $3
+           WHERE inviter_user_id = $1 AND state = 'pending' AND project_id = ANY($2::uuid[])`,
+          [user, theirs.map((row) => row.project), now],
+        );
+        await leave(user, others);
+        for (const row of owned)
+          await this.advanceMemberGovernance(
+            tx,
+            row.project,
+            administrator,
+            "ownership_transferred",
+            administrator,
+            now,
+          );
+        await permitted([
+          {
+            kind: "user-disable",
+            user,
+            generation: before.generation,
+            priorDisabled: before.disabled,
+          },
+          ...others.map((row) => removal(user, row)),
+          ...owned.flatMap((row): ExactAuthorityAction[] => {
+            const own = mine.get(row.project)!;
+            return [
+              {
+                kind: "member-role",
+                project: row.project,
+                user,
+                generation: row.version,
+                priorRole: "owner",
+                nextRole: "administrator",
+              },
+              {
+                kind: "member-role",
+                project: row.project,
+                user: administrator,
+                generation: own.version,
+                priorRole: own.role,
+                nextRole: "owner",
+              },
+            ];
+          }),
+        ]);
+        const clock = await tx.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        shutOut = Number(clock.rows[0]!.generation);
+        await tx.query(
+          `UPDATE users SET admission_generation = $1, admission_disabled = true,
+             can_start_projects = false WHERE id = $2`,
+          [shutOut, user],
+        );
+        const setRole = async (
+          project: string,
+          member: string,
+          version: number,
+          role: ProjectRole,
+        ) => {
+          const changed = await tx.query(
+            `UPDATE project_members SET role = $4, updated_at = $5
+             WHERE project_id = $1 AND user_id = $2 AND version = $3 RETURNING user_id`,
+            [project, member, version, role, now],
+          );
+          if (!changed.rows.length)
+            throw new CatalogConflictError("Member version has changed.");
+        };
+        for (const row of owned) {
+          await setRole(row.project, user, row.version, "administrator");
+          await setRole(
+            row.project,
+            administrator,
+            mine.get(row.project)!.version,
+            "owner",
+          );
+        }
+        await drop(user, others);
+        return {
+          done: !owned.length,
+          joined: false,
+          state: await read(user),
+        };
+      },
+    );
+    if (shutOut !== undefined) input.onShutOut?.(shutOut);
+    return step;
   }
 
   async registerExportWorker(

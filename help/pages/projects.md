@@ -8,6 +8,9 @@ screens: projects 1
 related: first-clip, invite
 ---
 
+Only people allowed to start projects see **New project**. The VERA administrator
+decides who can. Everyone else is added to a project by one of its Producers.
+
 Open the gear in Research and choose General to see the project description.
 Producers can edit it and select **Save description**. The saved description
 appears under the project name on the home page.

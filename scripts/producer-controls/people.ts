@@ -197,7 +197,8 @@ function validateObservation(
     return fail("conflict");
   if (o.authority !== "eligible")
     return fail(o.authority === "unknown" ? "unverified" : o.authority);
-  if (mode !== "invite" && o.otherMemberships !== 0) return fail("protected");
+  // Only undoing an invitation is limited to one project and a plain role.
+  if (mode === "undo" && o.otherMemberships !== 0) return fail("protected");
   for (const layer of inviteOrder) {
     const v = o.layers[layer];
     if (v.state === "unknown") return fail("unverified", layer);
@@ -209,7 +210,10 @@ function validateObservation(
       return fail("conflict", layer);
     if (layer === "account" && v.role !== null) return fail("conflict", layer);
     if (layer === "membership") {
-      if (v.role === "owner" || v.role === "administrator")
+      if (
+        mode !== "remove" &&
+        (v.role === "owner" || v.role === "administrator")
+      )
         return fail("protected", layer);
       if (v.state === "present" && v.role === null)
         return fail("conflict", layer);
@@ -449,12 +453,43 @@ export async function runPeopleSteps(
       const r = record;
       if (mode === "run" && (r.status === "undoing" || r.status === "undone"))
         return fail("conflict");
+      // Taking access away twice is harmless, so a removal carries on from what
+      // it finds: a lost response is progress, and a still-present layer of the
+      // same person is read afresh. The catalog compares the confirmed list
+      // itself before anything is taken away (#944).
+      const catchUp = async (layer: Layer, actual: KnownLayer) => {
+        const step = r.steps[layer];
+        const seen = step?.confirmed ?? step?.intermediate ?? r.baseline[layer];
+        if (same(actual, seen)) return;
+        const gone = step !== undefined && actual.state === "absent";
+        if (
+          layer !== "access" &&
+          (seen.subject !== actual.subject ||
+            seen.identity !== actual.identity) &&
+          !(gone && seen.subject === null)
+        )
+          return fail("conflict", layer);
+        if (gone && settled(actual, "absent")) step.confirmed = actual;
+        else if (step?.confirmed) return fail("conflict", layer);
+        else if (gone) step.intermediate = actual;
+        // Taken away by this removal, and then given back by someone else.
+        else if (step?.intermediate) return fail("conflict", layer);
+        else {
+          r.baseline[layer] = actual;
+          if (step) step.before = actual;
+        }
+        await save();
+      };
       // Reconcile every pending forward write before undo, and refuse an
       // externally changed layer rather than treating it as operation-owned.
       const reconcile = async (o: Awaited<ReturnType<typeof observe>>) => {
         for (const layer of inviteOrder) {
-          const pending = r.undo[layer] ?? r.steps[layer];
           const actual = o.layers[layer];
+          if (goal === "remove") {
+            await catchUp(layer, actual);
+            continue;
+          }
+          const pending = r.undo[layer] ?? r.steps[layer];
           if (pending && !pending.confirmed) {
             const expected = pending.intermediate ?? pending.before;
             if (same(actual, expected)) continue;
@@ -598,6 +633,8 @@ export type RosterRow = {
   membershipVersion: number | null;
   canStartProjects?: boolean;
   permissionRevision?: string | undefined;
+  /** What removing this account would do, as of `revision` (#944). */
+  removal?: { revision: string; takeOver: string[]; leave: string[] };
 };
 const accessRowSchema = z.strictObject({
   email: MemberEmailSchema,

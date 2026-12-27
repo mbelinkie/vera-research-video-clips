@@ -4638,6 +4638,7 @@ function App() {
             : {})}
           authorization={authorization}
           browserSession={browserMode || managedResearch}
+          canStartProjects={canStartProjects}
           autoConnect={!browserMode && !linkedBootstrapOwned}
           csrfToken={csrfToken}
           onAuthUnavailable={

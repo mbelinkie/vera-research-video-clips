@@ -236,8 +236,6 @@ export function lostChoiceProblems(
     if (user === "nobody") continue;
     const why = mayOwn(project.id, user);
     if (why) problems.push(`${label}: ${user} ${why}`);
-    if (project.kind === "personal" && user !== project.owner)
-      problems.push(`${label} is private: name its own Owner, or nobody`);
     const newest = later
       .filter(
         ({ action: a }) =>
@@ -246,6 +244,10 @@ export function lostChoiceProblems(
           a.nextRole === "owner",
       )
       .at(-1)?.action.user;
+    // Removing an account hands its private projects to the Administrator (#944).
+    const own = newest && !mayOwn(project.id, newest) ? newest : project.owner;
+    if (project.kind === "personal" && user !== own)
+      problems.push(`${label} is private: name its own Owner, or nobody`);
     if (newest && newest !== user && !mayOwn(project.id, newest))
       problems.push(
         `${label} was handed to ${newest} after the backup: name them, or nobody`,
