@@ -370,9 +370,15 @@ describe("durable comment polling and delivery", () => {
         ["POST", endpoint + "/present", { reservationId: randomUUID() }],
         ["POST", endpoint + "/guidance", {}],
       ] as const) {
-        expect((await app.inject({ method, url, payload })).statusCode).toBe(
-          401,
-        );
+        expect(
+          (
+            await app.inject({
+              method,
+              url,
+              ...(payload === undefined ? {} : { payload }),
+            })
+          ).statusCode,
+        ).toBe(401);
       }
       const owner = await app.inject({
         method: "POST",
