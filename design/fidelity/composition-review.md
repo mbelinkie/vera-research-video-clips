@@ -195,7 +195,8 @@ A receipt counts when:
 The reminder checks who posted, the commit and the areas. It does **not** check
 picture hashes, window sizes or controls; only the verifier does that. Agents
 that post through the author's GitHub account count as the author, because
-GitHub cannot tell them apart.
+GitHub cannot tell them apart. It is a reminder, not proof: anyone with write
+access can edit or delete comments.
 
 `scripts/visual-receipt-warning.mjs` does the work. It runs in the "Docs-only
 review status" job of `test.yml` on each push, and in `visual-receipt.yml` when

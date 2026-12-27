@@ -18,7 +18,7 @@ const trustedAssociations = ["OWNER", "MEMBER", "COLLABORATOR"];
 
 function parseReceipt(body) {
   const match =
-    /^<!-- vera-visual-receipt -->\r?\n```json\r?\n([\s\S]+?)\r?\n```\s*$/.exec(
+    /^<!-- vera-visual-receipt -->\s*\n```json\r?\n([\s\S]+?)\r?\n```\s*$/.exec(
       body ?? "",
     );
   if (!match) return null;
@@ -78,11 +78,15 @@ Not yet looked at: ${areas.map((area) => `\`${area}\``).join(", ")}.
 This is a reminder and does not block the merge. To clear it, look at the pictures for \`${headSha}\` and post a receipt from a GitHub account other than the author's: [how to](https://github.com/${repository}/blob/main/design/fidelity/composition-review.md#recording-that-you-looked).`;
 }
 
-/** Adds, updates or removes the one warning comment on a pull request. */
+/**
+ * Adds, updates or removes the one warning comment on a pull request. Returns
+ * whether it changed anything.
+ */
 export function reconcileVisualReceipt(api, repository, number) {
   const root = `repos/${repository}`;
   const pull = api("GET", `${root}/pulls/${number}`);
-  if (pull.state !== "open" || pull.head.repo?.full_name !== repository) return;
+  if (pull.state !== "open" || pull.head.repo?.full_name !== repository)
+    return false;
 
   const files = api(
     "GET",
@@ -109,14 +113,23 @@ export function reconcileVisualReceipt(api, repository, number) {
   );
   const commentPath = ({ id }) => `${root}/issues/comments/${id}`;
   for (const duplicate of duplicates) api("DELETE", commentPath(duplicate));
-  if (!missing.length) {
-    if (existing) api("DELETE", commentPath(existing));
-    return;
-  }
-  const body = warningBody(repository, missing, pull.head.sha);
-  if (!existing) api("POST", `${root}/issues/${number}/comments`, { body });
-  else if (existing.body !== body)
-    api("PATCH", commentPath(existing), { body });
+  const body = missing.length
+    ? warningBody(repository, missing, pull.head.sha)
+    : null;
+  if (body === (existing?.body ?? null)) return duplicates.length > 0;
+  if (!body) api("DELETE", commentPath(existing));
+  else if (existing) api("PATCH", commentPath(existing), { body });
+  else api("POST", `${root}/issues/${number}/comments`, { body });
+  return true;
+}
+
+/**
+ * A push and a receipt can be handled at the same time by two runs. Look again
+ * after each write, so the last one to finish leaves the right answer.
+ */
+export function settleVisualReceipt(api, repository, number) {
+  for (let pass = 0; pass < 3; pass += 1)
+    if (!reconcileVisualReceipt(api, repository, number)) return;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -125,5 +138,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     throw new Error("Expected a GitHub repository");
   if (!/^[1-9]\d*$/.test(PR_NUMBER ?? ""))
     throw new Error("Expected a pull request number");
-  reconcileVisualReceipt(gh, GITHUB_REPOSITORY, Number(PR_NUMBER));
+  settleVisualReceipt(gh, GITHUB_REPOSITORY, Number(PR_NUMBER));
 }

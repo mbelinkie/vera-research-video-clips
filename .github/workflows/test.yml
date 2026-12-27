@@ -337,7 +337,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: read
       pull-requests: write # the one comment of the visual review reminder
       statuses: write
     steps:
@@ -369,19 +368,17 @@ jobs:
             -f description="Docs only: CI is the review (rule 6)"
       # A reminder, never a gate (#798, design/fidelity/composition-review.md).
       # It runs main's copy of the script, never the pull request's: this token
-      # can write. A fork's token cannot, so a fork gets no reminder.
+      # can write. A fork's token cannot, so a fork gets no reminder. A plain
+      # clone of this public repository needs no token, and unlike an action it
+      # cannot fail the job before the status above is posted.
       - name: Get main's copy of the visual review reminder
         id: reminder
         if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-          sparse-checkout: |
-            scripts
-            design/fidelity
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" reminder
+          git -C reminder sparse-checkout set scripts design/fidelity
       - name: Say when nobody but the author has looked at a screen change
         if: ${{ !cancelled() && steps.reminder.outcome == 'success' }}
         continue-on-error: true
@@ -389,4 +386,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: node scripts/visual-receipt-warning.mjs
+        run: node reminder/scripts/visual-receipt-warning.mjs

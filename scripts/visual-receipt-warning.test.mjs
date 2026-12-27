@@ -6,6 +6,7 @@ import {
   RECEIPT_MARKER,
   WARNING_MARKER,
   reconcileVisualReceipt,
+  settleVisualReceipt,
 } from "./visual-receipt-warning.mjs";
 import {
   allCompositionReviewAreas,
@@ -83,6 +84,7 @@ function fakeGitHub({
     add,
     calls,
     run: () => reconcileVisualReceipt(api, repository, 7),
+    api,
     writes: () => calls.filter((call) => !call.startsWith("GET ")),
     warnings: () =>
       [...stored.values()].filter(
@@ -142,7 +144,6 @@ test("the receipt job stays small, warn-only and away from pull request code", (
       .split(/\n\s*/)
       .map((line) => line.replace(/ #.*/, ""));
   assert.deepEqual(permissions(docsReview), [
-    "contents: read",
     "pull-requests: write",
     "statuses: write",
   ]);
@@ -165,13 +166,19 @@ test("the receipt job stays small, warn-only and away from pull request code", (
     /head\.repo\.full_name == github\.repository/,
     "forks get no warning",
   );
+  // An action that fails to download would fail the job before the docs-only
+  // status, so this job uses none and clones the public default branch.
+  assert.doesNotMatch(docsReview, /\buses:/);
+  assert.doesNotMatch(steps[1], /GH_TOKEN|--branch|fetch/);
+  assert.match(
+    onComment,
+    /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,
+  );
+  assert.match(onComment, /actions\/checkout@[0-9a-f]{40}/);
+  assert.match(onComment, /persist-credentials: false/);
+  // A failure here would otherwise show as a red mark on main's newest commit.
+  assert.equal(onComment.match(/continue-on-error: true/g)?.length, 2);
   for (const text of [docsReview, onComment]) {
-    assert.match(
-      text,
-      /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,
-    );
-    assert.equal(text.match(/actions\/checkout@[0-9a-f]{40}/g).length, 1);
-    assert.match(text, /persist-credentials: false/);
     assert.doesNotMatch(text, /npm |head\.ref|\.title/);
     // No event text reaches a shell: values arrive through env.
     for (const [, script] of text.matchAll(/run: (.+(?:\n {10}.*)*)/g))
@@ -183,6 +190,39 @@ test("the receipt job stays small, warn-only and away from pull request code", (
     onComment,
     /comment\.user\.login != github\.event\.issue\.user\.login/,
   );
+});
+
+test("the example receipt in the guide clears the warning", () => {
+  const guide = readFileSync(
+    new URL("../design/fidelity/composition-review.md", import.meta.url),
+    "utf8",
+  );
+  const example = /^````md\n([\s\S]+?)\n````$/m
+    .exec(guide)[1]
+    .replace("FULL_HEAD_SHA", headSha)
+    .replace("YOUR_LOGIN", "second-person");
+  const github = fakeGitHub({
+    comments: [{ ...receiptFrom("second-person"), body: example }],
+  });
+  github.run();
+  assert.deepEqual(github.writes(), []);
+});
+
+test("a receipt that arrives while the warning is being posted still clears it", () => {
+  const github = fakeGitHub();
+  let posted = false;
+  settleVisualReceipt(
+    (method, ...rest) => {
+      if (method === "POST" && !posted) {
+        posted = true;
+        github.add(receiptFrom("second-person"));
+      }
+      return github.api(method, ...rest);
+    },
+    repository,
+    7,
+  );
+  assert.deepEqual(github.warnings(), []);
 });
 
 test("a receipt posted before the first warning prevents it", () => {
