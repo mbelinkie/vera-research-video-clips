@@ -517,7 +517,7 @@ export async function openSingleYouTube({
         };
       }
       // Latch before dispatch: an error or lost response is not proof of
-      // non-admission. Only the typed atomic quota refusal clears it.
+      // non-admission. Only a typed atomic server refusal clears it.
       retained = { projectId, request, url: target.canonicalUrl, note };
       singleAdmission.current = retained;
       try {
@@ -531,7 +531,8 @@ export async function openSingleYouTube({
         signal.throwIfAborted();
         retained.receipt = receipt;
       } catch (cause) {
-        // In both cases the server said that it admitted nothing.
+        // These typed refusals prove no batch was admitted; a failed
+        // item in a successful receipt cannot establish that.
         if (cause instanceof VideoNotFoundError || isDefiniteBulkRefusal(cause))
           singleAdmission.current = undefined;
         throw cause;

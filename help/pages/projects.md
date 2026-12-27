@@ -8,6 +8,9 @@ screens: projects 1, settings 2
 related: first-clip, invite
 ---
 
+Only people allowed to start projects see **New project**. The VERA administrator
+decides who can. Everyone else is added to a project by one of its Producers.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 

@@ -4,6 +4,7 @@ import {
   PlannedDowntimeDismissalSchema,
   OwnHomeStateSchema,
   type ObservedShellMode,
+  type HomeLastChange,
   type OwnHomeState,
   type ProjectOpenedRequest,
   type OwnProjectShellState,
@@ -107,6 +108,7 @@ import {
   AuthoringBuildSnapshotSchema,
   AuthoringClipCatalogQuerySchema,
   AuthoringClipCatalogPageSchema,
+  AuthoringClipCatalogWithLibraryPageSchema,
   CreateAuthoringBuildSnapshotRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
@@ -285,6 +287,8 @@ import {
   ManualTimedTranscriptCandidateReviewQuerySchema,
   languagesEquivalent,
   normalizeUserHandle,
+  DiscordIdentityObservationSchema,
+  type DiscordIdentityObservation,
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
@@ -319,6 +323,9 @@ import {
   type AuthoringBuildSnapshot,
   type AuthoringClipCatalogQuery,
   type AuthoringClipCatalogPage,
+  type AuthoringClipCatalogWithLibraryPage,
+  type AuthoringLibraryClip,
+  type AuthoringLibraryClipQuery,
   type ClipCommentListQuery,
   type ClipCommentPage,
   type ClipLibraryPage,
@@ -597,6 +604,12 @@ import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
+import {
+  libraryClipBasis,
+  lockLibraryClipForBuild,
+  readAuthoringLibraryClips,
+  readExactAuthoringLibraryClip,
+} from "./authoring-library-clips.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 import {
@@ -1044,7 +1057,8 @@ const loggedExportDeliverySelect = `SELECT
    ON export_success.export_request_id = er.id`;
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
-   invitee.handle AS invitee_handle, pi.inviter_user_id,
+   invitee.handle AS invitee_handle, invitee.display_name AS invitee_display_name,
+   pi.inviter_user_id,
    inviter.handle AS inviter_handle,
    inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
@@ -1198,22 +1212,27 @@ const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
 
-/** #306: when someone other than the reader ($1) last changed the Research of
- * project `p`: a source, a Library item, a clip or a comment. A revision is
- * that moment in milliseconds. */
+/** #306, #1103: each person's latest change to the Research of project `p`: a
+ * source, a Library item, a clip or a comment. An old source may name nobody. */
+const RESEARCH_CHANGES = `(
+  SELECT COALESCE(added_by, create_actor_id) AS actor, max(created_at) AS at
+    FROM library_sources WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+    FROM library_items WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+    FROM clip_candidates WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT author_id, max(updated_at)
+    FROM clip_comments WHERE project_id=p.id GROUP BY 1
+  UNION ALL SELECT author_id, max(created_at)
+    FROM source_discussion_comments WHERE project_id=p.id GROUP BY 1
+)`;
+/** A revision is the moment of a change in milliseconds. */
+const revisionOf = (at: string) =>
+  `floor(extract(epoch FROM ${at}) * 1000)::bigint`;
+/** When someone other than the reader ($1) last changed that Research. */
 const RESEARCH_REVISION = `(
-  SELECT floor(extract(epoch FROM max(changed.at)) * 1000)::bigint FROM (
-    SELECT max(created_at) AS at FROM library_sources
-      WHERE project_id=p.id AND COALESCE(added_by, create_actor_id) IS DISTINCT FROM $1::uuid
-    UNION ALL SELECT max(updated_at) FROM library_items
-      WHERE project_id=p.id AND COALESCE(editorial_actor_id, created_by) <> $1::uuid
-    UNION ALL SELECT max(updated_at) FROM clip_candidates
-      WHERE project_id=p.id AND COALESCE(editorial_actor_id, created_by) <> $1::uuid
-    UNION ALL SELECT max(updated_at) FROM clip_comments
-      WHERE project_id=p.id AND author_id <> $1::uuid
-    UNION ALL SELECT max(created_at) FROM source_discussion_comments
-      WHERE project_id=p.id AND author_id <> $1::uuid
-  ) changed
+  SELECT ${revisionOf("max(changed.at)")} FROM ${RESEARCH_CHANGES} changed
+  WHERE changed.actor IS DISTINCT FROM $1::uuid
 )`;
 
 export class SharedProjectCatalog {
@@ -1229,6 +1248,9 @@ export class SharedProjectCatalog {
     private readonly uploadUrlIssuer: StagedUploadUrlIssuer = new MemoryStagedUploadUrlIssuer(),
     private readonly pilotAdmission?: PilotTranscriptionAdmissionPolicy,
     private readonly authorityBroker?: CatalogAuthorityBroker,
+    // Undefined preserves local/dev and managed-local behaviour. An empty
+    // hosted policy deliberately has no implicit Owner.
+    private readonly hostedProjectCreation?: { ownerSubject?: string },
   ) {
     this.database = asCloudDatabase(database);
     const cloud = this.database;
@@ -1326,6 +1348,10 @@ export class SharedProjectCatalog {
     displayName: string,
     requestedHandle?: string,
   ): Promise<User> {
+    // Discord proof must resolve an explicitly provisioned identity, never
+    // enter the generic upsert (including through non-browser callers).
+    if (actor.externalSubject.startsWith("discord:"))
+      throw new AuthenticationError("Discord account approval is required.");
     displayName =
       RegisterUserRequestSchema.shape.displayName.parse(displayName);
     const now = this.now().toISOString();
@@ -1376,7 +1402,7 @@ export class SharedProjectCatalog {
     return mapUser(result.rows[0]);
   }
 
-  /** Only call from a server-verified Cognito session, never with HTTP-supplied identity. */
+  /** Only call from a server-verified canonical session, never with HTTP-supplied identity. */
   async findUserByVerifiedSubject(
     subject: string,
     options: { includePendingProfile?: boolean } = {},
@@ -1433,6 +1459,262 @@ export class SharedProjectCatalog {
       await saveMemberEmail(this.database, user.id, observation);
       return user;
     });
+  }
+
+  /**
+   * Resolve a verified Discord observation against a previously provisioned
+   * mapping. No account/membership creation or admission generation changes
+   * occur here. A standalone provisioned user may have a pending profile;
+   * only that exact identity can complete it. The operator admission path
+   * must provision both rows before login; it is not an HTTP operation.
+   */
+  async resolveDiscordIdentity(
+    observation: DiscordIdentityObservation,
+    attemptAdmissionClock: number,
+  ): Promise<{ user: User; generation: number }> {
+    const verified = DiscordIdentityObservationSchema.parse(observation);
+    const discordId = verified.subject.slice("discord:".length);
+    if (
+      !Number.isSafeInteger(attemptAdmissionClock) ||
+      attemptAdmissionClock < 0
+    )
+      throw new AuthenticationError("Sign in to continue.");
+
+    // Retry only handle uniqueness races, in a fresh transaction. The
+    // mapping and canonical account are rechecked on every attempt.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        return await this.transaction(async () => {
+          const locked = await this.database.query<DbRow>(
+            `SELECT u.* FROM users u
+             JOIN discord_account_identities d ON d.user_id = u.id
+             WHERE d.discord_id = $1 FOR UPDATE OF u`,
+            [discordId],
+          );
+          const user = locked.rows[0];
+          if (
+            !user ||
+            user.admission_disabled ||
+            Number(user.admission_generation) > attemptAdmissionClock ||
+            (user.external_subject !== verified.subject &&
+              (!String(user.external_subject).startsWith("cognito:") ||
+                user.profile_pending))
+          )
+            throw new AuthenticationError(
+              "Discord account approval is required.",
+            );
+          const mapping = await this.database.query<DbRow>(
+            `SELECT username, observed_at FROM discord_account_identities
+             WHERE discord_id = $1 AND user_id = $2 FOR UPDATE`,
+            [discordId, user.id],
+          );
+          if (
+            !mapping.rows[0] ||
+            (await this.hasConflictingDiscordCanonical(
+              verified.subject,
+              String(user.id),
+            ))
+          )
+            throw new AuthenticationError(
+              "Discord account approval is required.",
+            );
+          await this.observeDiscordUsername(
+            discordId,
+            String(user.id),
+            verified,
+          );
+          const current = await this.database.query<{ username: string }>(
+            "SELECT username FROM discord_account_identities WHERE discord_id = $1 AND user_id = $2",
+            [discordId, user.id],
+          );
+          // Linked accounts retain their chosen VERA name and handle. Only a
+          // standalone Discord profile follows the observed Discord username.
+          if (user.external_subject === verified.subject) {
+            const username = current.rows[0]!.username;
+            let handle: string | null = null;
+            if (user.profile_pending) {
+              const suffix = String(user.id).replaceAll("-", "").slice(0, 12);
+              let base: string;
+              try {
+                base = normalizeUserHandle(username);
+              } catch {
+                base = "user_" + suffix;
+              }
+              // Check for an existing handle without touching its owner.
+              // A simultaneous claim can still race the unique index, so
+              // the enclosing transaction retries with a fresh snapshot.
+              for (let i = 0; i < 16; i++) {
+                const ending = "_" + suffix + (i ? "_" + i : "");
+                const candidate =
+                  i === 0 && attempt === 0
+                    ? base
+                    : base.slice(0, 32 - ending.length) + ending;
+                const taken = await this.database.query(
+                  "SELECT 1 FROM users WHERE normalized_handle = $1 AND id <> $2",
+                  [candidate, user.id],
+                );
+                if (!taken.rows.length) {
+                  handle = candidate;
+                  break;
+                }
+              }
+              if (!handle)
+                throw new CatalogConflictError("A handle is unavailable.");
+            }
+            const updated = await this.database.query<DbRow>(
+              `UPDATE users SET display_name = $2,
+                 handle = COALESCE($3, handle),
+                 normalized_handle = COALESCE($3, normalized_handle),
+                 profile_pending = false, updated_at = $4
+               WHERE id = $1 AND (profile_pending OR display_name IS DISTINCT FROM $2)
+               RETURNING *`,
+              [user.id, username, handle, this.now().toISOString()],
+            );
+            return {
+              user: mapUser(updated.rows[0] ?? user),
+              generation: Number(user.admission_generation),
+            };
+          }
+          return {
+            user: mapUser(user),
+            generation: Number(user.admission_generation),
+          };
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error) || attempt === 7) throw error;
+      }
+    }
+    throw new CatalogConflictError("A handle is unavailable.");
+  }
+
+  /**
+   * Only a server-verified, current admitted session can link. Lock the
+   * durable session revocation relation before the canonical account row so
+   * a concurrent logout cannot commit between the fence and our commit.
+   * Existing authority and verified email rows are never modified.
+   */
+  async linkDiscordIdentity(
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+    observation: DiscordIdentityObservation,
+    stillHeld: () => boolean = () => true,
+  ): Promise<void> {
+    const verified = DiscordIdentityObservationSchema.parse(observation);
+    const discordId = verified.subject.slice("discord:".length);
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      !actor.externalSubject.startsWith("cognito:")
+    )
+      throw new AuthenticationError("Sign in to continue.");
+    await this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE browser_session_revocations IN SHARE MODE",
+      );
+      if (await this.isBrowserSessionRevoked(sessionKeyDigest))
+        throw new AuthenticationError("Sign in to continue.");
+      const locked = await this.database.query(
+        `SELECT id FROM users WHERE id = $1 AND external_subject = $2
+         AND admission_generation = $3 AND NOT admission_disabled AND NOT profile_pending FOR UPDATE`,
+        [actor.userId, actor.externalSubject, generation],
+      );
+      if (!locked.rows[0] || !stillHeld())
+        throw new AuthenticationError("Sign in to continue.");
+      if (
+        await this.hasConflictingDiscordCanonical(
+          verified.subject,
+          actor.userId,
+        )
+      )
+        throw new CatalogConflictError(
+          "That Discord account is already connected.",
+        );
+      await this.database.query(
+        `INSERT INTO discord_account_identities (discord_id, user_id, username, observed_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [discordId, actor.userId, verified.username, verified.observedAt],
+      );
+      // Both uniqueness constraints may cause the insert to lose. Never
+      // overwrite the winner; only the exact existing pair is idempotent.
+      const claimed = await this.database.query(
+        "SELECT 1 FROM discord_account_identities WHERE discord_id = $1 AND user_id = $2 FOR UPDATE",
+        [discordId, actor.userId],
+      );
+      if (!claimed.rows[0])
+        throw new CatalogConflictError(
+          "That Discord account is already connected.",
+        );
+      await this.observeDiscordUsername(discordId, actor.userId, verified);
+      // The route's browser lease can expire while waiting for a row lock.
+      // Refuse inside this transaction, so even a new mapping rolls back.
+      if (!stillHeld()) throw new AuthenticationError("Sign in to continue.");
+    });
+  }
+
+  private async hasConflictingDiscordCanonical(
+    subject: string,
+    userId: string,
+  ): Promise<boolean> {
+    const result = await this.database.query(
+      "SELECT 1 FROM users WHERE external_subject = $1 AND id <> $2",
+      [subject, userId],
+    );
+    return result.rows.length !== 0;
+  }
+
+  private async observeDiscordUsername(
+    discordId: string,
+    userId: string,
+    observation: DiscordIdentityObservation,
+  ): Promise<void> {
+    // Equal-time observations retain the first committed value. A delayed
+    // response cannot overwrite a newer name or change identity/authority.
+    await this.database.query(
+      `UPDATE discord_account_identities SET username = $3, observed_at = $4
+       WHERE discord_id = $1 AND user_id = $2 AND observed_at < $4`,
+      [discordId, userId, observation.username, observation.observedAt],
+    );
+  }
+
+  /** Check on every Discord session admission, before and after refresh. */
+  async isDiscordSessionAdmitted(
+    subject: string,
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+  ): Promise<boolean> {
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      (actor.externalSubject !== subject &&
+        !actor.externalSubject.startsWith("cognito:"))
+    )
+      return false;
+    const parsed = DiscordIdentityObservationSchema.safeParse({
+      subject,
+      username: "unused",
+      observedAt: "2000-01-01T00:00:00Z",
+    });
+    if (!parsed.success) return false;
+    const result = await this.database.query(
+      `SELECT 1 FROM users u JOIN discord_account_identities d ON d.user_id = u.id
+       WHERE d.discord_id = $1 AND u.id = $2 AND u.external_subject = $3
+         AND u.admission_generation = $4 AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $5)
+         AND NOT EXISTS (SELECT 1 FROM users conflict WHERE conflict.external_subject = $6 AND conflict.id <> u.id)`,
+      [
+        subject.slice("discord:".length),
+        actor.userId,
+        actor.externalSubject,
+        generation,
+        sessionKeyDigest,
+        subject,
+      ],
+    );
+    return result.rows.length !== 0;
   }
 
   /** An idempotent durable fence independent of the local session vault.
@@ -1563,7 +1845,12 @@ export class SharedProjectCatalog {
     subject: string,
     write: boolean,
   ) {
-    if (!subject.startsWith("cognito:") || subject === producerSubject)
+    if (
+      !subject.startsWith("cognito:") ||
+      subject === producerSubject ||
+      (this.hostedProjectCreation &&
+        producerSubject !== this.hostedProjectCreation.ownerSubject)
+    )
       throw new AuthorizationError("Protected account.");
     const tx = this.database;
     const userId = async (externalSubject: string) =>
@@ -1619,10 +1906,12 @@ export class SharedProjectCatalog {
     ) {
       throw new CatalogConflictError("People state changed.");
     }
-    const memberships: [string, string][] = [
-      [projectId.toLowerCase(), producer],
-    ];
-    if (target) for (const id of projects) memberships.push([id, target]);
+    // Removing an account moves ownership in any of these projects, so the
+    // producer's own rows are held in all of them, not only the selected one.
+    const memberships = projects.flatMap((id): [string, string][] => [
+      [id, producer],
+      ...(target ? [[id, target] as [string, string]] : []),
+    ]);
     memberships.sort(([p1, u1], [p2, u2]) =>
       p1 < p2 ? -1 : p1 > p2 ? 1 : u1 < u2 ? -1 : u1 > u2 ? 1 : 0,
     );
@@ -1665,7 +1954,7 @@ export class SharedProjectCatalog {
     )
       throw new AuthorizationError("Project owner authority required.");
     const target = await this.database.query<DbRow>(
-      "SELECT id, admission_generation, admission_disabled FROM users WHERE external_subject = $1",
+      "SELECT id, admission_generation, admission_disabled, can_start_projects FROM users WHERE external_subject = $1",
       [subject],
     );
     const user = target.rows[0];
@@ -1680,8 +1969,13 @@ export class SharedProjectCatalog {
             project_id: string;
             role: ProjectRole;
             version: number;
+            name: string;
+            kind: ProjectKind;
+            state: "active" | "archived" | "closed";
           }>(
-            "SELECT project_id, role, version FROM project_members WHERE user_id = $1",
+            `SELECT pm.project_id, pm.role, pm.version, p.name, p.kind, p.state
+             FROM project_members pm JOIN projects p ON p.id = pm.project_id
+             WHERE pm.user_id = $1 ORDER BY pm.project_id`,
             [userId],
           )
         ).rows
@@ -1706,6 +2000,23 @@ export class SharedProjectCatalog {
         ).rows.length > 0
       : false;
     const version = current ? Number(current.version) : null;
+    // People operates on an account, not just the selected project. Bind the
+    // comparison to the complete locked membership snapshot so a concurrent
+    // addition or role/version change in another project invalidates consent.
+    const membershipRevision = createHash("sha256")
+      .update(
+        JSON.stringify(
+          members.map((member) => [
+            member.project_id,
+            member.role,
+            Number(member.version),
+            member.name,
+            member.kind,
+            member.state,
+          ]),
+        ),
+      )
+      .digest("hex");
     return {
       subject,
       userId,
@@ -1720,7 +2031,22 @@ export class SharedProjectCatalog {
         (m) => m.role === "owner" || m.role === "administrator",
       ),
       pending,
-      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}`,
+      canStartProjects: user?.can_start_projects === true,
+      // A read-only confirmation snapshot, available only to the configured
+      // hosted Owner. This does not authorize any ownership or removal write.
+      ...(this.hostedProjectCreation?.ownerSubject === producerSubject
+        ? {
+            removalInventory: members.map((member) => ({
+              projectId: member.project_id,
+              name: member.name,
+              kind: member.kind,
+              state: member.state,
+              role: member.role,
+              version: Number(member.version),
+            })),
+          }
+        : {}),
+      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}:${user?.can_start_projects === true ? 1 : 0}:${disabled ? 1 : 0}:${pending ? 1 : 0}:${membershipRevision}`,
     };
   }
 
@@ -1729,14 +2055,36 @@ export class SharedProjectCatalog {
     projectId: string;
     subject: string;
     expectedRevision: string;
-    action: "grant" | "remove";
+    action: "grant" | "remove" | "permission";
     role: "editor" | "researcher" | "viewer";
+    canStartProjects?: boolean;
+    /** Remove the person from VERA, taking over the projects they own (#944).
+     * Without it, `remove` only undoes an invitation to the selected project. */
+    wholeAccount?: true;
+    /** Called as soon as their sign-in has ended, even if a later step fails. */
+    onShutOut?: (generation: number) => void;
   }) {
     if (
+      (input.wholeAccount !== undefined &&
+        (input.wholeAccount !== true || input.action !== "remove")) ||
       !["editor", "researcher", "viewer"].includes(input.role) ||
-      !["grant", "remove"].includes(input.action)
+      !["grant", "remove", "permission"].includes(input.action) ||
+      (input.action === "permission" &&
+        typeof input.canStartProjects !== "boolean") ||
+      (input.canStartProjects !== undefined &&
+        (typeof input.canStartProjects !== "boolean" ||
+          input.action === "remove"))
     )
       throw new CatalogInvalidRequestError("Invalid people action.");
+    if (
+      input.canStartProjects !== undefined &&
+      (!this.hostedProjectCreation?.ownerSubject ||
+        input.producerSubject !== this.hostedProjectCreation.ownerSubject)
+    )
+      throw new AuthorizationError(
+        "Only the VERA administrator can change project creation permission.",
+      );
+    if (input.wholeAccount) return this.removePilotAccount(input);
     const { producerSubject, projectId, subject } = input;
     return withAuthorityWriter(
       this.database,
@@ -1756,12 +2104,33 @@ export class SharedProjectCatalog {
         );
         if (before.revision !== input.expectedRevision)
           throw new CatalogConflictError("People state changed.");
+        if (input.action === "permission") {
+          if (!before.userId || before.disabled)
+            throw new AuthorizationError("Protected or conflicting account.");
+          await this.database.query(
+            "UPDATE users SET can_start_projects = $1 WHERE id = $2",
+            [input.canStartProjects, before.userId],
+          );
+          return this.readPilotPeopleState(
+            producerSubject,
+            projectId,
+            subject,
+            before.userId,
+          );
+        }
         if (
           before.protected ||
           before.pending ||
           (input.action === "remove" && before.otherMemberships !== 0)
         )
           throw new AuthorizationError("Protected or conflicting account.");
+        // A removal that still has rows to clear must finish first.
+        if (
+          input.action === "grant" &&
+          before.disabled &&
+          (before.role !== null || before.otherMemberships !== 0)
+        )
+          throw new CatalogConflictError("Their removal is unfinished.");
         const stored = input.role;
         if (
           input.action === "grant" &&
@@ -1774,7 +2143,9 @@ export class SharedProjectCatalog {
         if (
           (input.action === "grant" &&
             before.role === stored &&
-            !before.disabled) ||
+            !before.disabled &&
+            (input.canStartProjects === undefined ||
+              input.canStartProjects === before.canStartProjects)) ||
           (input.action === "remove" && before.role === null && before.disabled)
         )
           return before;
@@ -1788,18 +2159,7 @@ export class SharedProjectCatalog {
             "Shared account re-admission requires the reviewed admission path.",
           );
         if (!userId) {
-          userId = randomUUID();
-          const handle = normalizeUserHandle(
-            `user_${userId.replaceAll("-", "").slice(0, 20)}`,
-          );
-          const inserted = await this.database.query(
-            `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at, profile_pending)
-           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4, true)
-           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
-            [userId, subject, handle, this.now().toISOString()],
-          );
-          if (!inserted.rows[0])
-            throw new CatalogConflictError("People state changed.");
+          userId = await this.reservePilotAccount(subject);
         }
         if (input.action === "remove") {
           const actions: ExactAuthorityAction[] = [
@@ -1839,6 +2199,15 @@ export class SharedProjectCatalog {
             [clock.rows[0]!.generation, input.action === "remove", userId],
           );
         }
+        if (input.action === "remove" || input.canStartProjects !== undefined) {
+          await this.database.query(
+            "UPDATE users SET can_start_projects = $1 WHERE id = $2",
+            [
+              input.action === "remove" ? false : input.canStartProjects,
+              userId,
+            ],
+          );
+        }
         if (input.action === "grant") {
           await this.requireActiveProject(projectId);
           await this.grantMember(this.database, projectId, userId, input.role);
@@ -1859,6 +2228,283 @@ export class SharedProjectCatalog {
         );
       },
     );
+  }
+
+  /** Reserve the canonical account for a subject that has never signed in. */
+  private async reservePilotAccount(subject: string): Promise<string> {
+    const userId = randomUUID();
+    const handle = normalizeUserHandle(
+      `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+    );
+    const inserted = await this.database.query(
+      `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at, profile_pending)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4, true)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+      [userId, subject, handle, this.now().toISOString()],
+    );
+    if (!inserted.rows[0])
+      throw new CatalogConflictError("People state changed.");
+    return userId;
+  }
+
+  /**
+   * Remove a person from VERA; the Administrator takes over what they own
+   * (#944). A permit can name each member once, and only a closure may remove
+   * an owner, so this is up to three transactions:
+   *
+   * 1. join: the Administrator joins the owned projects they aren't in;
+   * 2. shut out: ownership moves, every other membership and sign-in end;
+   * 3. clear: the rows left by the ownership change go.
+   *
+   * Each looks at the rows that are really there, so a retry carries on from
+   * wherever the last attempt stopped. Until the person is shut out, the
+   * account must still be exactly what the Administrator confirmed.
+   */
+  private async removePilotAccount(
+    input: Parameters<SharedProjectCatalog["changePilotPerson"]>[0],
+  ) {
+    if (
+      !this.hostedProjectCreation?.ownerSubject ||
+      input.producerSubject !== this.hostedProjectCreation.ownerSubject
+    )
+      throw new AuthorizationError(
+        "Only the VERA administrator can remove an account.",
+      );
+    let joins = 0;
+    for (let attempt = 1; ;) {
+      const permit = { asked: false };
+      try {
+        const step = await this.pilotRemovalStep(input, permit);
+        if (step.done) return step.state;
+        // Someone may take the Administrator out again before the next step.
+        if (step.joined && ++joins > 3)
+          throw new CatalogConflictError("People state changed.");
+        attempt = 1;
+      } catch (error) {
+        // Busy rows give way without a permit; see `changeProjectState`.
+        const code = (error as { code?: unknown }).code;
+        if (permit.asked || (code !== "55P03" && code !== "40P01")) throw error;
+        if (attempt === 5)
+          throw new CatalogProjectBusyError(
+            "VERA is busy. Try the removal again.",
+          );
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+        attempt += 1;
+      }
+    }
+  }
+
+  private async pilotRemovalStep(
+    input: Parameters<SharedProjectCatalog["changePilotPerson"]>[0],
+    permit: { asked: boolean },
+  ) {
+    const { producerSubject, projectId, subject } = input;
+    let shutOut: number | undefined;
+    const step = await withAuthorityWriter(
+      this.database,
+      this.authorityBroker,
+      async (prepare) => {
+        const tx = this.database;
+        await tx.query("SET LOCAL lock_timeout = '500ms'");
+        const locked = await this.lockPilotPeopleAuthority(
+          producerSubject,
+          projectId,
+          subject,
+          true,
+        );
+        const read = (userId: string | null) =>
+          this.readPilotPeopleState(
+            producerSubject,
+            projectId,
+            subject,
+            userId,
+          );
+        const before = await read(locked);
+        const now = this.now().toISOString();
+        const rows = async (user: string) =>
+          (
+            await tx.query<{
+              project: string;
+              role: ProjectRole;
+              version: number;
+            }>(
+              `SELECT project_id::text AS project, role, version FROM project_members
+               WHERE user_id = $1 ORDER BY project_id`,
+              [user],
+            )
+          ).rows.map((row) => ({ ...row, version: Number(row.version) }));
+        const theirs = locked ? await rows(locked) : [];
+        const owned = theirs.filter((row) => row.role === "owner");
+        const others = theirs.filter((row) => row.role !== "owner");
+        if (before.disabled && !theirs.length)
+          return { done: true, joined: false, state: before };
+
+        const administrator = (
+          await tx.query<{ id: string }>(
+            "SELECT id::text AS id FROM users WHERE external_subject = $1",
+            [producerSubject],
+          )
+        ).rows[0]!.id;
+        const removal = (
+          user: string,
+          row: (typeof theirs)[number],
+        ): ExactAuthorityAction => ({
+          kind: "member-remove",
+          project: row.project,
+          user,
+          generation: row.version,
+          priorRole: row.role,
+        });
+        // Everything that can fail or wait comes before the permit: an error
+        // after it closes VERA until the operator has reconciled it.
+        const leave = async (user: string, leaving: typeof theirs) => {
+          for (const row of leaving) {
+            await this.rememberRevocation(tx, row.project, user, row.version);
+            await this.advanceMemberGovernance(
+              tx,
+              row.project,
+              administrator,
+              "member_removed",
+              user,
+              now,
+            );
+          }
+        };
+        const permitted = async (actions: ExactAuthorityAction[]) => {
+          await tx.query("SET LOCAL lock_timeout TO DEFAULT");
+          permit.asked = true;
+          await prepare(actions);
+        };
+        const drop = async (user: string, leaving: typeof theirs) => {
+          for (const row of leaving)
+            await this.revokeMemberRow(
+              tx,
+              row.project,
+              user,
+              row.version,
+              true,
+            );
+        };
+
+        if (before.disabled && !owned.length) {
+          const user = locked!;
+          await leave(user, others);
+          await permitted(others.map((row) => removal(user, row)));
+          await drop(user, others);
+          return { done: true, joined: false, state: await read(user) };
+        }
+
+        if (before.revision !== input.expectedRevision)
+          throw new CatalogConflictError("People state changed.");
+        if (before.pending)
+          throw new AuthorizationError("Protected or conflicting account.");
+        if (this.authorityBroker && !locked)
+          throw new CatalogConflictError(
+            "Shared account creation requires the reviewed admission path.",
+          );
+        const mine = new Map(
+          (await rows(administrator)).map((row) => [row.project, row]),
+        );
+        const missing = owned.filter((row) => !mine.has(row.project));
+        if (missing.length) {
+          for (const row of missing)
+            await tx.query(
+              `INSERT INTO project_members (project_id, user_id, role, created_at, updated_at)
+               VALUES ($1, $2, 'administrator', $3, $3)`,
+              [row.project, administrator, now],
+            );
+          return { done: false, joined: true, state: before };
+        }
+
+        const user = locked ?? (await this.reservePilotAccount(subject));
+        // Nobody could accept these any more, and they block a fresh one.
+        await tx.query(
+          `UPDATE project_invitations SET state = 'revoked', version = version + 1, updated_at = $3
+           WHERE inviter_user_id = $1 AND state = 'pending' AND project_id = ANY($2::uuid[])`,
+          [user, theirs.map((row) => row.project), now],
+        );
+        await leave(user, others);
+        for (const row of owned)
+          await this.advanceMemberGovernance(
+            tx,
+            row.project,
+            administrator,
+            "ownership_transferred",
+            administrator,
+            now,
+          );
+        await permitted([
+          {
+            kind: "user-disable",
+            user,
+            generation: before.generation,
+            priorDisabled: before.disabled,
+          },
+          ...others.map((row) => removal(user, row)),
+          ...owned.flatMap((row): ExactAuthorityAction[] => {
+            const own = mine.get(row.project)!;
+            return [
+              {
+                kind: "member-role",
+                project: row.project,
+                user,
+                generation: row.version,
+                priorRole: "owner",
+                nextRole: "administrator",
+              },
+              {
+                kind: "member-role",
+                project: row.project,
+                user: administrator,
+                generation: own.version,
+                priorRole: own.role,
+                nextRole: "owner",
+              },
+            ];
+          }),
+        ]);
+        const clock = await tx.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        shutOut = Number(clock.rows[0]!.generation);
+        await tx.query(
+          `UPDATE users SET admission_generation = $1, admission_disabled = true,
+             can_start_projects = false WHERE id = $2`,
+          [shutOut, user],
+        );
+        const setRole = async (
+          project: string,
+          member: string,
+          version: number,
+          role: ProjectRole,
+        ) => {
+          const changed = await tx.query(
+            `UPDATE project_members SET role = $4, updated_at = $5
+             WHERE project_id = $1 AND user_id = $2 AND version = $3 RETURNING user_id`,
+            [project, member, version, role, now],
+          );
+          if (!changed.rows.length)
+            throw new CatalogConflictError("Member version has changed.");
+        };
+        for (const row of owned) {
+          await setRole(row.project, user, row.version, "administrator");
+          await setRole(
+            row.project,
+            administrator,
+            mine.get(row.project)!.version,
+            "owner",
+          );
+        }
+        await drop(user, others);
+        return {
+          done: !owned.length,
+          joined: false,
+          state: await read(user),
+        };
+      },
+    );
+    if (shutOut !== undefined) input.onShutOut?.(shutOut);
+    return step;
   }
 
   async registerExportWorker(
@@ -3592,6 +4238,29 @@ export class SharedProjectCatalog {
     return this.setExportPresetDefault(actor, "project", projectId, input);
   }
 
+  /** Account capability, independent of project membership and role. */
+  async canStartProjects(actor: AuthenticatedActor): Promise<boolean> {
+    const result = await this.database.query<{ can_start_projects: boolean }>(
+      this.hostedProjectCreation
+        ? "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending"
+        : "SELECT true AS can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
+      [actor.userId, actor.externalSubject],
+    );
+    return this.allowsProjectCreation(actor, result.rows[0]);
+  }
+
+  private allowsProjectCreation(
+    actor: AuthenticatedActor,
+    account: { can_start_projects: boolean } | undefined,
+  ): boolean {
+    return Boolean(
+      account &&
+      (!this.hostedProjectCreation ||
+        actor.externalSubject === this.hostedProjectCreation.ownerSubject ||
+        account.can_start_projects),
+    );
+  }
+
   /** Caller owns the transaction. One creator's creates and renames take turns
    * until they commit; the lookup itself locks no other project. */
   private async requireAvailableCreatorName(
@@ -3645,11 +4314,18 @@ export class SharedProjectCatalog {
       );
     }
     await this.transaction(async () => {
-      const registered = await this.database.query(
-        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled FOR SHARE",
+      const registered = await this.database.query<{
+        can_start_projects: boolean;
+      }>(
+        this.hostedProjectCreation
+          ? "SELECT can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE"
+          : "SELECT true AS can_start_projects FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
         [actor.userId, actor.externalSubject],
       );
-      if (!registered.rows.length) throw new AuthorizationError();
+      if (!this.allowsProjectCreation(actor, registered.rows[0]))
+        throw new AuthorizationError(
+          "Ask the VERA administrator to add you to a project.",
+        );
       await this.requireAvailableCreatorName(
         this.database,
         actor,
@@ -3868,25 +4544,79 @@ export class SharedProjectCatalog {
     });
   }
 
-  /** Last-used modes and what is new, for this person's open projects only.
-   * Authoring keeps its scripts where Research may not read them, so its
-   * updates stay unknown (null) until Authoring reports them. */
+  /** Last-used modes, and who last changed Research and whether that is new,
+   * for this person's open projects only. What is new to them is named before
+   * their own later work. Only current members are named, as on every other
+   * screen. Authoring keeps its scripts where Research may not read them, so
+   * `authoring` is what it reported about each script's latest change, or
+   * undefined when that is unknown. A project it reported that is not this
+   * person's own open one is dropped here. */
   async getOwnHomeState(
     actor: AuthenticatedActor,
     authoringGated: boolean,
+    authoring?: readonly { projectId: string; actorId: string; at: string }[],
   ): Promise<OwnHomeState> {
+    const reported = [
+      ...new Map(
+        (authoringGated ? [] : (authoring ?? [])).map((change) => [
+          change.projectId.toLowerCase(),
+          change,
+        ]),
+      ).values(),
+    ];
+    const known = !authoringGated && authoring !== undefined;
     const ownProjectNames = await this.listOwnProjectNames(actor);
     const { rows } = await this.database.query<DbRow>(
-      `SELECT p.id, s.last_mode,
-              COALESCE(${RESEARCH_REVISION} > COALESCE(s.research_seen_revision, -1), false) AS research_updated
+      `SELECT p.id, s.last_mode, COALESCE(research.is_new, false) AS research_updated,
+              research.at AS research_at, research.actor AS research_actor,
+              COALESCE(NULLIF(BTRIM(changer.display_name), ''), 'Registered member') AS research_name,
+              changer.id IS NOT NULL AS research_member,
+              authoring.at AS authoring_at, authoring.actor AS authoring_actor,
+              COALESCE(NULLIF(BTRIM(author.display_name), ''), 'Registered member') AS authoring_name,
+              author.id IS NOT NULL AS authoring_member,
+              COALESCE(authoring.actor <> $1::uuid
+                AND ${revisionOf("authoring.at")} > COALESCE(s.authoring_seen_revision, -1), false) AS authoring_updated
        FROM projects p JOIN project_members m ON m.project_id=p.id
        JOIN users u ON u.id=m.user_id
        LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
+       LEFT JOIN LATERAL (
+         SELECT changed.actor, changed.at,
+                changed.actor IS DISTINCT FROM $1::uuid
+                  AND ${revisionOf("changed.at")} > COALESCE(s.research_seen_revision, -1) AS is_new
+         FROM ${RESEARCH_CHANGES} changed
+         ORDER BY is_new DESC, changed.at DESC, changed.actor LIMIT 1
+       ) research ON true
+       LEFT JOIN project_members changer_member
+         ON changer_member.project_id=p.id AND changer_member.user_id=research.actor
+       LEFT JOIN users changer ON changer.id=changer_member.user_id
+       LEFT JOIN unnest($3::uuid[], $4::uuid[], $5::timestamptz[])
+         AS authoring(project_id, actor, at) ON authoring.project_id=p.id
+       LEFT JOIN project_members author_member
+         ON author_member.project_id=p.id AND author_member.user_id=authoring.actor
+       LEFT JOIN users author ON author.id=author_member.user_id
        WHERE m.user_id=$1 AND u.external_subject=$2
          AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
        ORDER BY p.id`,
-      [actor.userId, actor.externalSubject],
+      [
+        actor.userId,
+        actor.externalSubject,
+        reported.map((change) => change.projectId),
+        reported.map((change) => change.actorId),
+        reported.map((change) => change.at),
+      ],
     );
+    const lastChange = (
+      row: DbRow,
+      mode: "research" | "authoring",
+    ): HomeLastChange | null => {
+      if (!row[`${mode}_at`]) return null;
+      const at = iso(row[`${mode}_at`]);
+      const by = row[`${mode}_actor`];
+      if (by === actor.userId) return { at, who: "you" };
+      if (row[`${mode}_member`])
+        return { at, who: "member", name: String(row[`${mode}_name`]) };
+      return { at, who: by ? "former" : "unknown" };
+    };
     return OwnHomeStateSchema.parse({
       authoringGated,
       ownProjectNames,
@@ -3898,7 +4628,9 @@ export class SharedProjectCatalog {
             ? "authoring"
             : "research",
         researchUpdated: row.research_updated,
-        authoringUpdated: null,
+        researchLastChange: lastChange(row, "research"),
+        authoringUpdated: known ? row.authoring_updated : null,
+        ...(known && { authoringLastChange: lastChange(row, "authoring") }),
       })),
     });
   }
@@ -5068,9 +5800,29 @@ export class SharedProjectCatalog {
   async listAuthoringClipCatalog(
     actor: AuthenticatedActor,
     projectId: string,
+    query: AuthoringClipCatalogQuery & { includeLibraryClips: "true" },
+  ): Promise<AuthoringClipCatalogWithLibraryPage>;
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: AuthoringClipCatalogQuery & { includeLibraryClips?: undefined },
+  ): Promise<AuthoringClipCatalogPage>;
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
     query: AuthoringClipCatalogQuery,
-  ): Promise<AuthoringClipCatalogPage> {
+  ): Promise<AuthoringClipCatalogPage | AuthoringClipCatalogWithLibraryPage>;
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: AuthoringClipCatalogQuery,
+  ): Promise<AuthoringClipCatalogPage | AuthoringClipCatalogWithLibraryPage> {
     const parsed = AuthoringClipCatalogQuerySchema.parse(query);
+    const withLibrary = parsed.includeLibraryClips === "true";
+    // The view spans both stores; a Library-only row then carries just its ID.
+    const clipIndex = withLibrary
+      ? "(SELECT id, project_id, created_at FROM project_library_items WHERE kind = 'clip')"
+      : "clip_candidates";
     projectId = projectId.toLowerCase();
     return this.transaction(
       async () => {
@@ -5090,6 +5842,10 @@ export class SharedProjectCatalog {
           kind: "authoring-clip-catalog-v1",
           syncCursor,
           count: sync.rows[0]!.count,
+          // Library-only edits write no sync event.
+          ...(withLibrary
+            ? { library: await libraryClipBasis(this.database, projectId) }
+            : {}),
         });
         let cursorCreatedAt: string | null = null;
         let cursorId: string | null = null;
@@ -5104,7 +5860,7 @@ export class SharedProjectCatalog {
             );
           }
           const boundary = await this.database.query<DbRow>(
-            `SELECT id FROM clip_candidates
+            `SELECT id FROM ${clipIndex} c
              WHERE project_id = $1 AND id = $2
                AND to_char(created_at AT TIME ZONE 'UTC',
                  'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') = $3`,
@@ -5119,9 +5875,10 @@ export class SharedProjectCatalog {
           cursorId = cursor.id;
         }
         const result = await this.database.query<DbRow>(
-          `SELECT c.*, to_char(c.created_at AT TIME ZONE 'UTC',
+          `SELECT ${withLibrary ? "logged.*" : "c.*"}, c.id AS listed_id, to_char(c.created_at AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
-           FROM clip_candidates c
+           FROM ${clipIndex} c
+           ${withLibrary ? "LEFT JOIN clip_candidates logged ON logged.project_id = c.project_id AND logged.id = c.id" : ""}
            WHERE c.project_id = $1
              AND ($2::timestamptz IS NULL OR
                   (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -5142,7 +5899,7 @@ export class SharedProjectCatalog {
              JOIN clip_candidates c ON c.id = ct.clip_id AND c.project_id = $1
              WHERE ct.clip_id = ANY($2::uuid[])
              ORDER BY ct.clip_id, t.normalized_name, t.id`,
-            [projectId, rows.map((row) => String(row.id))],
+            [projectId, rows.map((row) => String(row.listed_id))],
           );
           for (const tag of tags.rows) {
             const names = tagsByClip.get(tag.clip_id) ?? [];
@@ -5150,17 +5907,29 @@ export class SharedProjectCatalog {
             tagsByClip.set(tag.clip_id, names);
           }
         }
+        const libraryClips = withLibrary
+          ? await readAuthoringLibraryClips(
+              this.database,
+              projectId,
+              rows.filter((row) => !row.id).map((row) => String(row.listed_id)),
+            )
+          : null;
         const last = rows[rows.length - 1];
-        return AuthoringClipCatalogPageSchema.parse({
+        const pageSchema = withLibrary
+          ? AuthoringClipCatalogWithLibraryPageSchema
+          : AuthoringClipCatalogPageSchema;
+        return pageSchema.parse({
           projectId,
-          clips: rows.map((row) =>
-            mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+          clips: rows.map(
+            (row) =>
+              libraryClips?.get(String(row.listed_id)) ??
+              mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
           ),
           nextCursor:
             result.rows.length > parsed.limit && last
               ? makeClipLibraryCursor({
                   projectId,
-                  id: String(last.id),
+                  id: String(last.listed_id),
                   createdAt: String(last.cursor_created_at),
                   filterFingerprint,
                 })
@@ -5169,6 +5938,22 @@ export class SharedProjectCatalog {
         });
       },
       { repeatableRead: true },
+    );
+  }
+
+  /** One Library-only clip at the exact version a script saved. */
+  async getAuthoringLibraryClip(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+    query: AuthoringLibraryClipQuery,
+  ): Promise<AuthoringLibraryClip> {
+    await this.authorize(actor, projectId, "read");
+    return readExactAuthoringLibraryClip(
+      this.database,
+      projectId,
+      clipId,
+      query.version,
     );
   }
 
@@ -6930,11 +7715,13 @@ export class SharedProjectCatalog {
       }
       const clips = [];
       for (const requested of parsed.clips) {
-        const clip = await this.readClipCandidate(
-          projectId,
-          requested.clipId,
-          true,
-        );
+        const clip =
+          (await lockLibraryClipForBuild(
+            this.database,
+            projectId,
+            requested.clipId,
+          )) ??
+          (await this.readClipCandidate(projectId, requested.clipId, true));
         if (clip.version !== requested.expectedClipVersion) {
           throw new CatalogConflictError(
             "A selected clip changed before the authoring snapshot was created.",
@@ -8279,6 +9066,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     names = false,
+    inviteeNames = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -8298,9 +9086,13 @@ export class SharedProjectCatalog {
     );
     const result = await this.database.query<DbRow>(
       `${projectInvitationSelect}
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
        WHERE pi.project_id = $1
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
-      [projectId],
+      [projectId, actor.userId, actor.externalSubject],
     );
     const emails = names
       ? await this.invitedEmails(actor, projectId)
@@ -8308,7 +9100,18 @@ export class SharedProjectCatalog {
     return result.rows.map((row) => {
       const invitation = mapProjectInvitation(row);
       const invitedEmail = emails?.get(invitation.id);
-      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+      return {
+        ...invitation,
+        ...(names && inviteeNames
+          ? {
+              invitee: {
+                ...invitation.invitee,
+                displayName: String(row.invitee_display_name),
+              },
+            }
+          : {}),
+        ...(invitedEmail ? { invitedEmail } : {}),
+      };
     });
   }
 
@@ -24519,30 +25322,62 @@ export class SharedProjectCatalog {
   }): Promise<void> {
     const handles = [
       ...new Set(
-        [...input.body.matchAll(/@([a-z][a-z0-9_]{2,31})/giu)].map((match) =>
+        [...input.body.matchAll(/@([a-z0-9_.]{2,})/giu)].map((match) =>
           match[1]!.normalize("NFKC").toLocaleLowerCase("en-US"),
         ),
       ),
     ].slice(0, 50);
-    const mentions = handles.length
+    // Prefer a real expanded handle, then sentence punctuation, then the
+    // prefix that the old mention grammar would have recognized. Newly
+    // recognized text (e.g. @12:34) is not a mention if no handle resolves.
+    const tokens = handles.map((handle) => ({
+      legacy: /^[a-z][a-z0-9_]{2,31}/u.exec(handle)?.[0],
+      candidates: [
+        handle,
+        handle.replace(/\.$/u, ""),
+        handle.replace(/\.+$/u, ""),
+      ],
+    }));
+    const candidates = [
+      ...new Set(
+        tokens.flatMap(({ legacy, candidates }) =>
+          legacy ? [...candidates, legacy] : candidates,
+        ),
+      ),
+    ];
+    const matches = candidates.length
       ? await this.database.query<DbRow>(
           `SELECT user_record.id, user_record.handle,
-                  user_record.display_name, member.user_id AS member_user_id
+                  user_record.normalized_handle, user_record.display_name,
+                  member.user_id AS member_user_id
            FROM users user_record
            LEFT JOIN project_members member
              ON member.project_id = $1 AND member.user_id = user_record.id
            WHERE user_record.normalized_handle = ANY($2::text[])`,
-          [input.projectId, handles],
+          [input.projectId, candidates],
         )
       : { rows: [] as DbRow[] };
-    if (
-      mentions.rows.length !== handles.length ||
-      mentions.rows.some((row) => !row.member_user_id)
-    ) {
-      throw new CatalogInvalidRequestError(
-        "Every @mention must resolve to a current member of this project.",
-      );
+    const byHandle = new Map(
+      matches.rows.map((row) => [row.normalized_handle, row]),
+    );
+    const selected: DbRow[] = [];
+    for (const { legacy, candidates } of tokens) {
+      const row =
+        candidates.map((handle) => byHandle.get(handle)).find(Boolean) ??
+        (legacy ? byHandle.get(legacy) : undefined);
+      if (!row && !legacy) continue;
+      // Preserve rejection of old-style unresolved mentions and known
+      // non-members. Never fall back from a real non-member to a member.
+      if (!row?.member_user_id) {
+        throw new CatalogInvalidRequestError(
+          "Every @mention must resolve to a current member of this project.",
+        );
+      }
+      selected.push(row);
     }
+    const mentions = {
+      rows: [...new Map(selected.map((row) => [row.id, row])).values()],
+    };
     await this.database.query(
       "DELETE FROM clip_comment_mentions WHERE comment_id = $1",
       [input.commentId],

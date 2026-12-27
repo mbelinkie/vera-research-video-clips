@@ -1135,6 +1135,11 @@ function App() {
   }, [projectId, generation]);
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
+  const canStartProjects =
+    !browserMode ||
+    (session?.authenticated === true &&
+      session.registered &&
+      session.canStartProjects === true);
   const [admission, setAdmission] = useState<{
     generation: number;
     membership: MembershipAdmission;
@@ -2516,6 +2521,7 @@ function App() {
 
   async function createProjectFromSelection() {
     if (
+      !canStartProjects ||
       !authorization ||
       !newProjectName.trim() ||
       !accountScope.current(generation)
@@ -3278,6 +3284,7 @@ function App() {
             openFreshProject(nextProjectId);
           },
           actions: {
+            canStartProjects,
             scopeKey: JSON.stringify([generation, activeProject.id]),
             onCreate: (command) =>
               createProjectFromHeader(
@@ -3378,6 +3385,8 @@ function App() {
     command: { name: string; description: string },
     currentProjectScope: () => boolean = () => true,
   ) {
+    if (!canStartProjects)
+      throw new Error("Ask the VERA administrator to add you to a project.");
     const scope = linkedScope;
     const navigation = homeOpen.current;
     const active = () =>
@@ -3667,6 +3676,7 @@ function App() {
   if (atHome && session?.authenticated && session.registered) {
     return (
       <FirstProjectPage
+        canStartProjects={canStartProjects}
         key={generation}
         drafts={accountDrafts.current?.registry}
         name={session.user.displayName}
@@ -3746,6 +3756,7 @@ function App() {
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
+        canStartProjects={canStartProjects}
         key={generation}
         drafts={accountDrafts.current?.registry}
         account={{ name: session.user.displayName }}
@@ -4332,14 +4343,16 @@ function App() {
               <div className="selection-project">
                 <div className="selection-project-heading">
                   <label htmlFor="selection-project">Logging project</label>
-                  <button
-                    type="button"
-                    className="quiet-button"
-                    disabled={!authorization || Boolean(loggedClipId)}
-                    onClick={() => setCreatingProject((current) => !current)}
-                  >
-                    {creatingProject ? "Cancel new project" : "New project"}
-                  </button>
+                  {canStartProjects && (
+                    <button
+                      type="button"
+                      className="quiet-button"
+                      disabled={!authorization || Boolean(loggedClipId)}
+                      onClick={() => setCreatingProject((current) => !current)}
+                    >
+                      {creatingProject ? "Cancel new project" : "New project"}
+                    </button>
+                  )}
                 </div>
                 <select
                   id="selection-project"
@@ -4357,7 +4370,7 @@ function App() {
                     </option>
                   ))}
                 </select>
-                {creatingProject ? (
+                {canStartProjects && creatingProject ? (
                   <div className="quick-project-form">
                     <label>
                       Project name
@@ -4756,6 +4769,7 @@ function App() {
             : {})}
           authorization={authorization}
           browserSession={browserMode || managedResearch}
+          canStartProjects={canStartProjects}
           autoConnect={!browserMode && !linkedBootstrapOwned}
           csrfToken={csrfToken}
           onAuthUnavailable={

@@ -88,7 +88,11 @@ export type ResearchFrameHeaderProps = Readonly<{
    * the design shows it to someone who is not a member of the project.
    */
   home?:
-    | { onNew(): void; newProjectUnavailableReason?: string | undefined }
+    | {
+        onNew(): void;
+        canStartProjects?: boolean;
+        newProjectUnavailableReason?: string | undefined;
+      }
     | undefined;
   /**
    * Project settings for the gear. Without it the gear is not wired yet. The
@@ -143,7 +147,9 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   }>();
   const actions = props.projectSwitcher?.actions;
   const currentProjectAction =
-    actions && projectAction?.scopeKey === actions.scopeKey
+    actions &&
+    projectAction?.scopeKey === actions.scopeKey &&
+    (projectAction.kind !== "new" || actions.canStartProjects !== false)
       ? projectAction.kind
       : undefined;
   const closeProjectAction = () => {
@@ -161,7 +167,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   useEffect(() => {
     if (drafts?.peek(SETTINGS_DRAFT))
       setUiState((current) => ({ ...current, open: "settings" }));
-    else if (actions && drafts?.peek(NEW_PROJECT_DRAFT))
+    else if (
+      actions &&
+      actions.canStartProjects !== false &&
+      drafts?.peek(NEW_PROJECT_DRAFT)
+    )
       setProjectAction({ scopeKey: actions.scopeKey, kind: "new" });
   }, [drafts, actions?.scopeKey]);
   const [tip, setTip] = useState<{
@@ -473,6 +483,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
               const switcher = props.projectSwitcher;
               if (switcher?.actions) {
                 if (id === NEW_PROJECT_OPTION || id === PROJECT_ACCESS_OPTION) {
+                  if (
+                    id === NEW_PROJECT_OPTION &&
+                    switcher.actions.canStartProjects === false
+                  )
+                    return;
                   setUi({ open: null });
                   setProjectAction({
                     scopeKey: switcher.actions.scopeKey,
@@ -503,7 +518,9 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             ))}
             {actions && (
               <optgroup label="Project actions">
-                <option value={NEW_PROJECT_OPTION}>New project…</option>
+                {actions.canStartProjects !== false && (
+                  <option value={NEW_PROJECT_OPTION}>New project…</option>
+                )}
                 <option value={PROJECT_ACCESS_OPTION}>Project access…</option>
                 <option value={REFRESH_PROJECTS_OPTION}>
                   Refresh projects

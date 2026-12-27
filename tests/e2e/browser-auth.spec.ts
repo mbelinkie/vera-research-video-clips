@@ -126,6 +126,215 @@ async function signIn(
   return page;
 }
 
+const discordFixtureEnabled = process.env.VERA1047_BROWSER_DISCORD === "1";
+
+async function beginFakeDiscord(context: BrowserContext, link = false) {
+  const response = link
+    ? await api(context, "/cloud-api/auth/discord/link", "POST")
+    : await context.request.get("/cloud-api/auth/discord/login", {
+        maxRedirects: 0,
+      });
+  expect(response.status()).toBe(link ? 200 : 303);
+  const url = new URL(
+    link ? (await response.json()).authorizeUrl : response.headers().location!,
+  );
+  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.searchParams.get("scope")).toBe("identify");
+  expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+  expect(url.searchParams.get("state")?.length).toBe(43);
+  return (
+    "/cloud-api/auth/discord/callback?state=" +
+    encodeURIComponent(url.searchParams.get("state")!)
+  );
+}
+
+test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
+  browser,
+}) => {
+  test.skip(
+    discordFixtureEnabled,
+    "Run with the default-off synthetic fixture",
+  );
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    for (const prefix of ["", "/cloud-api"]) {
+      for (const [method, route] of [
+        ["GET", "login"],
+        ["GET", "callback"],
+        ["POST", "link"],
+        ["HEAD", "login"],
+      ] as const) {
+        const response = await context.request.fetch(
+          prefix + "/auth/discord/" + route,
+          { method, maxRedirects: 0 },
+        );
+        expect(response.status()).toBe(404);
+      }
+    }
+    await signIn(context, "alice");
+  } finally {
+    await context.close();
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+  browser,
+}) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
+  const linked = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    // Never navigate to either synthetic IdP; the callback is a real HTTPS
+    // navigation using the browser's actual binding and session cookies.
+    const rejected = await unknown.request.get(
+      (await beginFakeDiscord(unknown)) + "&code=unknown",
+      { maxRedirects: 0, headers: { accept: "application/json" } },
+    );
+    expect(rejected.status()).toBe(403);
+    expect((await rejected.json()).error.code).toBe("discord_not_approved");
+    expect(await session(unknown)).toMatchObject({
+      authenticated: false,
+      registered: false,
+    });
+    expect(
+      (await unknown.request.get("/cloud-api/api/projects")).status(),
+    ).toBe(401);
+    expect(
+      (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
+    ).toBe(401);
+
+    await signIn(owner, "alice");
+    const ownerId = (await session(owner)).user!.id;
+    const projects = await json<
+      Array<{ id: string; name: string; currentUserRole: string }>
+    >(await api(owner, "/cloud-api/api/projects"));
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    )!;
+    const privateProject = projects.find(
+      (project) => project.name === "RS1047 private",
+    )!;
+    expect(shared).toBeDefined();
+    expect(privateProject).toBeDefined();
+
+    const guestPage = await guest.newPage();
+    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const identity = await session(guest);
+    expect(identity).toMatchObject({
+      authenticated: true,
+      registered: true,
+      user: { displayName: "approved.discord" },
+    });
+    const guestId = identity.user!.id;
+    expect(JSON.stringify(identity)).not.toContain("9007199254741001");
+    expect(JSON.stringify(identity)).not.toContain("synthetic-discord-access");
+    expect(JSON.stringify(identity)).not.toContain("synthetic-discord-refresh");
+    expect(
+      (await guest.cookies()).find(
+        (cookie) => cookie.name === "__Host-vera_session",
+      ),
+    ).toMatchObject({
+      secure: true,
+      httpOnly: true,
+      sameSite: "Lax",
+      path: "/",
+    });
+    expect(await json(await api(guest, "/cloud-api/api/projects"))).toEqual([
+      expect.objectContaining({ id: shared.id, currentUserRole: "viewer" }),
+    ]);
+    expect(
+      (
+        await api(
+          guest,
+          "/cloud-api/api/projects/" + privateProject.id + "/clips",
+        )
+      ).status(),
+    ).toBe(403);
+    const membersPath = "/cloud-api/api/projects/" + shared.id + "/members";
+    const roster = await json<Member[]>(await api(owner, membersPath));
+    expect(roster.find((member) => member.userId === guestId)).toMatchObject({
+      displayName: "approved.discord",
+      verifiedEmail: null,
+      role: "viewer",
+    });
+    const before = await json<{ handle: string }>(
+      await api(guest, "/cloud-api/api/session/profile"),
+    );
+    expect((await api(guest, "/cloud-api/auth/logout", "POST")).ok()).toBe(
+      true,
+    );
+    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=renamed");
+    await expect(signedInAs(guestPage, "renamed.discord")).toBeVisible();
+    expect((await session(guest)).user).toEqual({
+      id: guestId,
+      displayName: "renamed.discord",
+    });
+    expect(
+      await json(await api(guest, "/cloud-api/api/session/profile")),
+    ).toMatchObject({ handle: before.handle });
+    expect(
+      (await json<Member[]>(await api(owner, membersPath))).find(
+        (member) => member.userId === guestId,
+      ),
+    ).toMatchObject({
+      displayName: "renamed.discord",
+      verifiedEmail: null,
+      role: "viewer",
+    });
+
+    const link = await beginFakeDiscord(owner, true);
+    const result = await owner.request.get(link + "&code=linked", {
+      maxRedirects: 0,
+    });
+    expect(result.status()).toBe(303);
+    expect(result.headers().location).toBe("/?signin=discord_linked");
+    expect((await session(owner)).user!.id).toBe(ownerId);
+    expect(
+      (
+        await owner.request.get(link + "&code=linked", { maxRedirects: 0 })
+      ).status(),
+    ).toBe(400);
+    const linkedPage = await linked.newPage();
+    await linkedPage.goto((await beginFakeDiscord(linked)) + "&code=linked");
+    await expect(signedInAs(linkedPage, "alice")).toBeVisible();
+    expect((await session(linked)).user).toEqual({
+      id: ownerId,
+      displayName: "alice",
+    });
+    expect(await json(await api(linked, "/cloud-api/api/projects"))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: shared.id, currentUserRole: "owner" }),
+        expect.objectContaining({
+          id: privateProject.id,
+          currentUserRole: "owner",
+        }),
+      ]),
+    );
+    expect(
+      (await json<Member[]>(await api(linked, membersPath))).find(
+        (member) => member.userId === ownerId,
+      ),
+    ).toMatchObject({
+      displayName: "alice",
+      verifiedEmail: "alice@example.test",
+    });
+  } finally {
+    await Promise.all([
+      owner.close(),
+      guest.close(),
+      unknown.close(),
+      linked.close(),
+    ]);
+  }
+});
+
 for (const { width, height, code } of [
   { width: 1280, height: 800, code: "onboarding573wide" },
   { width: 1024, height: 768, code: "onboarding573compact" },
@@ -3408,6 +3617,21 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     const invitationsBefore = await json<Array<{ id: string; state: string }>>(
       await api(ownerContext, invitationsPath),
     );
+    const namedInvitationsPath = invitationsPath + "?names=1&inviteeNames=1";
+    const namedInvitationsBefore = await json(
+      await api(ownerContext, namedInvitationsPath),
+    );
+    expect(namedInvitationsBefore).toHaveLength(2);
+    expect(namedInvitationsBefore).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          invitee: expect.objectContaining({ displayName: "bob" }),
+        }),
+        expect.objectContaining({
+          invitee: expect.objectContaining({ displayName: "carol" }),
+        }),
+      ]),
+    );
     expect(invitationsBefore).toHaveLength(2);
     expect(invitationsBefore.every(({ state }) => state === "accepted")).toBe(
       true,
@@ -3501,7 +3725,13 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       expect(refreshedMembers.ok()).toBeTruthy();
       expect(refreshedInvitations.ok()).toBeTruthy();
       expect(await refreshedMembers.json()).toEqual(members);
-      expect(await refreshedInvitations.json()).toEqual(invitationsBefore);
+      expect(new URL(refreshedInvitations.url()).search).toBe(
+        "?names=1&inviteeNames=1",
+      );
+      expect(await refreshedInvitations.json()).toEqual(namedInvitationsBefore);
+      expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+        invitationsBefore,
+      );
       await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(3);
       await expect(membersPanel.getByText("Invitation pending")).toHaveCount(0);
       await expect(bobRole).toHaveValue("E");
@@ -9506,10 +9736,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    await expect(row(bob).locator("[data-rnew]")).toContainText(
-      "New since you last opened it",
+    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    await expect(row(bob).locator("[data-rnew]")).toHaveText(
+      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
+    await expect(row(alice)).toContainText(
+      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+    );
 
     const opened = bob.waitForResponse((response) =>
       response.url().endsWith(`/api/projects/${project.id}/opened`),
@@ -9519,7 +9753,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.locator('[data-mode="authoring"]').hover();
     await expect(bob.getByRole("tooltip")).toHaveText("Not available yet");
     await bob.locator("[data-vera-home]").click();
-    await expect(row(bob)).toBeVisible();
+    await expect(row(bob)).toContainText(/shell306owner\s·\s/u);
     await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
 
     // Losing only these requests costs the markers, never the page.
@@ -9533,6 +9767,7 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await bob.reload();
     await lost;
     await expect(row(bob)).toContainText("Opens in Research");
+    await expect(row(bob)).toContainText("Last update unavailable");
     const unreported = bob.waitForEvent("requestfailed", (request) =>
       request.url().endsWith("/opened"),
     );
@@ -10213,7 +10448,7 @@ for (const [width, height] of [
       ).toBe(200);
       await viewer.reload();
       await expect(viewerRow).toContainText("Viewer");
-      await expect(viewerRow).toContainText("Last update unavailable");
+      await expect(viewerRow).toContainText("Nothing logged yet");
       const members = viewerRow.getByRole("button", {
         name: /Members of .*1 can write, 1 more/,
       });
@@ -10280,14 +10515,32 @@ test("801 narrow Home keeps project names readable and draws no text over other 
     const names = ["Explainer", "Extended cut"].map(
       (end) => `Harbor Lights ${end} ${mark}`,
     );
-    for (const name of names)
-      await api(context, accessListPath, "POST", {
-        name,
-        description: "How the harbor got its lights",
-      });
+    for (const name of names) {
+      const { id } = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", {
+          name,
+          description: "How the harbor got its lights",
+        }),
+      );
+      // A project with a last update, whose time is never shortened (#1103).
+      const source = await api(
+        context,
+        `${accessListPath}/${id}/sources`,
+        "POST",
+        {
+          kind: "offline",
+          bibliography: { title: confirmed274("Interview") },
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(source.status()).toBe(201);
+    }
     const page = await context.newPage();
-    // 760×768, and what the browser's own 125% zoom makes of it.
+    // 760×768, what the browser's own 125% zoom makes of it, and both sides of
+    // the width where the updates move to a line of their own.
     for (const viewport of [
+      { width: 901, height: 768 },
+      { width: 900, height: 768 },
       { width: 760, height: 768 },
       { width: 608, height: 614 },
     ]) {
@@ -10302,6 +10555,9 @@ test("801 narrow Home keeps project names readable and draws no text over other 
           `${name} is cut at ${viewport.width}`,
         ).toBeLessThanOrEqual(0);
       }
+      await expect(
+        table.getByText(/^(?:Today|Yesterday) /u).first(),
+      ).toBeVisible();
       // What a reader sees of each run of text, less what its own cell or an
       // ellipsis hides, against every other run in the same row.
       const overlaps = await table.evaluate((node) => {
@@ -10352,6 +10608,21 @@ test("801 narrow Home keeps project names readable and draws no text over other 
         return [...new Set(found)];
       });
       expect(overlaps, `at ${viewport.width}`).toEqual([]);
+      expect(
+        await table.locator("[data-popen]").evaluateAll((links) =>
+          links
+            .filter((link) => {
+              const box = link.getBoundingClientRect();
+              const y = box.y + box.height / 2;
+              return (
+                y < innerHeight &&
+                document.elementFromPoint(box.x + box.width / 2, y) !== link
+              );
+            })
+            .map((link) => link.getAttribute("aria-label")),
+        ),
+        `not opened from its middle at ${viewport.width}`,
+      ).toEqual([]);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth - window.innerWidth,
