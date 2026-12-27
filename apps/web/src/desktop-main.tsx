@@ -2,6 +2,7 @@ import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
+import { z } from "zod";
 
 import {
   ApiErrorSchema,
@@ -60,7 +61,9 @@ function App() {
   );
   const [desktopAuthStatus, setDesktopAuthStatus] =
     useState<DesktopAuthStatus>();
-  const [user, setUser] = useState<User>();
+  const [user, setUser] = useState<
+    User & { canStartProjects?: boolean | undefined }
+  >();
   const [profileState, setProfileState] = useState<DesktopProfileState>("idle");
   const [preferredLanguageDraft, setPreferredLanguageDraft] = useState("en");
   const [preferenceMessage, setPreferenceMessage] = useState(
@@ -364,7 +367,12 @@ function App() {
               : "Unable to load account settings.",
           );
         }
-        return { state: "ready" as const, profile: UserSchema.parse(payload) };
+        return {
+          state: "ready" as const,
+          profile: UserSchema.extend({
+            canStartProjects: z.boolean().optional(),
+          }).parse(payload),
+        };
       })
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -523,7 +531,9 @@ function App() {
             : "Unable to save preferred language.",
         );
       }
-      const profile = UserSchema.parse(payload);
+      const profile = UserSchema.extend({
+        canStartProjects: z.boolean().optional(),
+      }).parse(payload);
       setUser(profile);
       setPreferredLanguageDraft(profile.preferredLanguage);
       setPreferenceMessage(
@@ -560,7 +570,9 @@ function App() {
             : "Unable to create the account profile.",
         );
       }
-      const profile = UserSchema.parse(payload);
+      const profile = UserSchema.extend({
+        canStartProjects: z.boolean().optional(),
+      }).parse(payload);
       setUser(profile);
       setProfileState("ready");
       setPreferredLanguageDraft(profile.preferredLanguage);
@@ -721,6 +733,7 @@ function App() {
       authorization={authorization}
       {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
       profileState={profileState}
+      canStartProjects={user?.canStartProjects === true}
       projects={projects}
       projectId={projectId}
       onProjectsChange={(nextProjects) => {

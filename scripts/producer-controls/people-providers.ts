@@ -85,6 +85,25 @@ const catalogSchema = z.strictObject({
   version: z.number().int().positive().nullable(),
   otherMemberships: z.number().int().nonnegative(),
   protected: z.boolean(),
+  canStartProjects: z.boolean().optional(),
+  removalInventory: z
+    .array(
+      z.strictObject({
+        projectId: uuid,
+        name: z.string(),
+        kind: z.enum(["personal", "shared"]),
+        state: z.enum(["active", "archived", "closed"]),
+        role: z.enum([
+          "owner",
+          "administrator",
+          "editor",
+          "researcher",
+          "viewer",
+        ]),
+        version: z.number().int().positive(),
+      }),
+    )
+    .optional(),
   pending: z.boolean(),
   revision: z.string().max(256),
 });
@@ -557,6 +576,9 @@ export class ProviderPeoplePort implements PeoplePort {
     private readonly transport: PeopleTransport,
     private readonly journal: PeopleStore,
     private readonly goal: Goal,
+    /** A removal covers the whole account. It works through any project the
+     * Administrator owns, with the revision they saw beside its list (#944). */
+    private readonly removal?: { through: string; revision: string | null },
   ) {}
   private get cfPath() {
     return (
@@ -729,7 +751,7 @@ export class ProviderPeoplePort implements PeoplePort {
     const p = policy.status === "fulfilled" ? policy.value : null;
     const a = accounts.status === "fulfilled" ? accounts.value : null;
     const m = members.status === "fulfilled" ? members.value : null;
-    return reconcileRoster(
+    const roster = reconcileRoster(
       {
         complete: !!p,
         rows:
@@ -741,15 +763,129 @@ export class ProviderPeoplePort implements PeoplePort {
       { complete: !!a, rows: a?.map(({ revision: _, ...row }) => row) ?? [] },
       { complete: !!m, rows: m ?? [] },
     );
+    return {
+      ...roster,
+      rows: await Promise.all(
+        roster.rows.map(async (row) => {
+          if (!row.subject || !row.email || row.conflict || !p || !a || !m)
+            return row;
+          if (row.subject === this.binding.producerSubject)
+            return { ...row, canStartProjects: true };
+          try {
+            const state = await this.inspect(projectId, row.subject);
+            const inventory = state.removalInventory;
+            if (inventory && !state.pending && this.binding.soleWriter) {
+              const names = (owned: boolean) =>
+                inventory
+                  .filter((p) => (p.role === "owner") === owned)
+                  .map((p) => p.name);
+              row = {
+                ...row,
+                removal: {
+                  revision: state.revision,
+                  takeOver: names(true),
+                  leave: names(false),
+                },
+              };
+            }
+            if (
+              (row.accountStatus !== "enabled" &&
+                row.accountStatus !== "pending-password") ||
+              !state.userId ||
+              state.disabled ||
+              typeof state.canStartProjects !== "boolean"
+            )
+              return row;
+            return {
+              ...row,
+              canStartProjects: state.canStartProjects,
+              permissionRevision: this.binding.soleWriter
+                ? state.revision
+                : undefined,
+            };
+          } catch {
+            return row;
+          }
+        }),
+      ),
+    };
+  }
+  async permission(
+    projectId: string,
+    email: string,
+    subject: string,
+    revision: string,
+    canStartProjects: boolean,
+  ) {
+    if (!this.binding.soleWriter || subject === this.binding.producerSubject)
+      return refusal("protected");
+    await this.journal.exclusive(async () => {
+      const records = await this.journal.records();
+      if (
+        records.some(
+          (r) =>
+            r.target.deployment === this.binding.deployment &&
+            r.target.email === email &&
+            (r.status === "pending" || r.status === "undoing"),
+        )
+      )
+        return refusal("conflict");
+      const accounts = await this.accounts();
+      const matches = accounts.filter((a) => a.email === email);
+      if (
+        matches.length !== 1 ||
+        matches[0]!.subject !== subject ||
+        !matches[0]!.enabled
+      )
+        return refusal("conflict");
+      const account = matches[0]!;
+      const direct = object.parse(
+        await this.aws("admin-get-user", { Username: account.identity }),
+      );
+      const checked = accountRow(
+        { ...direct, Attributes: direct.UserAttributes },
+        this.binding.issuer,
+      );
+      if (
+        checked.revision !== account.revision ||
+        checked.subject !== subject ||
+        checked.email !== email
+      )
+        return refusal("conflict");
+      const before = await this.inspect(projectId, subject);
+      if (!before.userId || before.disabled || before.revision !== revision)
+        return refusal("conflict");
+      const changed = catalogSchema.parse(
+        await this.transport.catalog({
+          action: "permission",
+          projectId,
+          subject,
+          role: "viewer",
+          expectedRevision: revision,
+          canStartProjects,
+        }),
+      );
+      const after = await this.inspect(projectId, subject);
+      if (
+        changed.subject !== subject ||
+        after.userId !== before.userId ||
+        changed.canStartProjects !== canStartProjects ||
+        after.canStartProjects !== canStartProjects ||
+        changed.revision !== after.revision
+      )
+        return refusal("conflict");
+    });
   }
   private async read(target: SubjectTarget) {
+    const through =
+      (this.goal === "remove" && this.removal?.through) || target.projectId;
     if (target.deployment !== this.binding.deployment)
       return refusal("conflict");
     if (!this.binding.soleWriter) return refusal("protected");
     const [policy, accounts, members] = await Promise.all([
       this.policy(),
       this.accounts(),
-      this.roster(target.projectId),
+      this.roster(through),
     ]);
     const matches = accounts.filter((a) => a.email === target.email);
     if (matches.length > 1) return refusal("conflict");
@@ -794,9 +930,20 @@ export class ProviderPeoplePort implements PeoplePort {
     )
       return refusal("conflict");
     const catalog = account
-      ? await this.inspect(target.projectId, account.subject)
+      ? await this.inspect(through, account.subject)
       : null;
-    if (catalog?.protected || catalog?.pending) return refusal("protected");
+    if (catalog?.protected && this.goal !== "remove")
+      return refusal("protected");
+    if (catalog?.pending) return refusal("protected");
+    if (
+      this.goal === "invite" &&
+      target.canStartProjects &&
+      catalog?.role &&
+      catalog.canStartProjects !== true &&
+      // Only before it starts: afterwards the permission may be taken away.
+      !(await this.journal.load(target.operationId))
+    )
+      return refusal("conflict");
     if (!policy.include.some((i) => i.email.email === producer.email))
       return refusal("protected");
     const entry = policy.include.some((i) => i.email.email === target.email);
@@ -858,15 +1005,32 @@ export class ProviderPeoplePort implements PeoplePort {
       });
       if (!tracked) return refusal("protected");
     }
+    // Removing an account ends every membership, so it is only finished when
+    // none is left anywhere, whichever project it is seen through.
+    const role =
+      this.goal === "remove" && catalog
+        ? catalog.disabled
+          ? null
+          : (catalog.role ?? catalog.removalInventory?.[0]?.role ?? null)
+        : (catalog?.role ?? null);
+    const finished =
+      catalog?.disabled === true &&
+      (this.goal !== "remove" ||
+        (catalog.role === null && catalog.otherMemberships === 0));
     const membership =
       catalog && (catalog.userId || catalog.role)
         ? known(
-            catalog.role ? "present" : "absent",
-            catalog.revision,
+            role ? "present" : "absent",
+            // An invitation is about one membership. Its journal, older ones
+            // included, compares only account, sign-in and membership numbers,
+            // so a renamed project or another permission never blocks its Undo.
+            this.goal === "remove"
+              ? catalog.revision
+              : catalog.revision.split(":").slice(0, 4).join(":"),
             catalog.userId,
             catalog.userId ? catalog.subject : null,
-            catalog.role,
-            catalog.disabled,
+            role,
+            finished,
           )
         : known(
             "absent",
@@ -884,7 +1048,7 @@ export class ProviderPeoplePort implements PeoplePort {
       otherMemberships: catalog?.otherMemberships ?? 0,
       layers: { access, account: accountLayer, membership },
     };
-    return { observation, policy, account, catalog };
+    return { observation, policy, account, catalog, through };
   }
   async observe(target: SubjectTarget): Promise<PeopleObservation> {
     try {
@@ -911,9 +1075,10 @@ export class ProviderPeoplePort implements PeoplePort {
     mode: Goal | "undo",
   ): Promise<KnownLayer> {
     try {
-      const { observation, policy, account, catalog } = await this.read(target);
+      const { observation, policy, account, catalog, through } =
+        await this.read(target);
       if (hash(observation) !== hash(expected)) return refusal("conflict");
-      if (mode !== "invite" && observation.otherMemberships !== 0)
+      if (mode === "undo" && observation.otherMemberships !== 0)
         return refusal("protected");
       let createdSubject: string | undefined;
       if (layer === "access") {
@@ -1010,22 +1175,42 @@ export class ProviderPeoplePort implements PeoplePort {
         }
       } else {
         if (!account || !catalog) return refusal();
+        const confirmed = this.removal?.revision;
+        if (
+          mode === "remove" &&
+          !confirmed &&
+          !catalog.disabled &&
+          (catalog.role !== null || catalog.otherMemberships !== 0)
+        )
+          return refusal("conflict");
         const changed = catalogSchema.parse(
           await this.transport.catalog({
             action: desired === "present" ? "grant" : "remove",
-            projectId: target.projectId,
+            projectId: through,
             subject: account.subject,
             role: target.role,
-            expectedRevision: catalog.revision,
+            // Not the revision just read: someone may have started or joined a
+            // project since the Administrator confirmed the list.
+            expectedRevision:
+              mode === "remove"
+                ? (confirmed ?? catalog.revision)
+                : catalog.revision,
+            ...(mode === "remove" ? { wholeAccount: true } : {}),
+            ...(desired === "present" && target.canStartProjects
+              ? { canStartProjects: true }
+              : {}),
           }),
         );
         if (
           changed.subject !== account.subject ||
           (desired === "present"
-            ? changed.role !==
-                (target.role === "viewer" ? "viewer" : "researcher") ||
-              changed.disabled
-            : changed.role !== null || !changed.disabled)
+            ? changed.role !== target.role ||
+              changed.disabled ||
+              (target.canStartProjects === true &&
+                changed.canStartProjects !== true)
+            : changed.role !== null ||
+              !changed.disabled ||
+              (mode === "remove" && changed.otherMemberships !== 0))
         )
           return refusal();
       }
@@ -1050,7 +1235,17 @@ export interface PeopleBackend {
   readonly deployment: string;
   projects(): Promise<Project[]>;
   list(projectId: string): Promise<ReturnType<typeof reconcileRoster>>;
-  port(goal: Goal): PeoplePort;
+  port(
+    goal: Goal,
+    removal?: { through: string; revision: string | null },
+  ): PeoplePort;
+  permission?(
+    projectId: string,
+    email: string,
+    subject: string,
+    revision: string,
+    canStartProjects: boolean,
+  ): Promise<void>;
   journal: PeopleStore;
 }
 export type PeoplePanelState = {
@@ -1091,7 +1286,8 @@ export class PeoplePanel {
         (r.status === "pending" ||
           r.status === "undoing" ||
           (r.goal === "invite" && r.status === "complete")) &&
-        (!projectId || r.target.projectId === projectId),
+        // A removal is about the account, so any project can finish it.
+        (!projectId || r.goal === "remove" || r.target.projectId === projectId),
     );
     this.view = {
       deployment: b.deployment,
@@ -1112,11 +1308,31 @@ export class PeoplePanel {
             projectId: uuid.nullable(),
           }),
           z.strictObject({
-            action: z.enum(["invite", "remove"]),
+            action: z.literal("invite"),
+            canStartProjects: z.literal(true).optional(),
             deployment: z.string(),
             projectId: uuid,
             email: MemberEmailSchema,
             role: z.enum(["editor", "researcher", "viewer"]),
+            confirmed: z.literal(true),
+          }),
+          z.strictObject({
+            action: z.literal("remove"),
+            deployment: z.string(),
+            projectId: uuid,
+            email: MemberEmailSchema,
+            role: z.enum(["editor", "researcher", "viewer"]),
+            removalRevision: z.string().optional(),
+            confirmed: z.literal(true),
+          }),
+          z.strictObject({
+            action: z.literal("permission"),
+            deployment: z.string(),
+            projectId: uuid,
+            email: MemberEmailSchema,
+            subject: z.string(),
+            revision: z.string(),
+            canStartProjects: z.boolean(),
             confirmed: z.literal(true),
           }),
           z.strictObject({
@@ -1126,6 +1342,7 @@ export class PeoplePanel {
             email: MemberEmailSchema,
             role: z.enum(["editor", "researcher", "viewer"]),
             operationId: uuid,
+            removalRevision: z.string().optional(),
             confirmed: z.literal(true),
           }),
         ])
@@ -1146,7 +1363,38 @@ export class PeoplePanel {
         !this.view.checkedAt
       )
         return refusal("conflict");
+      if (command.action === "permission") {
+        const row = this.view.roster?.rows.find(
+          (r) =>
+            r.email === command.email &&
+            r.subject === command.subject &&
+            r.permissionRevision === command.revision &&
+            !r.conflict,
+        );
+        if (
+          !row ||
+          !b.permission ||
+          !this.view.roster ||
+          !Object.values(this.view.roster.complete).every(Boolean)
+        )
+          return refusal("conflict");
+        await b.permission(
+          command.projectId,
+          command.email,
+          command.subject,
+          command.revision,
+          command.canStartProjects,
+        );
+        await this.refresh(
+          b,
+          command.projectId,
+          "Project creation permission updated.",
+        );
+        return true;
+      }
       const { projectId, email, role } = command;
+      let targetProject = projectId;
+      let invitePermission: true | undefined;
       let goal: Goal;
       let operationId: string;
       const mode = command.action === "undo" ? "undo" : "run";
@@ -1156,7 +1404,7 @@ export class PeoplePanel {
           !record ||
           record.target.email !== email ||
           record.target.role !== role ||
-          record.target.projectId !== projectId ||
+          (record.goal !== "remove" && record.target.projectId !== projectId) ||
           record.target.deployment !== b.deployment ||
           (mode === "undo" && record.goal !== "invite") ||
           (command.action === "retry" &&
@@ -1166,20 +1414,38 @@ export class PeoplePanel {
         if (record.status === "undoing" && command.action === "retry")
           return refusal("conflict");
         goal = record.goal;
+        targetProject = record.target.projectId;
+        invitePermission = record.target.canStartProjects;
         operationId = record.target.operationId;
       } else {
-        goal = command.action as Goal;
+        goal = command.action;
+        invitePermission =
+          command.action === "invite" ? command.canStartProjects : undefined;
         operationId = randomUUID();
       }
+      const revision =
+        "removalRevision" in command ? command.removalRevision : undefined;
+      // The list the Administrator confirmed has to be the one on screen.
+      if (
+        revision !==
+        (goal === "remove"
+          ? this.view.roster?.rows.find((r) => r.email === email)?.removal
+              ?.revision
+          : undefined)
+      )
+        return refusal("conflict");
       const result = await runPeopleSteps(
-        b.port(goal),
+        goal === "remove"
+          ? b.port(goal, { through: projectId, revision: revision ?? null })
+          : b.port(goal),
         b.journal,
         parsePeopleTarget({
           deployment: b.deployment,
-          projectId,
+          projectId: targetProject,
           email,
           role,
           operationId,
+          ...(invitePermission ? { canStartProjects: true } : {}),
         }),
         goal,
         mode,
@@ -1189,7 +1455,7 @@ export class PeoplePanel {
           ? "Invite changes undone."
           : goal === "invite"
             ? "Invite layers confirmed."
-            : "Membership and account revoked; Access entry removed. Existing edge tokens may persist until expiry; VERA denies the removed subject."
+            : "Removed from VERA; you own the projects they owned, and their Access entry is gone. Existing edge tokens may persist until expiry; VERA denies the removed subject."
         : `Stopped: ${result.reason}${result.layer ? " (" + result.layer + ")" : ""}. Check the roster and recorded operation before retrying.`;
       try {
         await this.refresh(b, projectId, message);
@@ -1224,12 +1490,15 @@ export function livePeopleBackend(
   return (async () => {
     const binding = peopleBinding(env);
     const transport = await localPeopleTransport(env, binding);
-    const port = (goal: Goal) =>
-      new ProviderPeoplePort(binding, transport, journal, goal);
+    const port = (
+      goal: Goal,
+      removal?: ConstructorParameters<typeof ProviderPeoplePort>[4],
+    ) => new ProviderPeoplePort(binding, transport, journal, goal, removal);
     return {
       deployment: binding.deployment,
       projects: () => port("invite").projects(),
       list: (projectId) => port("invite").list(projectId),
+      permission: (...args) => port("invite").permission(...args),
       port,
       journal,
     };
@@ -1239,6 +1508,7 @@ const demoProject = "00000000-0000-4000-8000-000000000001";
 export function demoPeoplePanel(): PeoplePanel {
   const journal = new MemoryPeopleJournal();
   const people = new Map<string, Record<Layer, KnownLayer>>();
+  const permissions = new Map<string, boolean>();
   let revision = 0;
   let failed = false;
   const identity = (email: string) => hash(email);
@@ -1293,12 +1563,12 @@ export function demoPeoplePanel(): PeoplePanel {
         layer === "access"
           ? null
           : (old.subject ?? "demo:" + identity(target.email)),
-        layer === "membership" && desired === "present"
-          ? target.role === "viewer"
-            ? "viewer"
-            : "researcher"
-          : null,
+        layer === "membership" && desired === "present" ? target.role : null,
       );
+      if (layer === "membership") {
+        if (desired === "absent") permissions.set(target.email, false);
+        else if (target.canStartProjects) permissions.set(target.email, true);
+      }
       row(target.email)[layer] = value;
       return structuredClone(value);
     },
@@ -1329,6 +1599,30 @@ export function demoPeoplePanel(): PeoplePanel {
     deployment,
     journal,
     port,
+    async permission(projectId, email, subject, expectedRevision, desired) {
+      await journal.exclusive(async () => {
+        if (email === "producer@example.test") return refusal("protected");
+        const layers = people.get(email);
+        if (
+          projectId !== demoProject ||
+          !layers ||
+          layers.account.state !== "present" ||
+          layers.account.subject !== subject ||
+          layers.membership.revision !== expectedRevision ||
+          (await journal.records()).some(
+            (r) =>
+              r.target.email === email &&
+              (r.status === "pending" || r.status === "undoing"),
+          )
+        )
+          return refusal("conflict");
+        permissions.set(email, desired);
+        layers.membership = {
+          ...layers.membership,
+          revision: String(++revision),
+        };
+      });
+    },
     async projects() {
       return [{ id: demoProject, name: "Example project" }];
     },
@@ -1354,11 +1648,29 @@ export function demoPeoplePanel(): PeoplePanel {
             version: 1,
           });
       }
-      return reconcileRoster(
+      const roster = reconcileRoster(
         { complete: true, rows: access },
         { complete: true, rows: accounts },
         { complete: true, rows: members },
       );
+      return {
+        ...roster,
+        rows: roster.rows.map((r) => {
+          if (!r.email || r.accountStatus !== "enabled") return r;
+          if (r.email === "producer@example.test")
+            return { ...r, canStartProjects: true };
+          return {
+            ...r,
+            canStartProjects: permissions.get(r.email) ?? false,
+            permissionRevision: people.get(r.email)?.membership.revision,
+            removal: {
+              revision: people.get(r.email)!.membership.revision,
+              takeOver: [],
+              leave: r.membershipRole ? ["Example project"] : [],
+            },
+          };
+        }),
+      };
     },
   };
   return new PeoplePanel(async () => b);

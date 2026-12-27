@@ -715,6 +715,10 @@ dialog p {
   border-radius: 6px;
   padding: 8px;
 }
+.people-fields input[type="checkbox"] {
+  width: auto;
+  justify-self: start;
+}
 .people-fields > button,
 .people-fields > .people-actions {
   grid-column: 2;

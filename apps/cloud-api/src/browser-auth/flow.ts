@@ -44,6 +44,13 @@ export type PendingLogin = Readonly<{
   returnTo: string;
   expiresAtMs: number;
   admissionClock?: number;
+  provider?: "cognito" | "discord";
+  purpose?: "login" | "link";
+  link?: Readonly<{
+    keyDigest: string;
+    actor: { userId: string; externalSubject: string };
+    generation: number;
+  }>;
 }>;
 export function beginLogin(nowMs: number, returnTo: unknown) {
   const state = secret(),

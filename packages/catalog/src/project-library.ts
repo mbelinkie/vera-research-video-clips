@@ -207,6 +207,16 @@ function createRetry(
       };
 }
 
+// This is the original URL-only creation shape, including schema ordering.
+function pdfUrlSource(url: string, key: string, pageCount: number) {
+  return CreateSourceRequestSchema.parse({
+    kind: "pdf",
+    idempotencyKey: key,
+    bibliography: { url: { value: url, state: "automatic" } },
+    details: { pageCount },
+  });
+}
+
 async function findCreateReceipt(
   tx: Session,
   table: "library_sources" | "library_items",
@@ -266,6 +276,40 @@ type StillPublication = {
   provenance: StillAssetManifest["provenance"];
   images: StillImages;
 };
+
+// Keep the pre-existing serialization order, including omitted optional fields.
+function stillCreateRetry(
+  metadata: StillUpload,
+  provenance: StillPublication["provenance"],
+  sourceId?: string,
+) {
+  const {
+    kind,
+    crop,
+    parentItemId,
+    inputSha256,
+    sourceUrl,
+    capturePicture,
+    pageUrl,
+  } = provenance;
+  return {
+    key: metadata.idempotencyKey,
+    fingerprint: createHash("sha256")
+      .update(
+        JSON.stringify({
+          metadata,
+          kind,
+          crop,
+          parentItemId,
+          inputSha256,
+          url: kind === "url" ? sourceUrl : undefined,
+          sourceId,
+          ...(capturePicture ? { capturePicture, pageUrl } : {}),
+        }),
+      )
+      .digest("hex"),
+  };
+}
 
 async function validateAudioSelection(
   tx: Session,
@@ -1379,6 +1423,87 @@ export class ProjectLibrary {
     });
   }
 
+  private async replayPdfUrlImportInTransaction(
+    tx: Session,
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+  ) {
+    const receipt = await findCreateReceipt(
+      tx,
+      "library_sources",
+      projectId,
+      actor.userId,
+      key,
+    );
+    if (!receipt) return undefined;
+    const conflict = () =>
+      new CatalogConflictError(
+        "This idempotency key was already used for a different request.",
+      );
+    if (receipt.disposition !== "created") throw conflict();
+    // A source-only or non-PDF receipt is not a completed PDF import.
+    const retained = await tx.query(
+      `SELECT 1 FROM library_pdf_documents d
+       JOIN library_sources s ON (s.project_id,s.id)=(d.project_id,d.source_id)
+       WHERE d.project_id=$1 AND d.source_id=$2 AND s.kind='pdf'`,
+      [projectId, receipt.id],
+    );
+    if (!retained.rows.length) throw conflict();
+    const ref = await readPdfDocumentRow(tx, projectId, receipt.id);
+    // Use immutable original document facts, never current editable bibliography
+    // or bytes downloaded during this retry. Old fingerprints remain valid.
+    const retry = createRetry(
+      pdfUrlSource(url, key, ref.pageCount),
+      `pdf:${ref.sha256}`,
+    )!;
+    if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();
+    await readPdfAsset(this.store, projectId, receipt.id, ref);
+    return {
+      source: await readLibrarySource(tx, projectId, receipt.id),
+      disposition: "created" as const,
+    };
+  }
+
+  async replayPdfUrlImport(
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      return this.replayPdfUrlImportInTransaction(
+        tx,
+        actor,
+        projectId,
+        url,
+        key,
+      );
+    });
+  }
+
+  async publishPdfUrl(
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+    pageCount: number,
+    bytes: Uint8Array,
+    reuseUrl = false,
+  ) {
+    return this.publishPdfWithDisposition(
+      actor,
+      projectId,
+      pdfUrlSource(url, key, pageCount),
+      pageCount,
+      bytes,
+      reuseUrl,
+      url,
+    );
+  }
+
   async publishPdf(
     actor: Actor,
     projectId: string,
@@ -1397,20 +1522,23 @@ export class ProjectLibrary {
     ).source;
   }
 
-  async publishPdfWithDisposition(
+  private async publishPdfWithDisposition(
     actor: Actor,
     projectId: string,
     input: CreateSourceRequest,
     pageCount: number,
     bytes: Uint8Array,
     reuseUrl = false,
+    submittedUrl?: string,
   ) {
     if (
       input.kind !== "pdf" ||
       !("pageCount" in input.details) ||
       input.details.pageCount !== pageCount ||
       !input.idempotencyKey ||
-      (reuseUrl && !input.bibliography.url?.value)
+      (reuseUrl && !input.bibliography.url?.value) ||
+      (submittedUrl !== undefined &&
+        input.bibliography.url?.value !== submittedUrl)
     )
       throw new CatalogConflictError("Invalid PDF publication metadata.");
     const validated = CreateSourceRequestSchema.parse(input);
@@ -1428,6 +1556,15 @@ export class ProjectLibrary {
           retry,
         );
         if (reused) return reused;
+      } else if (submittedUrl !== undefined) {
+        const replay = await this.replayPdfUrlImportInTransaction(
+          tx,
+          actor,
+          projectId,
+          submittedUrl,
+          retry.key,
+        );
+        if (replay) return replay;
       } else {
         const existing = await readCreateReplay(
           tx,
@@ -2296,9 +2433,64 @@ export class ProjectLibrary {
     );
   }
 
+  private async replayStillUrlInTransaction(
+    tx: Session,
+    actor: Actor,
+    projectId: string,
+    metadata: StillUpload,
+    url: string,
+  ) {
+    const receipt = await findCreateReceipt(
+      tx,
+      "library_items",
+      projectId,
+      actor.userId,
+      metadata.idempotencyKey,
+    );
+    if (!receipt) return undefined;
+    const conflict = () =>
+      new CatalogConflictError(
+        "This idempotency key was already used for a different request.",
+      );
+    const retained = await tx.query(
+      `SELECT 1 FROM library_still_assets a
+       JOIN library_items i ON (i.project_id,i.id)=(a.project_id,a.item_id)
+       WHERE a.project_id=$1 AND a.item_id=$2 AND i.kind='still' AND a.role='original'`,
+      [projectId, receipt.id],
+    );
+    if (!retained.rows.length) throw conflict();
+    const { provenance } = await readStillManifest(tx, projectId, receipt.id);
+    if (provenance.kind !== "url" || provenance.sourceUrl !== url)
+      throw conflict();
+    const retry = stillCreateRetry(metadata, {
+      kind: "url",
+      sourceUrl: url,
+      inputSha256: provenance.inputSha256,
+    });
+    if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();
+    return (await readLibraryItemRow(tx, projectId, receipt.id)).item;
+  }
+
+  async replayStillUrl(
+    actor: Actor,
+    projectId: string,
+    metadata: StillUpload,
+    url: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      return this.replayStillUrlInTransaction(
+        tx,
+        actor,
+        projectId,
+        metadata,
+        url,
+      );
+    });
+  }
+
   async publishStill(actor: Actor, projectId: string, input: StillPublication) {
-    const { idempotencyKey, title, credit, licence, usageNote, topics } =
-      input.metadata;
+    const { title, credit, licence, usageNote, topics } = input.metadata;
     const content: StillContent = { title, credit, licence, usageNote };
     const {
       kind,
@@ -2352,24 +2544,20 @@ export class ProjectLibrary {
       if (source.kind !== "web_page" || pageUrl !== expectedPageUrl)
         throw conflict();
     };
-    const retry = {
-      key: idempotencyKey,
-      fingerprint: createHash("sha256")
-        .update(
-          JSON.stringify({
-            metadata: input.metadata,
-            kind,
-            crop,
-            parentItemId,
-            inputSha256,
-            url: kind === "url" ? sourceUrl : undefined,
-            sourceId: "id" in input.source ? input.source.id : undefined,
-            ...(capturePicture ? { capturePicture, pageUrl } : {}),
-          }),
-        )
-        .digest("hex"),
-    };
+    const retry = stillCreateRetry(
+      input.metadata,
+      input.provenance,
+      "id" in input.source ? input.source.id : undefined,
+    );
     const replay = async (tx: Session) => {
+      if (kind === "url" && sourceUrl && !("id" in input.source))
+        return this.replayStillUrlInTransaction(
+          tx,
+          actor,
+          projectId,
+          input.metadata,
+          sourceUrl,
+        );
       const id = await readCreateReplay(
         tx,
         "library_items",

@@ -1494,6 +1494,17 @@ export function ResearchProject({
                 onEdit={(quote) =>
                   openManualQuote({ sourceId: source.id, quote })
                 }
+                onLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== source.id ||
+                    item.kind !== "quote"
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
               />
             </Suspense>
           )}
