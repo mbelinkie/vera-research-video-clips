@@ -7,6 +7,7 @@ import {
   PdfFileImportSchema,
   PdfPageNumberSchema,
   PdfQuoteRequestSchema,
+  PdfPreparationActionSchema,
   PdfUrlImportSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -306,6 +307,47 @@ export function registerPdfRoutes(
       request.body,
     );
     return reply.code(201).send(source);
+  });
+
+  app.get(base + "/:sourceId/preparation", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfPreparation(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.post(
+    base + "/:sourceId/pages/:page/preparation",
+    async (request, reply) => {
+      const { projectId, sourceId, page } = PageParams.parse(request.params);
+      return reply.send(
+        await catalog.library.changePdfPreparation(
+          writer(request),
+          projectId,
+          sourceId,
+          page,
+          PdfPreparationActionSchema.parse(request.body),
+        ),
+      );
+    },
+  );
+
+  app.get(base + "/:sourceId/thumbnail", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const thumbnail = await catalog.library.getPdfThumbnail(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+    return reply
+      .type(thumbnail.contentType)
+      .header("etag", `"${thumbnail.sha256}"`)
+      .header("x-content-type-options", "nosniff")
+      .send(thumbnail.bytes);
   });
 
   app.get(base + "/:sourceId/document", async (request, reply) => {

@@ -5,6 +5,8 @@ import {
   PdfDocumentManifestSchema,
   PdfFileImportSchema,
   PdfPageManifestSchema,
+  PdfPreparationActionSchema,
+  PdfPreparationStatusSchema,
   PdfQuoteRequestSchema,
   PdfUrlImportSchema,
 } from "./index.ts";
@@ -111,4 +113,36 @@ describe("PDF contracts", () => {
       }).success,
     ).toBe(true);
   });
+});
+
+it("accepts only scoped preparation actions and bounded public status", () => {
+  const action = { documentSha256: sha256, action: "retry" };
+  expect(PdfPreparationActionSchema.parse(action)).toEqual(action);
+  for (const input of [
+    { ...action, action: "ready-text" },
+    { ...action, documentSha256: "bad" },
+    { ...action, claimToken: "spoof" },
+  ])
+    expect(PdfPreparationActionSchema.safeParse(input).success).toBe(false);
+  const status = {
+    documentSha256: sha256,
+    pages: [{ page: 1, state: "ready-no-text", label: "iv" }],
+    ready: 1,
+    skipped: 0,
+    failed: 0,
+    open: true,
+    stalled: false,
+    thumbnailSha256: sha256,
+  };
+  expect(PdfPreparationStatusSchema.parse(status)).toEqual(status);
+  expect(
+    PdfPreparationStatusSchema.safeParse({
+      ...status,
+      pages: [{ page: 0, state: "queued", label: null }],
+    }).success,
+  ).toBe(false);
+  expect(
+    PdfPreparationStatusSchema.safeParse({ ...status, objectKey: "private" })
+      .success,
+  ).toBe(false);
 });

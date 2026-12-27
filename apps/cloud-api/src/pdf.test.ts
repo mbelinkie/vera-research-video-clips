@@ -19,7 +19,10 @@ import {
   PublicEgressGuard,
   type TransportResponse,
 } from "@research-video/providers/public-egress";
-import { pdfProcessor } from "@research-video/media/pdf-documents";
+import {
+  pdfProcessor,
+  preparePdfPage,
+} from "@research-video/media/pdf-documents";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   pdfFixture,
@@ -66,12 +69,14 @@ const store = new MemoryTranscriptObjectStore();
 const usage = new UsageControl();
 let database: PGlite;
 let cloud: ReturnType<typeof createCloudApi>;
+let catalog: SharedProjectCatalog;
 
 beforeAll(async () => {
   database = new PGlite();
   await runCloudMigrations(database);
+  catalog = new SharedProjectCatalog(database, store);
   cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(database, store),
+    catalog,
     authenticate: authenticateDevBearer,
     publicPdfReader,
     pdfProcessor: processor,
@@ -141,6 +146,164 @@ async function upload(
     payload: Buffer.from(await request.arrayBuffer()),
   });
 }
+
+it("persists actual preparation, per-page failures, authorized retry/skip and a separate verified thumbnail", async () => {
+  const owner = await user("Preparation owner");
+  const viewer = await user("Preparation viewer");
+  const outsider = await user("Preparation outsider");
+  const base = await project(owner);
+  const other = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const uploaded = await upload(base, owner, "preparation-report");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const { id: sourceId } = uploaded.json<{ id: string }>();
+  const path = `${base}/pdfs/${sourceId}`;
+  const digest = createHash("sha256").update(pdf).digest("hex");
+  const status = async (actor = viewer) => {
+    const response = await cloud.inject({
+      url: path + "/preparation",
+      headers: auth(actor),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  };
+  const action = (actor: string, page: number, choice: string, sha = digest) =>
+    cloud.inject({
+      method: "POST",
+      url: `${path}/pages/${page}/preparation`,
+      headers: auth(actor),
+      payload: { documentSha256: sha, action: choice },
+    });
+  const thumbnail = (actor: string) =>
+    cloud.inject({ url: path + "/thumbnail", headers: auth(actor) });
+  expect(await status()).toMatchObject({
+    documentSha256: digest,
+    ready: 0,
+    skipped: 0,
+    failed: 0,
+    open: false,
+    stalled: false,
+    thumbnailSha256: null,
+    pages: [
+      { page: 1, state: "queued" },
+      { page: 2, state: "queued" },
+      { page: 3, state: "queued" },
+    ],
+  });
+  expect((await thumbnail(viewer)).statusCode).toBe(404);
+  expect(
+    (
+      await cloud.inject({
+        url: path + "/preparation",
+        headers: auth(outsider),
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect(
+    (
+      await cloud.inject({
+        url: `${other}/pdfs/${sourceId}/preparation`,
+        headers: auth(owner),
+      })
+    ).statusCode,
+  ).toBe(404);
+  expect((await action(viewer, 1, "skip")).statusCode).toBe(403);
+  expect((await action(owner, 1, "skip")).statusCode).toBe(409);
+  await database.query(
+    "UPDATE library_pdf_preparation SET queued_at=clock_timestamp()-interval '61 seconds' WHERE source_id=$1",
+    [sourceId],
+  );
+  expect(await status()).toMatchObject({ ready: 0, stalled: true });
+  const render = vi.fn(async (bytes: Uint8Array, page: number) => {
+    expect(Buffer.from(bytes)).toEqual(pdf);
+    if (page === 2) throw new Error("Synthetic transient page render failure");
+    return preparePdfPage(bytes, page);
+  });
+  expect(await catalog.library.runPdfPreparationOnce(render)).toBe(true);
+  const first = await status();
+  expect(first).toMatchObject({
+    ready: 1,
+    failed: 0,
+    stalled: false,
+    open: false,
+    pages: [
+      { page: 1, state: "ready-text" },
+      { page: 2, state: "queued" },
+      { page: 3, state: "queued" },
+    ],
+  });
+  const preview = await thumbnail(viewer);
+  expect(preview.statusCode, preview.body).toBe(200);
+  expect(preview.headers).toMatchObject({
+    "content-type": "image/png",
+    "cache-control": "private, no-store",
+    etag: `"${first.thumbnailSha256}"`,
+  });
+  expect(createHash("sha256").update(preview.rawPayload).digest("hex")).toBe(
+    first.thumbnailSha256,
+  );
+  expect(preview.rawPayload.readUInt32BE(20)).toBeLessThanOrEqual(192);
+  expect((await thumbnail(outsider)).statusCode).toBe(403);
+  // Never pre-insert an unqualified canonical page picture.
+  expect(
+    (
+      await database.query(
+        "SELECT 1 FROM library_pdf_pages WHERE source_id=$1",
+        [sourceId],
+      )
+    ).rows,
+  ).toEqual([]);
+  expect(await catalog.library.runPdfPreparationOnce(render)).toBe(true);
+  expect(await status()).toMatchObject({
+    ready: 1,
+    failed: 1,
+    open: false,
+    stalled: false,
+  });
+  expect((await action(owner, 2, "skip", "0".repeat(64))).statusCode).toBe(409);
+  expect((await action(viewer, 2, "skip")).statusCode).toBe(403);
+  expect((await action(owner, 2, "skip")).json()).toMatchObject({
+    ready: 1,
+    failed: 0,
+    skipped: 1,
+    open: false,
+  });
+  // A new catalog instance is able to resume work, not merely a browser timer.
+  const restarted = new SharedProjectCatalog(database, store);
+  expect(await restarted.library.runPdfPreparationOnce(render)).toBe(true);
+  expect(await status()).toMatchObject({
+    ready: 2,
+    skipped: 1,
+    open: true,
+    pages: [
+      { page: 1, state: "ready-text" },
+      { page: 2, state: "skipped" },
+      { page: 3, state: "ready-no-text" },
+    ],
+  });
+  expect((await action(owner, 2, "retry")).json()).toMatchObject({
+    ready: 2,
+    skipped: 0,
+    open: false,
+  });
+  expect(await restarted.library.runPdfPreparationOnce(preparePdfPage)).toBe(
+    true,
+  );
+  expect(await status()).toMatchObject({
+    ready: 3,
+    skipped: 0,
+    failed: 0,
+    open: true,
+    stalled: false,
+  });
+  expect(await restarted.library.runPdfPreparationOnce(render)).toBe(false);
+  expect((await thumbnail(viewer)).rawPayload).toEqual(preview.rawPayload);
+}, 60_000);
 
 it("retains exact file bytes, verified page count, and scoped reads; rejects unsafe imports and replays", async () => {
   const owner = await user("PDF owner");

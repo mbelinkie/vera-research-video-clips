@@ -63,3 +63,37 @@ export const PdfPageManifestSchema = PdfAssetMetadataSchema.extend({
 });
 export type PdfDocumentManifest = z.infer<typeof PdfDocumentManifestSchema>;
 export type PdfPageManifest = z.infer<typeof PdfPageManifestSchema>;
+
+// Preparation is derivative work, not a retained quotation picture.
+export const PdfPreparationStateSchema = z.enum([
+  "queued",
+  "running",
+  "ready-text",
+  "ready-no-text",
+  "failed",
+  "skipped",
+]);
+export const PdfPreparationPageSchema = z.strictObject({
+  page: PdfPageNumberSchema,
+  state: PdfPreparationStateSchema,
+  label: z.string().max(256).nullable(),
+});
+export const PdfPreparationStatusSchema = z.strictObject({
+  documentSha256: PdfSha256Schema,
+  pages: z.array(PdfPreparationPageSchema).min(1).max(MaxPdfPages),
+  ready: z.number().int().min(0).max(MaxPdfPages),
+  skipped: z.number().int().min(0).max(MaxPdfPages),
+  failed: z.number().int().min(0).max(MaxPdfPages),
+  open: z.boolean(),
+  stalled: z.boolean(),
+  thumbnailSha256: PdfSha256Schema.nullable(),
+});
+export const PdfPreparationActionSchema = z.strictObject({
+  documentSha256: PdfSha256Schema,
+  action: z.enum(["retry", "skip"]),
+});
+export type PdfPreparationStatus = z.infer<typeof PdfPreparationStatusSchema>;
+export type PdfPreparationAction = z.infer<typeof PdfPreparationActionSchema>;
+export type PdfPreparationState = z.infer<typeof PdfPreparationStateSchema>;
+export const MaxPdfThumbnailBytes = 256 * 1024;
+export const MaxPdfThumbnailEdge = 192;

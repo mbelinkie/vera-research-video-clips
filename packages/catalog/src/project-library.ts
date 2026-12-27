@@ -1,3 +1,13 @@
+import {
+  claimPdfPreparation,
+  mayRenderPdfPreparation,
+  finishPdfPreparation,
+  readPdfPreparationStatus,
+  readPdfPreparationThumbnail,
+  changePdfPreparation,
+  type PdfPreparationResult,
+} from "./pdf-preparation.ts";
+import type { PdfPreparationAction } from "@research-video/contracts";
 import { readSourceReason, writeSourceReason } from "./source-reason.ts";
 import {
   insertPdfAsset,
@@ -1583,6 +1593,53 @@ export class ProjectLibrary {
         disposition: "created" as const,
       };
     });
+  }
+
+  async getPdfPreparation(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readPdfPreparationStatus(this.db, projectId, sourceId);
+  }
+
+  async getPdfThumbnail(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readPdfPreparationThumbnail(this.db, projectId, sourceId);
+  }
+
+  async changePdfPreparation(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    page: number,
+    input: PdfPreparationAction,
+  ) {
+    PdfPageNumberSchema.parse(page);
+    return this.write(actor, projectId, (tx) =>
+      changePdfPreparation(tx, projectId, sourceId, page, input),
+    );
+  }
+
+  async runPdfPreparationOnce(
+    prepare: (bytes: Uint8Array, page: number) => Promise<PdfPreparationResult>,
+  ) {
+    const claim = await catalogTransaction(this.db, claimPdfPreparation);
+    if (!claim) return false;
+    let result: PdfPreparationResult | null = null;
+    try {
+      const object = await readPdfAsset(
+        this.store,
+        claim.projectId,
+        claim.sourceId,
+        claim.document,
+      );
+      if (!(await mayRenderPdfPreparation(this.db, claim))) return true;
+      result = await prepare(object.bytes, claim.page);
+    } catch {
+      // Render/asset failures are recoverable per page; never expose raw parser errors.
+    }
+    await catalogTransaction(this.db, (tx) =>
+      finishPdfPreparation(tx, claim, result),
+    );
+    return true;
   }
 
   async getPdfDocument(actor: Actor, projectId: string, sourceId: string) {
