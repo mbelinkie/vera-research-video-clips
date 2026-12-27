@@ -285,6 +285,8 @@ import {
   ManualTimedTranscriptCandidateReviewQuerySchema,
   languagesEquivalent,
   normalizeUserHandle,
+  DiscordIdentityObservationSchema,
+  type DiscordIdentityObservation,
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
@@ -489,6 +491,11 @@ import {
   type UpdateProjectVideoTriageRequest,
   type UpdateHostedTranscriptionApprovalRequest,
   type UpdateProjectLocalProcessingRequest,
+  ProjectRightsBasisSchema,
+  UpdateProjectRightsBasisRequestSchema,
+  UpdateProjectRightsBasisResponseSchema,
+  type ProjectRightsBasis,
+  type UpdateProjectRightsBasisRequest,
   type UpdateProjectLocalProcessingResponse,
   type UpdateClipCandidateRequest,
   type ReviseClipRangeRequest,
@@ -567,7 +574,10 @@ import {
   CatalogKeywordExistsError,
   CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
-import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import {
+  lockPaidServiceMembership,
+  requirePaidServiceAllowed,
+} from "./paid-service-policy.ts";
 import {
   batchProviderConsents,
   deterministicProviderOperationId,
@@ -591,6 +601,12 @@ import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
+import {
+  ProjectRightsBasisExportCountChangedError,
+  requireConfirmedRightsBasis,
+  requireRightsBasisForBatch,
+} from "./rights-basis.ts";
+export { ProjectRightsBasisRequiredError } from "./rights-basis.ts";
 
 export {
   CatalogNotFoundError,
@@ -1001,7 +1017,12 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
   };
 
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
+const exportRightsBasisSelect = `(SELECT rights.basis
+     FROM project_rights_bases rights
+     WHERE rights.project_id = er.project_id
+       AND rights.version = er.rights_basis_version) AS rights_basis`;
 const loggedExportRequestSelect = `SELECT er.*, j.state,
+   ${exportRightsBasisSelect},
    export_success.result_json AS export_success_result_json
  FROM export_requests er
  JOIN jobs j ON j.id = er.job_id
@@ -1011,6 +1032,7 @@ const loggedExportDeliverySelect = `SELECT
    d.id AS delivery_id, d.generation AS delivery_generation,
    d.reservation_token, d.worker_id, d.worker_epoch, d.reserved_at,
    d.reservation_expires_at, d.accepted_at, er.*, j.state,
+   ${exportRightsBasisSelect},
    export_success.result_json AS export_success_result_json,
    delivery_clip.export_status AS delivery_clip_export_status,
    delivery_batch_item.batch_id AS delivery_batch_id
@@ -1024,7 +1046,8 @@ const loggedExportDeliverySelect = `SELECT
    ON export_success.export_request_id = er.id`;
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
-   invitee.handle AS invitee_handle, pi.inviter_user_id,
+   invitee.handle AS invitee_handle, invitee.display_name AS invitee_display_name,
+   pi.inviter_user_id,
    inviter.handle AS inviter_handle,
    inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
@@ -1306,6 +1329,10 @@ export class SharedProjectCatalog {
     displayName: string,
     requestedHandle?: string,
   ): Promise<User> {
+    // Discord proof must resolve an explicitly provisioned identity, never
+    // enter the generic upsert (including through non-browser callers).
+    if (actor.externalSubject.startsWith("discord:"))
+      throw new AuthenticationError("Discord account approval is required.");
     displayName =
       RegisterUserRequestSchema.shape.displayName.parse(displayName);
     const now = this.now().toISOString();
@@ -1356,7 +1383,7 @@ export class SharedProjectCatalog {
     return mapUser(result.rows[0]);
   }
 
-  /** Only call from a server-verified Cognito session, never with HTTP-supplied identity. */
+  /** Only call from a server-verified canonical session, never with HTTP-supplied identity. */
   async findUserByVerifiedSubject(
     subject: string,
     options: { includePendingProfile?: boolean } = {},
@@ -1413,6 +1440,262 @@ export class SharedProjectCatalog {
       await saveMemberEmail(this.database, user.id, observation);
       return user;
     });
+  }
+
+  /**
+   * Resolve a verified Discord observation against a previously provisioned
+   * mapping. No account/membership creation or admission generation changes
+   * occur here. A standalone provisioned user may have a pending profile;
+   * only that exact identity can complete it. The operator admission path
+   * must provision both rows before login; it is not an HTTP operation.
+   */
+  async resolveDiscordIdentity(
+    observation: DiscordIdentityObservation,
+    attemptAdmissionClock: number,
+  ): Promise<{ user: User; generation: number }> {
+    const verified = DiscordIdentityObservationSchema.parse(observation);
+    const discordId = verified.subject.slice("discord:".length);
+    if (
+      !Number.isSafeInteger(attemptAdmissionClock) ||
+      attemptAdmissionClock < 0
+    )
+      throw new AuthenticationError("Sign in to continue.");
+
+    // Retry only handle uniqueness races, in a fresh transaction. The
+    // mapping and canonical account are rechecked on every attempt.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        return await this.transaction(async () => {
+          const locked = await this.database.query<DbRow>(
+            `SELECT u.* FROM users u
+             JOIN discord_account_identities d ON d.user_id = u.id
+             WHERE d.discord_id = $1 FOR UPDATE OF u`,
+            [discordId],
+          );
+          const user = locked.rows[0];
+          if (
+            !user ||
+            user.admission_disabled ||
+            Number(user.admission_generation) > attemptAdmissionClock ||
+            (user.external_subject !== verified.subject &&
+              (!String(user.external_subject).startsWith("cognito:") ||
+                user.profile_pending))
+          )
+            throw new AuthenticationError(
+              "Discord account approval is required.",
+            );
+          const mapping = await this.database.query<DbRow>(
+            `SELECT username, observed_at FROM discord_account_identities
+             WHERE discord_id = $1 AND user_id = $2 FOR UPDATE`,
+            [discordId, user.id],
+          );
+          if (
+            !mapping.rows[0] ||
+            (await this.hasConflictingDiscordCanonical(
+              verified.subject,
+              String(user.id),
+            ))
+          )
+            throw new AuthenticationError(
+              "Discord account approval is required.",
+            );
+          await this.observeDiscordUsername(
+            discordId,
+            String(user.id),
+            verified,
+          );
+          const current = await this.database.query<{ username: string }>(
+            "SELECT username FROM discord_account_identities WHERE discord_id = $1 AND user_id = $2",
+            [discordId, user.id],
+          );
+          // Linked accounts retain their chosen VERA name and handle. Only a
+          // standalone Discord profile follows the observed Discord username.
+          if (user.external_subject === verified.subject) {
+            const username = current.rows[0]!.username;
+            let handle: string | null = null;
+            if (user.profile_pending) {
+              const suffix = String(user.id).replaceAll("-", "").slice(0, 12);
+              let base: string;
+              try {
+                base = normalizeUserHandle(username);
+              } catch {
+                base = "user_" + suffix;
+              }
+              // Check for an existing handle without touching its owner.
+              // A simultaneous claim can still race the unique index, so
+              // the enclosing transaction retries with a fresh snapshot.
+              for (let i = 0; i < 16; i++) {
+                const ending = "_" + suffix + (i ? "_" + i : "");
+                const candidate =
+                  i === 0 && attempt === 0
+                    ? base
+                    : base.slice(0, 32 - ending.length) + ending;
+                const taken = await this.database.query(
+                  "SELECT 1 FROM users WHERE normalized_handle = $1 AND id <> $2",
+                  [candidate, user.id],
+                );
+                if (!taken.rows.length) {
+                  handle = candidate;
+                  break;
+                }
+              }
+              if (!handle)
+                throw new CatalogConflictError("A handle is unavailable.");
+            }
+            const updated = await this.database.query<DbRow>(
+              `UPDATE users SET display_name = $2,
+                 handle = COALESCE($3, handle),
+                 normalized_handle = COALESCE($3, normalized_handle),
+                 profile_pending = false, updated_at = $4
+               WHERE id = $1 AND (profile_pending OR display_name IS DISTINCT FROM $2)
+               RETURNING *`,
+              [user.id, username, handle, this.now().toISOString()],
+            );
+            return {
+              user: mapUser(updated.rows[0] ?? user),
+              generation: Number(user.admission_generation),
+            };
+          }
+          return {
+            user: mapUser(user),
+            generation: Number(user.admission_generation),
+          };
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error) || attempt === 7) throw error;
+      }
+    }
+    throw new CatalogConflictError("A handle is unavailable.");
+  }
+
+  /**
+   * Only a server-verified, current admitted session can link. Lock the
+   * durable session revocation relation before the canonical account row so
+   * a concurrent logout cannot commit between the fence and our commit.
+   * Existing authority and verified email rows are never modified.
+   */
+  async linkDiscordIdentity(
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+    observation: DiscordIdentityObservation,
+    stillHeld: () => boolean = () => true,
+  ): Promise<void> {
+    const verified = DiscordIdentityObservationSchema.parse(observation);
+    const discordId = verified.subject.slice("discord:".length);
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      !actor.externalSubject.startsWith("cognito:")
+    )
+      throw new AuthenticationError("Sign in to continue.");
+    await this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE browser_session_revocations IN SHARE MODE",
+      );
+      if (await this.isBrowserSessionRevoked(sessionKeyDigest))
+        throw new AuthenticationError("Sign in to continue.");
+      const locked = await this.database.query(
+        `SELECT id FROM users WHERE id = $1 AND external_subject = $2
+         AND admission_generation = $3 AND NOT admission_disabled AND NOT profile_pending FOR UPDATE`,
+        [actor.userId, actor.externalSubject, generation],
+      );
+      if (!locked.rows[0] || !stillHeld())
+        throw new AuthenticationError("Sign in to continue.");
+      if (
+        await this.hasConflictingDiscordCanonical(
+          verified.subject,
+          actor.userId,
+        )
+      )
+        throw new CatalogConflictError(
+          "That Discord account is already connected.",
+        );
+      await this.database.query(
+        `INSERT INTO discord_account_identities (discord_id, user_id, username, observed_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [discordId, actor.userId, verified.username, verified.observedAt],
+      );
+      // Both uniqueness constraints may cause the insert to lose. Never
+      // overwrite the winner; only the exact existing pair is idempotent.
+      const claimed = await this.database.query(
+        "SELECT 1 FROM discord_account_identities WHERE discord_id = $1 AND user_id = $2 FOR UPDATE",
+        [discordId, actor.userId],
+      );
+      if (!claimed.rows[0])
+        throw new CatalogConflictError(
+          "That Discord account is already connected.",
+        );
+      await this.observeDiscordUsername(discordId, actor.userId, verified);
+      // The route's browser lease can expire while waiting for a row lock.
+      // Refuse inside this transaction, so even a new mapping rolls back.
+      if (!stillHeld()) throw new AuthenticationError("Sign in to continue.");
+    });
+  }
+
+  private async hasConflictingDiscordCanonical(
+    subject: string,
+    userId: string,
+  ): Promise<boolean> {
+    const result = await this.database.query(
+      "SELECT 1 FROM users WHERE external_subject = $1 AND id <> $2",
+      [subject, userId],
+    );
+    return result.rows.length !== 0;
+  }
+
+  private async observeDiscordUsername(
+    discordId: string,
+    userId: string,
+    observation: DiscordIdentityObservation,
+  ): Promise<void> {
+    // Equal-time observations retain the first committed value. A delayed
+    // response cannot overwrite a newer name or change identity/authority.
+    await this.database.query(
+      `UPDATE discord_account_identities SET username = $3, observed_at = $4
+       WHERE discord_id = $1 AND user_id = $2 AND observed_at < $4`,
+      [discordId, userId, observation.username, observation.observedAt],
+    );
+  }
+
+  /** Check on every Discord session admission, before and after refresh. */
+  async isDiscordSessionAdmitted(
+    subject: string,
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+  ): Promise<boolean> {
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      (actor.externalSubject !== subject &&
+        !actor.externalSubject.startsWith("cognito:"))
+    )
+      return false;
+    const parsed = DiscordIdentityObservationSchema.safeParse({
+      subject,
+      username: "unused",
+      observedAt: "2000-01-01T00:00:00Z",
+    });
+    if (!parsed.success) return false;
+    const result = await this.database.query(
+      `SELECT 1 FROM users u JOIN discord_account_identities d ON d.user_id = u.id
+       WHERE d.discord_id = $1 AND u.id = $2 AND u.external_subject = $3
+         AND u.admission_generation = $4 AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $5)
+         AND NOT EXISTS (SELECT 1 FROM users conflict WHERE conflict.external_subject = $6 AND conflict.id <> u.id)`,
+      [
+        subject.slice("discord:".length),
+        actor.userId,
+        actor.externalSubject,
+        generation,
+        sessionKeyDigest,
+        subject,
+      ],
+    );
+    return result.rows.length !== 0;
   }
 
   /** An idempotent durable fence independent of the local session vault.
@@ -2270,6 +2553,7 @@ export class SharedProjectCatalog {
     await this.transaction(async () => {
       const result = await this.database.query<DbRow>(
         `SELECT er.*, j.state,
+                ${exportRightsBasisSelect},
                 export_success.result_json AS export_success_result_json,
                 cancel_clip.export_status AS cancel_clip_export_status,
                 delivery.accepted_at AS delivery_accepted_at,
@@ -4207,6 +4491,17 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     let lineageId: string = randomUUID();
     await this.transaction(async () => {
+      const paidProvider = await this.database.query(
+        "SELECT 1 FROM language_service_providers WHERE id = $1",
+        [request.identity.provider],
+      );
+      if (
+        paidProvider.rows[0] &&
+        // A finished translation is only read again.
+        !(await this.findDerivedTranslationLineage(request.identity))
+          ?.active_version_id
+      )
+        await requireConfirmedRightsBasis(this.database, projectId);
       const inserted = await this.database.query<DbRow>(
         `INSERT INTO transcript_translation_lineages
            (id, project_id, video_id, base_transcript_version_id,
@@ -7118,6 +7413,11 @@ export class SharedProjectCatalog {
     const jobId = randomUUID();
     const now = this.now().toISOString();
     await this.transaction(async () => {
+      // Hold the basis steady until the new export is counted by a later change.
+      await this.database.query(
+        "SELECT id FROM projects WHERE id = $1 FOR KEY SHARE",
+        [projectId],
+      );
       await this.authorizeLocked(actor, projectId, "write");
       const lockedClip = await this.database.query<DbRow>(
         `SELECT * FROM clip_candidates
@@ -7137,6 +7437,10 @@ export class SharedProjectCatalog {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
       }
+      const rightsBasisVersion = await requireConfirmedRightsBasis(
+        this.database,
+        projectId,
+      );
       const clip = mapClipCandidate(
         lockedClip.rows[0],
         await this.loadClipTags(clipId),
@@ -7302,8 +7606,8 @@ export class SharedProjectCatalog {
             (id, job_id, clip_id, project_id, mode, video_snapshot,
             selection_snapshot, source_language_class, subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
-            created_at, updated_at)
-         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
+            created_at, updated_at, rights_basis_version)
+         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)`,
         [
           requestId,
           jobId,
@@ -7319,6 +7623,7 @@ export class SharedProjectCatalog {
           actor.userId,
           input.requestOrigin ?? "selection_action",
           now,
+          rightsBasisVersion,
         ],
       );
       const queued = await this.database.query<{ version: number }>(
@@ -7404,6 +7709,10 @@ export class SharedProjectCatalog {
         batchId = String(existing.rows[0].id);
         return;
       }
+      const rightsBasisVersion = await requireConfirmedRightsBasis(
+        this.database,
+        projectId,
+      );
 
       const resolvedItems: Array<{
         clip: ClipCandidate;
@@ -7592,9 +7901,9 @@ export class SharedProjectCatalog {
               subtitle_tracks_snapshot, preset_snapshot,
               source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
               batch_item_id,
-              created_at, updated_at)
+              created_at, updated_at, rights_basis_version)
          VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10,
-                   $11, $12, $13, $14, $15, $15)`,
+                   $11, $12, $13, $14, $15, $15, $16)`,
           [
             requestId,
             jobId,
@@ -7613,6 +7922,7 @@ export class SharedProjectCatalog {
             resolved.input.requestOrigin ?? "selection_action",
             batchItemId,
             now,
+            rightsBasisVersion,
           ],
         );
         await this.database.query(
@@ -7899,13 +8209,14 @@ export class SharedProjectCatalog {
             subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, retry_of_request_id,
             retry_ordinal, retry_idempotency_key, request_origin, batch_item_id,
-            created_at, updated_at)
+            created_at, updated_at, rights_basis_version)
          SELECT $1, $2, parent.clip_id, parent.project_id, parent.mode,
                 parent.video_snapshot, parent.selection_snapshot,
                 parent.source_language_class, parent.subtitle_tracks_snapshot,
                 parent.preset_snapshot, parent.source_rights_snapshot,
                 parent.resolved_settings_snapshot, $3, parent.id, $4, $5,
-                parent.request_origin, parent.batch_item_id, $6, $6
+                parent.request_origin, parent.batch_item_id, $6, $6,
+                parent.rights_basis_version
          FROM export_requests parent
          WHERE parent.id = $7
          ON CONFLICT DO NOTHING
@@ -8231,6 +8542,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     names = false,
+    inviteeNames = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -8250,9 +8562,13 @@ export class SharedProjectCatalog {
     );
     const result = await this.database.query<DbRow>(
       `${projectInvitationSelect}
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
        WHERE pi.project_id = $1
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
-      [projectId],
+      [projectId, actor.userId, actor.externalSubject],
     );
     const emails = names
       ? await this.invitedEmails(actor, projectId)
@@ -8260,7 +8576,18 @@ export class SharedProjectCatalog {
     return result.rows.map((row) => {
       const invitation = mapProjectInvitation(row);
       const invitedEmail = emails?.get(invitation.id);
-      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+      return {
+        ...invitation,
+        ...(names && inviteeNames
+          ? {
+              invitee: {
+                ...invitation.invitee,
+                displayName: String(row.invitee_display_name),
+              },
+            }
+          : {}),
+        ...(invitedEmail ? { invitedEmail } : {}),
+      };
     });
   }
 
@@ -8926,7 +9253,7 @@ export class SharedProjectCatalog {
           throw new CatalogConflictError("The project version is stale.");
         }
         const now = this.now().toISOString();
-        let event: ProjectGovernanceEvent["eventType"];
+        let event: ProjectGovernanceEvent["eventType"] | undefined;
         let targetId: string | undefined;
         let selfRemovalReceipt: ProjectSummary | undefined;
         if (action.type === "convert_to_shared") {
@@ -8977,7 +9304,7 @@ export class SharedProjectCatalog {
               prepare,
             );
             event = "member_removed";
-          } else {
+          } else if (
             await this.mutateMember(
               tx,
               projectId,
@@ -8987,18 +9314,20 @@ export class SharedProjectCatalog {
               now,
               { operation: "change_role", role: action.role },
               prepare,
-            );
+            )
+          ) {
             event = "member_role_changed";
           }
         }
-        await insertGovernanceEvent(
-          tx,
-          projectId,
-          event,
-          actor.userId,
-          targetId,
-          now,
-        );
+        if (event)
+          await insertGovernanceEvent(
+            tx,
+            projectId,
+            event,
+            actor.userId,
+            targetId,
+            now,
+          );
         await tx.query(
           "UPDATE projects SET version = version + 1, updated_at = $2 WHERE id = $1",
           [projectId, now],
@@ -9519,6 +9848,38 @@ export class SharedProjectCatalog {
     return (await this.listProjectMembers(actor, projectId)).map((member) =>
       ProjectMemberDetailsSchema.parse(member),
     );
+  }
+
+  /** Authoring notice attribution for the signed-in person's current role. */
+  async getOwnRoleChangedBy(
+    actor: AuthenticatedActor,
+    projectId: string,
+    membershipVersion: number,
+  ): Promise<{ roleChangedBy: string | null }> {
+    const { rows } = await this.database.query<{ display_name: string | null }>(
+      `SELECT changer.display_name
+       FROM project_members member
+       JOIN users caller ON caller.id = member.user_id
+       LEFT JOIN LATERAL (
+         SELECT CASE WHEN count(*) = 1 THEN (array_agg(e.actor_user_id))[1] END AS actor_id
+         FROM project_governance_audit_events e
+         WHERE member.version = $4
+           AND e.project_id = member.project_id AND e.target_user_id = member.user_id
+           AND e.event_type = 'member_role_changed'
+           AND e.target_member_version = member.version
+       ) event ON true
+       LEFT JOIN project_members changer_member
+         ON changer_member.project_id = member.project_id
+        AND changer_member.user_id = event.actor_id
+       LEFT JOIN users changer ON changer.id = changer_member.user_id
+         AND NOT changer.admission_disabled AND NOT changer.profile_pending
+       WHERE member.project_id = $1 AND caller.id = $2 AND caller.external_subject = $3
+         AND NOT caller.admission_disabled AND NOT caller.profile_pending`,
+      [projectId, actor.userId, actor.externalSubject, membershipVersion],
+    );
+    if (!rows[0])
+      throw new AuthorizationError("You do not have access to this project.");
+    return { roleChangedBy: rows[0].display_name?.trim() || null };
   }
 
   private memberEmailCutoff() {
@@ -10171,6 +10532,142 @@ export class SharedProjectCatalog {
       );
       return response;
     });
+  }
+
+  async getProjectRightsBasis(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ProjectRightsBasis> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return this.loadProjectRightsBasis(projectId);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  /** The first confirmation and every later change are the same command. */
+  async updateProjectRightsBasis(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: UpdateProjectRightsBasisRequest,
+  ) {
+    await this.requireRegistered(actor);
+    const command = UpdateProjectRightsBasisRequestSchema.parse(input);
+    const now = this.now().toISOString();
+    return this.transaction(async () => {
+      requirePermission(
+        await lockPaidServiceMembership(this.database, projectId, actor.userId),
+        "manage_project",
+      );
+      await this.requireActiveProject(projectId);
+      const replay = await this.readGovernanceReplay(
+        actor,
+        projectId,
+        command.idempotencyKey,
+        "rights_basis_set",
+        command,
+      );
+      if (replay !== undefined)
+        return UpdateProjectRightsBasisResponseSchema.parse(replay);
+      const current = await this.loadProjectRightsBasis(projectId);
+      if (command.expectedVersion !== current.version) {
+        throw new CatalogConflictError(
+          "Another Producer changed the rights basis; reload before trying again.",
+        );
+      }
+      if (
+        command.expectedExportsCovered !== undefined &&
+        command.expectedExportsCovered !== current.exportsCovered
+      ) {
+        throw new ProjectRightsBasisExportCountChangedError();
+      }
+      if (command.basis !== current.basis) {
+        await this.database.query(
+          `INSERT INTO project_rights_bases
+             (project_id, version, basis, confirmed_by, confirmed_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [projectId, current.version + 1, command.basis, actor.userId, now],
+        );
+        await this.database.query(
+          `UPDATE projects
+           SET rights_basis_version = $1, updated_at = $2 WHERE id = $3`,
+          [current.version + 1, now, projectId],
+        );
+      }
+      const result = {
+        ...(await this.loadProjectRightsBasis(projectId)),
+        previousExportsCovered: current.exportsCovered,
+      };
+      await this.storeGovernanceCommand(
+        actor,
+        projectId,
+        command.idempotencyKey,
+        "rights_basis_set",
+        command,
+        result,
+        now,
+      );
+      return result;
+    });
+  }
+
+  /** Refuses before any provider, limit or video lookup. The write repeats it. */
+  async requireRightsBasisForBatchOptions(
+    actor: AuthenticatedActor,
+    projectId: string,
+    options: BatchOptions,
+  ): Promise<void> {
+    if (!isPaidBatch(options)) return;
+    await this.authorize(actor, projectId, "read");
+    await this.requireActiveProject(projectId);
+    await requireConfirmedRightsBasis(this.database, projectId);
+  }
+
+  private async requireRightsBasisForBatchRestart(
+    projectId: string,
+    batchId: string,
+    jobIds: string[],
+  ): Promise<void> {
+    // A retry can recover an active provider operation or publish a result
+    // the job already paid for. Each new provider operation still checks rights.
+    if (jobIds.length) {
+      const { rows: jobs } = await this.database.query<{
+        id: string;
+        translation_provider: string | null;
+      }>(
+        `SELECT id, payload->'translationConsent'->>'provider' AS translation_provider
+         FROM jobs WHERE project_id = $1 AND id = ANY($2::uuid[])`,
+        [projectId, jobIds],
+      );
+      const operationsByJob = jobs.map(({ id, translation_provider }) => [
+        id,
+        ...(translation_provider
+          ? [
+              deterministicProviderOperationId(
+                id,
+                "translation",
+                translation_provider,
+              ),
+            ]
+          : []),
+      ]);
+      const { rows } = await this.database.query<{ id: string }>(
+        `SELECT id FROM cloud_provider_operations
+         WHERE id = ANY($2::uuid[])
+           AND (project_id = $1 OR project_id IS NULL)
+           AND (state IN ('staging', 'submitted', 'running') OR result IS NOT NULL)`,
+        [projectId, operationsByJob.flat()],
+      );
+      const recoverable = new Set(rows.map(({ id }) => id));
+      if (
+        jobs.length === jobIds.length &&
+        operationsByJob.every((ids) => ids.some((id) => recoverable.has(id)))
+      )
+        return;
+    }
+    await requireRightsBasisForBatch(this.database, projectId, batchId);
   }
 
   async listProjectKeywords(
@@ -14915,6 +15412,8 @@ export class SharedProjectCatalog {
       }
       let transcriptionGrantId: string | undefined;
       let translationGrantId: string | undefined;
+      if (isPaidBatch(input.options))
+        await requireConfirmedRightsBasis(tx, input.projectId);
       const consents = batchProviderConsents(input.options);
       if (
         input.paidStart &&
@@ -15672,6 +16171,9 @@ export class SharedProjectCatalog {
             "The transcription job is no longer failed; reload it before retrying.",
           );
         }
+        await this.requireRightsBasisForBatchRestart(projectId, batchId, [
+          String(item.job_id),
+        ]);
         await this.recordPilotAdmission(
           String(item.job_id),
           projectId,
@@ -15899,6 +16401,16 @@ export class SharedProjectCatalog {
           [updatedAt, batchId],
         );
       } else if (command.action === "resume") {
+        const queued = await this.database.query<{ job_id: string }>(
+          `SELECT DISTINCT job_id FROM transcription_batch_items
+           WHERE batch_id = $1 AND state = 'queued' AND job_id IS NOT NULL`,
+          [batchId],
+        );
+        await this.requireRightsBasisForBatchRestart(
+          projectId,
+          batchId,
+          queued.rows.map((row) => row.job_id),
+        );
         dispatchStatus = "active";
         await this.database.query(
           `UPDATE jobs j
@@ -15994,12 +16506,17 @@ export class SharedProjectCatalog {
         }
       } else if (command.action === "retry_failed") {
         dispatchStatus = "active";
-        const retryJobs = await this.database.query<DbRow>(
+        const retryJobs = await this.database.query<{ job_id: string }>(
           `SELECT DISTINCT job_id
            FROM transcription_batch_items
            WHERE batch_id = $1 AND state = 'failed'
              AND error_retryable = true AND job_id IS NOT NULL`,
           [batchId],
+        );
+        await this.requireRightsBasisForBatchRestart(
+          projectId,
+          batchId,
+          retryJobs.rows.map((row) => row.job_id),
         );
         // Cancellation is not a general resume operation. Only an explicit
         // retry of a retained retryable failure may reactivate a canceled batch.
@@ -16122,6 +16639,9 @@ export class SharedProjectCatalog {
             : "Only an approved hosted batch can be revoked.",
         );
       }
+      // Approval is what lets hosted work start spending.
+      if (command.action === "approve")
+        await requireConfirmedRightsBasis(this.database, projectId);
 
       const nextState = command.action === "approve" ? "approved" : "revoked";
       const updated = await this.database.query<DbRow>(
@@ -21326,6 +21846,11 @@ export class SharedProjectCatalog {
         "Only language-confirmation items can be explicitly requeued.",
       );
     }
+    await requireRightsBasisForBatch(
+      this.database,
+      input.projectId,
+      String(item.batch_id),
+    );
     const creatorReportedLanguage = LanguageTagSchema.safeParse(
       item.source_language,
     );
@@ -22042,6 +22567,46 @@ export class SharedProjectCatalog {
     });
   }
 
+  private async loadProjectRightsBasis(
+    projectId: string,
+  ): Promise<ProjectRightsBasis> {
+    const result = await this.database.query<DbRow>(
+      `SELECT p.rights_basis_version, rights.basis, rights.confirmed_by,
+              rights.confirmed_at, users.handle, users.display_name,
+              (SELECT count(*)::integer FROM export_requests er
+               WHERE er.project_id = p.id
+                 AND er.rights_basis_version = p.rights_basis_version
+                 AND er.retry_of_request_id IS NULL) AS exports_covered
+       FROM projects p
+       LEFT JOIN project_rights_bases rights
+         ON rights.project_id = p.id
+        AND rights.version = p.rights_basis_version
+       LEFT JOIN users ON users.id = rights.confirmed_by
+       WHERE p.id = $1`,
+      [projectId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new CatalogNotFoundError("Project not found.");
+    const version = Number(row.rights_basis_version);
+    return ProjectRightsBasisSchema.parse({
+      projectId,
+      version,
+      state: version > 0 ? "confirmed" : "not_confirmed",
+      ...(version > 0
+        ? {
+            basis: row.basis,
+            confirmedBy: {
+              userId: row.confirmed_by,
+              handle: row.handle,
+              displayName: row.display_name,
+            },
+            confirmedAt: iso(row.confirmed_at),
+          }
+        : {}),
+      exportsCovered: Number(row.exports_covered),
+    });
+  }
+
   private async loadProjectLocalProcessingStatus(
     projectId: string,
   ): Promise<ProjectLocalProcessingStatus> {
@@ -22402,6 +22967,8 @@ export class SharedProjectCatalog {
     transcriptionGrantId?: string,
     translationGrantId?: string,
   ): Promise<void> {
+    if (isPaidBatch(options))
+      await requireConfirmedRightsBasis(this.database, projectId);
     await this.database.query(
       `INSERT INTO transcription_batches
          (id, project_id, name, target_language, execution_location,
@@ -24231,30 +24798,62 @@ export class SharedProjectCatalog {
   }): Promise<void> {
     const handles = [
       ...new Set(
-        [...input.body.matchAll(/@([a-z][a-z0-9_]{2,31})/giu)].map((match) =>
+        [...input.body.matchAll(/@([a-z0-9_.]{2,})/giu)].map((match) =>
           match[1]!.normalize("NFKC").toLocaleLowerCase("en-US"),
         ),
       ),
     ].slice(0, 50);
-    const mentions = handles.length
+    // Prefer a real expanded handle, then sentence punctuation, then the
+    // prefix that the old mention grammar would have recognized. Newly
+    // recognized text (e.g. @12:34) is not a mention if no handle resolves.
+    const tokens = handles.map((handle) => ({
+      legacy: /^[a-z][a-z0-9_]{2,31}/u.exec(handle)?.[0],
+      candidates: [
+        handle,
+        handle.replace(/\.$/u, ""),
+        handle.replace(/\.+$/u, ""),
+      ],
+    }));
+    const candidates = [
+      ...new Set(
+        tokens.flatMap(({ legacy, candidates }) =>
+          legacy ? [...candidates, legacy] : candidates,
+        ),
+      ),
+    ];
+    const matches = candidates.length
       ? await this.database.query<DbRow>(
           `SELECT user_record.id, user_record.handle,
-                  user_record.display_name, member.user_id AS member_user_id
+                  user_record.normalized_handle, user_record.display_name,
+                  member.user_id AS member_user_id
            FROM users user_record
            LEFT JOIN project_members member
              ON member.project_id = $1 AND member.user_id = user_record.id
            WHERE user_record.normalized_handle = ANY($2::text[])`,
-          [input.projectId, handles],
+          [input.projectId, candidates],
         )
       : { rows: [] as DbRow[] };
-    if (
-      mentions.rows.length !== handles.length ||
-      mentions.rows.some((row) => !row.member_user_id)
-    ) {
-      throw new CatalogInvalidRequestError(
-        "Every @mention must resolve to a current member of this project.",
-      );
+    const byHandle = new Map(
+      matches.rows.map((row) => [row.normalized_handle, row]),
+    );
+    const selected: DbRow[] = [];
+    for (const { legacy, candidates } of tokens) {
+      const row =
+        candidates.map((handle) => byHandle.get(handle)).find(Boolean) ??
+        (legacy ? byHandle.get(legacy) : undefined);
+      if (!row && !legacy) continue;
+      // Preserve rejection of old-style unresolved mentions and known
+      // non-members. Never fall back from a real non-member to a member.
+      if (!row?.member_user_id) {
+        throw new CatalogInvalidRequestError(
+          "Every @mention must resolve to a current member of this project.",
+        );
+      }
+      selected.push(row);
     }
+    const mentions = {
+      rows: [...new Map(selected.map((row) => [row.id, row])).values()],
+    };
     await this.database.query(
       "DELETE FROM clip_comment_mentions WHERE comment_id = $1",
       [input.commentId],
@@ -24550,6 +25149,14 @@ export class SharedProjectCatalog {
         })
       : this.database.transaction(action);
   }
+}
+
+/** Local speech recognition and local translation are free and never gated. */
+function isPaidBatch(options: BatchOptions): boolean {
+  return (
+    options.transcriptionExecutionPolicy?.execution === "cloud" ||
+    options.translationConsent !== undefined
+  );
 }
 
 const maximumWordTimingAttempts = 3;
@@ -25635,6 +26242,14 @@ function mapLoggedExportRequest(row: DbRow): ExportRequest {
     ...(row.source_rights_snapshot
       ? { sourceRights: row.source_rights_snapshot }
       : {}),
+    ...(row.rights_basis
+      ? {
+          rightsBasis: {
+            version: Number(row.rights_basis_version),
+            basis: row.rights_basis,
+          },
+        }
+      : {}),
     ...(row.subtitle_tracks_snapshot
       ? { subtitleTracks: row.subtitle_tracks_snapshot }
       : {}),
@@ -26186,8 +26801,10 @@ async function insertGovernanceEvent(
 ): Promise<void> {
   await database.query(
     `INSERT INTO project_governance_audit_events
-       (id, project_id, event_type, actor_user_id, target_user_id, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
+       (id, project_id, event_type, actor_user_id, target_user_id, created_at, target_member_version)
+     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $3 = 'member_role_changed' THEN (
+       SELECT version FROM project_members WHERE project_id = $2 AND user_id = $5
+     ) END)`,
     [
       randomUUID(),
       projectId,

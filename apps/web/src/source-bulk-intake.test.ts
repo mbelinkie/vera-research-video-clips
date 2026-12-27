@@ -11,11 +11,12 @@ import {
   canReturnToSearch,
   bulkAdmissionAction,
   createBulkSources,
-  isDefiniteBulkQuotaRefusal,
+  isDefiniteBulkRefusal,
   preflightBulkSources,
   preflightSearchPicks,
   ordinaryYouTubeOptions,
   submitOrdinaryYouTube,
+  VideoNotFoundError,
   singleAdmissionAction,
 } from "./source-bulk-intake.ts";
 import {
@@ -525,7 +526,7 @@ describe("canonical bulk intake", () => {
       code: "transcription_queue_limit",
       message,
     });
-    expect(isDefiniteBulkQuotaRefusal(error)).toBe(true);
+    expect(isDefiniteBulkRefusal(error)).toBe(true);
     expect(request).toHaveBeenCalledTimes(1);
     await expect(submit()).resolves.toMatchObject({ batch: { id: batchId } });
     expect(request).toHaveBeenCalledTimes(2);
@@ -535,13 +536,38 @@ describe("canonical bulk intake", () => {
     new ResearchRequestError(429, "Quota"),
     new ResearchRequestError(429, "Quota", "another_code"),
     new ResearchRequestError(503, "Quota", "transcription_queue_limit"),
+    new ResearchRequestError(409, "Changed", "conflict"),
+    new ResearchRequestError(500, "Rights", "rights_basis_required"),
     { status: 429, code: "transcription_queue_limit" },
   ])(
     "does not treat ambiguous errors as definite quota refusals %#",
     (error) => {
-      expect(isDefiniteBulkQuotaRefusal(error)).toBe(false);
+      expect(isDefiniteBulkRefusal(error)).toBe(false);
     },
   );
+  it("shows the rights basis refusal and knows nothing was admitted", async () => {
+    const message =
+      "A Producer must confirm this project's rights basis before paid online work or media export.";
+    const request = vi.fn<ResearchRequest>().mockResolvedValue(
+      Response.json(
+        {
+          error: { code: "rights_basis_required", message, retryable: false },
+        },
+        { status: 409 },
+      ),
+    );
+    const error = await createBulkSources(
+      request,
+      projectId,
+      "Research batch",
+      inputs,
+      options,
+      reviewed,
+      signal(),
+    ).catch((error: unknown) => error);
+    expect(error).toMatchObject({ message });
+    expect(isDefiniteBulkRefusal(error)).toBe(true);
+  });
   it("refuses a mismatched batch receipt without automatically retrying", async () => {
     const request = vi.fn<ResearchRequest>().mockResolvedValue(
       Response.json({
@@ -624,8 +650,38 @@ describe("ordinary single-link admission", () => {
       ...directOptions,
       name: "Immediate review",
       inputs: [url],
+      directAdd: true,
     });
   });
+  it.each([
+    [422, "direct_youtube_metadata_unavailable", true],
+    [422, "metadata_lookup_failed", false],
+    [503, "direct_youtube_metadata_unavailable", false],
+    [422, undefined, false],
+  ] as const)(
+    "recognizes only the typed atomic refusal (%s, %s)",
+    async (status, code, definite) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValue(
+          Response.json(
+            { error: { code, message: "Video unavailable", retryable: false } },
+            { status },
+          ),
+        );
+      const attempt = submitOrdinaryYouTube(
+        request,
+        projectId,
+        url,
+        directOptions,
+        signal(),
+      );
+      await expect(attempt).rejects.toBeInstanceOf(
+        definite ? VideoNotFoundError : ResearchRequestError,
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
   it("requires explicit review for cloud execution or translation consent", async () => {
     const cloud = {
       schemaVersion: 1 as const,

@@ -17,6 +17,7 @@ import {
   RefreshRefusedError,
   type IdentityProvider,
   type VerifiedTokens,
+  type DiscordVerifiedTokens,
 } from "./provider.ts";
 import { createBrowserAuth, type BrowserAuthOptions } from "./routes.ts";
 import { createFileSessionVault } from "./session-vault.ts";
@@ -502,4 +503,67 @@ it("does not report success or clear cookies when durable revocation is unavaila
   const restarted = boot();
   expect((await read(restarted, cookie)).json()).toEqual(signedOut);
   await restarted.close();
+});
+
+it("restores mixed provider sessions without merging email and discards Discord authority when switched off", async () => {
+  const { path, provider, clock } = await fixture();
+  const actor = {
+    userId: "f530c136-7fdc-4f8d-9ff4-f73464171b31",
+    externalSubject: "cognito:alice",
+  };
+  const discordToken: DiscordVerifiedTokens = {
+    provider: "discord",
+    subject: "discord:9007199254740993",
+    username: "alice.discord",
+    accessToken: "discord-private-access",
+    refreshToken: "discord-private-refresh",
+    expiresAtMs: 90 * day,
+  };
+  const discordProvider: IdentityProvider<DiscordVerifiedTokens> = {
+    authorizeUrl: () => "",
+    logoutUrl: () => "/",
+    exchange: async () => discordToken,
+    refresh: async () => discordToken,
+    revoke: vi.fn(async () => {}),
+  };
+  const boot = (enabled: boolean) =>
+    new MemorySessionStore(
+      provider,
+      () => clock.now,
+      30 * day,
+      30 * day,
+      1000,
+      createFileSessionVault({ path, keyMaterial: "mixed-fixture" }),
+      undefined,
+      enabled ? discordProvider : undefined,
+    );
+  const initial = boot(true);
+  const cognito = initial.create(
+    {
+      subject: actor.externalSubject,
+      accessToken: "cognito-private",
+      refreshToken: "cognito-refresh",
+      expiresAtMs: 90 * day,
+      verifiedEmail: "alice@example.test",
+    },
+    1,
+    4,
+  );
+  const discord = initial.create(discordToken, 2, 4, actor);
+  await initial.flush();
+  const restarted = boot(true);
+  expect(await restarted.get(discord.id)).toMatchObject({
+    subject: actor.externalSubject,
+    canonicalUserId: actor.userId,
+    tokens: { subject: discordToken.subject, provider: "discord" },
+    memberEmail: { email: null },
+  });
+  expect((await restarted.get(cognito.id))?.memberEmail.email).toBe(
+    "alice@example.test",
+  );
+  const disabled = boot(false);
+  expect(await disabled.get(discord.id)).toBeUndefined();
+  expect(await disabled.get(cognito.id)).toBeDefined();
+  await disabled.flush();
+  expect(await boot(true).get(discord.id)).toBeUndefined();
 });

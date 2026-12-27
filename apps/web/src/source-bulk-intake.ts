@@ -23,12 +23,12 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 
-/** Only this typed atomic refusal proves the named batch was not admitted. */
-export function isDefiniteBulkQuotaRefusal(error: unknown): boolean {
+/** Only these typed atomic refusals prove the named batch was not admitted. */
+export function isDefiniteBulkRefusal(error: unknown): boolean {
   return (
     error instanceof ResearchRequestError &&
-    error.status === 429 &&
-    error.code === "transcription_queue_limit"
+    ((error.status === 429 && error.code === "transcription_queue_limit") ||
+      (error.status === 409 && error.code === "rights_basis_required"))
   );
 }
 
@@ -363,13 +363,26 @@ export async function submitOrdinaryYouTube(
     ...ordinary,
     name: "Immediate review",
     inputs: [canonicalUrl],
+    directAdd: true,
   });
-  const response = await readResearch(
-    request,
-    projectPath(projectId) + "/transcription-batches",
-    CreateTranscriptionBatchResponseSchema,
-    { ...jsonWrite("POST", body), signal },
-  );
+  let response: CreateTranscriptionBatchResponse;
+  try {
+    response = await readResearch(
+      request,
+      projectPath(projectId) + "/transcription-batches",
+      CreateTranscriptionBatchResponseSchema,
+      { ...jsonWrite("POST", body), signal },
+    );
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (
+      cause instanceof ResearchRequestError &&
+      cause.status === 422 &&
+      cause.code === "direct_youtube_metadata_unavailable"
+    )
+      throw new VideoNotFoundError();
+    throw cause;
+  }
   signal.throwIfAborted();
   if (
     response.batch.name !== body.name ||
@@ -377,12 +390,6 @@ export async function submitOrdinaryYouTube(
   )
     throw new ResearchScopeError("Created batch does not match the request.");
   verifyOptions(ordinary, response.batch);
-  if (
-    response.batch.projectId === projectId &&
-    response.items.length === 1 &&
-    response.items[0]?.status === "metadata-failed"
-  )
-    throw new VideoNotFoundError();
   verifyAdmittedYouTubeIdentity(projectId, canonicalUrl, response);
   return response;
 }

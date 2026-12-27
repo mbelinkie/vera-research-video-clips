@@ -46,12 +46,21 @@ export async function gateway(origin, path, body, key) {
       )
         throw new Error(message);
     }
+    const pdf = path.endsWith("/pdf");
     const messages = {
       401: "Connect the extension to VERA in Settings.",
       403: "You do not have permission for this action.",
       409: "This capture conflicts with an earlier save.",
-      413: "This capture exceeds the upload size limit.",
-      422: "The video details are unavailable. Try again later.",
+      413: pdf
+        ? "This PDF is over the 20 MB limit."
+        : "This capture exceeds the upload size limit.",
+      422: pdf
+        ? "VERA couldn't open this PDF. Download it, then add the file in Research."
+        : "The video details are unavailable. Try again later.",
+      ...(pdf && {
+        400: "VERA couldn't open this PDF. Download it, then add the file in Research.",
+        504: "VERA couldn't open this PDF. Download it, then add the file in Research.",
+      }),
       429: "VERA is busy. Try again shortly.",
     };
     throw Object.assign(

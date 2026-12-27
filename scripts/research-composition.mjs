@@ -441,6 +441,11 @@ export function loadCoverage(
 const isSha = (value) =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 
+const isGitHubLogin = (value) =>
+  typeof value === "string" &&
+  value.length <= 39 &&
+  /^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(value);
+
 // GitHub PR Check builds a merge commit. Keep its actual identity and
 // bind both ordered parents to the event instead of relabeling the pixels.
 export function captureIdentity(sha, parents, prHead, prBase) {
@@ -473,13 +478,14 @@ export function captureWorkflowIdentity(sha, parents, prHead, workflowSha) {
 
 // A finish-lane receipt is separate from a machine geometry report. The
 // caller supplies the independently determined affected areas and exact
-// checkout SHA; a receipt cannot declare its own scope or approve itself.
+// checkout SHA and the authenticated PR author's login.
 export function reviewFailures(
   manifest,
   report,
   affected,
   receipt,
   sha,
+  prAuthor,
   merge,
 ) {
   const errors = [];
@@ -507,8 +513,17 @@ export function reviewFailures(
     return [
       "report and review receipt must match the exact checkout SHA and authenticated PR head/base linkage",
     ];
-  if (!receipt.reviewer || receipt.imageCapable !== true)
-    errors.push("independent image-capable reviewer required");
+  if (
+    typeof prAuthor !== "string" ||
+    !isGitHubLogin(prAuthor.replace(/\[bot\]$/i, ""))
+  )
+    return ["caller must supply a valid PR author GitHub login"];
+  if (!isGitHubLogin(receipt.reviewer) || receipt.imageCapable !== true)
+    errors.push(
+      "independent image-capable reviewer with a valid GitHub login required",
+    );
+  else if (receipt.reviewer.toLowerCase() === prAuthor.toLowerCase())
+    errors.push("composition reviewer must differ from the PR author");
   if (!receipt.artifact || !Array.isArray(receipt.cases))
     return [...errors, "artifact and reviewed cases required"];
   for (const id of new Set(affected)) {

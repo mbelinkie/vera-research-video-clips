@@ -240,6 +240,77 @@ describe("transcript words", () => {
     });
   });
 
+  /** Automatic captions where YouTube timed only the words not in `untimed`. */
+  function partlyTimed(untimed: number[]) {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "estimated";
+    raw.track.source = "youtube-auto";
+    raw.tokens = raw.tokens.map((token, i) => {
+      const { startMs: _startMs, endMs: _endMs, ...rest } = token;
+      return untimed.includes(i)
+        ? rest
+        : { ...token, endTiming: "derived" as const };
+    });
+    return raw;
+  }
+
+  it("seeks to the caption words that have a start when others in the line have none", () => {
+    const raw = partlyTimed([1]);
+    const text = transcriptText(raw);
+    expect([0, 1, 2, 3].map((i) => seekTarget(text, i))).toEqual([
+      14_000, 14_000, 14_600, 14_900,
+    ]);
+    // Still estimated: no word is shown as playing or called measured.
+    expect(text.wordTimed).toBe(false);
+    expect(text.W.some((word) => word.measured)).toBe(false);
+    expect(wordAtTime(text, 14.7)).toBe(-1);
+    expect(selectionFromCaptureWords(raw, text, 2, 3)).toMatchObject({
+      transcriptStartMs: 14_600,
+      timingPrecision: "estimated",
+      endTiming: "derived",
+    });
+    // An untimed end word keeps the line's range.
+    expect(selectionFromCaptureWords(raw, text, 1, 2)).toMatchObject({
+      transcriptStartMs: 14_000,
+      transcriptEndMs: 15_200,
+      timingPrecision: "estimated",
+    });
+  });
+
+  it("keeps a missed word's caption start after word timing, without calling it measured", () => {
+    const raw = partlyTimed([1]);
+    raw.track.timingPrecision = "cue";
+    raw.track.alignment = {
+      artifactId: "fixture",
+      fingerprint: "c".repeat(64),
+      sourceContentSha256: "a".repeat(64),
+    };
+    // Word 0 was heard, word 1 never had a start, and the rest were missed,
+    // including every word of the second line.
+    raw.tokens = raw.tokens.map((token, i) => {
+      if (i === 1) return { ...token, alignmentStatus: "unaligned" as const };
+      if (i !== 0) return token;
+      const { endTiming: _endTiming, ...rest } = token;
+      return { ...rest, startMs: 14_050, alignmentStatus: "acoustic" as const };
+    });
+    const text = transcriptText(raw);
+    const first = text.W.findIndex((word) => word.t === "Heat");
+    expect([0, 1, 2, 3].map((i) => seekTarget(text, i))).toEqual([
+      14_050, 14_000, 14_600, 14_900,
+    ]);
+    expect(seekTarget(text, first + 1)).toBe(36_300);
+    expect(text.W.flatMap((word, i) => (word.measured ? [i] : []))).toEqual([
+      0,
+    ]);
+    expect(text.wordTimed).toBe(false);
+    expect(wordAtTime(text, 14.7)).toBe(-1);
+    expect(selectionFromCaptureWords(raw, text, 0, 2)).toMatchObject({
+      transcriptStartMs: 14_000,
+      transcriptEndMs: 15_200,
+      timingPrecision: "cue",
+    });
+  });
+
   it("does not follow single words from estimated automatic captions", () => {
     const raw = canonicalFixture(wordTimed());
     raw.track.timingPrecision = "estimated";

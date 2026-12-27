@@ -130,7 +130,7 @@ export const ProjectVisibilitySchema = z.enum([
 ]);
 
 export const UserHandleValidationMessage =
-  "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.";
+  "Handle must be 2–32 characters using letters, numbers, underscores, or periods (no consecutive periods).";
 
 export function normalizeUserHandle(value: string): string {
   const normalized = value
@@ -138,7 +138,7 @@ export function normalizeUserHandle(value: string): string {
     .replace(/^@/u, "")
     .normalize("NFKC")
     .toLocaleLowerCase("en-US");
-  if (!/^[a-z][a-z0-9_]{2,31}$/u.test(normalized)) {
+  if (!/^[a-z0-9_.]{2,32}$/u.test(normalized) || normalized.includes("..")) {
     throw new Error(UserHandleValidationMessage);
   }
   return normalized;
@@ -147,7 +147,7 @@ export function normalizeUserHandle(value: string): string {
 export const UserHandleSchema = z
   .string()
   .trim()
-  .min(3)
+  .min(2)
   .max(33)
   .transform((value, context) => {
     try {
@@ -160,6 +160,30 @@ export const UserHandleSchema = z
       return z.NEVER;
     }
   });
+
+/** Server-verified provider observation; never an HTTP-supplied identity. */
+export const DiscordIdentityObservationSchema = z
+  .object({
+    subject: z
+      .string()
+      .regex(/^discord:[1-9][0-9]{0,19}$/u)
+      .refine((subject) => {
+        const id = subject.slice("discord:".length);
+        return id.length < 20 || id <= "18446744073709551615";
+      }),
+    username: z
+      .string()
+      .min(1)
+      .max(160)
+      .refine(
+        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+      ),
+    observedAt: z.iso.datetime(),
+  })
+  .strict();
+export type DiscordIdentityObservation = z.infer<
+  typeof DiscordIdentityObservationSchema
+>;
 
 export const AuthenticatedActorSchema = z.object({
   userId: IdSchema,
@@ -1224,7 +1248,14 @@ export const ProjectInvitationSchema = z
     id: IdSchema,
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
-    invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    invitee: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the authorized Producer list, with the newer opt-in. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
     inviter: z
       .object({
         id: IdSchema,
@@ -1247,6 +1278,7 @@ export const ProjectInvitationSchema = z
 /** Installed apps refuse fields they do not know, so names are asked for. */
 export const ProjectInvitationListQuerySchema = z.object({
   names: z.literal("1").optional(),
+  inviteeNames: z.literal("1").optional(),
 });
 export const CreateProjectInvitationRequestSchema = z
   .object({
@@ -2839,6 +2871,58 @@ export const UpdateProjectLocalProcessingResponseSchema =
     enqueuedCount: z.number().int().min(0).max(50),
     remainingUnprocessedCount: z.number().int().nonnegative(),
   }).strict();
+
+/** The legal basis one project uses its sources under. */
+export const RightsBasisSchema = z.enum([
+  "fair_use",
+  "licensed_or_public_domain",
+  "permission_on_file",
+]);
+
+/** The one sentence a person sees when the rights basis gate refuses. */
+export const rightsBasisRequiredMessage =
+  "A Producer must confirm this project's rights basis before paid online work or media export.";
+
+/** Version 0 is not confirmed. Each confirmation or change adds a version. */
+export const ProjectRightsBasisSchema = z
+  .object({
+    projectId: IdSchema,
+    version: z.number().int().nonnegative(),
+    state: z.enum(["not_confirmed", "confirmed"]),
+    basis: RightsBasisSchema.optional(),
+    confirmedBy: ProjectVideoReviewActorSchema.optional(),
+    confirmedAt: UtcTimestampSchema.optional(),
+    /** Exports requested under the current version. Retries are not counted. */
+    exportsCovered: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(
+    (value) => {
+      const confirmed = value.state === "confirmed";
+      return (
+        value.version > 0 === confirmed &&
+        [value.basis, value.confirmedBy, value.confirmedAt].every(
+          (evidence) => (evidence !== undefined) === confirmed,
+        )
+      );
+    },
+    { message: "Rights basis evidence is present exactly when confirmed." },
+  );
+
+export const UpdateProjectRightsBasisRequestSchema = z
+  .object({
+    basis: RightsBasisSchema,
+    expectedVersion: z.number().int().nonnegative(),
+    expectedExportsCovered: z.number().int().nonnegative().optional(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
+export const UpdateProjectRightsBasisResponseSchema =
+  ProjectRightsBasisSchema.safeExtend({
+    /** Exports covered by the previous basis when the command was saved. */
+    previousExportsCovered: z.number().int().nonnegative(),
+  });
 
 export const UpdateOwnProjectVideoFlagRequestSchema = z
   .object({
@@ -7704,6 +7788,11 @@ export const CreateTranscriptionBatchRequestSchema =
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
+    /** Explicit ordinary Link admission, not a named batch. */
+    directAdd: z.literal(true).optional(),
+  }).refine((body) => body.directAdd !== true || body.inputs.length === 1, {
+    path: ["inputs"],
+    message: "A direct add requires exactly one video.",
   });
 
 export const HostedTranscriptionApprovalSchema = z
@@ -8457,6 +8546,14 @@ export const ExportRequestSchema = z
     selection: ClipSelectionSchema,
     sourceLanguageClass: ExportSourceLanguageClassSchema,
     sourceRights: ExportSourceRightsSnapshotSchema.optional(),
+    /** The project basis it was requested under. Absent on older exports. */
+    rightsBasis: z
+      .object({
+        version: z.number().int().positive(),
+        basis: RightsBasisSchema,
+      })
+      .strict()
+      .optional(),
     subtitleTracks: ExportSubtitleTrackSnapshotsSchema.optional(),
     noSpeechAttestation: NoSpeechAttestationSchema.optional(),
     preset: ExportPresetSnapshotSchema,
@@ -11295,6 +11392,10 @@ export type ProjectKeywordScanArtifactUploadGrant = z.infer<
 >;
 export type ProjectKeywordScanArtifactDownloadTarget = z.infer<
   typeof ProjectKeywordScanArtifactDownloadTargetSchema
+>;
+export type ProjectRightsBasis = z.infer<typeof ProjectRightsBasisSchema>;
+export type UpdateProjectRightsBasisRequest = z.infer<
+  typeof UpdateProjectRightsBasisRequestSchema
 >;
 export type UpdateProjectLocalProcessingRequest = z.infer<
   typeof UpdateProjectLocalProcessingRequestSchema

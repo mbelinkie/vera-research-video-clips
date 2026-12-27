@@ -26,7 +26,7 @@ import {
   staleRoleMessage,
   type MemberCommand,
 } from "./project-settings-command.ts";
-import { INVITATION_NAMES } from "./invitation-names.ts";
+import { MANAGED_INVITATION_NAMES } from "./invitation-names.ts";
 import type { UnavailableReason } from "./browser-api.ts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import {
@@ -132,7 +132,10 @@ export function ResearchProjectSettings(
     const pending =
       me?.role === "owner" || me?.role === "administrator"
         ? ProjectInvitationSchema.array().parse(
-            await request(controller, "/invitations" + INVITATION_NAMES),
+            await request(
+              controller,
+              "/invitations" + MANAGED_INVITATION_NAMES,
+            ),
           )
         : [];
     if (!active(controller)) return;
@@ -320,6 +323,14 @@ export function ResearchProjectSettings(
       role={members?.find((member) => member.userId === props.selfUserId)?.role}
       onClose={props.onClose}
       onEscape={closeMemberMenu}
+      producerNames={
+        members
+          ?.filter(
+            (member) =>
+              member.role === "owner" || member.role === "administrator",
+          )
+          .map((member) => member.displayName) ?? []
+      }
       members={
         members ? (
           <LiftedVeraProjectMembers

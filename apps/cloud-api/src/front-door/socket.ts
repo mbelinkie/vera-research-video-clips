@@ -24,17 +24,17 @@ export type LiveConnection = {
   destroy(): void;
 };
 
-/** The other messages a browser sends: what it has, presence, and "ready to be
- * locked". Anything else is paced, so an edit cannot be dressed up as nothing. */
-const NOT_AN_EDIT = new Set([0, 3, 9]);
+/** "Ready to be locked" is a control reply. What the browser has (0) and
+ * presence (3) also check access in the database and use the same pace. */
+const LOCK_READY = 9;
 /** An empty pong. Authoring drops a connection whose pong is 10 seconds late. */
 const PONG = Buffer.from([0x8a, 0x80, 0, 0, 0, 0]);
 const PONG_EVERY_MS = 5_000;
 
 /**
- * Passes the browser's bytes on unchanged, and finds the messages that submit an
- * edit from frame headers and each message's first byte. While `pace` names a
- * wait, that edit and everything behind it is held here, and then in the browser:
+ * Passes the browser's bytes on unchanged. Frame headers and each message's
+ * first byte identify the messages that need pacing. While `pace` names a
+ * wait, that message and everything behind it is held here, then in the browser:
  * it can be late, but not refused or out of order (#890). The browser's own pong
  * may be held as well, so one is sent for it meanwhile.
  */
@@ -108,7 +108,7 @@ export function editPacer(
           skip = length - (binary ? 1 : 0);
           if (binary && type === CLIENT_EDIT) onEdit();
           const paced =
-            (binary && !NOT_AN_EDIT.has(type)) || (opcode === 0 && length > 0);
+            (binary && type !== LOCK_READY) || (opcode === 0 && length > 0);
           if (paced && waitTurn()) return;
           passHeader();
         }
@@ -158,7 +158,7 @@ export function joinLiveConnection(options: {
   /** Is this really Authoring? Asked before a byte crosses either way. */
   trusted?: (response: IncomingMessage) => boolean;
   onEdit?: () => void;
-  /** Milliseconds this person's next edit still has to wait; 0 lets it pass. */
+  /** Milliseconds this person's next message still has to wait; 0 lets it pass. */
   pace?: () => number;
   /** Authoring has answered, or never will. May be called more than once. */
   onAnswer?: () => void;
