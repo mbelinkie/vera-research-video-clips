@@ -1,9 +1,11 @@
+import { keywordPageDelta } from "../../../tests/fixtures/keyword-page-delta.ts";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   LibrarySourceSchema,
   SourceKeywordHitsPageSchema,
   SourceKeywordHitsQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   type SourceKeywordHitsPage,
 } from "@research-video/contracts";
 import { ResearchCatalog } from "./research-catalog.tsx";
@@ -64,7 +66,7 @@ describe("mounted Sources keyword controls", () => {
         return response;
       }
       if (path.endsWith("/sources/keyword-hits")) {
-        const query = SourceKeywordHitsQuerySchema.parse(
+        const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
           JSON.parse(String(init?.body)),
         );
         queries.push(query);
@@ -115,18 +117,21 @@ describe("mounted Sources keyword controls", () => {
         )
           rows.reverse();
         return Response.json(
-          SourceKeywordHitsPageSchema.parse({
-            projectId: keywordProject,
-            keywordSetVersion: 1,
-            query,
-            revision: "a".repeat(64),
-            visibleSourceCount: sources.filter((s) => !s.hidden).length,
-            visiblePendingSourceCount: 0,
-            visibleErrorSourceCount: 0,
-            matchedSourceCount: rows.length,
-            totals,
-            rows: rows.slice(query.offset, query.offset + query.limit),
-          }),
+          keywordPageDelta(
+            SourceKeywordHitsPageSchema.parse({
+              projectId: keywordProject,
+              keywordSetVersion: 1,
+              query,
+              revision: "a".repeat(64),
+              visibleSourceCount: sources.filter((s) => !s.hidden).length,
+              visiblePendingSourceCount: 0,
+              visibleErrorSourceCount: 0,
+              matchedSourceCount: rows.length,
+              totals,
+              rows: rows.slice(query.offset, query.offset + query.limit),
+            }),
+            known,
+          ),
         );
       }
       if (init?.method === "PATCH") {

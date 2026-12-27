@@ -1,6 +1,9 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectRole } from "@research-video/contracts";
+import {
+  SourceKeywordHitsQuerySchema,
+  type ProjectRole,
+} from "@research-video/contracts";
 import { R7_SECTIONS, ResearchSettingsR7 } from "./research-settings-r7.tsx";
 import { keywordCatalogFixture } from "./test-support/keyword-fixtures.ts";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
@@ -38,6 +41,18 @@ const emptyKeywords = {
   projectId,
   currentUserId: source().selfUserId,
 };
+const emptyKeywordProjection = (init?: RequestInit) => ({
+  projectId,
+  keywordSetVersion: 1,
+  query: SourceKeywordHitsQuerySchema.parse(JSON.parse(String(init?.body))),
+  revision: "0".repeat(64),
+  visibleSourceCount: 0,
+  visiblePendingSourceCount: 0,
+  visibleErrorSourceCount: 0,
+  matchedSourceCount: 0,
+  totals: [],
+  rows: [],
+});
 const render = (role: ProjectRole, id = projectId) => (
   <ResearchSettingsR7
     key={id}
@@ -72,7 +87,11 @@ describe("mounted r7 settings first slice", () => {
   it("shows all six approved sections, retains Members, and refuses unconnected settings", async () => {
     const fetch = vi.fn(async (path: string, _init?: RequestInit) =>
       Response.json(
-        path.endsWith("/rights-basis") ? unconfirmedRights : emptyKeywords,
+        path.endsWith("/rights-basis")
+          ? unconfirmedRights
+          : path.endsWith("/sources/keyword-hits")
+            ? emptyKeywordProjection(_init)
+            : emptyKeywords,
       ),
     );
     vi.stubGlobal("fetch", fetch);
@@ -119,7 +138,21 @@ describe("mounted r7 settings first slice", () => {
     }
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledWith(
+      `/cloud-api/api/projects/${projectId}/sources/keyword-hits`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          limit: 1,
+          offset: 0,
+          hidden: "exclude",
+          selectedKeywordIds: [],
+          sort: "date",
+          direction: "desc",
+        }),
+      }),
+    );
     expect(fetch.mock.calls.map(([path]) => path)).toContain(
       `/cloud-api/api/projects/${projectId}/keywords`,
     );
@@ -138,13 +171,15 @@ describe("mounted r7 settings first slice", () => {
   ] as const)("speaks plainly to a %s in every section", async (role) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string) =>
+      vi.fn(async (url: string, init?: RequestInit) =>
         Response.json(
-          url.endsWith("/rights-basis")
-            ? unconfirmedRights
-            : url.endsWith("/keywords")
-              ? emptyKeywords
-              : { preferred: true, version: 1 },
+          url.endsWith("/sources/keyword-hits")
+            ? emptyKeywordProjection(init)
+            : url.endsWith("/rights-basis")
+              ? unconfirmedRights
+              : url.endsWith("/keywords")
+                ? emptyKeywords
+                : { preferred: true, version: 1 },
         ),
       ),
     );

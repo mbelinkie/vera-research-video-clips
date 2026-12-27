@@ -197,6 +197,28 @@ export async function readSourceKeywordHits(
   });
 }
 
+/** Revisions include the entire source and its projected hits, not merely
+ * the editorial source version. Even a newly completed scan changes a row. */
+export function sourceKeywordPageChanges(
+  page: SourceKeywordHitsPage,
+  known: readonly string[],
+) {
+  const have = new Set(known);
+  return {
+    ...page,
+    rows: page.rows.map((row) => {
+      const revision = createHash("sha256")
+        .update(canonicalJson(row))
+        .digest("hex");
+      return {
+        id: row.source.id,
+        revision,
+        ...(have.has(revision) ? {} : { row }),
+      };
+    }),
+  };
+}
+
 /** Resolve only the exact current row from the same authorized snapshot.
  * No object locator or caller-provided time/position is returned or trusted. */
 export async function resolveSourceKeywordHit(

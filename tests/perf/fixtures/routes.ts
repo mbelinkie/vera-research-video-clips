@@ -1,3 +1,4 @@
+import { keywordPageDelta } from "../../fixtures/keyword-page-delta.ts";
 import {
   sourceSnapshotRows,
   itemSnapshotRows,
@@ -12,7 +13,7 @@ import {
   OwnHomeStateSchema,
   OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
-  SourceKeywordHitsQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   SourceKeywordHitsPageSchema,
   type SourceKeywordHits,
   YouTubeSourceDetailsSchema,
@@ -227,7 +228,7 @@ export function createRouteModel(
     suggestions: [],
   });
   function keywordProjection(input: unknown) {
-    const query = SourceKeywordHitsQuerySchema.parse(input);
+    const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(input);
     const selected = new Set(query.selectedKeywordIds);
     const rows = fixture.sources.flatMap((source) => {
       if (
@@ -311,12 +312,15 @@ export function createRouteModel(
       totals,
       rows: rows.slice(query.offset, query.offset + query.limit),
     };
-    return SourceKeywordHitsPageSchema.parse({
-      ...result,
-      revision: createHash("sha256")
-        .update(JSON.stringify(result))
-        .digest("hex"),
-    });
+    return keywordPageDelta(
+      SourceKeywordHitsPageSchema.parse({
+        ...result,
+        revision: createHash("sha256")
+          .update(JSON.stringify(result))
+          .digest("hex"),
+      }),
+      known,
+    );
   }
   const youtubeDetails = YouTubeSourceDetailsSchema.parse({
     sourceId: videoId,

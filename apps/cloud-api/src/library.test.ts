@@ -3685,6 +3685,40 @@ it("#1046 authorizes and validates the keyword-hit read independently of legacy 
       },
     ],
   });
+  const firstPage = await viewer.request("POST", path, { known: [] });
+  expect(firstPage.statusCode, firstPage.body).toBe(200);
+  const entry = firstPage.json().rows[0];
+  expect(entry).toMatchObject({
+    id: source.id,
+    row: { source: { id: source.id } },
+  });
+  expect(entry.revision).toMatch(/^[a-f0-9]{64}$/);
+  const idle = await viewer.request("POST", path, { known: [entry.revision] });
+  expect(idle.statusCode, idle.body).toBe(200);
+  expect(idle.json().rows).toEqual([
+    { id: source.id, revision: entry.revision },
+  ]);
+  await owner.read("POST", `${base}/items`, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Another fixture quote" },
+  });
+  const changed = await viewer.request("POST", path, {
+    known: [entry.revision],
+  });
+  expect(changed.statusCode, changed.body).toBe(200);
+  expect(changed.json().rows[0]).toMatchObject({
+    id: source.id,
+    row: { source: { loggedCounts: [{ kind: "quote", count: 2 }] } },
+  });
+  expect(changed.json().rows[0].revision).not.toBe(entry.revision);
+  expect(
+    (await outsider.request("POST", path, { known: [entry.revision] }))
+      .statusCode,
+  ).toBe(403);
+  expect(
+    (await owner.request("POST", path, { known: ["bad"] })).statusCode,
+  ).toBe(400);
   const resolver = base + "/sources/keyword-first-hit";
   const hitInput = {
     sourceId: source.id,

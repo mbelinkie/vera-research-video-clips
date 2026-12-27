@@ -1,4 +1,4 @@
-import { SourceKeywordHitsQuerySchema } from "@research-video/contracts";
+import { SourceKeywordHitsReadRequestSchema } from "@research-video/contracts";
 import { FIXTURE_SEED, FIXTURE_VERSION } from "./fixtures/large-project.ts";
 
 export const TIMING_KEYS = [
@@ -57,7 +57,7 @@ export function isSourcePageRequest(
     body
   ) {
     try {
-      const result = SourceKeywordHitsQuerySchema.parse(JSON.parse(body));
+      const result = SourceKeywordHitsReadRequestSchema.parse(JSON.parse(body));
       return (
         (result.q ?? "") === query &&
         result.offset === 0 &&

@@ -168,7 +168,7 @@ import {
   markLibrarySeen,
   readSourceSnapshot,
   catalogPageReader,
-  readSourceKeywordHits,
+  keywordPageReader,
   readSourceCounts,
   type CountedSource,
   projectPath,
@@ -704,13 +704,12 @@ export function ResearchCatalog({
     ...(filters.topic ? { topic: filters.topic } : {}),
     ...(filters.query ? { q: filters.query } : {}),
   } satisfies SourceKeywordHitsQuery);
-  const loadKeywordPage = useCallback(
-    (signal: AbortSignal) =>
-      readSourceKeywordHits(
+  const loadKeywordPage = useMemo(
+    () =>
+      keywordPageReader(
         request,
         projectId,
         JSON.parse(keywordQueryKey) as SourceKeywordHitsQuery,
-        signal,
       ),
     [request, projectId, keywordQueryKey, keywordScope],
   );

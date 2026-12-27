@@ -37,6 +37,7 @@ import {
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
+  sourceKeywordPageChanges,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
 } from "@research-video/catalog";
@@ -65,7 +66,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
-  SourceKeywordHitsQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   SourceKeywordResolveRequestSchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
@@ -2869,7 +2870,9 @@ export function createCloudApi(
     async (request, reply) => {
       const { projectId } = IdParamsSchema.parse(request.params);
       const actor = await authenticate(request);
-      const query = SourceKeywordHitsQuerySchema.parse(request.body);
+      const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+        request.body,
+      );
       reply.header("cache-control", "private, no-store");
       const page = await catalog.listSourceKeywordHits(actor, projectId, query);
       // The response is a coherent snapshot; derive missing text counts off
@@ -2879,7 +2882,7 @@ export function createCloudApi(
         .catch(() => {
           request.log.warn("Source keyword text refresh failed");
         });
-      return page;
+      return known === undefined ? page : sourceKeywordPageChanges(page, known);
     },
   );
 

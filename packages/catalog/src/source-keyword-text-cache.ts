@@ -53,7 +53,7 @@ export async function discoverSourceTextInputs(
     LEFT JOIN source_keyword_text_hits c ON (c.project_id,c.source_id)=(i.project_id,i.source_id)
       AND c.content_key=i.content_key AND c.keyword_set_version=p.keyword_set_version
       AND c.matcher_version=$2
-    WHERE i.project_id=$1 AND i.content_key IS NOT NULL
+    WHERE i.project_id=$1 AND p.state='active' AND i.content_key IS NOT NULL
       AND (c.source_id IS NULL OR (c.state='error' AND c.retry_after<=now()))
     ORDER BY i.hidden_at NULLS FIRST,i.source_id LIMIT 4`,
     [projectId, SourceTextMatcherVersion],
@@ -237,6 +237,7 @@ export async function publishSourceTextHits(
       CASE WHEN $6='error' THEN now()+interval '30 seconds' END
     FROM current_source_keyword_text i JOIN projects p ON p.id=i.project_id
     WHERE i.project_id=$1 AND i.source_id=$2 AND i.content_key=$3 AND p.keyword_set_version=$4
+      AND p.state='active'
     ON CONFLICT(project_id,source_id) DO UPDATE SET content_key=excluded.content_key,
       keyword_set_version=excluded.keyword_set_version,matcher_version=excluded.matcher_version,
       state=excluded.state,keyword_counts=excluded.keyword_counts,retry_after=excluded.retry_after

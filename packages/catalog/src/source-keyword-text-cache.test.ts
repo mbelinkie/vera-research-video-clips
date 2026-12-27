@@ -368,6 +368,42 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
       [id, pdf.id, owner.userId],
     );
     expect((await read()).totals[0]?.occurrenceCount).toBe(3);
+    // Archive after discovering a new identity: no work starts while archived
+    // and an in-flight result cannot modify the read-only project's cache.
+    await db.query(
+      `UPDATE library_sources SET details=jsonb_set(details,'{extraction,text}','"finding again"') WHERE project_id=$1 AND id=$2`,
+      [id, web.id],
+    );
+    const inFlight = (await discoverSourceTextInputs(db, id)).find(
+      (input) => input.source_id === web.id,
+    )!;
+    expect(inFlight).toBeDefined();
+    await db.query("UPDATE projects SET state='archived' WHERE id=$1", [id]);
+    expect(await discoverSourceTextInputs(db, id)).toEqual([]);
+    expect(
+      await publishSourceTextHits(db, inFlight, {
+        state: "complete",
+        counts: [],
+      }),
+    ).toBe(false);
+    await expect(
+      db.query(
+        "UPDATE source_keyword_text_hits SET state=state WHERE project_id=$1",
+        [id],
+      ),
+    ).rejects.toThrow(/archived or deleted/);
+    await expect(
+      db.query("DELETE FROM source_keyword_text_hits WHERE project_id=$1", [
+        id,
+      ]),
+    ).rejects.toThrow(/archived or deleted/);
+    expect(row(await read(), web.id)?.state).toBe("pending");
+    await db.query("UPDATE projects SET state='active' WHERE id=$1", [id]);
+    await catalog.refreshSourceKeywordText(owner, id, readPdf);
+    expect(row(await read(), web.id)).toMatchObject({
+      state: "complete",
+      total: 1,
+    });
   } finally {
     await db.close();
   }

@@ -14,6 +14,11 @@ CREATE TABLE source_keyword_text_hits (
   CHECK (state='complete' OR keyword_counts='[]'::jsonb)
 );
 
+-- Derived cache writes obey the same archived/closed project boundary as
+-- the source and vocabulary they describe.
+CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON source_keyword_text_hits
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
+
 -- A single canonical representation per source. The full exact identity is
 -- computed from retained evidence, not the mutable source editorial version.
 CREATE VIEW current_source_keyword_text AS

@@ -1,3 +1,4 @@
+import { keywordPageDelta } from "../fixtures/keyword-page-delta.ts";
 import {
   catalogHorizontalViolations,
   stressTitle,
@@ -45,7 +46,7 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
   SourceKeywordHitsPageSchema,
-  SourceKeywordHitsQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   SourceKeywordResolveRequestSchema,
   type SourceKeywordHitsPage,
   webPageExtractionMessages,
@@ -686,7 +687,9 @@ async function research(
       });
     }
     if (path === "/sources/keyword-hits" && method === "POST") {
-      const input = SourceKeywordHitsQuerySchema.parse(req.postDataJSON());
+      const { known, ...input } = SourceKeywordHitsReadRequestSchema.parse(
+        req.postDataJSON(),
+      );
       sourceQueries.push(
         new URLSearchParams(
           Object.entries(input)
@@ -835,12 +838,15 @@ async function research(
         rows: rows.slice(input.offset, input.offset + input.limit),
       };
       return route.fulfill({
-        json: SourceKeywordHitsPageSchema.parse({
-          ...result,
-          revision: createHash("sha256")
-            .update(JSON.stringify(result))
-            .digest("hex"),
-        }),
+        json: keywordPageDelta(
+          SourceKeywordHitsPageSchema.parse({
+            ...result,
+            revision: createHash("sha256")
+              .update(JSON.stringify(result))
+              .digest("hex"),
+          }),
+          known,
+        ),
       });
     }
     if (path === "/sources/keyword-first-hit" && method === "POST") {

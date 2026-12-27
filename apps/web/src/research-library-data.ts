@@ -14,6 +14,8 @@ import {
   ItemCountSchema,
   SourceCountsSchema,
   SourceKeywordHitsPageSchema,
+  SourceKeywordHitsDeltaSchema,
+  type SourceKeywordHitsPage,
   SourceKeywordHitsQuerySchema,
   type SourceKeywordHitsQuery,
   type SourceLoggedCounts,
@@ -233,6 +235,69 @@ export async function readSourceKeywordHits(
       source: withLoggedCounts(verifySource(source, projectId)),
       hits,
     })),
+  };
+}
+
+/** A display-page reader is owned by one request, project and exact query.
+ * The server always returns current order and metadata; only identical row
+ * bodies may be omitted. Refusals clear the cache; aborted reads never install it. */
+export function keywordPageReader(
+  request: ResearchRequest,
+  projectId: string,
+  query: SourceKeywordHitsQuery,
+) {
+  const expected = SourceKeywordHitsQuerySchema.parse(query);
+  type Row = SourceKeywordHitsPage["rows"][number];
+  let cache = new Map<string, { revision: string; row: Row }>();
+  return async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    try {
+      const response = await readResearch(
+        request,
+        `${projectPath(projectId)}/sources/keyword-hits`,
+        SourceKeywordHitsDeltaSchema,
+        {
+          ...jsonWrite("POST", {
+            ...expected,
+            known: [...cache.values()].map(({ revision }) => revision),
+          }),
+          signal,
+        },
+      );
+      signal.throwIfAborted();
+      if (
+        response.projectId !== projectId ||
+        JSON.stringify(response.query) !== JSON.stringify(expected)
+      )
+        throw new ResearchScopeError(
+          "Sources keyword response does not match the current view.",
+        );
+      const next = new Map<string, { revision: string; row: Row }>();
+      const rows = response.rows.map(({ id, revision, row }) => {
+        const prior = cache.get(id);
+        const body =
+          row ?? (prior?.revision === revision ? prior.row : undefined);
+        if (!body || body.source.id !== id || next.has(id))
+          throw new ResearchScopeError("Invalid Sources keyword row revision.");
+        next.set(id, { revision, row: body });
+        return body;
+      });
+      const page = SourceKeywordHitsPageSchema.parse({ ...response, rows });
+      const verified = {
+        ...page,
+        rows: page.rows.map(({ source, hits }) => ({
+          source: withLoggedCounts(verifySource(source, projectId)),
+          hits,
+        })),
+      };
+      cache = next;
+      return verified;
+    } catch (error) {
+      if (!signal.aborted) cache.clear();
+      if (error instanceof z.ZodError)
+        throw new ResearchScopeError("Invalid Sources keyword response.");
+      throw error;
+    }
   };
 }
 

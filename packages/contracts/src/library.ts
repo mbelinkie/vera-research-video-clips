@@ -894,25 +894,42 @@ export const SourceKeywordHitsSchema = z.union([
 ]);
 export type SourceKeywordHits = z.infer<typeof SourceKeywordHitsSchema>;
 
+const SourceKeywordRowRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+export const SourceKeywordHitsReadRequestSchema =
+  SourceKeywordHitsQuerySchema.extend({
+    known: z.array(SourceKeywordRowRevisionSchema).max(100).optional(),
+  });
+const SourceKeywordHitRowSchema = z.strictObject({
+  source: LibrarySourceSchema,
+  hits: SourceKeywordHitsSchema,
+});
+const SourceKeywordHitsPageFields = {
+  projectId: IdSchema,
+  keywordSetVersion: VersionSchema,
+  query: SourceKeywordHitsQuerySchema,
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  visibleSourceCount: SourceKeywordCountSchema,
+  visiblePendingSourceCount: SourceKeywordCountSchema,
+  visibleErrorSourceCount: SourceKeywordCountSchema,
+  matchedSourceCount: SourceKeywordCountSchema,
+  totals: z.array(SourceKeywordTotalSchema).max(200),
+};
+export const SourceKeywordHitsDeltaSchema = z.strictObject({
+  ...SourceKeywordHitsPageFields,
+  rows: z
+    .array(
+      z.strictObject({
+        id: IdSchema,
+        revision: SourceKeywordRowRevisionSchema,
+        row: SourceKeywordHitRowSchema.optional(),
+      }),
+    )
+    .max(100),
+});
 export const SourceKeywordHitsPageSchema = z
   .strictObject({
-    projectId: IdSchema,
-    keywordSetVersion: VersionSchema,
-    query: SourceKeywordHitsQuerySchema,
-    revision: z.string().regex(/^[a-f0-9]{64}$/),
-    visibleSourceCount: SourceKeywordCountSchema,
-    visiblePendingSourceCount: SourceKeywordCountSchema,
-    visibleErrorSourceCount: SourceKeywordCountSchema,
-    matchedSourceCount: SourceKeywordCountSchema,
-    totals: z.array(SourceKeywordTotalSchema).max(200),
-    rows: z
-      .array(
-        z.strictObject({
-          source: LibrarySourceSchema,
-          hits: SourceKeywordHitsSchema,
-        }),
-      )
-      .max(100),
+    ...SourceKeywordHitsPageFields,
+    rows: z.array(SourceKeywordHitRowSchema).max(100),
   })
   .refine((page) => {
     const enabled = new Set(

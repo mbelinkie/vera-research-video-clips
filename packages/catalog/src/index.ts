@@ -1,3 +1,4 @@
+export { sourceKeywordPageChanges } from "./source-keyword-hits.ts";
 import {
   discoverSourceTextInputs,
   sourceTextAliases,
