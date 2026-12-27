@@ -288,8 +288,11 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
         // Use a real catalog save and start, not a provider request. Hold the
         // save immediately before commit, then observe the second connection
         // waiting on the transaction lock before releasing the save.
-        const { LanguageServiceControlPlane } =
-          await import("./language-services.ts");
+        const {
+          deterministicProviderOperationId,
+          insertBatchProviderAuthority,
+          LanguageServiceControlPlane,
+        } = await import("./language-services.ts");
         const control = new LanguageServiceControlPlane(second);
         await control.synchronizeDeployedProviders([
           {
@@ -327,36 +330,57 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
         await first.query(
           "UPDATE language_service_providers SET state='enabled' WHERE id='fixture-policy-translate'",
         );
-        const accessId = randomUUID();
-        const grantId = randomUUID();
-        await first.query(
-          `INSERT INTO cloud_provider_access_requests
-             (id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
-           VALUES ($1,'fixture-policy-translate','translation',$2,1,now(),'approved',$2,now())`,
-          [accessId, owner.userId],
+        const providerId = "fixture-policy-translate";
+        const estimatedQuantity = 150_000;
+        const grantId = await insertBatchProviderAuthority(
+          first,
+          owner,
+          project.id,
+          {
+            providerId,
+            service: "translation",
+            disclosureVersion: 1,
+            consentAccepted: true,
+          },
+          new Date(),
+          2 * estimatedQuantity,
         );
+        const batchId = randomUUID();
         await first.query(
-          `INSERT INTO cloud_provider_launch_grants
-             (id,provider_id,service,access_request_id,account_id,grant_reference_sha256,issued_at,expires_at)
-           VALUES ($1,'fixture-policy-translate','translation',$2,$3,$4,now(),now()+interval '1 hour')`,
-          [grantId, accessId, owner.userId, "a".repeat(64)],
+          `INSERT INTO transcription_batches
+             (id,project_id,name,execution_location,created_by,translation_grant_id)
+           VALUES ($1,$2,'CAS fixture','local',$3,$4)`,
+          [batchId, project.id, owner.userId, grantId],
         );
-        const operationId = randomUUID();
+        const [jobId, losingJobId] = [randomUUID(), randomUUID()];
+        for (const id of [jobId, losingJobId]) {
+          await first.query(
+            `INSERT INTO jobs (id,project_id,kind,state,idempotency_key,attempt,payload)
+             VALUES ($1,$2,'transcription','processing',$3,1,$4)`,
+            [id, project.id, `policy:${id}`, JSON.stringify({ batchId })],
+          );
+        }
+        const operationId = deterministicProviderOperationId(
+          jobId,
+          "translation",
+          providerId,
+        );
         const operation = {
           operationId,
+          jobId,
           projectId: project.id,
-          providerId: "fixture-policy-translate",
+          providerId,
           grantId,
           service: "translation" as const,
           attempt: 1,
           policySnapshot: {
             schemaVersion: 1,
             execution: "cloud",
-            providerId: "fixture-policy-translate",
+            providerId,
             fallback: "local",
           },
           inputMode: "text_segments" as const,
-          estimatedQuantity: 150_000,
+          estimatedQuantity,
         };
         await control.checkProviderOperation(operation);
         let markWritten!: () => void;
@@ -464,7 +488,11 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
             }, options),
         };
         const winner = new LanguageServiceControlPlane(pausedStart);
-        const losingId = randomUUID();
+        const losingId = deterministicProviderOperationId(
+          losingJobId,
+          "translation",
+          providerId,
+        );
         const winningStart = winner.beginProviderOperation(operation).then(
           () => ({ state: "started" }),
           (error: unknown) => error,
@@ -480,7 +508,11 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
             }),
           ]);
           losingStart = control
-            .beginProviderOperation({ ...operation, operationId: losingId })
+            .beginProviderOperation({
+              ...operation,
+              jobId: losingJobId,
+              operationId: losingId,
+            })
             .then(
               () => ({ state: "started" }),
               (error: unknown) => error,
