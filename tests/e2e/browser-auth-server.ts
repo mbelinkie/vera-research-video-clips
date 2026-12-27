@@ -42,6 +42,7 @@ import {
   members632Codes,
   peopleFixture,
   role285Codes,
+  settings735Codes,
 } from "./people-fixture.ts";
 import type {
   IdentityProvider,
@@ -164,6 +165,7 @@ const codes = [
   "guest280",
   "other280",
   ...role285Codes,
+  ...Object.values(settings735Codes),
   ...members632Codes,
 ] as const;
 const subjects = new Map(

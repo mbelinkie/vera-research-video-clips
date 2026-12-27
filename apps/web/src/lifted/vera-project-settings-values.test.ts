@@ -117,6 +117,32 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     }
   });
 
+  it.each([
+    ["alex", false, "Turn on"],
+    ["alex", true, "Turn off"],
+    ["mira", true, "Turn off"],
+  ] as const)(
+    "labels the Open to join confirmation for %s (currently open: %s)",
+    (selfUserId, openToJoin, label) => {
+      const onUi = vi.fn();
+      const start = input({ selfUserId, openToJoin, onUi, projectVersion: 1 });
+      projectSettingsValues(start).otjToggle?.({} as never);
+      const markup = renderToStaticMarkup(
+        createElement(
+          LiftedVeraProjectMembers,
+          projectSettingsValues({
+            ...start,
+            ui: { ...start.ui, ...onUi.mock.calls[0]?.[0] },
+          }),
+        ),
+      );
+      const confirmButton = markup.match(
+        /data-otj-ok="1"[^>]*>(.*?)<\/button>/,
+      )?.[1];
+      expect(confirmButton).toContain(label);
+    },
+  );
+
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
     expect(v.setAria).toBe("Project settings · Harbor Lights Explainer");
