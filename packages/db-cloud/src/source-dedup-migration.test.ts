@@ -211,6 +211,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0115_paid_translation_calls",
       "0117_project_shell_state",
       "0118_discord_account_identities",
+      "0118_project_rights_basis",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);

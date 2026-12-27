@@ -15,6 +15,7 @@ import { basename, isAbsolute, join } from "node:path";
 
 import {
   ClipCandidateSchema,
+  rightsBasisRequiredMessage,
   type ClipCandidate,
   type ClipRangeRevisionList,
 } from "@research-video/contracts";
@@ -70,6 +71,19 @@ export interface ClipCatalogReader {
     clipId: string;
     authorization: string;
   }): Promise<ClipCandidate>;
+  isRightsBasisConfirmed(input: {
+    projectId: string;
+    authorization: string;
+  }): Promise<boolean>;
+}
+
+export class ClipCutRightsBasisRequiredError extends Error {
+  readonly statusCode = 409;
+  readonly code = "rights_basis_required";
+
+  constructor() {
+    super(rightsBasisRequiredMessage);
+  }
 }
 
 export interface TranscriptReader {
@@ -802,6 +816,15 @@ export async function cutLoggedClips(
     assertPinnedTracks(item);
     prepared.push(item);
   }
+  // A foreground cut needs confirmed rights unless this revision was exported.
+  if (
+    prepared.some(({ clip }) => clip.exportStatus !== "complete") &&
+    !(await deps.catalog.isRightsBasisConfirmed({
+      projectId: request.projectId,
+      authorization: request.authorization,
+    }))
+  )
+    throw new ClipCutRightsBasisRequiredError();
   await createExportRoot(deps.exportDirectory);
   const lockRoot = join(deps.exportDirectory, ".locks");
   await mkdir(lockRoot, { mode: 0o700, recursive: true });

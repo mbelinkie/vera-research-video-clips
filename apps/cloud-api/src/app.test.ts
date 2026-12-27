@@ -3,6 +3,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -644,6 +645,7 @@ describe("cloud API", () => {
       const project = await catalog.createProject(owner, {
         name: "Synthetic HTTP range acceptance",
       });
+      await confirmRightsBasis(catalog, owner, project.id);
       const transcript = normalizeTranscriptFixture(wordFixture);
       const video = {
         youtubeVideoId: transcript.track.videoId,
@@ -1463,6 +1465,78 @@ describe("cloud API", () => {
     expect(
       (await patch(aliasPath, aliasEdit, researcher.headers)).statusCode,
     ).toBe(403);
+    const detailsPath = keywordPath + "/details";
+    const details = {
+      label: "New climate",
+      description: null,
+      expectedKeywordVersion: 2,
+      aliases: aliasEdited
+        .json()
+        .keyword.aliases.map(
+          ({
+            id,
+            version,
+            language,
+            phrase,
+            enabled,
+          }: {
+            id: string;
+            version: number;
+            language: string;
+            phrase: string;
+            enabled: boolean;
+          }) => ({
+            id,
+            expectedAliasVersion: version,
+            language,
+            phrase,
+            enabled,
+          }),
+        ),
+      idempotencyKey: "details",
+    };
+    for (const member of [researcher, editor, viewer, outsider]) {
+      expect(
+        (await patch(detailsPath, details, member.headers)).statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (await patch(detailsPath, { ...details, enabled: true })).statusCode,
+    ).toBe(400);
+    const detailConflict = await patch(detailsPath, {
+      ...details,
+      aliases: [
+        ...details.aliases,
+        { language: "de", phrase: "Ocean", enabled: true },
+      ],
+    });
+    expect(detailConflict.statusCode).toBe(409);
+    expect(detailConflict.json().error.code).toBe("phrase_owned");
+    const detailSaved = await patch(detailsPath, details, admin.headers);
+    expect(detailSaved.statusCode).toBe(200);
+    expect(detailSaved.json()).toMatchObject({
+      keywordSetVersion: 7,
+      keyword: {
+        label: "New climate",
+        version: 3,
+        aliases: expect.arrayContaining([
+          expect.objectContaining({
+            language: "mul",
+            phrase: "New climate",
+            enabled: true,
+          }),
+        ]),
+      },
+    });
+    expect((await patch(detailsPath, details, admin.headers)).json()).toEqual(
+      detailSaved.json(),
+    );
+    const detailStale = await patch(detailsPath, {
+      ...details,
+      idempotencyKey: "stale-details",
+    });
+    expect(detailStale.statusCode).toBe(409);
+    expect(detailStale.json().error.code).toBe("stale_change");
     const suggestion = await catalog.suggestProjectKeyword(
       researcher.actor,
       project.id,
@@ -1482,7 +1556,7 @@ describe("cloud API", () => {
       payload: {
         action: "approve",
         expectedSuggestionVersion: 1,
-        expectedKeywordSetVersion: 6,
+        expectedKeywordSetVersion: 7,
         idempotencyKey: "review-owned",
       },
     });
@@ -3920,6 +3994,11 @@ describe("cloud API", () => {
       payload: { name: "Clip research" },
     });
     const projectId = projectResponse.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:clip-owner" },
+      projectId,
+    );
     await inviteAndAcceptFixtureMember(
       catalog,
       { userId, externalSubject: "fixture:clip-owner" },
@@ -4701,6 +4780,11 @@ describe("cloud API", () => {
       payload: { name: "Player range API" },
     });
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:player-range-owner" },
+      projectId,
+    );
     const noSpeechAttestation = {
       schemaVersion: 1,
       actor: {
@@ -6333,6 +6417,11 @@ describe("cloud API", () => {
     });
     expect(project.statusCode).toBe(201);
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:r715-owner" },
+      projectId,
+    );
     const path = `/api/projects/${projectId}/transcription-batches`;
     const payload = {
       name: "Immediate review",

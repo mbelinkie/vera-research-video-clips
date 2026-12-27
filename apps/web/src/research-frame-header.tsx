@@ -41,9 +41,9 @@ import { useHelpScreen } from "./help/help-state.ts";
 import { useMedia } from "./help/work-width.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
-/** Controls the design shows that the app cannot do yet. */
+/** Header controls that may be unavailable. */
 const HEADER_CONTROLS =
-  '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear]';
+  '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear], [data-newp-btn]';
 /**
  * The project switcher sits over the title, but the locked header's markup has
  * no room for it beside the title, so it comes last on the page. These are the
@@ -87,7 +87,9 @@ export type ResearchFrameHeaderProps = Readonly<{
    * The header outside a project ("Projects" and New project, no row 2), as
    * the design shows it to someone who is not a member of the project.
    */
-  home?: { onNew(): void } | undefined;
+  home?:
+    | { onNew(): void; newProjectUnavailableReason?: string | undefined }
+    | undefined;
   /**
    * Project settings for the gear. Without it the gear is not wired yet. The
    * server lets all project members read a scoped roster.
@@ -168,6 +170,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     top: number;
     reason: string;
     authoring: boolean;
+    newProject: boolean;
   }>();
   useHelpScreen(
     props.home
@@ -252,14 +255,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     }
   }, [props.sync]);
 
-  const reasonFor = (control: Element) =>
-    control.matches('[data-mode="authoring"]')
+  const reasonFor = (control: Element) => {
+    if (control.matches("[data-newp-btn]"))
+      return props.home?.newProjectUnavailableReason;
+    return control.matches('[data-mode="authoring"]')
       ? headerControlReason("authoring", false, props.authoringGated)
       : control.matches("[data-vs-btn]")
         ? headerControlReason("view", false)
         : control.matches("[data-gear]")
           ? headerControlReason("gear", !!props.settings)
           : headerControlReason("home", !!props.onGoHome || !!props.home);
+  };
   useLayoutEffect(() => {
     for (const control of root.current?.querySelectorAll(HEADER_CONTROLS) ??
       []) {
@@ -289,6 +295,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       top: box.bottom - frame.top + (authoring ? 8 : 6),
       reason,
       authoring,
+      newProject: control.matches("[data-newp-btn]"),
     });
   };
 
@@ -364,6 +371,14 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.auth.csrfToken,
               ])}
               {...props.settings}
+              onOpenKeywordSources={
+                props.settings.onOpenKeywordSources
+                  ? (keyword) => {
+                      props.settings?.onOpenKeywordSources?.(keyword);
+                      closeSettings();
+                    }
+                  : undefined
+              }
               onClose={closeSettings}
             />
           ) : null
@@ -512,7 +527,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           {headerControlReason("authoring", false, props.authoringGated)}
         </span>
       )}
-      {tip && (
+      {tip && (!tip.newProject || props.home?.newProjectUnavailableReason) && (
         <span
           role="tooltip"
           id={tip.authoring ? "na-tip" : undefined}
@@ -535,7 +550,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                   whiteSpace: "normal",
                   boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
                 }
-              : { left: tip.left, top: tip.top, zIndex: 100 }
+              : {
+                  ...(tip.newProject
+                    ? { right: tip.right }
+                    : { left: tip.left }),
+                  top: tip.top,
+                  zIndex: 100,
+                }
           }
         >
           {tip.reason}

@@ -188,6 +188,7 @@ import {
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
+  UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordAliasRequestSchema,
   ProjectKeywordMatchArtifactSchema,
   ProjectKeywordScanSummarySchema,
@@ -1301,6 +1302,55 @@ describe("shared contracts", () => {
     ]) {
       expect(YouTubeSearchBudgetSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it("validates complete strict keyword details snapshots", () => {
+    const alias = {
+      id: "00000000-0000-4000-8000-000000000001",
+      expectedAliasVersion: 1,
+      language: "EN_us",
+      phrase: " water ",
+      enabled: true,
+    };
+    const command = {
+      label: " Ocean ",
+      description: null,
+      expectedKeywordVersion: 1,
+      aliases: [alias],
+      idempotencyKey: " details ",
+    };
+    expect(UpdateProjectKeywordDetailsRequestSchema.parse(command)).toEqual({
+      ...command,
+      label: "Ocean",
+      idempotencyKey: "details",
+      aliases: [{ ...alias, language: "en-US", phrase: "water" }],
+    });
+    for (const invalid of [
+      { ...command, enabled: false },
+      { ...command, label: "ﬃ".repeat(41) },
+      { ...command, aliases: [] },
+      { ...command, aliases: [alias, alias] },
+      { ...command, aliases: [{ ...alias, expectedAliasVersion: undefined }] },
+      {
+        ...command,
+        aliases: [{ language: "en", phrase: "water", enabled: false }],
+      },
+      {
+        ...command,
+        aliases: [{ language: "en", phrase: "ﬃ".repeat(54), enabled: true }],
+      },
+      {
+        ...command,
+        aliases: Array(21).fill({
+          language: "en",
+          phrase: "water",
+          enabled: true,
+        }),
+      },
+    ])
+      expect(
+        UpdateProjectKeywordDetailsRequestSchema.safeParse(invalid).success,
+      ).toBe(false);
   });
 
   it("validates strict Producer keyword create and rescan contracts", () => {

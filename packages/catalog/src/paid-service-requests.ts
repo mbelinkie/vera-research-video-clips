@@ -32,6 +32,7 @@ import {
   PaidServiceNotAllowedError,
   readPaidUseDecision,
 } from "./paid-service-policy.ts";
+import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 
 type Row = CloudQueryRow;
 type RequestService = EstimatePaidServiceRequest["service"];
@@ -429,6 +430,7 @@ export class PaidServiceRequestStore {
         });
         return this.read(projectId, requestId, now);
       }
+      await requireConfirmedRightsBasis(this.database, projectId);
       const requester = await this.requireRequester(row);
       await this.requireAskable(
         projectId,
