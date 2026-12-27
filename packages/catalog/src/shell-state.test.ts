@@ -301,6 +301,7 @@ test("306 forward migration preserves legacy duplicate rows and rename replay", 
       "0118_discord_account_identities",
       "0118_project_rights_basis",
       "0119_role_change_member_version",
+      "0119_translation_estimate_acceptance",
       "0121_project_creation_permission",
     ]);
     expect(await snapshot()).toEqual(before);
