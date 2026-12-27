@@ -83,7 +83,10 @@ import {
 } from "./still-workspace-values.ts";
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
-import type { SavedQuoteOpenRequest } from "./saved-page-reveal.ts";
+import {
+  clearRevealSequence,
+  type SavedQuoteOpenRequest,
+} from "./saved-page-reveal.ts";
 import {
   readingViewOf,
   sameReaderScope,
@@ -326,9 +329,7 @@ export function WebPageWorkspace({
   >();
   const openSequence = useRef(0);
   const acknowledgeReveal = useCallback((sequence: number) => {
-    setOpenRequest((current) =>
-      current?.sequence === sequence ? undefined : current,
-    );
+    setOpenRequest((current) => clearRevealSequence(current, sequence));
   }, []);
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
   const extraction =
@@ -580,6 +581,7 @@ export function WebPageWorkspace({
       quotes.refused ||
       quoteWords.refused ||
       withWords.refused ||
+      withWords.data === null ||
       quoteWords.data === null ||
       (!!quoteWords.data && quoteWords.data.itemId !== openRequest.quoteId));
   const revealRequest = discardOpenRequest ? undefined : openRequest;
