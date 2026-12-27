@@ -454,7 +454,12 @@ async function pairThroughOptions(
   if (!code || !/^\d{4} \d{4}$/u.test(code)) {
     throw new Error("Options did not show an eight-digit pairing code");
   }
-  await pairPage.getByLabel("Code from Chrome").fill(code);
+  const field = pairPage.getByLabel("Code from Chrome");
+  await field.fill(code);
+  const size = (element: Element) => getComputedStyle(element).fontSize;
+  expect(await field.evaluate(size)).toBe(
+    await options.locator("#code").evaluate(size),
+  );
   await pairPage.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(pairPage.getByRole("status")).toContainText("Connected");
   await pairPage.close();

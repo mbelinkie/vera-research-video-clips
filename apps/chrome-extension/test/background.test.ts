@@ -1198,3 +1198,53 @@ it("retains a failed action through worker restart but refuses another tab and c
     await runtimeMessage(second, { type: "vera.capture.status" }, popup),
   ).toMatchObject({ retryable: false });
 });
+
+it("reads and saves the tab in the toolbar menu's own window, not the last window in front", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+  for (const message of [
+    { type: "vera.capture.toolbar-state", windowId: 42 },
+    { type: "vera.capture.start", kind: "page", windowId: 42 },
+  ]) {
+    fixture.chrome.tabs.query.mockClear();
+    expect(await runtimeMessage(fixture, message, popup)).toMatchObject({
+      ok: true,
+    });
+    expect(fixture.chrome.tabs.query.mock.calls[0]).toEqual([
+      { active: true, windowId: 42 },
+    ]);
+  }
+});
+
+it("names the right-click actions as the menu's buttons do", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const { create, removeAll } = fixture.chrome.contextMenus;
+  create.mockClear();
+  removeAll.mock.calls.at(-1)?.[0]?.();
+  expect(
+    new Set(create.mock.calls.map(([{ title }]: [{ title: string }]) => title)),
+  ).toEqual(
+    new Set([
+      "Log quote",
+      "Save page",
+      "Save still",
+      "Save audio",
+      "Save this moment",
+      "Save whole video",
+    ]),
+  );
+});
+
+it("clears the warning badge once the failure has been seen", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  fixture.chrome.action.setBadgeText.mockClear();
+  await runtimeMessage(
+    fixture,
+    { type: "vera.capture.status" },
+    { url: fixture.chrome.runtime.getURL("popup.html") },
+  );
+  expect(fixture.chrome.action.setBadgeText).toHaveBeenCalledWith({ text: "" });
+});

@@ -267,9 +267,9 @@ export class WholePage {
       opened?.close();
     }
     if (!this.result || this.stopped) return;
-    // Saved-page representations are immutable. A partial result stays local
-    // until the reader retries; do not make an incomplete result permanent.
-    if (!this.report(WORDS.ready)) return;
+    // A saved whole page can't be replaced. When part is missing and the quick
+    // picture is already saved, offer one more try before keeping that part.
+    if (!this.report(WORDS.ready) && !(this.save && this.triedAgain)) return;
     if (this.save) await this.upload();
   }
 
@@ -279,7 +279,9 @@ export class WholePage {
     this.save = save;
     this.stop.hidden = !this.capturing;
     if (this.capturing) this.say(WORDS.sending, { progress: null });
-    if (this.result && !this.result.warnings.length) void this.upload();
+    // Part of the page is still worth keeping: the person saw what is missing,
+    // with Try again beside it, and chose to save.
+    if (this.result) void this.upload();
   }
 
   async stopKeepingQuick() {
@@ -304,7 +306,7 @@ export class WholePage {
   }
 
   /** Says what was left out, if anything was. */
-  report([title, detail]) {
+  report([title, detail], canRetry = true) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     const part = PARTS.find(([code]) => codes.has(code));
     this.say(
@@ -313,7 +315,13 @@ export class WholePage {
         : [title, detail],
       {
         careful: part !== undefined,
-        again: part ? () => void this.capture() : undefined,
+        again:
+          part && canRetry
+            ? () => {
+                this.triedAgain = Boolean(this.save);
+                void this.capture();
+              }
+            : undefined,
       },
     );
     return part === undefined;
@@ -346,7 +354,7 @@ export class WholePage {
     } finally {
       this.uploading = false;
     }
-    if (this.report(WORDS.saved)) {
+    if (this.report(WORDS.saved, false)) {
       this.finished = true;
       if (this.closers.length) this.closeSoon();
     }

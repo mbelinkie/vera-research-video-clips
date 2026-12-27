@@ -162,17 +162,16 @@ describe("the save window", () => {
     const { whole, save, says, again } = setUp(send);
     whole.result = { warnings: [{ code: "stopped_early", y: 900 }] };
     whole.report(WORDS.ready);
+    // Before saving, the reader can try for the rest.
+    expect(again.get("whole-page-again").hidden).toBe(false);
     const close = vi.fn();
     whole.attach(save);
     whole.whenSaved(close);
     await vi.advanceTimersByTimeAsync(2000);
     expect(says()).toBe("✓ Part of the page captured");
-    expect(again.get("whole-page-again").hidden).toBe(false);
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    // What was saved can't be replaced, so there is nothing left to try.
+    expect(again.get("whole-page-again").hidden).toBe(true);
     expect(close).not.toHaveBeenCalled();
-    await whole.stopKeepingQuick();
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(says()).toBe("✓ Quick picture saved");
-    expect(close).toHaveBeenCalledTimes(1);
   });
 });

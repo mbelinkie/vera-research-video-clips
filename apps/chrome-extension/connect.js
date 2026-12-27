@@ -31,6 +31,9 @@ export async function gateway(origin, path, body, key) {
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(90_000),
+  }).catch(() => {
+    // Chrome's own words ("Failed to fetch") say nothing a person can use.
+    throw new Error("VERA can’t be reached. Check your connection.");
   });
   if (!response.ok) {
     // Preserve actionable, authorized Why conflicts from the catalog.
@@ -45,6 +48,12 @@ export async function gateway(origin, path, body, key) {
           message === "Reload the saved Why before editing it.")
       )
         throw new Error(message);
+      // An archived project is closed to this save, as a lost one is.
+      if (payload?.error?.code === "project_archived")
+        throw Object.assign(
+          new Error("This project is no longer open. Pick another project."),
+          { status: 403 },
+        );
     }
     const pdf = path.endsWith("/pdf");
     const audio = body?.kind === "audio";

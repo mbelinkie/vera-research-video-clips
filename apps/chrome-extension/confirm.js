@@ -47,6 +47,8 @@ const reasonConflicts = new Set();
 let reviewedWhy;
 const intentRequestIds = new Map();
 const noteDrafts = new Map();
+// What was typed for a project that then closed, for the one picked instead.
+let carried;
 let prefillGeneration = 0;
 // The whole page, saved after the quick picture when it is switched on (#905).
 let wholePage;
@@ -418,6 +420,16 @@ async function prefillYouTubeReason(projectId) {
     reasonDrafts.set(projectId, text);
     reason.value = text;
     reasonRevision++;
+    if (carried?.reason) {
+      if (text) {
+        status.textContent =
+          "This project already has your Why. You typed: " + carried.reason;
+      } else {
+        reason.value = carried.reason;
+        reason.oninput();
+      }
+      carried.reason = "";
+    }
   } catch (error) {
     if (
       !complete &&
@@ -512,6 +524,11 @@ projects.onchange = () => {
   }
   rememberProjectDraft();
   setProjectDraft(projects.value);
+  if (carried?.note && projects.value && !note.value) {
+    note.value = carried.note;
+    note.oninput();
+    carried.note = "";
+  }
   syncYouTubeSubmit();
   void prefillYouTubeReason(projects.value);
 };
@@ -935,6 +952,11 @@ byId("save").onsubmit = async (event) => {
     status.textContent = error.message;
     if (error.status === 401) byId("settings").textContent = "Connect…";
     if (error.status === 403) {
+      if (draft?.kind === "youtube")
+        carried = {
+          reason: reasonDirty.get(projectId) ? reason.value.trim() : "",
+          note: note.value,
+        };
       status.textContent =
         "This project is no longer open to you. Pick another project.";
       await load();
@@ -1017,7 +1039,13 @@ byId("repair-pictures").onclick = async () => {
 };
 function hasTypedText() {
   return (
-    formFields.some((id) => byId(id).value.trim()) ||
+    formFields.some((id) => {
+      const value = byId(id).value.trim();
+      // A credit the page supplied is not something the person typed.
+      return (
+        value && !(id === "still-credit" && value === draft?.credit?.trim())
+      );
+    }) ||
     [...reasonDirty.values()].some(Boolean) ||
     [...noteDrafts.values()].some((value) => value.trim())
   );

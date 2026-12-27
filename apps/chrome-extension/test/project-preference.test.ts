@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  gateway,
   rememberedProject,
   rememberProject,
   captureBinding,
@@ -71,4 +72,24 @@ it("only permits reconnecting a capture to its original verified account and ori
   expect(await sameCaptureAccount(old, { ...paired, key: "second-key" })).toBe(
     false,
   );
+});
+
+it("says plainly when VERA can't be reached or the project is closed", async () => {
+  const save = () =>
+    gateway("https://vera.example", "projects/one/captures", {}, "key");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+  );
+  await expect(save()).rejects.toThrow(
+    "VERA can’t be reached. Check your connection.",
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: { code: "project_archived" } }, { status: 409 }),
+    ),
+  );
+  // Handled as a lost project: the save window asks for another one.
+  await expect(save()).rejects.toMatchObject({ status: 403 });
 });

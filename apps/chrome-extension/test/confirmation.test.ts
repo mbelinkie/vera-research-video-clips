@@ -63,6 +63,7 @@ async function runConfirmation(
     repairPayload?: Record<string, unknown>;
     accountMatches?: (binding: unknown, verified: unknown) => Promise<boolean>;
     accountBinding?: Record<string, unknown>;
+    discard?: boolean;
     expectedStatus?: string;
   } = {},
 ) {
@@ -78,6 +79,11 @@ async function runConfirmation(
   const captures: unknown[] = [];
   const formStore = options.formStore ?? new Map<string, string>();
   const close = vi.fn();
+  const confirm = vi.fn(() => options.discard ?? false);
+  const document: any = {
+    getElementById: (id: string) => byId(id),
+    createElement: () => element(),
+  };
   const rememberProject = vi.fn(async () => {});
   const byId = (id: string) => {
     if (!elements.has(id)) elements.set(id, element());
@@ -146,8 +152,8 @@ async function runConfirmation(
       .replace(/^import [\s\S]*?;\s*/u, "")
       .replace("void load();\n", "load();\n"),
     {
-      document: { getElementById: byId, createElement: () => element() },
-      window: { close },
+      document,
+      window: { close, confirm },
       setTimeout: vi.fn(),
       setInterval: vi.fn(),
       clearInterval: vi.fn(),
@@ -195,6 +201,9 @@ async function runConfirmation(
     requestId,
     formStore,
     close,
+    confirm,
+    press: (key: string, modifiers = {}) =>
+      document.onkeydown({ key, preventDefault() {}, ...modifiers }),
     rememberProject,
     replacePairing(next: typeof paired) {
       currentPairing = next;
@@ -950,4 +959,78 @@ it("keeps audio link-only unless topics are selected, and sends chosen topics on
   const linkOnly = await runConfirmation({ draft });
   await linkOnly.byId("save").onsubmit!({ preventDefault() {} });
   expect(linkOnly.captures[0]).toEqual(draft);
+});
+
+it("cancels on Escape, asking first only when something was typed", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const draft = {
+    kind: "still",
+    requestId,
+    url: "https://example.test/picture.png",
+    title: "Picture",
+    credit: "Fixture archive",
+    mimeType: "image/png",
+    data: "YQ==",
+  };
+  const untouched = await runConfirmation({ draft });
+  expect(untouched.byId("still-credit").value).toBe("Fixture archive");
+  untouched.press("Escape");
+  await vi.waitFor(() => expect(untouched.close).toHaveBeenCalledOnce());
+  expect(untouched.confirm).not.toHaveBeenCalled();
+
+  const typed = await runConfirmation({ draft });
+  typed.byId("still-credit").value = "Someone else";
+  typed.press("Escape");
+  expect(typed.confirm).toHaveBeenCalledOnce();
+  expect(typed.close).not.toHaveBeenCalled();
+  typed.confirm.mockReturnValue(true);
+  typed.press("Escape");
+  await vi.waitFor(() => expect(typed.close).toHaveBeenCalledOnce());
+});
+
+it("saves on Command-Return and Control-Enter, but only when Save is on", async () => {
+  const fixture = await runConfirmation();
+  const requestSubmit = vi.fn();
+  Object.assign(fixture.byId("save"), { requestSubmit });
+  fixture.byId("submit").disabled = false;
+  fixture.press("Enter");
+  expect(requestSubmit).not.toHaveBeenCalled();
+  fixture.press("Enter", { metaKey: true });
+  fixture.press("Enter", { ctrlKey: true });
+  expect(requestSubmit).toHaveBeenCalledTimes(2);
+  fixture.byId("submit").disabled = true;
+  fixture.press("Enter", { metaKey: true });
+  expect(requestSubmit).toHaveBeenCalledTimes(2);
+});
+
+it("carries a typed Why to the project picked after the first one closed", async () => {
+  const projects = [
+    { id: "one", name: "One" },
+    { id: "two", name: "Two" },
+  ];
+  const open = [...projects];
+  const fixture = await runConfirmation({
+    projects: open,
+    lastProject: "one",
+    sourceReason: null,
+    captureResponses: [Object.assign(new Error("closed"), { status: 403 })],
+  });
+  await vi.waitFor(() => expect(fixture.byId("submit").disabled).toBe(false));
+  fixture.byId("reason").value = "Worth a look";
+  fixture.byId("reason").oninput!();
+  open.shift();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.byId("status").textContent).toBe(
+    "Pick another project for this capture.",
+  );
+  expect(fixture.byId("project").value).toBe("");
+  fixture.byId("project").value = "two";
+  fixture.byId("project").onchange!();
+  await vi.waitFor(() =>
+    expect(fixture.byId("reason").value).toBe("Worth a look"),
+  );
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures.at(-1)).toMatchObject({
+    youtubeDetails: { kind: "author-reason", reason: "Worth a look" },
+  });
 });

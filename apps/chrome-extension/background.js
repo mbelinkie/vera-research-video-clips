@@ -141,10 +141,12 @@ async function sourceTab(tabId) {
   return tab;
 }
 
-async function activeTab(expectedTabId, allowUnsupported = false) {
+async function activeTab(expectedTabId, allowUnsupported = false, windowId) {
+  // The toolbar menu names its own window. Here, "current" means whichever
+  // window was last in front, which can still be an earlier save window.
   const tabs = await chromeApi().tabs.query({
     active: true,
-    currentWindow: true,
+    ...(Number.isInteger(windowId) ? { windowId } : { currentWindow: true }),
   });
   const tab = tabs[0];
   if (
@@ -801,17 +803,17 @@ async function isPdfTab(tab) {
   return /\.pdf$/i.test(address.pathname);
 }
 
-async function toolbarState() {
-  const tab = await activeTab(undefined, true);
+async function toolbarState(windowId) {
+  const tab = await activeTab(undefined, true, windowId);
   if (await isPdfTab(tab)) {
-    if ((await activeTab(tab.id, true)).url !== tab.url)
+    if ((await activeTab(tab.id, true, windowId)).url !== tab.url)
       return { kind: "restricted" };
     return {
       kind: tab.url.startsWith("file:") ? "local-pdf" : "pdf",
       title: textField(tab.title, 500) || "PDF",
       url: tab.url.startsWith("file:")
         ? undefined
-        : await pdfDraft(tab).then(
+        : await pdfDraft(tab, windowId).then(
             (value) => value.url,
             () => undefined,
           ),
@@ -831,7 +833,7 @@ async function toolbarState() {
         ),
       }),
     });
-    const current = await activeTab(tab.id, true);
+    const current = await activeTab(tab.id, true, windowId);
     if (
       current.url !== tab.url ||
       !main?.result ||
@@ -865,7 +867,7 @@ async function toolbarState() {
   }
 }
 
-async function pdfDraft(tab) {
+async function pdfDraft(tab, windowId) {
   if (tab.url?.startsWith("file:")) throw new Error(LOCAL_PDF_MESSAGE);
   const url = safePageUrl(tab.url);
   if (!url) throw new Error(PDF_UNAVAILABLE_MESSAGE);
@@ -887,7 +889,7 @@ async function pdfDraft(tab) {
       500,
     ) || "PDF";
   // Do not use a PDF classification from a tab that has since navigated.
-  const current = await activeTab(tab.id, true);
+  const current = await activeTab(tab.id, true, windowId);
   if (current.url !== tab.url)
     throw new CaptureSafetyError("The capture page changed");
   return { kind: "pdf", requestId: requestId(), url, title };
@@ -1160,7 +1162,7 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false });
       return false;
     }
-    void toolbarState().then(
+    void toolbarState(message.windowId).then(
       (state) => sendResponse({ ok: true, ...state }),
       () => sendResponse({ ok: false }),
     );
@@ -1205,7 +1207,7 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void (async () => {
-      const tab = await activeTab(undefined, true);
+      const tab = await activeTab(undefined, true, message.windowId);
       const selectedKind = kind ?? (await actionKindForTab(tab));
       return invokeCapture(selectedKind, tab.id, undefined, tab.title);
     })().then(
@@ -1227,7 +1229,7 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
         throw new Error(
           "The capture connection changed. Save again from the source.",
         );
-      const current = await activeTab(action.tabId, true);
+      const current = await activeTab(action.tabId, true, message.windowId);
       if ((await exactUrlDigest(current.url)) !== action.urlDigest)
         throw new Error(
           "The capture page changed. Save again from the source.",

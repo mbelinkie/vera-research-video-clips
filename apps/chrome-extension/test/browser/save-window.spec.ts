@@ -33,25 +33,12 @@ async function connect(lab: Lab, longPage?: boolean) {
   );
 }
 
-/** Record the active source before the extension helper can steal focus. */
-async function openHelper({ context, id, worker }: Lab, page: Page) {
-  await page.bringToFront();
-  const source = await worker.evaluate(async () => {
-    const { chrome } = globalThis as any;
-    const tabs = await chrome.tabs.query({
-      active: true,
-      lastFocusedWindow: true,
-    });
-    if (tabs.length !== 1) throw new Error("Expected one active source tab");
-    const [tab] = tabs;
-    if (!Number.isInteger(tab.id) || !Number.isInteger(tab.windowId))
-      throw new Error("Missing source tab or window ID");
-    return { tabId: tab.id as number, windowId: tab.windowId as number };
-  });
+/** An extension page that can reach the toolbar menu. It never stays in front. */
+async function openHelper({ context, id }: Lab, page: Page) {
   const helper = await context.newPage();
   await helper.goto(`chrome-extension://${id}/popup.html`);
   await page.bringToFront();
-  return { helper, source };
+  return helper;
 }
 
 /** Presses the toolbar button on `page`, then one button in its menu. */
@@ -59,37 +46,11 @@ async function press(
   lab: Lab,
   page: Page,
   kind: "page" | "quote",
-  ready?: Awaited<ReturnType<typeof openHelper>>,
+  ready?: Page,
 ) {
   const { context, id } = lab;
-  const { helper, source } = ready ?? (await openHelper(lab, page));
+  const helper = ready ?? (await openHelper(lab, page));
   await page.bringToFront();
-  // A previous confirmation is a separate Chrome window. Activating the
-  // page's CDP target alone need not update Chrome's last-focused window.
-  // The source URL is private until the real toolbar gesture grants activeTab.
-  await lab.worker.evaluate(async ({ tabId, windowId }) => {
-    const { chrome } = globalThis as any;
-    const tab = await chrome.tabs.get(tabId);
-    if (tab.windowId !== windowId) throw new Error("Source window changed");
-    await chrome.tabs.update(tabId, { active: true });
-    await chrome.windows.update(windowId, { focused: true });
-  }, source);
-  // Window focus events may settle after windows.update resolves.
-  await expect
-    .poll(
-      () =>
-        lab.worker.evaluate(async () => {
-          const { chrome } = globalThis as any;
-          const tabs = await chrome.tabs.query({
-            active: true,
-            lastFocusedWindow: true,
-          });
-          if (tabs.length !== 1) return null;
-          return { tabId: tabs[0].id, windowId: tabs[0].windowId };
-        }),
-      { timeout: 5_000, message: "Source tab is not active" },
-    )
-    .toEqual(source);
   // The first popup closes asynchronously after opening its confirmation.
   // Never click a leftover view when starting a second capture.
   await helper.waitForFunction(
@@ -321,27 +282,31 @@ test("VERA refuses the whole page: the quick picture stays saved", async ({
   expect(window.isClosed()).toBe(false);
 });
 
-test("a covered page keeps the quick picture and offers a retry without publishing a partial page", async ({
+test("a covered page says what is missing, offers another try, and keeps that part when saved", async ({
   real,
 }) => {
   await connect(real, true);
   const page = await openPage(real.context, real.server.url("paywall"));
   const window = await press(real, page, "page");
+  const again = window.locator("#whole-page-again");
   await expect(window.locator("#whole-page-title")).toHaveText(
     "✓ Part of the page captured",
   );
   await expect(window.locator("#whole-page-detail")).toContainText(
     "A box covers the page",
   );
+  await expect(again).toBeVisible();
   await window.locator("#submit").click();
   await expect(window.locator("#status")).toContainText("Saved to");
-  await expect(window.locator("#whole-page-again")).toBeVisible();
-  const captures = real.server.sent.filter(({ path }) =>
-    path.includes("/captures"),
-  );
-  expect(captures).toHaveLength(1);
-  expect(captures[0]!.body).toHaveProperty("top.data");
-  expect(captures[0]!.body).not.toHaveProperty("longPage");
+  const captures = () =>
+    real.server.sent.filter(({ path }) => path.includes("/captures"));
+  await expect.poll(() => captures().length).toBe(2);
+  await expect(again).toBeHidden();
+  const [quick, whole] = captures();
+  expect(quick!.body).toHaveProperty("top.data");
+  expect(quick!.body).not.toHaveProperty("longPage");
+  expect(whole!.path).toMatch(/\/saved-page$/u);
+  expect(codes(whole!.body as never)).toContain("page_covered");
   expect(window.isClosed()).toBe(false);
 });
 
@@ -387,4 +352,75 @@ test("saved again from the same page: the newer save wins, and both say so", asy
   );
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
   expect(await page.evaluate(() => scrollY)).toBe(900);
+});
+
+test("Save stays in view in a quote's window, and so does the source line", async ({
+  real,
+}) => {
+  await connect(real, false);
+  const page = await openPage(real.context, real.server.url("a-news"));
+  await page.evaluate(() =>
+    getSelection()!.selectAllChildren(document.querySelectorAll("p")[1]!),
+  );
+  const window = await press(real, page, "quote");
+  await expect(window.locator("#status")).toHaveText("Connected");
+  await expect(window.locator("#capture-warning")).toHaveText(
+    "✓ Page pictures captured",
+  );
+  await expect(window.locator("#source")).toHaveText(
+    "Synthetic page · localhost",
+  );
+  await expect(window.locator("#submit")).toBeInViewport({ ratio: 1 });
+  await expect(window.locator("#images")).toBeHidden();
+});
+
+test("Settings shows the account, when it ends, the real shortcuts and Disconnect", async ({
+  real,
+}) => {
+  await connect(real);
+  const settings = await real.context.newPage();
+  await settings.goto(`chrome-extension://${real.id}/options.html`);
+  await expect(settings.locator("#heading")).toHaveText("Settings");
+  await expect(settings.locator("#account")).toHaveText("Synthetic account");
+  await expect(settings.locator("#expires")).toContainText("20");
+  const shortcuts = await real.worker.evaluate(async () =>
+    (await (globalThis as any).chrome.commands.getAll())
+      .filter(({ name }: { name: string }) =>
+        ["log-quote", "save-page"].includes(name),
+      )
+      .map(({ shortcut }: { shortcut: string }) => shortcut || "Not set"),
+  );
+  await expect(settings.locator("#command-list dd")).toHaveText(shortcuts);
+  await expect(
+    settings.getByRole("button", { name: "Disconnect…" }),
+  ).toBeVisible();
+});
+
+test("once connected, the welcome page lists what can be saved and opens the project", async ({
+  real,
+}) => {
+  const welcome = await real.context.newPage();
+  await welcome.goto(`chrome-extension://${real.id}/welcome.html`);
+  await expect(
+    welcome.getByRole("link", { name: "I have an account" }),
+  ).toBeVisible();
+  await expect(welcome.getByText("Ask for an account")).toHaveCount(0);
+  await connect(real);
+  await welcome.goto(`chrome-extension://${real.id}/welcome.html?connected`);
+  await expect(welcome.locator("#ready li")).toHaveText([
+    "Quotes",
+    "Whole pages",
+    "Moments in a video",
+    "Whole videos",
+    "PDFs",
+    "Images",
+    "Audio",
+    "Topics on quotes, images and audio; notes on quotes",
+  ]);
+  await expect(
+    welcome.getByRole("link", { name: "Open VERA" }),
+  ).toHaveAttribute(
+    "href",
+    `${real.server.origin}/?projectId=11111111-1111-4111-8111-111111111111`,
+  );
 });

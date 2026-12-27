@@ -98,11 +98,17 @@ function renderActions() {
         : "");
   }
 }
+// The page the menu belongs to, even if another window was last in front.
+const windowId = chrome.windows.getCurrent().then(
+  (current) => current.id,
+  () => undefined,
+);
 const buttons = [...document.querySelectorAll("button[data-kind]")];
 void (async () => {
   try {
     const result = await chrome.runtime.sendMessage({
       type: "vera.capture.toolbar-state",
+      windowId: await windowId,
     });
     if (!result?.ok) throw new Error("The current tab could not be read.");
     tabState = result;
@@ -227,6 +233,7 @@ for (const button of buttons) {
       const response = await chrome.runtime.sendMessage({
         type: "vera.capture.start",
         kind: button.dataset.kind,
+        windowId: await windowId,
       });
       if (!response?.ok)
         throw new Error(response?.error || "The capture could not be prepared");
@@ -247,6 +254,7 @@ for (const button of buttons) {
 document.querySelector("#retry-capture").onclick = async () => {
   const result = await chrome.runtime.sendMessage({
     type: "vera.capture.retry",
+    windowId: await windowId,
   });
   if (result?.ok) window.close();
   else

@@ -50,6 +50,18 @@ it.each([
   { kind: "quote", actions: ["quote"], message: "" },
   { kind: "youtube", actions: ["youtube-moment", "youtube"], message: "" },
   {
+    kind: "youtube",
+    actions: ["youtube-moment", "youtube"],
+    message: "Moment unavailable while an ad is playing.",
+    adPlaying: true,
+  },
+  {
+    kind: "page",
+    actions: ["page"],
+    message: "",
+    failure: "The image could not be copied from this page",
+  },
+  {
     kind: "restricted",
     actions: [],
     message: "Chrome won't let VERA read this page.",
@@ -57,7 +69,7 @@ it.each([
   { kind: "local-pdf", actions: [], message: "Add this file in Research." },
 ])(
   "offers only actions for $kind and actual shortcuts",
-  async ({ kind, actions, message, projects, lookup }) => {
+  async ({ kind, actions, message, projects, lookup, adPlaying, failure }) => {
     const html = await readFile(
       new URL("../popup.html", import.meta.url),
       "utf8",
@@ -102,6 +114,11 @@ it.each([
       title: "Fixture article",
       selection: "Selected words",
       url: "https://example.test/article",
+      adPlaying,
+      ...(failure && {
+        status: { ok: false, message: failure },
+        retryable: true,
+      }),
     }));
     let resolveLookup!: (value: unknown) => void;
     const lookupPromise = new Promise((resolve) => {
@@ -128,6 +145,7 @@ it.each([
       document: { querySelector: node, querySelectorAll: () => buttons },
       chrome: {
         runtime: { sendMessage },
+        windows: { getCurrent: async () => ({ id: 7 }) },
         commands: {
           getAll: async () => [
             { name: "log-quote", shortcut: "Ctrl+Shift+L" },
@@ -169,15 +187,22 @@ it.each([
           .map((button) => button.dataset.kind),
       ).toEqual(actions),
     );
-    expect(buttons.every((button) => button.disabled === button.hidden)).toBe(
-      true,
-    );
+    for (const button of buttons)
+      expect(button.disabled).toBe(
+        button.hidden ||
+          (adPlaying === true && button.dataset.kind === "youtube-moment"),
+      );
+    // The last failed save is explained here, with Try again.
+    expect(node("#last-failure").hidden).toBe(!failure);
+    expect(node("#failure-message").textContent).toBe(failure ?? "");
+    if (failure) expect(node("#retry-capture").hidden).toBe(false);
     expect(node("#status").textContent).toBe(message);
     expect(node("#source-title").textContent).toBe("Fixture article");
     expect(node("#new-project").hidden).toBe(projects?.length !== 0);
     expect(node("#selected-words").hidden).toBe(kind !== "quote");
     expect(sendMessage).toHaveBeenCalledWith({
       type: "vera.capture.toolbar-state",
+      windowId: 7,
     });
     expect(sendMessage).toHaveBeenCalledWith({ type: "vera.capture.status" });
   },
