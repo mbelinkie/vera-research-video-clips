@@ -5033,6 +5033,263 @@ for (const viewport of [
   });
 }
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  for (const scenario of ["mixed", "all duplicates", "paste reuse"] as const) {
+    test(`YouTube search review ${scenario} at ${viewport.width}x${viewport.height} (#1029)`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(viewport);
+      await research(page);
+      const videos = ["AAAAAAAAAAA", "BBBBBBBBBBB"].map(
+        (providerMediaId, index) => ({
+          sourceIdentity: {
+            schemaVersion: 1,
+            provider: "youtube",
+            providerMediaId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${providerMediaId}`,
+          },
+          title: `Synthetic pick ${index + 1}`,
+          availability: "available",
+          provenance: { provider: "youtube", resultPosition: index },
+          inProject: false,
+        }),
+      );
+      const urls = videos.map((video) => video.sourceIdentity.canonicalUrl);
+      const youtubeSearchBudget = {
+        day: "2026-12-04",
+        limit: 100,
+        remaining: 9,
+      };
+      await page.route("**/source-capabilities", (route) =>
+        route.fulfill({
+          json: {
+            providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+              (provider) => ({
+                provider,
+                operations: [
+                  {
+                    operation: "search",
+                    configured: provider === "youtube",
+                    state: provider === "youtube" ? "available" : "unsupported",
+                  },
+                ],
+              }),
+            ),
+            youtubeSearchBudget,
+          },
+        }),
+      );
+      await page.route("**/source-search", (route) =>
+        route.fulfill({
+          json: {
+            outcomes: [
+              { provider: "youtube", state: "success", candidates: videos },
+            ],
+            youtubeSearchBudget,
+          },
+        }),
+      );
+      const preflights: ReturnType<typeof BatchPreflightRequestSchema.parse>[] =
+        [];
+      const finished = (input: string) =>
+        input === urls[0] || scenario === "all duplicates";
+      await page.route("**/videos/preflight", (route) => {
+        const body = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        preflights.push(body);
+        const { inputs, ...options } = body;
+        const items = inputs.map((input, inputIndex) => ({
+          input,
+          inputIndex,
+          title: videos.find(
+            (video) => video.sourceIdentity.canonicalUrl === input,
+          )?.title,
+          ...(finished(input)
+            ? {
+                status: "existing-transcript",
+                processingNeed: "reuse-shared",
+                catalogVideoId: id(10290 + inputIndex),
+                activeTranscriptVersionId: id(10295 + inputIndex),
+              }
+            : { status: "ready", processingNeed: "transcription" }),
+        }));
+        const reusable = inputs.filter(finished).length;
+        return route.fulfill({
+          json: {
+            projectId,
+            reviewId: id(10300 + preflights.length),
+            paidEstimate: {
+              currency: "USD",
+              fits: true,
+              estimateMicros: inputs.length * 10000,
+            },
+            options,
+            items,
+            summary: {
+              total: inputs.length,
+              ready: inputs.length - reusable,
+              existingTranscripts: reusable,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      });
+      const creates: unknown[] = [];
+      await page.route(
+        `**/api/projects/${projectId}/transcription-batches`,
+        (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const { inputs, name, reviewId, acceptedEstimateMicros, ...options } =
+            route.request().postDataJSON();
+          creates.push({ inputs, reviewId, acceptedEstimateMicros, options });
+          const receipt = processingBatch(
+            projectId,
+            (inputs as string[]).map((input, inputIndex) => ({
+              ...processingItem(
+                id(10290 + inputIndex),
+                id(10310 + inputIndex),
+                finished(input) ? "ready_for_review" : "queued",
+                1,
+                id(10320),
+              ),
+              input,
+              inputIndex,
+              ...(finished(input)
+                ? {
+                    status: "existing-transcript" as const,
+                    processingNeed: "reuse-shared" as const,
+                    activeTranscriptVersionId: id(10295 + inputIndex),
+                  }
+                : {}),
+            })),
+          );
+          return route.fulfill({
+            status: 201,
+            json: {
+              ...receipt,
+              batch: { ...receipt.batch, name },
+              summary: {
+                ...receipt.summary,
+                ready: receipt.items.filter((item) => item.status === "ready")
+                  .length,
+                existingTranscripts: receipt.items.filter(
+                  (item) => item.status === "existing-transcript",
+                ).length,
+              },
+              progress: {
+                ...receipt.progress,
+                queued: receipt.items.filter((item) => item.state === "queued")
+                  .length,
+                active: 0,
+                readyForReview: receipt.items.filter(
+                  (item) => item.state === "ready_for_review",
+                ).length,
+              },
+            },
+          });
+        },
+      );
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      const add = catalog.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      if (scenario === "paste reuse") {
+        await add
+          .getByRole("button", { name: "Bulk add", exact: true })
+          .click();
+        const bulk = catalog.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+          exact: true,
+        });
+        await bulk
+          .getByLabel("YouTube URLs or video IDs, one per line")
+          .fill(urls.join("\n"));
+        await bulk.getByRole("button", { name: "Preflight 2" }).click();
+        await expect(
+          bulk.getByText("1 reusable", { exact: false }),
+        ).toBeVisible();
+        await expect(
+          bulk.getByRole("row").filter({ hasText: "Synthetic pick 1" }),
+        ).toContainText("reuse-shared");
+        await expect(
+          bulk.getByRole("button", { name: "Create batch" }),
+        ).toBeEnabled();
+        await testInfo.attach("paste-review", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        await bulk.getByRole("button", { name: "Create batch" }).click();
+        await expect(bulk).toHaveCount(0);
+        expect(preflights.map((body) => body.inputs)).toEqual([urls]);
+      } else {
+        await add.getByLabel("Link", { exact: true }).fill("immigration");
+        await add.getByLabel("Link", { exact: true }).press("Enter");
+        for (const video of videos)
+          await add
+            .getByRole("checkbox", { name: `Pick ${video.title}`, exact: true })
+            .check();
+        await add
+          .getByRole("button", { name: "Continue with 2 videos" })
+          .click();
+        const check = page.getByRole("dialog", { name: "Check and add" });
+        const rows = check
+          .getByRole("list", { name: "Videos to add" })
+          .getByRole("listitem");
+        await expect(rows).toHaveCount(2);
+        await expect(rows.nth(0)).toContainText("Synthetic pick 1");
+        await expect(rows.nth(0)).toContainText("Duplicate");
+        await expect(rows.nth(0)).toContainText("It will be skipped.");
+        await expect(rows.nth(1)).toContainText("Synthetic pick 2");
+        await expect(rows.nth(1)).toContainText(
+          scenario === "mixed" ? "Ready" : "Duplicate",
+        );
+        const create = check.getByRole("button", {
+          name: scenario === "mixed" ? "Add 1 video" : "Add 0 videos",
+          exact: true,
+        });
+        expect(preflights.map((body) => body.inputs)).toEqual(
+          scenario === "mixed" ? [urls, urls.slice(1)] : [urls],
+        );
+        await testInfo.attach("search-review", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        if (scenario === "all duplicates") {
+          await expect(
+            check.getByText("Estimated cost:", { exact: false }),
+          ).toHaveCount(0);
+          await expect(create).toBeDisabled();
+          expect(creates).toEqual([]);
+          return;
+        }
+        await expect(
+          check.getByText("Estimated cost: $0.01", { exact: true }),
+        ).toBeVisible();
+        await expect(create).toBeEnabled();
+        await create.click();
+        await expect(check).toHaveCount(0);
+      }
+      const { inputs, ...options } = preflights.at(-1)!;
+      expect(creates).toEqual([
+        {
+          inputs,
+          reviewId: id(10300 + preflights.length),
+          acceptedEstimateMicros: inputs.length * 10000,
+          options,
+        },
+      ]);
+    });
+  }
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
