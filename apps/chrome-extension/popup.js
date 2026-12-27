@@ -18,6 +18,7 @@ let applicable = [];
 let tabState;
 let lookupGeneration = 0;
 let savedSource;
+let sourceLookupPending = false;
 function sourceLink(sourceId, projectId) {
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
   if (!uuid.test(sourceId ?? "") || !uuid.test(projectId)) return;
@@ -28,7 +29,9 @@ function sourceLink(sourceId, projectId) {
 async function refreshSource() {
   const generation = ++lookupGeneration;
   const projectId = project.value;
+  const connectionAtStart = paired;
   savedSource = undefined;
+  sourceLookupPending = Boolean(projectId && paired && tabState?.url);
   renderActions();
   if (!projectId || !paired || !tabState?.url) return;
   try {
@@ -50,15 +53,20 @@ async function refreshSource() {
     if (
       generation !== lookupGeneration ||
       projectId !== project.value ||
+      paired !== connectionAtStart ||
       current?.origin !== paired.origin ||
       current?.key !== paired.key
     )
       return;
     const href = sourceLink(result?.sourceId, projectId);
     if (href) savedSource = { href, quoteCount: result.quoteCount };
-    renderActions();
   } catch {
     // The save itself remains available; it reauthorizes and resolves identity.
+  } finally {
+    if (generation === lookupGeneration && projectId === project.value) {
+      sourceLookupPending = false;
+      renderActions();
+    }
   }
 }
 function renderActions() {
@@ -66,7 +74,10 @@ function renderActions() {
     button.hidden =
       !project.value ||
       !applicable.includes(button.dataset.kind) ||
-      Boolean(savedSource && ["page", "pdf"].includes(button.dataset.kind));
+      Boolean(
+        (sourceLookupPending || savedSource) &&
+        ["page", "pdf"].includes(button.dataset.kind),
+      );
     if (tabState?.adPlaying && button.dataset.kind === "youtube-moment") {
       button.disabled = true;
       continue;
@@ -137,7 +148,6 @@ void (async () => {
           (await rememberedProject(paired, writable)) ||
           (writable.length === 1 ? writable[0].id : "");
         document.querySelector("#project-field").hidden = false;
-        renderActions();
         show(
           project.value
             ? result.adPlaying
@@ -187,9 +197,9 @@ void (async () => {
 })();
 
 project.onchange = async () => {
+  void refreshSource();
   if (paired && writable.some((entry) => entry.id === project.value))
     await rememberProject(paired, project.value);
-  void refreshSource();
   show(
     project.value
       ? tabState?.adPlaying

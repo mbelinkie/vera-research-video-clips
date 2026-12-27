@@ -2,7 +2,34 @@ import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 
+const projectId = "11111111-1111-4111-8111-111111111111";
+const sourceId = "22222222-2222-4222-8222-222222222222";
+
 it.each([
+  {
+    kind: "page",
+    actions: [],
+    message: "",
+    lookup: { sourceId, quoteCount: 2 },
+  },
+  {
+    kind: "pdf",
+    actions: [],
+    message: "",
+    lookup: { sourceId, quoteCount: 0 },
+  },
+  {
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    lookup: { sourceId, quoteCount: 1 },
+  },
+  {
+    kind: "youtube",
+    actions: ["youtube-moment", "youtube"],
+    message: "",
+    lookup: { sourceId },
+  },
   { kind: "pdf", actions: ["pdf"], message: "" },
   {
     kind: "page",
@@ -30,7 +57,7 @@ it.each([
   { kind: "local-pdf", actions: [], message: "Add this file in Research." },
 ])(
   "offers only actions for $kind and actual shortcuts",
-  async ({ kind, actions, message, projects }) => {
+  async ({ kind, actions, message, projects, lookup }) => {
     const html = await readFile(
       new URL("../popup.html", import.meta.url),
       "utf8",
@@ -53,6 +80,7 @@ it.each([
         textContent: string;
         hidden: boolean;
         value: string;
+        href?: string;
         replaceChildren: () => void;
         add: () => void;
       }
@@ -73,17 +101,30 @@ it.each([
       kind,
       title: "Fixture article",
       selection: "Selected words",
+      url: "https://example.test/article",
     }));
+    let resolveLookup!: (value: unknown) => void;
+    const lookupPromise = new Promise((resolve) => {
+      resolveLookup = resolve;
+    });
+    const gateway = vi.fn(async (_origin: string, path: string) =>
+      path === "projects"
+        ? (projects ?? [{ id: projectId, name: "Editorial" }])
+        : lookup
+          ? lookupPromise
+          : { sourceId: null, quoteCount: 0 },
+    );
     runInNewContext(script.replace(/^import [\s\S]*?;\s*/u, ""), {
       connection: async () => ({
         origin: "https://vera.example",
         key: "fixture",
       }),
-      gateway: async () => projects ?? [{ id: "one", name: "Editorial" }],
+      gateway,
       rememberedProject: async () => "",
       rememberProject: async () => {},
       Option: class {},
       URL,
+      URLSearchParams,
       document: { querySelector: node, querySelectorAll: () => buttons },
       chrome: {
         runtime: { sendMessage },
@@ -100,11 +141,34 @@ it.each([
         "Log quote: Ctrl+Shift+L · Save page: Not set",
       ),
     );
-    expect(
-      buttons
-        .filter((button) => !button.hidden)
-        .map((button) => button.dataset.kind),
-    ).toEqual(actions);
+    if (lookup) {
+      expect(gateway).toHaveBeenCalledWith(
+        "https://vera.example",
+        `projects/${projectId}/${kind === "youtube" ? "youtube-source" : "capture-source"}`,
+        expect.anything(),
+        "fixture",
+      );
+      // Never offer a second page/PDF save while the existing-source lookup is pending.
+      if (["page", "pdf"].includes(kind))
+        expect(buttons.every((button) => button.hidden)).toBe(true);
+      resolveLookup(lookup);
+      await vi.waitFor(() => expect(node("#saved-source").hidden).toBe(false));
+      expect(node("#open-source").hidden).toBe(kind === "quote");
+      expect(node("#open-source").href).toBe(
+        `https://vera.example/?projectId=${projectId}&sourceId=${sourceId}`,
+      );
+      if ("quoteCount" in lookup)
+        expect(node("#saved-source").textContent).toContain(
+          `${lookup.quoteCount} quote${lookup.quoteCount === 1 ? "" : "s"}`,
+        );
+    }
+    await vi.waitFor(() =>
+      expect(
+        buttons
+          .filter((button) => !button.hidden)
+          .map((button) => button.dataset.kind),
+      ).toEqual(actions),
+    );
     expect(buttons.every((button) => button.disabled === button.hidden)).toBe(
       true,
     );

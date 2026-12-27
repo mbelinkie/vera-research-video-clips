@@ -61,6 +61,9 @@ async function runConfirmation(
     lastProject?: string;
     topics?: string[];
     repairPayload?: Record<string, unknown>;
+    accountMatches?: (binding: unknown, verified: unknown) => Promise<boolean>;
+    accountBinding?: Record<string, unknown>;
+    expectedStatus?: string;
   } = {},
 ) {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
@@ -70,6 +73,7 @@ async function runConfirmation(
     url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
   };
   const paired = { origin: "https://vera.example", key: "fixture" };
+  let currentPairing = paired;
   const elements = new Map<string, FakeElement>();
   const captures: unknown[] = [];
   const formStore = options.formStore ?? new Map<string, string>();
@@ -163,10 +167,10 @@ async function runConfirmation(
           openOptionsPage: vi.fn(),
         },
       },
-      connection: async () => paired,
-      verifiedConnection: async () => paired,
-      captureBinding: async () => null,
-      sameCaptureAccount: async () => true,
+      connection: async () => currentPairing,
+      verifiedConnection: async () => currentPairing,
+      captureBinding: async () => options.accountBinding ?? null,
+      sameCaptureAccount: options.accountMatches ?? (async () => true),
       rememberedProject: async (
         _paired: unknown,
         list: Array<{ id: string }>,
@@ -179,7 +183,9 @@ async function runConfirmation(
     },
   );
   await vi.waitFor(() =>
-    expect(byId("status").textContent).toContain("Connected"),
+    expect(byId("status").textContent).toContain(
+      options.expectedStatus ?? "Connected",
+    ),
   );
   return {
     byId,
@@ -190,6 +196,9 @@ async function runConfirmation(
     formStore,
     close,
     rememberProject,
+    replacePairing(next: typeof paired) {
+      currentPairing = next;
+    },
   };
 }
 
@@ -219,6 +228,54 @@ it("prefills and explicitly clears a general YouTube reason", async () => {
       expectedReasonVersion: 1,
     },
   });
+});
+
+it("retains the draft but never lists projects or saves after reconnecting another account", async () => {
+  const binding = { origin: "https://vera.example", accountId: "original" };
+  const accountMatches = vi.fn(async () => false);
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "quote",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/article",
+      metadata: {},
+      quote: { text: "Original passage" },
+      captureBinding: binding,
+    },
+    accountBinding: binding,
+    accountMatches,
+    expectedStatus: "different account",
+  });
+  expect(accountMatches).toHaveBeenCalledWith(binding, expect.anything());
+  expect(fixture.byId("excerpt").textContent).toBe("Original passage");
+  expect(fixture.byId("fields").disabled).toBe(true);
+  expect(fixture.byId("submit").disabled).toBe(true);
+  expect(fixture.gateway).not.toHaveBeenCalled();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toEqual([]);
+
+  accountMatches.mockResolvedValue(true);
+  fixture.byId("retry").onclick!();
+  await vi.waitFor(() => expect(fixture.byId("fields").disabled).toBe(false));
+  expect(accountMatches).toHaveBeenLastCalledWith(binding, expect.anything());
+  fixture.byId("notes").value = "Draft note";
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({
+    kind: "quote",
+    quote: { text: "Original passage" },
+    notes: "Draft note",
+  });
+});
+
+it("refuses to submit when the installation pairing changes after project admission", async () => {
+  const fixture = await runConfirmation();
+  fixture.byId("reason").value = "Keep this draft";
+  fixture.byId("reason").oninput!();
+  fixture.replacePairing({ origin: "https://vera.example", key: "new-key" });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toEqual([]);
+  expect(fixture.byId("status").textContent).toContain("connection changed");
+  expect(fixture.byId("reason").value).toBe("Keep this draft");
 });
 
 it("waits for the selected project's reason before enabling an untouched general save", async () => {
