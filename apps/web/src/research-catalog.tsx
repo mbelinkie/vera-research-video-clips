@@ -31,7 +31,12 @@ import {
 } from "./library-quote-navigation.ts";
 import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
-import { researchError, useResearchRead } from "./research-refresh.ts";
+import {
+  researchError,
+  useResearchRead,
+  type ResearchReadState,
+} from "./research-refresh.ts";
+import { useLibrarySourceReads } from "./library-source-refresh.ts";
 export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
@@ -143,7 +148,6 @@ import {
 } from "./source-row-pictures.ts";
 import { SourceRowProcessingControls } from "./source-row-processing-controls.tsx";
 import {
-  getResearchSource,
   catalogDetailReader,
   readItemSnapshot,
   markLibrarySeen,
@@ -1488,6 +1492,21 @@ export function ResearchCatalog({
       ? undefined
       : selectedCandidate;
 
+  const librarySources = useLibrarySourceReads(
+    request,
+    projectId,
+    visitScope,
+    active &&
+      visible &&
+      !sources &&
+      !target &&
+      !refused &&
+      !snapshotRead.refused,
+    itemRows,
+    selectedItem,
+    refresh + retry,
+  );
+
   const selectedPlace = libraryPlace(
     selectedItem?.id ?? "",
     itemRows,
@@ -2232,6 +2251,7 @@ export function ResearchCatalog({
                             thumbnailVisible={thumbnailVisible(item.id)}
                             request={request}
                             item={item}
+                            sourceRead={librarySources?.get(item.sourceId)}
                             loggedBy={memberName(item.createdBy)}
                             fresh={
                               (arrivalIds?.has(item.id) ?? false) ||
@@ -2271,6 +2291,9 @@ export function ResearchCatalog({
                               : undefined
                           }
                           item={selectedItem}
+                          sourceRead={librarySources?.get(
+                            selectedItem.sourceId,
+                          )}
                           loggedBy={memberName(selectedItem.createdBy)}
                           index={selectedPlace.index}
                           count={selectedPlace.count}
@@ -2508,6 +2531,7 @@ export function commentLabel(count: { total: number; unread: number }) {
 function LibraryDetail({
   request,
   item,
+  sourceRead,
   canWrite,
   canHide,
   onHide,
@@ -2528,6 +2552,7 @@ function LibraryDetail({
   clipTargets: boolean;
   webClipExports: boolean;
   item: LibraryEntry;
+  sourceRead?: ResearchReadState<LibrarySource> | undefined;
   loggedBy: string;
   index: number;
   count: number | undefined;
@@ -2547,12 +2572,7 @@ function LibraryDetail({
   onOpenSource(target?: SourceOpenTarget): void;
 }) {
   const { projectId, sourceId } = item;
-  const loadSource = useCallback(
-    (signal: AbortSignal) =>
-      getResearchSource(request, projectId, sourceId, signal),
-    [projectId, request, sourceId],
-  );
-  const { data: source, error: sourceError } = useResearchRead(loadSource);
+  const { data: source, error: sourceError } = sourceRead ?? {};
   const openAttempt = useRef<AbortController | undefined>(undefined);
   const [openNotice, setOpenNotice] = useState("");
   useLayoutEffect(() => {
@@ -3304,11 +3324,13 @@ function renderSourceRow(
 function LibraryRow({
   request,
   item,
+  sourceRead,
   thumbnailVisible,
   ...options
 }: {
   request: ResearchRequest;
   item: LibraryEntry;
+  sourceRead?: ResearchReadState<LibrarySource> | undefined;
   thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
@@ -3320,12 +3342,7 @@ function LibraryRow({
   onPeek: (on: boolean) => void;
 }) {
   const { projectId, sourceId } = item;
-  const loadSource = useCallback(
-    (signal: AbortSignal) =>
-      getResearchSource(request, projectId, sourceId, signal),
-    [projectId, request, sourceId],
-  );
-  const { data: source } = useResearchRead(loadSource);
+  const source = sourceRead?.data;
   const localPicture =
     registeredFile(source) &&
     (item.kind === "still"
