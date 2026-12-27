@@ -81,7 +81,6 @@ import {
   captureCropTarget,
   type CaptureCropTarget,
 } from "./still-workspace-values.ts";
-import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
 import {
   clearRevealSequence,
@@ -94,7 +93,13 @@ import {
   type ReaderScope,
 } from "./web-page-source-view.tsx";
 
-/** Only a page saved with its words needs this, once Page picture is opened. */
+/** Neither is needed until Page picture is opened, and the first only for a
+ * page saved without its words. */
+const PagePictureWorkspace = lazy(() =>
+  import("./page-picture-workspace.tsx").then(({ PagePictureWorkspace }) => ({
+    default: PagePictureWorkspace,
+  })),
+);
 const SavedPageWorkspace = lazy(() =>
   import("./saved-page-workspace.tsx").then(({ SavedPageWorkspace }) => ({
     default: SavedPageWorkspace,
@@ -1171,37 +1176,39 @@ export function WebPageWorkspace({
                 </Suspense>
               )}
             {keepPageWorkspace && (
-              <PagePictureWorkspace
-                key={JSON.stringify(["page", projectId, sourceId, userId])}
-                page={page.data ?? null}
-                title={source.bibliography.title?.value ?? "Page"}
-                request={request}
-                canWrite={canWrite}
-                actor={userId}
-                sourceVersion={source.version}
-                refresh={refresh + retry}
-                onRefresh={onLogged}
-                captureMessage={
-                  page.error
-                    ? "Page could not be loaded: " + page.error
-                    : picture.error
-                      ? "Picture could not be loaded: " + picture.error
-                      : undefined
-                }
-                onBack={onBackToSources}
-                onEdited={() => setRetry((n) => n + 1)}
-                {...(wordsPage
-                  ? { onSelectWords: () => chooseWords(true) }
-                  : {
-                      wordsOff: withWords.error
-                        ? wordsFailedReason + " Use Draw box."
-                        : withWords.loaded
-                          ? noWordsReason + " Use Draw box."
-                          : "Looking for this page’s words…",
-                    })}
-                headReadFailed={!!page.error}
-                hidden={view !== "picture" || !showPageWorkspace}
-              />
+              <Suspense fallback={<p role="status">Loading picture…</p>}>
+                <PagePictureWorkspace
+                  key={JSON.stringify(["page", projectId, sourceId, userId])}
+                  page={page.data ?? null}
+                  title={source.bibliography.title?.value ?? "Page"}
+                  request={request}
+                  canWrite={canWrite}
+                  actor={userId}
+                  sourceVersion={source.version}
+                  refresh={refresh + retry}
+                  onRefresh={onLogged}
+                  captureMessage={
+                    page.error
+                      ? "Page could not be loaded: " + page.error
+                      : picture.error
+                        ? "Picture could not be loaded: " + picture.error
+                        : undefined
+                  }
+                  onBack={onBackToSources}
+                  onEdited={() => setRetry((n) => n + 1)}
+                  {...(wordsPage
+                    ? { onSelectWords: () => chooseWords(true) }
+                    : {
+                        wordsOff: withWords.error
+                          ? wordsFailedReason + " Use Draw box."
+                          : withWords.loaded
+                            ? noWordsReason + " Use Draw box."
+                            : "Looking for this page’s words…",
+                      })}
+                  headReadFailed={!!page.error}
+                  hidden={view !== "picture" || !showPageWorkspace}
+                />
+              </Suspense>
             )}
             <div
               className={
