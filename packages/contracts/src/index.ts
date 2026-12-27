@@ -925,6 +925,7 @@ export const UserSchema = z.object({
 });
 
 export const SessionProfileSchema = UserSchema.extend({
+  canStartProjects: z.boolean().optional(),
   platformAdministrator: z.boolean(),
 });
 

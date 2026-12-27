@@ -457,6 +457,7 @@ async function research(
     if (path === "/api/session/profile" && options.desktop)
       return route.fulfill({
         json: {
+          canStartProjects: true,
           id: sessionUserId,
           externalSubject: "cognito:fixture:research",
           handle: "fixture_researcher",
@@ -471,6 +472,7 @@ async function research(
         json: {
           authenticated: true,
           registered: true,
+          canStartProjects: true,
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
           ...(options.attribution.plannedDowntime

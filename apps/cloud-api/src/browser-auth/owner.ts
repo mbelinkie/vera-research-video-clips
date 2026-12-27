@@ -249,6 +249,10 @@ export function createOwnerEntry(options: {
               registered: true,
               user: { id: user.id, displayName: user.displayName },
               csrfToken: csrf,
+              canStartProjects: await catalog.canStartProjects({
+                userId: user.id,
+                externalSubject: subject,
+              }),
               ...(authoringGated
                 ? { authoringGated: authoringGated(request) }
                 : {}),
