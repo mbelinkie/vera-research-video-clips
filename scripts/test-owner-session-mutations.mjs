@@ -183,12 +183,7 @@ const cases = [
     owner,
     matrix,
     /expected 201 to be 403/,
-    [
-      [
-        'if (!matches(csrf, request.headers["x-vera-csrf"])) throw denied();',
-        "// no CSRF check (mutation)",
-      ],
-    ],
+    [['!matches(current.csrf, request.headers["x-vera-csrf"])', "false"]],
   ],
   [
     "proxy header refusal",

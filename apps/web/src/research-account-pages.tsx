@@ -552,11 +552,8 @@ export function FirstProjectPage({
           )
         }
         seenLegend={
-          <span
-            {...(own ? {} : { title: "Coming later", tabIndex: 0 })}
-            style={{ color: "#8d949e", fontSize: 11.5 }}
-          >
-            New since you last opened that mode{own ? "" : " · Coming later"}
+          <span style={{ color: "#8d949e", fontSize: 11.5 }}>
+            New since you last opened that mode
           </span>
         }
         accessPanel={
