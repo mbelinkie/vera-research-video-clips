@@ -856,12 +856,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const capability = options.discordProvider
           ? { discordSignInEnabled: true as const }
           : {};
-        const signedOut = { authenticated: false, registered: false, ...capability };
+        const signedOut = {
+          authenticated: false,
+          registered: false,
+          ...capability,
+        };
         const session = await admittedSession(request, false);
         if (!session) return signedOut;
         const user = await sessionUser(session);
-        if (session.tokens.provider === "discord" && !user)
-          return signedOut;
+        if (session.tokens.provider === "discord" && !user) return signedOut;
         let ownSignInMethods;
         if (options.discordProvider && user) {
           const id = cookieId(request)!;
@@ -893,7 +896,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         };
         // The read and other projections may have awaited storage. Do not
         // publish own methods after logout, expiry or admission replacement.
-        if (ownSignInMethods && (await admittedSession(request, false)) !== session)
+        if (
+          ownSignInMethods &&
+          (await admittedSession(request, false)) !== session
+        )
           return signedOut;
         return projection;
       });

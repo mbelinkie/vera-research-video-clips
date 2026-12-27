@@ -176,7 +176,9 @@ export const OwnSignInMethodsSchema = z
     discordUsername: DiscordUsernameSchema.nullable(),
   })
   .strict()
-  .refine((methods) => methods.emailPassword || methods.discordUsername !== null);
+  .refine(
+    (methods) => methods.emailPassword || methods.discordUsername !== null,
+  );
 export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
 
 /** Server-verified provider observation; never an HTTP-supplied identity. */

@@ -1918,7 +1918,8 @@ export function createCloudApi(
     const actor = await authenticate(request);
     const includeDiscordContact =
       browserAuth?.discordSignInEnabled === true &&
-      z.object({ discordContact: z.literal("1").optional() })
+      z
+        .object({ discordContact: z.literal("1").optional() })
         .safeParse(request.query).data?.discordContact === "1";
     if (includeDiscordContact) {
       reply.header("cache-control", "no-store");

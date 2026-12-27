@@ -208,18 +208,40 @@ describe("canonical Discord identity", () => {
         }),
       ]),
     );
-    const legacy = (await catalog.listProjectMembers(owner, project.id)).find(row => row.userId === first.userId);
+    const legacy = (await catalog.listProjectMembers(owner, project.id)).find(
+      (row) => row.userId === first.userId,
+    );
     expect(legacy).not.toHaveProperty("discordUsername");
-    const visible = (await catalog.listProjectMembers(owner, project.id, true)).find(row => row.userId === first.userId);
-    expect(visible).toMatchObject({ discordUsername: "new.name", verifiedEmail: null });
+    const visible = (
+      await catalog.listProjectMembers(owner, project.id, true)
+    ).find((row) => row.userId === first.userId);
+    expect(visible).toMatchObject({
+      discordUsername: "new.name",
+      verifiedEmail: null,
+    });
     expect(JSON.stringify(visible)).not.toContain("9007199254740992");
-    const redacted = (await catalog.listProjectMembers(first, project.id, true)).find(row => row.userId === first.userId);
+    const redacted = (
+      await catalog.listProjectMembers(first, project.id, true)
+    ).find((row) => row.userId === first.userId);
     expect(redacted).not.toHaveProperty("discordUsername");
     expect(redacted).not.toHaveProperty("verifiedEmail");
-    await expect(catalog.listProjectMembers(second, project.id, true)).rejects.toMatchObject({ statusCode: 403 });
-    expect(await catalog.readOwnSignInMethods(first, 0, digest)).toEqual({ emailPassword: false, discordUsername: "new.name" });
-    expect(await catalog.readOwnSignInMethods({ ...first, userId: second.userId }, 0, digest)).toBeUndefined();
-    expect(await catalog.readOwnSignInMethods(first, 1, digest)).toBeUndefined();
+    await expect(
+      catalog.listProjectMembers(second, project.id, true),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await catalog.readOwnSignInMethods(first, 0, digest)).toEqual({
+      emailPassword: false,
+      discordUsername: "new.name",
+    });
+    expect(
+      await catalog.readOwnSignInMethods(
+        { ...first, userId: second.userId },
+        0,
+        digest,
+      ),
+    ).toBeUndefined();
+    expect(
+      await catalog.readOwnSignInMethods(first, 1, digest),
+    ).toBeUndefined();
     expect(
       (await db.query("SELECT * FROM verified_member_emails")).rows,
     ).toEqual([]);
@@ -294,7 +316,10 @@ describe("canonical Discord identity", () => {
       (await db.query("SELECT discord_id FROM discord_account_identities"))
         .rows,
     ).toEqual([]);
-    expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toEqual({ emailPassword: true, discordUsername: null });
+    expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toEqual({
+      emailPassword: true,
+      discordUsername: null,
+    });
     await catalog.linkDiscordIdentity(owner, 0, digest, proof);
     await catalog.linkDiscordIdentity(owner, 0, digest, proof);
     await expect(
@@ -343,10 +368,17 @@ describe("canonical Discord identity", () => {
     expect(
       await catalog.isDiscordSessionAdmitted(proof.subject, other, 0, digest),
     ).toBe(false);
-    expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toEqual({ emailPassword: true, discordUsername: "changed" });
-    expect((await catalog.listProjectMembers(owner, project.id, true))[0]).not.toHaveProperty("discordUsername");
+    expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toEqual({
+      emailPassword: true,
+      discordUsername: "changed",
+    });
+    expect(
+      (await catalog.listProjectMembers(owner, project.id, true))[0],
+    ).not.toHaveProperty("discordUsername");
     await catalog.revokeBrowserSession(digest);
-    expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toBeUndefined();
+    expect(
+      await catalog.readOwnSignInMethods(owner, 0, digest),
+    ).toBeUndefined();
     expect(
       await catalog.isDiscordSessionAdmitted(proof.subject, owner, 0, digest),
     ).toBe(false);
@@ -361,8 +393,12 @@ describe("canonical Discord identity", () => {
       "UPDATE users SET admission_generation=1,admission_disabled=true WHERE id=$1",
       [owner.userId],
     );
-    expect(await catalog.readOwnSignInMethods(owner, 1, "b".repeat(64))).toBeUndefined();
-    await expect(catalog.listProjectMembers(owner, project.id, true)).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await catalog.readOwnSignInMethods(owner, 1, "b".repeat(64)),
+    ).toBeUndefined();
+    await expect(
+      catalog.listProjectMembers(owner, project.id, true),
+    ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
       catalog.resolveDiscordIdentity(proof, 1),
     ).rejects.toMatchObject({ statusCode: 401 });

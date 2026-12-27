@@ -24,34 +24,39 @@ const downtime = z
       ...(dismissedRevision ? { dismissedRevision } : {}),
     }),
   );
-export const BrowserSessionSchema = z.union([
-  z.object({
-    authenticated: z.literal(false),
-    registered: z.literal(false),
-    discordSignInEnabled: z.boolean().optional(),
-  }),
-  z.object({
-    authenticated: z.literal(true),
-    registered: z.literal(false),
-    discordSignInEnabled: z.boolean().optional(),
-    csrfToken: z.string().regex(/^[\w-]{43}$/u),
-    user: z.null(),
-  }),
-  z.object({
-    authenticated: z.literal(true),
-    registered: z.literal(true),
-    discordSignInEnabled: z.boolean().optional(),
-    ownSignInMethods: OwnSignInMethodsSchema.optional(),
-    csrfToken: z.string().regex(/^[\w-]{43}$/u),
-    user: z.object({ id: z.string().min(1), displayName: z.string() }),
-    plannedDowntime: downtime.optional(),
-    /** Authoring is closed to this person for now (#306). */
-    authoringGated: z.boolean().optional(),
-  }),
-]).refine((session) =>
-  !session.authenticated || !session.registered ||
-  session.ownSignInMethods === undefined || session.discordSignInEnabled === true,
-);
+export const BrowserSessionSchema = z
+  .union([
+    z.object({
+      authenticated: z.literal(false),
+      registered: z.literal(false),
+      discordSignInEnabled: z.boolean().optional(),
+    }),
+    z.object({
+      authenticated: z.literal(true),
+      registered: z.literal(false),
+      discordSignInEnabled: z.boolean().optional(),
+      csrfToken: z.string().regex(/^[\w-]{43}$/u),
+      user: z.null(),
+    }),
+    z.object({
+      authenticated: z.literal(true),
+      registered: z.literal(true),
+      discordSignInEnabled: z.boolean().optional(),
+      ownSignInMethods: OwnSignInMethodsSchema.optional(),
+      csrfToken: z.string().regex(/^[\w-]{43}$/u),
+      user: z.object({ id: z.string().min(1), displayName: z.string() }),
+      plannedDowntime: downtime.optional(),
+      /** Authoring is closed to this person for now (#306). */
+      authoringGated: z.boolean().optional(),
+    }),
+  ])
+  .refine(
+    (session) =>
+      !session.authenticated ||
+      !session.registered ||
+      session.ownSignInMethods === undefined ||
+      session.discordSignInEnabled === true,
+  );
 export type AccountScreen =
   "checking" | "welcome" | "refused" | "expired" | "unavailable";
 export type AccountSession = z.infer<typeof BrowserSessionSchema>;

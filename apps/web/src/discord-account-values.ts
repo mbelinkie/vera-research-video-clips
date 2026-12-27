@@ -7,10 +7,12 @@ export function memberContact(
   canManage: boolean,
 ): string {
   if (!canManage) return "";
-  return member.verifiedEmail ??
+  return (
+    member.verifiedEmail ??
     (member.discordUsername
       ? `${member.discordUsername} on Discord`
-      : "Verified email unavailable");
+      : "Verified email unavailable")
+  );
 }
 
 const messages = {
@@ -22,9 +24,11 @@ const messages = {
   discord_not_approved: "Discord account approval is required.",
 } as const;
 export type DiscordFailure = keyof typeof messages;
-export function discordFailure(value: string | null): DiscordFailure | undefined {
+export function discordFailure(
+  value: string | null,
+): DiscordFailure | undefined {
   return value !== null && Object.hasOwn(messages, value)
-    ? value as DiscordFailure
+    ? (value as DiscordFailure)
     : undefined;
 }
 export function discordFailureMessage(code: DiscordFailure): string {

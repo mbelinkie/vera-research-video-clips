@@ -1672,7 +1672,8 @@ export class SharedProjectCatalog {
       !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
       !Number.isSafeInteger(generation) ||
       generation < 0
-    ) return undefined;
+    )
+      return undefined;
     const result = await this.database.query<DbRow>(
       `SELECT u.external_subject, d.username FROM users u
        LEFT JOIN discord_account_identities d ON d.user_id = u.id
@@ -8468,11 +8469,15 @@ export class SharedProjectCatalog {
        JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = $3
        JOIN users account ON account.id = requester.user_id AND account.external_subject = $4 AND NOT account.admission_disabled
        LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id AND e.observed_at > $2
-       ${includeDiscordContact ? `LEFT JOIN discord_account_identities d ON d.user_id = pm.user_id
+       ${
+         includeDiscordContact
+           ? `LEFT JOIN discord_account_identities d ON d.user_id = pm.user_id
          AND NOT u.admission_disabled AND NOT u.profile_pending
          AND (u.external_subject LIKE 'cognito:%' OR u.external_subject = CONCAT('discord:', d.discord_id))
          AND NOT EXISTS (SELECT 1 FROM users conflict
-           WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)` : ""}
+           WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)`
+           : ""
+       }
        WHERE pm.project_id = $1
        ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'administrator' THEN 1 ELSE 2 END,
                 u.normalized_handle, u.id`,
