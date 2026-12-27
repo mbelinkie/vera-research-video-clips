@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SourceKeywordHitsQuerySchema } from "@research-video/contracts";
-import {
-  readSourceKeywordHits,
-  ResearchScopeError,
-} from "./research-library-data.ts";
+import { ResearchScopeError } from "./research-library-data.ts";
+import { readSourceKeywordHits } from "./source-keyword-read.ts";
 import {
   newestSources,
   nextSourceSort,

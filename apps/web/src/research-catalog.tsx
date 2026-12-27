@@ -80,11 +80,7 @@ import {
   readLocalClipTarget,
   readAudioSelectionTarget,
 } from "./library-clip-metadata.ts";
-import {
-  readFirstKeywordTarget,
-  staleKeywordNotice,
-  type SourceOpenTarget,
-} from "./source-route.ts";
+import { staleKeywordNotice, type SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -767,6 +763,8 @@ export function ResearchCatalog({
     setHitNotice(undefined);
     const scope = hitScope;
     try {
+      const { readFirstKeywordTarget } =
+        await import("./keyword-target-read.ts");
       const target = await readFirstKeywordTarget(
         request,
         projectId,

@@ -70,7 +70,6 @@ import {
   type PilotQueueList,
   type ResearchSearchQuery,
   type SourceKeywordHitsQuery,
-  type SourceKeywordResolveRequest,
   type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
@@ -553,6 +552,7 @@ import {
   type ManualTimedTranscriptCandidateReviewPage,
   type ManualTimedTranscriptCandidateReviewQuery,
 } from "@research-video/contracts";
+import { type SourceKeywordResolveRequest } from "@research-video/contracts/source-keyword-target";
 import {
   canonicalJson,
   artifactVersionMatchesRequirements,

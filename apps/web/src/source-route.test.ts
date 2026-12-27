@@ -1,17 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  LibrarySourceSchema,
-  SourceKeywordResolveRequestSchema,
-} from "@research-video/contracts";
+import { LibrarySourceSchema } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import type { ResearchRequest } from "./research-library-data.ts";
 import {
   findYouTubeSource,
   matchingYouTubeSource,
   keywordWordIndex,
   keywordTimedSegment,
+} from "./source-route.ts";
+import {
   readFirstKeywordTarget,
   revalidateFirstKeywordTarget,
-} from "./source-route.ts";
+} from "./keyword-target-read.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const otherProject = "019fbb95-cd76-7920-93fa-e23ba755ee42";

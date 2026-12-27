@@ -199,45 +199,6 @@ function verifySnapshot<T extends { id: string; projectId: string }>(
   return rows;
 }
 
-/** POST is a read here: verify exact query/project and honor abort even on native IPC. */
-export async function readSourceKeywordHits(
-  request: ResearchRequest,
-  projectId: string,
-  query: SourceKeywordHitsQuery,
-  signal: AbortSignal,
-) {
-  const expected = SourceKeywordHitsQuerySchema.parse(query);
-  signal.throwIfAborted();
-  let page;
-  try {
-    page = await readResearch(
-      request,
-      `${projectPath(projectId)}/sources/keyword-hits`,
-      SourceKeywordHitsPageSchema,
-      { ...jsonWrite("POST", expected), signal },
-    );
-  } catch (error) {
-    if (error instanceof z.ZodError)
-      throw new ResearchScopeError("Invalid Sources keyword response.");
-    throw error;
-  }
-  signal.throwIfAborted();
-  if (
-    page.projectId !== projectId ||
-    JSON.stringify(page.query) !== JSON.stringify(expected)
-  )
-    throw new ResearchScopeError(
-      "Sources keyword response does not match the current view.",
-    );
-  return {
-    ...page,
-    rows: page.rows.map(({ source, hits }) => ({
-      source: withLoggedCounts(verifySource(source, projectId)),
-      hits,
-    })),
-  };
-}
-
 /** A display-page reader is owned by one request, project and exact query.
  * The server always returns current order and metadata; only identical row
  * bodies may be omitted. Refusals clear the cache; aborted reads never install it. */
@@ -474,7 +435,7 @@ export type CountedSource = LibrarySource & {
   loggedCounts: SourceLoggedCounts;
 };
 
-function withLoggedCounts(row: LibrarySource): CountedSource {
+export function withLoggedCounts(row: LibrarySource): CountedSource {
   if (row.loggedCounts === undefined)
     throw new Error("Logged counts were missing from the Sources response.");
   return { ...row, loggedCounts: row.loggedCounts };

@@ -2,14 +2,16 @@ import { createHash } from "node:crypto";
 import {
   ProjectKeywordScannerSchemaVersion,
   ProjectKeywordMatchArtifactSchema,
-  SourceKeywordTargetSchema,
-  type SourceKeywordResolveRequest,
-  type SourceKeywordTarget,
   SourceKeywordHitsPageSchema,
   SourceKeywordHitsQuerySchema,
   type SourceKeywordHitsPage,
   type SourceKeywordHitsQuery,
 } from "@research-video/contracts";
+import {
+  SourceKeywordTargetSchema,
+  type SourceKeywordResolveRequest,
+  type SourceKeywordTarget,
+} from "@research-video/contracts/source-keyword-target";
 import type { TranscriptObjectStore } from "@research-video/storage";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import { canonicalJson } from "@research-video/export-settings";

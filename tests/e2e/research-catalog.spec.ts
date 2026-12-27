@@ -50,7 +50,6 @@ import {
   LibrarySourceSchema,
   SourceKeywordHitsPageSchema,
   SourceKeywordHitsReadRequestSchema,
-  SourceKeywordResolveRequestSchema,
   type SourceKeywordHitsPage,
   webPageExtractionMessages,
   type ExportRequest,
@@ -60,6 +59,7 @@ import {
   NormalizedTranscriptSchema,
   encodeCompactClipEvidence,
 } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import { keywordTerms } from "@research-video/transcript";
 import { resolveExportSettings } from "@research-video/export-settings";
 

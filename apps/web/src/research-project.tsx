@@ -6,7 +6,6 @@ import type { ClipNotificationTarget } from "./notification-navigation.ts";
 import {
   matchesRebuiltTarget,
   matchesRetainedKeywordTarget,
-  revalidateFirstKeywordTarget,
   staleKeywordNotice,
   type RetainedKeywordTarget,
   type SourceOpenTarget,
@@ -241,7 +240,10 @@ export function ResearchProject({
     )
       return;
     const controller = new AbortController();
-    void revalidateFirstKeywordTarget(request, scopedTarget, controller.signal)
+    void import("./keyword-target-read.ts")
+      .then(({ revalidateFirstKeywordTarget }) =>
+        revalidateFirstKeywordTarget(request, scopedTarget, controller.signal),
+      )
       .then((valid) => {
         if (!controller.signal.aborted)
           setCheckedTarget({ request, target: scopedTarget, valid });

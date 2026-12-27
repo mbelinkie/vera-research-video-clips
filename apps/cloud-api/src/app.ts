@@ -67,7 +67,6 @@ import {
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
   SourceKeywordHitsReadRequestSchema,
-  SourceKeywordResolveRequestSchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
@@ -237,6 +236,7 @@ import {
   type SourceSearchProviderOutcome,
   type NormalizedTranscript,
 } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import {
   normalizeYouTubeUrl,
   normalizeReleaseYouTubeLink,

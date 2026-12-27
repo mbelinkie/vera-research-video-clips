@@ -37,10 +37,8 @@ import {
   type KeywordScope,
 } from "./project-keywords-model.ts";
 
-import {
-  readSourceKeywordHits,
-  researchRequest,
-} from "./research-library-data.ts";
+import { researchRequest } from "./research-library-data.ts";
+import { readSourceKeywordHits } from "./source-keyword-read.ts";
 import { useResearchRead } from "./research-refresh.ts";
 
 const POLL_MS = 3000;
