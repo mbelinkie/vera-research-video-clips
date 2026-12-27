@@ -16,6 +16,7 @@ import { accessIdentity } from "./cloudflare-access.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture, type CaptureSlots } from "./extension-capture.ts";
 import { saveChromePage } from "./saved-pages.ts";
+import type { PdfImporter } from "./pdf-import.ts";
 
 const originPattern = /^chrome-extension:\/\/[a-p]{32}$/u;
 const hexKey = z.string().regex(/^[0-9a-f]{64}$/u);
@@ -43,6 +44,7 @@ export function registerChromeConnection(
   app: FastifyInstance,
   deps: CloudApiDependencies,
   slots: CaptureSlots,
+  pdfImporter: PdfImporter,
 ) {
   const { catalog } = deps;
   const pending = new Map<
@@ -219,6 +221,25 @@ export function registerChromeConnection(
           });
           admitted.set(request, { actor, projectId });
         };
+      gateway.post(
+        "/projects/:projectId/pdf",
+        { bodyLimit: 8 * 1024, onRequest: admit(pdfImporter.enterSlot) },
+        async (request, reply) => {
+          const { actor, projectId } = admitted.get(request)!;
+          const { url, requestId } = z
+            .strictObject({ url: z.string(), requestId: z.uuid() })
+            .parse(request.body);
+          const { source, disposition } = await pdfImporter.fromUrl(
+            actor,
+            projectId,
+            { url, idempotencyKey: requestId },
+            true,
+          );
+          return reply
+            .code(disposition === "reused" ? 200 : 201)
+            .send({ sourceId: source.id, sourceDisposition: disposition });
+        },
+      );
       // The long page for a capture this connection already saved (#904).
       gateway.post(
         "/projects/:projectId/captures/:captureId/saved-page",

@@ -3,7 +3,7 @@ import {
   type SearchBudget,
 } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
-import { registerPdfRoutes } from "./pdf-import.ts";
+import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
@@ -783,7 +783,8 @@ export function createCloudApi(
     picture: mediaSlots(),
     savedPage: mediaSlots(usageLimits.savedPages),
   };
-  registerChromeConnection(app, dependencies, captureSlots);
+  const pdfImporter = createPdfImporter(dependencies);
+  registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
 
@@ -2787,7 +2788,7 @@ export function createCloudApi(
     registerLocalFilePublication(localFiles, dependencies);
   });
   app.register(async (pdfRoutes) => {
-    registerPdfRoutes(pdfRoutes, dependencies);
+    registerPdfRoutes(pdfRoutes, dependencies, pdfImporter);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
@@ -3335,6 +3336,28 @@ export function createCloudApi(
       MarkClipCommentNoticeSeenRequestSchema.parse(request.body),
     );
   });
+
+  app.get(
+    "/api/authoring/projects/:projectId/my-role-changed-by",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { membershipVersion } = z
+        .strictObject({
+          membershipVersion: z.coerce
+            .number()
+            .int()
+            .positive()
+            .max(2_147_483_647),
+        })
+        .parse(request.query);
+      return catalog.getOwnRoleChangedBy(
+        await authenticate(request),
+        projectId,
+        membershipVersion,
+      );
+    },
+  );
 
   app.get(
     "/api/authoring/projects/:projectId/clip-catalog",
