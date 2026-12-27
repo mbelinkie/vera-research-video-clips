@@ -102,6 +102,7 @@ import {
   assertNoSharedOperation,
   beginOperation,
   clearOperation,
+  moveAside,
   operationPath,
   ownedByUs,
   pathExists,
@@ -383,7 +384,7 @@ async function readyServer(
 }
 
 /** Logins are off for the whole server before a copy exists, and after a failure. */
-async function disableLogins(shared: SharedSettings) {
+export async function disableLogins(shared: SharedSettings) {
   const admin = await connectOperator(shared, "postgres");
   try {
     const { rows } = await admin.query<{ name: string }>(
@@ -587,7 +588,7 @@ async function putBack(ctx: SharedHostContext, operation: string) {
   }
 }
 
-const journalEntries = async (folder: string) =>
+export const journalEntries = async (folder: string) =>
   (await readdir(folder)).filter(
     (name) => !name.startsWith("abandoned-") && name !== ".DS_Store",
   );
@@ -604,12 +605,7 @@ async function undo(ctx: SharedHostContext, operation: SharedOperation) {
   if (operation.to)
     for (const folder of [shared.journalPrimary, shared.journalSecond]) {
       const names = await journalEntries(folder);
-      if (!names.length) continue;
-      const target = join(folder, "abandoned-" + own);
-      await ensurePrivateDir(target);
-      for (const name of names)
-        await rename(join(folder, name), join(target, name));
-      await syncDirectory(folder);
+      await moveAside(folder, join(folder, "abandoned-" + own), names);
     }
   await putBack(ctx, own);
   await rm(join(home, "staging", "historical-" + own), {
@@ -717,6 +713,8 @@ export async function restoreLost(
   if (
     stale &&
     (stale.kind === "rebuild" ||
+      // Set aside, a half-made first opening could never be taken back.
+      (stale.kind === "activate" && !(await readRecord(home))) ||
       ownedByUs(stale) ||
       (await ownerStillRunning(stale.owner)))
   )
