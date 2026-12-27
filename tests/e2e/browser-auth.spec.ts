@@ -7764,8 +7764,11 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
-                // The design's plain button has 10px each side, its red one 12px.
-                padding: button.matches(".ps-btn-danger") ? 12 : 10,
+                // The approved r7 plain button has 10px each side;
+                // the red and gold variants have 12px.
+                padding: button.matches(".ps-btn-danger, .ps-btn-gold")
+                  ? 12
+                  : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7798,7 +7801,7 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the name and description are connected so far. Archive and
+        // Name, description and keyword management are connected; Archive and
         // Delete are on the projects list alone (#980).
         const connected =
           section === "general"
@@ -7806,7 +7809,19 @@ for (const { width, height } of [
                 body.getByLabel("Project name"),
                 body.getByRole("textbox", { name: "Description", exact: true }),
               ]
-            : [];
+            : section === "script"
+              ? [
+                  body.getByRole("textbox", {
+                    name: "New keyword",
+                    exact: true,
+                  }),
+                  body.getByRole("button", { name: "Add", exact: true }),
+                  body.getByRole("button", { name: "Add with details…" }),
+                  body.getByRole("searchbox", { name: "Find keywords" }),
+                  body.getByRole("combobox", { name: "Show keywords" }),
+                  body.getByRole("combobox", { name: "Sort keywords" }),
+                ]
+              : [];
         await expect(
           panel.locator("[data-closure-open], [data-closure-note]"),
         ).toHaveCount(0);
@@ -10141,5 +10156,1147 @@ test("611 late real Home roster and create responses cannot cross an account cha
   } finally {
     await oldContext.close();
     await newContext.close();
+  }
+});
+
+test("RS-1008 Producer adds and toggles a project keyword through settings", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const name = "RS-1008 Quick keyword " + crypto.randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const openKeywords = async () => {
+      await page.locator("[data-gear]").click();
+      const panel = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await panel.locator('[data-set-sub="keywords"]').click();
+      return panel.locator('[data-sub="keywords"]');
+    };
+    let card = await openKeywords();
+    const quick = card.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await expect(quick).toBeEnabled();
+    await quick.fill("Rip current");
+    await quick.press("Enter");
+    const row = card.getByRole("listitem").filter({ hasText: "Rip current" });
+    await expect(row).toHaveCount(1);
+    const path = `/cloud-api/api/projects/${project.id}/keywords`;
+    const created = await json<{
+      keywords: Array<{ label: string; enabled: boolean; id: string }>;
+    }>(await api(context, path));
+    expect(created.keywords).toHaveLength(1);
+    expect(created.keywords[0]).toMatchObject({
+      label: "Rip current",
+      enabled: true,
+    });
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(
+      card.getByRole("listitem").filter({ hasText: "Rip current" }),
+    ).toHaveCount(1);
+    await card
+      .getByRole("button", { name: "Edit Rip current", exact: true })
+      .click();
+    await card
+      .getByRole("button", { name: "Disable keyword", exact: true })
+      .click();
+    await expect(card.getByText("Not marked while disabled")).toBeVisible();
+    const disabled = await json<typeof created>(await api(context, path));
+    expect(disabled.keywords[0]).toMatchObject({
+      id: created.keywords[0]!.id,
+      enabled: false,
+    });
+    await card
+      .getByRole("button", { name: "Restore Rip current", exact: true })
+      .click();
+    await expect(
+      card.getByRole("button", { name: "Edit Rip current", exact: true }),
+    ).toBeEnabled();
+    const enabled = await json<typeof created>(await api(context, path));
+    expect(enabled.keywords[0]).toMatchObject({
+      id: created.keywords[0]!.id,
+      enabled: true,
+    });
+    await quick.fill("RIP CURRENT");
+    await quick.press("Enter");
+    await expect(card.getByRole("alert")).toContainText("already used");
+    const after = await json<typeof created>(await api(context, path));
+    expect(after.keywords).toHaveLength(1);
+    await card.getByRole("button", { name: "Add with details…" }).click();
+    const form = card.locator("[data-kw-form]");
+    await form
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Ocean");
+    await form
+      .getByRole("textbox", { name: "Description · optional" })
+      .fill("Water");
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await form.getByRole("textbox", { name: "Phrase 1" }).fill("Mar");
+    await form
+      .getByRole("combobox", { name: "Language for phrase 1" })
+      .selectOption("es");
+    await form
+      .getByRole("button", { name: "Add keyword", exact: true })
+      .click();
+    await expect(card.getByText("Added “Ocean” with 2 phrases.")).toBeVisible();
+    await card.getByRole("searchbox", { name: "Find keywords" }).fill("Mar");
+    await expect(card.getByRole("listitem")).toHaveCount(1);
+    await card.getByRole("button", { name: "Edit Ocean" }).click();
+    await form
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Sea");
+    await form.getByRole("button", { name: "Disable phrase Mar" }).click();
+    await form
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(card.getByText("Saved “Sea”.")).toBeVisible();
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(card.getByText("Sea", { exact: true })).toBeVisible();
+    await expect(
+      card.getByText("Also matches: Mar (Spanish) · disabled"),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+test("RS-1008 a keyword added in settings is marked in a video and a web page, by language", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const name = "RS-1008 readers " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    // English: "This fixture has accurate word timing. Click any word…"
+    await json(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/transcript`,
+        "POST",
+      ),
+    );
+    const webPage = await api(context, base + "/sources", "POST", {
+      kind: "web_page",
+      idempotencyKey: randomUUID(),
+      bibliography: {
+        title: { value: "Synthetic saved page", state: "confirmed" },
+      },
+      details: {
+        extraction: {
+          status: "ready",
+          text: "An accurate word about timing on a saved page.",
+        },
+      },
+    });
+    expect(webPage.status(), await webPage.text()).toBe(201);
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Project settings · " + name,
+    });
+    await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    const card = dialog.locator('[data-sub="keywords"]');
+    const quick = card.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await quick.fill("Accurate");
+    await quick.press("Enter");
+    await expect(card.getByText(/^Added “Accurate”/)).toBeVisible();
+    await card.getByRole("button", { name: "Add with details…" }).click();
+    const form = card.locator("[data-kw-form]");
+    await form
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Timing");
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await form.getByRole("textbox", { name: "Phrase 1" }).fill("word");
+    await form
+      .getByRole("combobox", { name: "Language for phrase 1" })
+      .selectOption("es");
+    await form
+      .getByRole("button", { name: "Add keyword", exact: true })
+      .click();
+    await expect(
+      card.getByText(/^Added “Timing” with 2 phrases/),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+
+    const chip = (label: string) =>
+      page.getByRole("button", {
+        name: new RegExp(`^${label}, \\d+ mentions?\\. Jump to next`),
+      });
+    for (const title of [
+      "Synthetic browser transcript",
+      "Synthetic saved page",
+    ]) {
+      await page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
+      await page.getByRole("button", { name: title, exact: true }).click();
+      await expect(chip("Accurate")).toBeVisible();
+      await expect(chip("Timing")).toBeVisible();
+      // The Spanish phrase is in both English texts, and in neither row.
+      await expect(chip("word")).toHaveCount(0);
+      await expect(page.getByTitle(/^No hits here: \S/)).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("RS-1008 a keyword count opens its sources whatever the list was filtered to", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const name = "RS-1008 count link " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    await json(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/transcript`,
+        "POST",
+      ),
+    );
+    await json(
+      await api(context, base + "/keywords", "POST", {
+        label: "Accurate",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    // Another source, without the keyword.
+    const saved = await json<{ id: string }>(
+      await api(context, base + "/sources", "POST", {
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: {
+          title: { value: "Synthetic saved page", state: "confirmed" },
+        },
+      }),
+    );
+    // No scan worker runs here: report the finished count, and let the server
+    // answer the filtered list with every other filter the page sent.
+    await page.route(
+      (url) => url.pathname === base + "/keywords",
+      async (route) => {
+        const response = await route.fetch();
+        const catalog = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            ...catalog,
+            counts: {
+              updating: false,
+              pendingSourceCount: 0,
+              failedSourceCount: 0,
+              notCurrentSourceCount: 0,
+              countedSourceCount: 1,
+            },
+            keywords: catalog.keywords.map((k: object) => ({
+              ...k,
+              matchCount: 1,
+              sourceCount: 1,
+            })),
+          },
+        });
+      },
+    );
+    await page.route(
+      (url) =>
+        url.pathname === base + "/sources" && url.searchParams.has("keywordId"),
+      async (route) => {
+        const url = new URL(route.request().url());
+        url.searchParams.delete("keywordId");
+        const response = await route.fetch({ url: url.toString() });
+        const rows = (await response.json()) as { id: string }[];
+        await route.fulfill({
+          response,
+          json: rows.filter(({ id }) => id !== saved.id),
+        });
+      },
+    );
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const video = page.getByRole("button", {
+      name: "Synthetic browser transcript",
+      exact: true,
+    });
+    const kind = page.getByRole("combobox", { name: "Kind" });
+    const search = page.getByRole("searchbox", { name: "Search sources" });
+    const openCount = async () => {
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      await dialog.locator("[data-kw-count]").click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByText("Keyword: Accurate")).toBeVisible();
+      await expect(video).toBeVisible();
+      await expect(kind).toHaveValue("any");
+      await expect(search).toHaveValue("");
+    };
+    await expect(video).toBeVisible();
+    await kind.selectOption("Web page");
+    await expect(video).toHaveCount(0);
+    await openCount();
+    // The same count again, after filtering its own list.
+    await search.fill("no such source");
+    await expect(video).toHaveCount(0);
+    await openCount();
+
+    const hide = async (id: string) => {
+      const { version } = await json<{ version: number }>(
+        await api(context, `${base}/sources/${id}`),
+      );
+      await json(
+        await api(context, `${base}/sources/${id}`, "PATCH", {
+          expectedVersion: version,
+          hidden: true,
+        }),
+      );
+      await page.reload();
+      await openProjectInUi(page, project.id);
+    };
+    const showHidden = (count: number) =>
+      page.getByRole("button", { name: `Show hidden (${count})` });
+    const back = page.getByRole("button", { name: "← Back to Sources" });
+    // From the hidden sources, a count still opens the source that is not.
+    await hide(saved.id);
+    await showHidden(1).click();
+    await expect(back).toBeVisible();
+    await expect(video).toHaveCount(0);
+    await openCount();
+    await expect(showHidden(1)).toBeVisible();
+
+    // When every counted source is hidden, the count opens the hidden ones,
+    // wherever it was clicked from.
+    const [{ id: videoId }] = await json<[{ id: string }]>(
+      await api(context, base + "/sources?hidden=exclude&limit=10"),
+    );
+    await hide(videoId);
+    await expect(showHidden(2)).toBeVisible();
+    await expect(video).toHaveCount(0);
+    await openCount();
+    await expect(back).toBeVisible();
+    // The way back stays the person's own choice.
+    await back.click();
+    await expect(video).toHaveCount(0);
+    await expect(showHidden(2)).toBeVisible();
+    await showHidden(2).click();
+    await openCount();
+    await page.getByRole("button", { name: "Clear keyword filter" }).click();
+    await expect(showHidden(2)).toBeVisible();
+    await expect(video).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("RS-1008 a Producer approves and rejects Researcher suggestions in settings", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const [owner, researcher] = await Promise.all(
+    [0, 1].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  try {
+    const page = await signIn(owner!, role285Codes[0]);
+    const researcherPage = await signIn(researcher!, role285Codes[3]);
+    const name = "RS-1008 suggestions " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(owner!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const invited = await json<{ id: string; version: number }>(
+      await api(owner!, base + "/members/by-email", "POST", {
+        email: role285Codes[3] + "@example.test",
+        role: "researcher",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          researcher!,
+          "/cloud-api/api/project-invitations/" + invited.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invited.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    const bread = await json<{ keyword: { id: string } }>(
+      await api(owner!, base + "/keywords", "POST", {
+        label: "Bread",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const suggest = (body: object) =>
+      api(researcher!, base + "/keyword-suggestions", "POST", {
+        ...body,
+        idempotencyKey: randomUUID(),
+      });
+    const riptide = await json<{ suggestion: { id: string } }>(
+      await suggest({
+        proposedLabel: "Rip current",
+        proposedDescription: "Water moving away from the beach",
+        language: "en",
+        phrase: "riptide",
+        rationale: "Lifeguards use this word",
+      }),
+    );
+    expect(
+      (
+        await suggest({
+          keywordId: bread.keyword.id,
+          language: "es",
+          phrase: "pan",
+        })
+      ).status(),
+    ).toBe(200);
+    const open = async (target: Page) => {
+      await target.reload();
+      await openProjectInUi(target, project.id);
+      await target.locator("[data-gear]").click();
+      const dialog = target.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      const card = dialog.locator('[data-sub="keywords"]');
+      await expect(card.locator("[data-kw-summary]")).toContainText(
+        "1 keyword",
+      );
+      return card;
+    };
+
+    // Someone without the right sees no review, and the server refuses one.
+    const readOnly = await open(researcherPage);
+    await expect(readOnly.getByText("Bread")).toBeVisible();
+    await expect(readOnly.locator("[data-kw-suggestions]")).toHaveCount(0);
+    expect(
+      (
+        await api(
+          researcher!,
+          `${base}/keyword-suggestions/${riptide.suggestion.id}/review`,
+          "POST",
+          {
+            action: "approve",
+            expectedSuggestionVersion: 1,
+            expectedKeywordSetVersion: 2,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(403);
+
+    const card = await open(page);
+    const suggestions = card.locator("[data-kw-suggestions]");
+    await expect(suggestions.getByRole("listitem")).toHaveCount(2);
+    for (const [width, height] of [
+      [1280, 800],
+      [1024, 768],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await suggestions.scrollIntoViewIfNeeded();
+      for (const button of await suggestions.getByRole("button").all()) {
+        const box = (await button.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      }
+      await testInfo.attach(`rs-1008-pending-suggestion-${width}x${height}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    }
+    await card
+      .getByRole("button", { name: "Approve riptide", exact: true })
+      .click();
+    await expect(
+      card.getByText("Approved “riptide” for “Rip current”."),
+    ).toBeVisible();
+    await expect(
+      card.getByRole("button", { name: "Approve pan", exact: true }),
+    ).toBeFocused();
+    await card.getByRole("button", { name: "Reject pan", exact: true }).click();
+    await expect(
+      card.getByText("Rejected “pan”. Keywords are unchanged."),
+    ).toBeVisible();
+    await expect(suggestions).toHaveCount(0);
+
+    const saved = await json<{
+      keywords: {
+        label: string;
+        aliases: { language: string; phrase: string }[];
+      }[];
+      suggestions: { phrase: string; state: string }[];
+    }>(await api(owner!, base + "/keywords"));
+    expect(
+      Object.fromEntries(
+        saved.keywords.map((keyword) => [
+          keyword.label,
+          keyword.aliases.map((a) => `${a.language}:${a.phrase}`).sort(),
+        ]),
+      ),
+    ).toEqual({
+      Bread: ["mul:Bread"],
+      "Rip current": ["en:riptide", "mul:Rip current"],
+    });
+    expect(
+      Object.fromEntries(saved.suggestions.map((s) => [s.phrase, s.state])),
+    ).toEqual({ riptide: "approved", pan: "rejected" });
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    await page.locator('[data-set-sub="keywords"]').click();
+    await expect(
+      page.locator('[data-sub="keywords"] [data-kw-summary]'),
+    ).toContainText("2 keywords");
+  } finally {
+    await Promise.all([owner!.close(), researcher!.close()]);
+  }
+});
+
+test("RS-1008 signed-in role matrix and revoked or archived writes", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    [
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+      "outsider",
+    ].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  try {
+    const [owner, admin, editor, researcher, viewer, outsider] = contexts;
+    const pages: Page[] = [];
+    for (const [i, code] of role285Codes.entries()) {
+      pages.push(await signIn(contexts[i]!, code));
+    }
+    const [, , editorPage, researcherPage, viewerPage] = pages;
+    const name = "RS-1008 roles " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(owner!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const path = base + "/keywords";
+    for (const [context, code, role] of [
+      [admin!, role285Codes[1], "administrator"],
+      [editor!, role285Codes[2], "editor"],
+      [researcher!, role285Codes[3], "researcher"],
+      [viewer!, role285Codes[4], "viewer"],
+    ] as const) {
+      const pending = await json<{ id: string; version: number }>(
+        await api(owner!, base + "/members/by-email", "POST", {
+          email: code + "@example.test",
+          role,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            context,
+            "/cloud-api/api/project-invitations/" + pending.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: pending.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+    }
+    const created = await json<{
+      keyword: {
+        id: string;
+        version: number;
+        aliases: Array<{
+          id: string;
+          version: number;
+          phrase: string;
+          language: string;
+          enabled: boolean;
+        }>;
+      };
+    }>(
+      await api(owner!, path, "POST", {
+        label: "Tide",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json<typeof created>(
+      await api(owner!, path, "POST", {
+        label: "Harbor",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const payload = (keyword: typeof created.keyword, label: string) => ({
+      label,
+      description: null,
+      expectedKeywordVersion: keyword.version,
+      aliases: keyword.aliases.map(
+        ({ id, version, phrase, language, enabled }) => ({
+          id,
+          expectedAliasVersion: version,
+          phrase,
+          language,
+          enabled,
+        }),
+      ),
+      idempotencyKey: randomUUID(),
+    });
+    const open = async (page: Page) => {
+      await page.reload();
+      await openProjectInUi(page, project.id);
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      const card = dialog.locator('[data-sub="keywords"]');
+      await expect(card.locator("[data-kw-summary]")).toContainText(
+        "2 keywords",
+      );
+      return card;
+    };
+    for (const [context, page] of [
+      [editor!, editorPage!],
+      [researcher!, researcherPage!],
+      [viewer!, viewerPage!],
+    ] as const) {
+      const card = await open(page);
+      await expect(
+        card.getByRole("textbox", { name: "New keyword" }),
+      ).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Edit Tide" })).toHaveCount(
+        0,
+      );
+      await card.getByRole("searchbox", { name: "Find keywords" }).fill("Tide");
+      await expect(card.getByRole("listitem")).toHaveCount(1);
+      expect(
+        (
+          await api(context, path, "POST", {
+            label: "Forbidden",
+            idempotencyKey: randomUUID(),
+          })
+        ).status(),
+      ).toBe(403);
+      expect(
+        (
+          await api(
+            context,
+            path + "/" + created.keyword.id + "/details",
+            "PATCH",
+            payload(created.keyword, "Forbidden"),
+          )
+        ).status(),
+      ).toBe(403);
+    }
+    expect((await api(outsider!, path)).status()).toBe(403);
+    expect(
+      (
+        await api(
+          outsider!,
+          path + "/" + created.keyword.id + "/details",
+          "PATCH",
+          payload(created.keyword, "Foreign"),
+        )
+      ).status(),
+    ).toBe(403);
+    // A former Producer cannot forge a new command after the role changes.
+    const roster = await json<Member[]>(await api(owner!, base + "/members"));
+    const adminMember = roster.find(
+      (member) => member.role === "administrator",
+    )!;
+    expect(adminMember).toBeDefined();
+    expect(
+      (
+        await api(owner!, base + "/members/" + adminMember.userId, "PATCH", {
+          role: "researcher",
+          expectedVersion: adminMember.version,
+        })
+      ).status(),
+    ).toBe(204);
+    expect(
+      (
+        await api(admin!, path, "POST", {
+          label: "Revoked role witness",
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(403);
+    const membership = await json<{ project: { version: number } }>(
+      await api(owner!, base + "/my-membership"),
+    );
+    expect(
+      (
+        await api(owner!, base + "/state/archive", "POST", {
+          expectedVersion: membership.project.version,
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(200);
+    const archivedWrite = await api(owner!, path, "POST", {
+      label: "Archived write witness",
+      idempotencyKey: randomUUID(),
+    });
+    expect(archivedWrite.status()).toBe(409);
+  } finally {
+    await Promise.all(contexts.map((c) => c.close()));
+  }
+});
+
+test("RS-1008 signed-in Producers reject stale edits and replay lost response", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    ["owner", "administrator"].map(() =>
+      browser.newContext({ ignoreHTTPSErrors: true }),
+    ),
+  );
+  try {
+    const [owner, admin] = contexts;
+    const pages: Page[] = [];
+    for (const [i, code] of role285Codes.slice(0, 2).entries()) {
+      pages.push(await signIn(contexts[i]!, code));
+    }
+    const [ownerPage, adminPage] = pages;
+    const name = "RS-1008 roles " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(owner!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const path = base + "/keywords";
+    for (const [context, code, role] of [
+      [admin!, role285Codes[1], "administrator"],
+    ] as const) {
+      const pending = await json<{ id: string; version: number }>(
+        await api(owner!, base + "/members/by-email", "POST", {
+          email: code + "@example.test",
+          role,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            context,
+            "/cloud-api/api/project-invitations/" + pending.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: pending.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+    }
+    const created = await json<{
+      keyword: {
+        id: string;
+        version: number;
+        aliases: Array<{
+          id: string;
+          version: number;
+          phrase: string;
+          language: string;
+          enabled: boolean;
+        }>;
+      };
+    }>(
+      await api(owner!, path, "POST", {
+        label: "Tide",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const other = await json<typeof created>(
+      await api(owner!, path, "POST", {
+        label: "Harbor",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const payload = (keyword: typeof created.keyword, label: string) => ({
+      label,
+      description: null,
+      expectedKeywordVersion: keyword.version,
+      aliases: keyword.aliases.map(
+        ({ id, version, phrase, language, enabled }) => ({
+          id,
+          expectedAliasVersion: version,
+          phrase,
+          language,
+          enabled,
+        }),
+      ),
+      idempotencyKey: randomUUID(),
+    });
+    const open = async (page: Page) => {
+      await page.reload();
+      await openProjectInUi(page, project.id);
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      const card = dialog.locator('[data-sub="keywords"]');
+      await expect(card.locator("[data-kw-summary]")).toContainText(
+        "2 keywords",
+      );
+      return card;
+    };
+    const ownerCard = await open(ownerPage!);
+    const adminCard = await open(adminPage!);
+    await ownerCard
+      .getByRole("button", { name: "Edit Tide", exact: true })
+      .click();
+    await adminCard
+      .getByRole("button", { name: "Edit Tide", exact: true })
+      .click();
+    const ownerForm = ownerCard.locator("[data-kw-form]");
+    const adminForm = adminCard.locator("[data-kw-form]");
+    await ownerForm
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Tidal");
+    await adminForm
+      .getByRole("textbox", { name: "Keyword", exact: true })
+      .fill("Tidal rival");
+    await ownerForm
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(ownerCard.getByText("Saved “Tidal”.")).toBeVisible();
+    await adminForm
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(adminForm.getByRole("alert")).toContainText(
+      "changed in another session",
+    );
+    await expect(
+      adminForm.getByRole("textbox", { name: "Keyword", exact: true }),
+    ).toHaveValue("Tidal rival");
+    await adminForm
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    // A change to a different keyword with its original version is not rejected.
+    expect(
+      (
+        await api(
+          admin!,
+          path + "/" + other.keyword.id + "/details",
+          "PATCH",
+          payload(other.keyword, "Harbour"),
+        )
+      ).status(),
+    ).toBe(200);
+    // The first real POST reaches the server, but the browser loses its response.
+    const keys: string[] = [];
+    await ownerPage!.route(
+      "**/cloud-api/api/projects/" + project.id + "/keywords",
+      async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        keys.push(route.request().postDataJSON().idempotencyKey);
+        if (keys.length === 1) {
+          const response = await route.fetch();
+          expect(response.status()).toBe(201);
+          await route.abort("failed");
+        } else await route.continue();
+      },
+    );
+    const quick = ownerCard.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await quick.fill("Lost reply witness");
+    await quick.press("Enter");
+    const retry = ownerCard.getByRole("button", { name: "Retry save" });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect(
+      ownerCard.getByText("Added “Lost reply witness”."),
+    ).toBeVisible();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    const list = await json<{ keywords: Array<{ label: string }> }>(
+      await api(owner!, path),
+    );
+    expect(list.keywords.map((k) => k.label).sort()).toEqual([
+      "Harbour",
+      "Lost reply witness",
+      "Tidal",
+    ]);
+  } finally {
+    await Promise.all(contexts.map((c) => c.close()));
+  }
+});
+
+test("RS-1008 pending keyword reads and writes cannot leak into a different project", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release: (() => void) | undefined;
+  try {
+    const page = await signIn(ctx, "alice");
+    const create = async (label: string) => {
+      const name = "RS-1008 " + label + " " + randomUUID();
+      const { id } = await json<{ id: string }>(
+        await api(ctx, "/cloud-api/api/projects", "POST", { name }),
+      );
+      const path = "/cloud-api/api/projects/" + id + "/keywords";
+      await json(
+        await api(ctx, path, "POST", { label, idempotencyKey: randomUUID() }),
+      );
+      return { id, name, path, label };
+    };
+    const first = await create("Old scope witness");
+    const next = await create("New scope witness");
+    await page.reload();
+    await openProjectInUi(page, first.id);
+    const open = async (project: typeof first) => {
+      await page.locator("[data-gear]").click();
+      const dialog = page.getByRole("dialog", {
+        name: "Project settings · " + project.name,
+      });
+      await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+      await dialog.locator('[data-set-sub="keywords"]').click();
+      return dialog;
+    };
+    const card = (dialog: Locator) => dialog.locator('[data-sub="keywords"]');
+    const waitHeld = async (method: "GET" | "POST") => {
+      let captured!: () => void;
+      const requested = new Promise<void>((resolve) => {
+        captured = resolve;
+      });
+      let complete!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let seen = false;
+      const handler = async (route: import("@playwright/test").Route) => {
+        if (seen || route.request().method() !== method)
+          return route.continue();
+        seen = true;
+        try {
+          const response = await route.fetch();
+          expect(response.status()).toBe(method === "GET" ? 200 : 201);
+          captured();
+          await held;
+          // Closing a real panel can abort the fetch before this old response arrives.
+          await route.fulfill({ response }).catch(() => {});
+        } finally {
+          complete();
+        }
+      };
+      await page.route("**" + first.path, handler);
+      return {
+        requested,
+        finished,
+        unroute: () => page.unroute("**" + first.path, handler),
+      };
+    };
+    const read = await waitHeld("GET");
+    let old = await open(first);
+    await read.requested;
+    await expect(card(old).getByText("Reading keywords…")).toBeVisible();
+    await old.locator("[data-set-close]").click();
+    await openProjectInUi(page, next.id);
+    let current = await open(next);
+    await expect(
+      card(current).getByText(next.label, { exact: true }),
+    ).toBeVisible();
+    release!();
+    await read.finished;
+    await read.unroute();
+    release = undefined;
+    await expect(
+      card(current).getByText(first.label, { exact: true }),
+    ).toHaveCount(0);
+    await expect(card(current).locator("[data-kw-summary]")).toHaveText(
+      "1 keyword",
+    );
+    await current.locator("[data-set-close]").click();
+    await openProjectInUi(page, first.id);
+    old = await open(first);
+    await expect(
+      card(old).getByText(first.label, { exact: true }),
+    ).toBeVisible();
+    const write = await waitHeld("POST");
+    const quick = card(old).getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await quick.fill("Committed but late");
+    await quick.press("Enter");
+    await write.requested;
+    await old.locator("[data-set-close]").click();
+    await openProjectInUi(page, next.id);
+    current = await open(next);
+    await expect(
+      card(current).getByText(next.label, { exact: true }),
+    ).toBeVisible();
+    release!();
+    await write.finished;
+    await write.unroute();
+    release = undefined;
+    await expect(
+      card(current).getByText("Committed but late", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      card(current).getByText("Added “Committed but late”."),
+    ).toHaveCount(0);
+    await expect(card(current).locator("[data-kw-summary]")).toHaveText(
+      "1 keyword",
+    );
+    const persisted = await json<{ keywords: Array<{ label: string }> }>(
+      await api(ctx, first.path),
+    );
+    expect(persisted.keywords.map((k) => k.label).sort()).toEqual(
+      ["Committed but late", first.label].sort(),
+    );
+  } finally {
+    release?.();
+    await ctx.close();
+  }
+});
+
+test("RS-1008 revoked Producer write refreshes membership before retry", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const admin = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, role285Codes[0]);
+    const page = await signIn(admin, role285Codes[1]);
+    const name = "RS-1008 revoked Producer " + randomUUID();
+    const { id } = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const base = "/cloud-api/api/projects/" + id;
+    const path = base + "/keywords";
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner, base + "/members/by-email", "POST", {
+        email: role285Codes[1] + "@example.test",
+        role: "administrator",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          admin,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    await json(
+      await api(owner, path, "POST", {
+        label: "Role witness",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await page.reload();
+    await openProjectInUi(page, id);
+    await page.locator("[data-gear]").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Project settings · " + name,
+    });
+    await expect(dialog.locator("[data-mem-summary]")).toBeVisible();
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    const card = dialog.locator('[data-sub="keywords"]');
+    const quick = card.getByRole("textbox", {
+      name: "New keyword",
+      exact: true,
+    });
+    await expect(quick).toBeEnabled();
+    await quick.fill("Rejected role witness");
+    const roster = await json<Member[]>(await api(owner, base + "/members"));
+    const member = roster.find((m) => m.role === "administrator")!;
+    expect(member).toBeDefined();
+    // Revoke while this already-open panel still has the earlier role.
+    await page.route("**" + path, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      expect(
+        (
+          await api(owner, base + "/members/" + member.userId, "PATCH", {
+            role: "researcher",
+            expectedVersion: member.version,
+          })
+        ).status(),
+      ).toBe(204);
+      await route.continue();
+    });
+    const refusal = page.waitForResponse(
+      (res) => res.url().endsWith(path) && res.request().method() === "POST",
+    );
+    await quick.press("Enter");
+    expect((await refusal).status()).toBe(403);
+    // The account refresh remounts settings with the verified new role.
+    await expect(
+      page.getByRole("status", { name: "Your role: Researcher" }),
+    ).toBeVisible();
+    await expect(dialog).toContainText("You: Researcher");
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    await expect(card.getByText("Role witness", { exact: true })).toBeVisible();
+    await expect(quick).toHaveCount(0);
+    await expect(
+      card.getByRole("button", { name: "Edit Role witness" }),
+    ).toHaveCount(0);
+    const persisted = await json<{ keywords: Array<{ label: string }> }>(
+      await api(owner, path),
+    );
+    expect(persisted.keywords.map((k) => k.label)).toEqual(["Role witness"]);
+  } finally {
+    await Promise.all([owner.close(), admin.close()]);
   }
 });
