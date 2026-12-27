@@ -8923,6 +8923,56 @@ test("735 reopening the description reads a save completed after switching proje
   }
 });
 
+test("735 a description opened before membership is confirmed still refreshes", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const confirm = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [project, other] = await Promise.all(
+      ["Original outline", "Other outline"].map(async (description) =>
+        json<{ id: string; version: number }>(
+          await api(context, accessListPath, "POST", {
+            name: `Description ${crypto.randomUUID()}`,
+            description,
+          }),
+        ),
+      ),
+    );
+    const path = `${accessListPath}/${project!.id}`;
+    await page.route(`**${path}/my-membership`, async (route) => {
+      await confirm.promise;
+      await route.continue();
+    });
+    await page.goto("/");
+    await openProjectInUi(page, other!.id);
+    // Someone else saves after this page read its project list.
+    await json(
+      await api(context, `${path}/description`, "PATCH", {
+        description: "Updated outline",
+        expectedVersion: project!.version,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    const asked = page.waitForRequest(`**${path}/my-membership`);
+    // Switching in the header opens the project before the check finishes.
+    await openProjectInUi(page, project!.id);
+    await asked;
+    await openDescriptionInGear(page);
+    const description = page
+      .locator('#tl-settings [data-sub="desc"]')
+      .getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await expect(description).toHaveValue("Original outline");
+    confirm.release();
+    await expect(description).toHaveValue("Updated outline");
+  } finally {
+    confirm.release();
+    await context.close();
+  }
+});
+
 test("286 a Producer renames the project in Research, and the page and list follow", async ({
   browser,
 }) => {
