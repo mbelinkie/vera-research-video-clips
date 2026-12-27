@@ -98,6 +98,25 @@ function samePlace(first, second, moving, scale, strict = false) {
   return rows.filter((row) => row.differ > 0.02).length < rows.length * 0.1;
 }
 
+/** Verify the words even if something elsewhere in the window is animating. */
+function sameWordPixels(first, second, words, scale) {
+  const { width, height } = first;
+  if (width !== second.width || height !== second.height) return false;
+  for (const word of words) {
+    const left = Math.max(0, Math.floor(word.x * scale));
+    const right = Math.min(width, Math.ceil((word.x + word.width) * scale));
+    const top = Math.max(0, Math.floor(word.y * scale));
+    const bottom = Math.min(height, Math.ceil((word.y + word.height) * scale));
+    for (let y = top; y < bottom; y++) {
+      const start = 4 * (y * width + left);
+      const end = 4 * (y * width + right);
+      for (let at = start; at < end; at++)
+        if (first.data[at] !== second.data[at]) return false;
+    }
+  }
+  return true;
+}
+
 /** Joined pictures, in strips that are encoded once nothing can change them. */
 class Strips {
   constructor(width, height) {
@@ -447,14 +466,11 @@ export async function captureLongPage({
         )
           return { screen };
         const again = await photo();
-        const same = samePlace(
-          image,
-          readPixels(again),
-          read.moving,
-          scale,
-          true,
-        );
+        const repeated = readPixels(again);
         again.close();
+        const same = maskedWords
+          ? sameWordPixels(image, repeated, still, scale)
+          : samePlace(image, repeated, read.moving, scale, true);
         if (same) return { screen };
         bitmap.close();
         continue;
