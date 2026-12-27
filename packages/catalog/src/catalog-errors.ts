@@ -67,6 +67,33 @@ export class CatalogStaleChangeError extends CatalogConflictError {
   }
 }
 
+/** #1058: a script uses this Library item, so deleting it would leave a gap. */
+export class CatalogItemInUseError extends CatalogConflictError {
+  override readonly code = "library_item_in_use";
+  constructor() {
+    super("A script uses this item, so it can’t be deleted. Hide it instead.");
+  }
+}
+/** #1058: nobody could say whether a script uses it. Never read as "unused". */
+export class CatalogItemUseUnknownError extends Error {
+  readonly statusCode = 503;
+  readonly code = "library_item_use_unknown";
+  constructor() {
+    super(
+      "VERA couldn’t check whether a script uses this item, so it wasn’t deleted.",
+    );
+  }
+}
+/** #1058: export history names its clip and is never deleted. */
+export class CatalogItemExportedError extends CatalogConflictError {
+  override readonly code = "library_item_exported";
+  constructor() {
+    super(
+      "This clip has been exported, so its record is kept. Hide it instead.",
+    );
+  }
+}
+
 /** Called only inside an authorized write transaction after a failed CAS. */
 export async function editorialConflict(
   tx: Pick<SqlDatabase, "query">,

@@ -454,7 +454,7 @@ it("retains published object versions across Library record removals", async () 
         published.push(object!);
       }
     }
-    await lib.deleteQuote(actor, a.id, quote.id, quote.version);
+    await lib.deleteItem(actor, a.id, quote.id, quote.version);
     await expect(
       lib.getReferencePictureManifest(actor, a.id, "quote", quote.id),
     ).rejects.toBeInstanceOf(CatalogNotFoundError);

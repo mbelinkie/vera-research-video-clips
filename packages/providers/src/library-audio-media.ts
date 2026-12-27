@@ -6,6 +6,8 @@ import { join } from "node:path";
 
 import {
   AudioPeakCount,
+  AudioWaveformDetailCount,
+  encodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -68,6 +70,7 @@ export class InvalidAudio extends Error {
 export async function preparePublicAudio(bytes: Buffer): Promise<{
   durationMs: number;
   peaks: number[];
+  waveformDetail: string;
   mimeType: PublicAudioMimeType;
 }> {
   const { pcm, durationMs, mimeType } = await decodeAudio(
@@ -76,7 +79,7 @@ export async function preparePublicAudio(bytes: Buffer): Promise<{
   );
   return {
     durationMs,
-    peaks: calculatePeaks(pcm, pcm.byteLength / PCM_BYTES_PER_SAMPLE),
+    ...waveform(pcm),
     mimeType,
   };
 }
@@ -147,7 +150,7 @@ function referencePreview(
   return {
     durationMs,
     mimeType,
-    peaks: calculatePeaks(pcm, pcm.length / PCM_BYTES_PER_SAMPLE),
+    ...waveform(pcm),
     preview,
   };
 }
@@ -524,16 +527,27 @@ function runFfmpeg(
   });
 }
 
-function calculatePeaks(pcm: Buffer, sampleCount: number): number[] {
-  const peaks = Array<number>(AudioPeakCount).fill(0);
-  for (let bin = 0; bin < AudioPeakCount; bin++) {
-    const start = Math.floor((bin * sampleCount) / AudioPeakCount);
+function waveform(pcm: Buffer) {
+  const samples = pcm.length / PCM_BYTES_PER_SAMPLE;
+  return {
+    peaks: calculatePeaks(pcm, samples, AudioPeakCount),
+    waveformDetail: encodeAudioWaveformDetail(
+      calculatePeaks(pcm, samples, AudioWaveformDetailCount),
+    ),
+  };
+}
+
+function calculatePeaks(
+  pcm: Buffer,
+  sampleCount: number,
+  count: number,
+): number[] {
+  const peaks = Array<number>(count).fill(0);
+  for (let bin = 0; bin < count; bin++) {
+    const start = Math.floor((bin * sampleCount) / count);
     const end = Math.min(
       sampleCount,
-      Math.max(
-        start + 1,
-        Math.floor(((bin + 1) * sampleCount) / AudioPeakCount),
-      ),
+      Math.max(start + 1, Math.floor(((bin + 1) * sampleCount) / count)),
     );
     let peak = 0;
     for (let sample = start; sample < end; sample++) {

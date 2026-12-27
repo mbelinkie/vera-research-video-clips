@@ -41,6 +41,12 @@ function isRepoPath(path) {
   );
 }
 
+/** Every area ID a receipt can cover, in manifest order. */
+export function allCompositionReviewAreas() {
+  const { areas, separateAreas } = loadCoverage();
+  return [...areas, ...separateAreas].map(({ id }) => id);
+}
+
 /**
  * Derive receipt area IDs in manifest order from a complete, independently
  * collected diff. changedFileCount is the expected number of file records,
@@ -88,8 +94,7 @@ export function requiredCompositionReviewAreas(input) {
     if (hasNew) paths.add(newPath);
   }
 
-  const { areas, separateAreas } = loadCoverage();
-  const allAreas = [...areas, ...separateAreas].map(({ id }) => id);
+  const allAreas = allCompositionReviewAreas();
   const required = new Set();
   for (const path of paths) {
     if (nonvisualRules.some((pattern) => pattern.test(path))) continue;
