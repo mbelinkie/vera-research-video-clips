@@ -1,7 +1,6 @@
 // TL#1256: the four supported shared operations. Each stops and drains both
 // services first and ends either open, or closed with nothing lost.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -575,6 +574,8 @@ export async function activateSharedCatalog(input: {
   gate: SharedAdmissionGate;
   journal: { initialize(ceiling: number): Promise<AuthorityJournal> };
   deployment: string;
+  /** Names the gate, so recovery can tell whose opening it was. */
+  operation: string;
   database: SharedDatabaseIdentity;
   operatorLogin: string;
   connectOperator(): Promise<DatabaseFenceConnection>;
@@ -597,20 +598,22 @@ export async function activateSharedCatalog(input: {
     );
     const closed = await input.gate.initializeClosed(
       { deployment: input.deployment, database: input.database, epoch: 1 },
-      randomUUID(),
+      input.operation,
     );
     const open = await input.gate.openVerified(closed, async (exact) => {
       const latest = await journal.verify();
       await db.query("BEGIN");
       try {
-        await db.query(
-          "UPDATE public.authoring_membership_clock SET ceiling=$1 WHERE singleton AND generation=$2",
+        const numbers = await db.query(
+          "UPDATE public.authoring_membership_clock SET ceiling=$1 WHERE singleton AND generation=$2 RETURNING 1",
           [latest.ceiling, clock.generation],
         );
-        await db.query(
-          "UPDATE public.authority_enforcement_state SET enabled=true,deployment=$1,epoch=$2 WHERE singleton AND NOT enabled",
+        const enforced = await db.query(
+          "UPDATE public.authority_enforcement_state SET enabled=true,deployment=$1,epoch=$2 WHERE singleton AND NOT enabled RETURNING 1",
           [exact.deployment, exact.epoch],
         );
+        if (numbers.rows.length !== 1 || enforced.rows.length !== 1)
+          throw refuse();
         await db.query("COMMIT");
       } catch (error) {
         await db.query("ROLLBACK").catch(() => undefined);

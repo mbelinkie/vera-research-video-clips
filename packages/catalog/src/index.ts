@@ -1212,16 +1212,43 @@ const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
 
-/** #306, #1103: each person's latest change to the Research of project `p`: a
- * source, a Library item, a clip or a comment. An old source may name nobody. */
+/** #306, #1103: who changed the Research of project `p`, and when: a source, a
+ * Library item, a clip or a comment. Each part pairs a person with the time of
+ * their own act. `updated_at` alone does not: an export or the word-timing
+ * worker moves it too, and those are nobody's change. An editor is known only
+ * for the exact version they wrote (0080). An old source may name nobody. */
 const RESEARCH_CHANGES = `(
   SELECT COALESCE(added_by, create_actor_id) AS actor, max(created_at) AS at
     FROM library_sources WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+  UNION ALL SELECT created_by, max(created_at)
     FROM library_items WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT COALESCE(editorial_actor_id, created_by), max(updated_at)
+  UNION ALL SELECT editorial_actor_id, max(updated_at)
+    FROM library_items WHERE project_id=p.id AND editorial_version=version GROUP BY 1
+  -- A saved page's own revisions name their author in the receipt.
+  UNION ALL SELECT receipt.actor_id, max(page.updated_at)
+    FROM library_page_heads head
+    JOIN library_page_receipts receipt USING (project_id, page_id, revision)
+    JOIN library_items page ON page.project_id=head.project_id AND page.id=head.page_id
+    WHERE head.project_id=p.id AND page.editorial_version IS DISTINCT FROM page.version
+    GROUP BY 1
+  UNION ALL SELECT created_by, max(created_at)
     FROM clip_candidates WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT author_id, max(updated_at)
+  UNION ALL SELECT editorial_actor_id, max(updated_at)
+    FROM clip_candidates WHERE project_id=p.id AND editorial_version=version GROUP BY 1
+  -- An export since the last edit: the edit's own event still has its time.
+  UNION ALL SELECT clip.editorial_actor_id, max(edit.created_at)
+    FROM clip_candidates clip
+    JOIN sync_events edit ON edit.project_id=clip.project_id AND edit.entity_id=clip.id
+      AND edit.server_version=clip.editorial_version AND edit.event_type='clip_candidate.updated'
+    WHERE clip.project_id=p.id AND clip.editorial_version<clip.version GROUP BY 1
+  UNION ALL SELECT range_revised_by, max(range_revised_at)
+    FROM clip_candidates clip
+    WHERE project_id=p.id AND range_revised_by IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
+        AND timing.kind='word_timing' AND timing.updated_at=clip.range_revised_at)
+    GROUP BY 1
+  -- A Producer may delete somebody else's comment.
+  UNION ALL SELECT COALESCE(deleted_by, author_id), max(updated_at)
     FROM clip_comments WHERE project_id=p.id GROUP BY 1
   UNION ALL SELECT author_id, max(created_at)
     FROM source_discussion_comments WHERE project_id=p.id GROUP BY 1
@@ -20398,7 +20425,11 @@ export class SharedProjectCatalog {
       const kept = await this.lockKeptOriginal(projectId, youtubeVideoId, at);
       const { state } = this.translationStatus(kept);
       // Two people may press the button at once; one translation is enough.
-      if (["waiting", "translating", "canceling", "ready"].includes(state))
+      if (
+        ["waiting", "translating", "paused", "canceling", "ready"].includes(
+          state,
+        )
+      )
         return this.translationStatus(kept);
       if (state === "unsupported")
         throw new CatalogConflictError("This video can't be translated here.");
@@ -20577,7 +20608,9 @@ export class SharedProjectCatalog {
           throw new CatalogConflictError(
             "The translation is still being canceled. Try again in a moment.",
           );
-        if (["waiting", "translating", "ready"].includes(current.state))
+        if (
+          ["waiting", "translating", "paused", "ready"].includes(current.state)
+        )
           throw new CatalogConflictError(
             current.state === "ready"
               ? "This video already has an English transcript."
@@ -20666,8 +20699,15 @@ export class SharedProjectCatalog {
   ): Promise<DbRow> {
     const kept = await this.database.query<DbRow>(
       `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
-              v.duration_ms, j.state, j.payload, lease.claimed_at,
+              v.duration_ms, j.state, j.payload, p.state AS project_state,
+              lease.claimed_at,
               lease.heartbeat_at, lease.progress,
+              (lease.claimed_at IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM project_governance_audit_events e
+                WHERE e.project_id = k.project_id
+                  AND e.event_type = 'project_restored'
+                  AND e.created_at > lease.heartbeat_at
+              )) AS current_worker,
               EXISTS (
                 SELECT 1 FROM transcription_job_cancel_requests c
                 WHERE c.job_id = j.id AND c.revoked_at IS NULL
@@ -20676,6 +20716,7 @@ export class SharedProjectCatalog {
        FROM kept_original_transcripts k
        JOIN videos v ON v.id = k.video_id
        JOIN jobs j ON j.id = k.job_id
+       JOIN projects p ON p.id = k.project_id
        LEFT JOIN worker_leases lease
          ON lease.job_id = j.id AND lease.expires_at > $3
        WHERE k.project_id = $1 AND v.source_provider = 'youtube'
@@ -20693,21 +20734,26 @@ export class SharedProjectCatalog {
     );
     const job = String(kept.state);
     const running = ["claimed", "processing"].includes(job);
-    const state =
+    const active = kept.project_state === "active";
+    // A restore alone does not prove that a pre-archive worker resumed.
+    // Keep the raw live lease for the independent cancellation protocol.
+    const state: VideoTranslationStatus["state"] =
       job === "complete"
         ? "ready"
         : !kept.translatable
           ? "unsupported"
           : running
-            ? !kept.canceling
-              ? "translating"
-              : // Only a live lease has a claim time here; a silent worker's
-                // has ended.
-                kept.claimed_at
+            ? kept.canceling
+              ? kept.claimed_at
                 ? "canceling"
                 : "offered"
+              : active && kept.current_worker
+                ? "translating"
+                : "paused"
             : job === "queued"
-              ? "waiting"
+              ? active
+                ? "waiting"
+                : "paused"
               : job === "failed"
                 ? "failed"
                 : "offered";

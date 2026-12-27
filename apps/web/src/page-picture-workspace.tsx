@@ -344,6 +344,22 @@ export function PagePictureWorkspace({
         adopted = true;
         setRefused(false);
         setDisplayed({ page: target, url: candidateUrl });
+        // A lost edit reply can leave a new draft whose region is already
+        // saved. Only the adopted newer pin proves it; an existing region's
+        // identity says nothing about whether its geometry edit was saved.
+        if (pinned && hasNewerSavedPage(pinned, target)) {
+          setBoxDraft((current) =>
+            current &&
+            !current.editing &&
+            target.revision.groups.some((group) =>
+              group.regions.some(
+                (region) => region.kind === "box" && region.id === current.id,
+              ),
+            )
+              ? undefined
+              : current,
+          );
+        }
         setRename(undefined);
         setEditError(undefined);
         if (
@@ -441,7 +457,7 @@ export function PagePictureWorkspace({
   });
   const reviewing = !!review.view?.entered;
   // A newer revision of this same Page is not a new draft scope. Keep the
-  // unsaved coordinates and destination until the editor confirms or cancels.
+  // unsaved coordinates and destination until confirmed, reconciled or canceled.
   useLayoutEffect(() => {
     setBoxDraft(undefined);
   }, [
