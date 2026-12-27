@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthoringLibraryClipSchema } from "./authoring-library-clip.js";
 import {
   AudioMimeSchema,
   ClipExportStatusSchema,
@@ -9,6 +10,7 @@ import {
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
+export * from "./authoring-library-clip.js";
 export * from "./library.js";
 export * from "./library-import.js";
 export * from "./pdf.js";
@@ -130,7 +132,7 @@ export const ProjectVisibilitySchema = z.enum([
 ]);
 
 export const UserHandleValidationMessage =
-  "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.";
+  "Handle must be 2–32 characters using letters, numbers, underscores, or periods (no consecutive periods).";
 
 export function normalizeUserHandle(value: string): string {
   const normalized = value
@@ -138,7 +140,7 @@ export function normalizeUserHandle(value: string): string {
     .replace(/^@/u, "")
     .normalize("NFKC")
     .toLocaleLowerCase("en-US");
-  if (!/^[a-z][a-z0-9_]{2,31}$/u.test(normalized)) {
+  if (!/^[a-z0-9_.]{2,32}$/u.test(normalized) || normalized.includes("..")) {
     throw new Error(UserHandleValidationMessage);
   }
   return normalized;
@@ -147,7 +149,7 @@ export function normalizeUserHandle(value: string): string {
 export const UserHandleSchema = z
   .string()
   .trim()
-  .min(3)
+  .min(2)
   .max(33)
   .transform((value, context) => {
     try {
@@ -160,6 +162,30 @@ export const UserHandleSchema = z
       return z.NEVER;
     }
   });
+
+/** Server-verified provider observation; never an HTTP-supplied identity. */
+export const DiscordIdentityObservationSchema = z
+  .object({
+    subject: z
+      .string()
+      .regex(/^discord:[1-9][0-9]{0,19}$/u)
+      .refine((subject) => {
+        const id = subject.slice("discord:".length);
+        return id.length < 20 || id <= "18446744073709551615";
+      }),
+    username: z
+      .string()
+      .min(1)
+      .max(160)
+      .refine(
+        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+      ),
+    observedAt: z.iso.datetime(),
+  })
+  .strict();
+export type DiscordIdentityObservation = z.infer<
+  typeof DiscordIdentityObservationSchema
+>;
 
 export const AuthenticatedActorSchema = z.object({
   userId: IdSchema,
@@ -901,6 +927,7 @@ export const UserSchema = z.object({
 });
 
 export const SessionProfileSchema = UserSchema.extend({
+  canStartProjects: z.boolean().optional(),
   platformAdministrator: z.boolean(),
 });
 
@@ -1128,7 +1155,22 @@ export const ObservedShellModeSchema = z.strictObject({
   admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   revision: ShellActivityRevisionSchema.nullable(),
 });
-/** The person's own home (#306). Null means the mode reports nothing yet. */
+/** Who last changed one side of a project, for one person's home (#1103). Only
+ * a current member is named. `unknown` is an old source that names nobody. */
+export const HomeLastChangeSchema = z.discriminatedUnion("who", [
+  z.strictObject({
+    who: z.literal("member"),
+    name: UserSchema.shape.displayName,
+    at: UtcTimestampSchema,
+  }),
+  z.strictObject({
+    who: z.enum(["you", "former", "unknown"]),
+    at: UtcTimestampSchema,
+  }),
+]);
+/** The person's own home (#306). A null last change means nobody has changed
+ * that side. What Authoring did not say, or may not be told to this person, has
+ * a null `authoringUpdated` and no `authoringLastChange` at all. */
 export const OwnHomeStateSchema = z.strictObject({
   authoringGated: z.boolean(),
   /** What the creator's next project can't be called. Advisory: the server decides. */
@@ -1139,7 +1181,9 @@ export const OwnHomeStateSchema = z.strictObject({
       lastMode: ShellModeSchema.nullable(),
       opensIn: ShellModeSchema,
       researchUpdated: z.boolean(),
+      researchLastChange: HomeLastChangeSchema.nullable(),
       authoringUpdated: z.boolean().nullable(),
+      authoringLastChange: HomeLastChangeSchema.nullable().optional(),
     }),
   ),
 });
@@ -1148,6 +1192,7 @@ export const ProjectOpenedRequestSchema = z.strictObject({
   mode: z.literal("research"),
   admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
 });
+export type HomeLastChange = z.infer<typeof HomeLastChangeSchema>;
 export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
 export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
 export type ShellMode = z.infer<typeof ShellModeSchema>;
@@ -1224,7 +1269,14 @@ export const ProjectInvitationSchema = z
     id: IdSchema,
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
-    invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    invitee: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the authorized Producer list, with the newer opt-in. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
     inviter: z
       .object({
         id: IdSchema,
@@ -1247,6 +1299,7 @@ export const ProjectInvitationSchema = z
 /** Installed apps refuse fields they do not know, so names are asked for. */
 export const ProjectInvitationListQuerySchema = z.object({
   names: z.literal("1").optional(),
+  inviteeNames: z.literal("1").optional(),
 });
 export const CreateProjectInvitationRequestSchema = z
   .object({
@@ -4528,32 +4581,49 @@ export const AuthoringClipCatalogQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(50).default(50),
     cursor: AuthoringClipCatalogCursorSchema.optional(),
+    /** Also list clips stored only as Library items. Older apps never ask. */
+    includeLibraryClips: z.literal("true").optional(),
   })
   .strict();
-export const AuthoringClipCatalogPageSchema = z
-  .object({
-    projectId: IdSchema,
-    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
-    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
-    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
-  })
-  .strict()
-  .superRefine((page, ctx) => {
-    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["clips"],
-        message: "Authoring catalog clips must belong to the requested project",
-      });
-    }
-    if (page.nextCursor !== null && page.clips.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["nextCursor"],
-        message: "Empty continuing page",
-      });
-    }
-  });
+const authoringClipCatalogPage = <Row extends z.ZodType<{ projectId: string }>>(
+  row: Row,
+) =>
+  z
+    .object({
+      projectId: IdSchema,
+      clips: z.array(row).max(50),
+      nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+      syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+    })
+    .strict()
+    .superRefine((page, ctx) => {
+      if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["clips"],
+          message:
+            "Authoring catalog clips must belong to the requested project",
+        });
+      }
+      if (page.nextCursor !== null && page.clips.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["nextCursor"],
+          message: "Empty continuing page",
+        });
+      }
+    });
+export const AuthoringClipCatalogPageSchema = authoringClipCatalogPage(
+  AuthoringClipCatalogRowSchema,
+);
+/** The page an opted-in reader gets: both forms, newest first. */
+export const AuthoringClipCatalogWithLibraryPageSchema =
+  authoringClipCatalogPage(
+    z.union([AuthoringLibraryClipSchema, AuthoringClipCatalogRowSchema]),
+  );
+export type AuthoringClipCatalogWithLibraryPage = z.infer<
+  typeof AuthoringClipCatalogWithLibraryPageSchema
+>;
 export type AuthoringClipCatalogRow = z.infer<
   typeof AuthoringClipCatalogRowSchema
 >;
@@ -7756,6 +7826,11 @@ export const CreateTranscriptionBatchRequestSchema =
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
+    /** Explicit ordinary Link admission, not a named batch. */
+    directAdd: z.literal(true).optional(),
+  }).refine((body) => body.directAdd !== true || body.inputs.length === 1, {
+    path: ["inputs"],
+    message: "A direct add requires exactly one video.",
   });
 
 export const HostedTranscriptionApprovalSchema = z

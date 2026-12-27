@@ -29,6 +29,7 @@ type DesktopSetupProps = {
   authorization: string;
   authStatus?: DesktopAuthStatus;
   profileState: DesktopProfileState;
+  canStartProjects?: boolean;
   projects: readonly ProjectSummary[];
   projectId: string;
   onProjectsChange(projects: ProjectSummary[]): void;
@@ -73,6 +74,7 @@ export function DesktopSetup({
   authorization,
   authStatus,
   profileState,
+  canStartProjects = true,
   projects,
   projectId,
   onProjectsChange,
@@ -272,7 +274,7 @@ export function DesktopSetup({
 
   async function createProject() {
     const name = newProjectName.trim();
-    if (!authorization || !name) return;
+    if (!authorization || !name || !canStartProjects) return;
     await run(async () => {
       const response = await apiFetch(
         "cloud",
@@ -419,37 +421,41 @@ export function DesktopSetup({
               ))}
             </select>
           </label>
-          <div className="setup-inline-form">
-            <select
-              aria-label="Desktop new project kind"
-              value={newProjectKind}
-              onChange={(event) =>
-                setNewProjectKind(event.target.value as "personal" | "shared")
-              }
-            >
-              <option value="personal">Personal</option>
-              <option value="shared">Shared</option>
-            </select>
-            <input
-              aria-label="New project name"
-              value={newProjectName}
-              maxLength={160}
-              placeholder="New project name"
-              onChange={(event) => setNewProjectName(event.target.value)}
-            />
-            <button
-              type="button"
-              disabled={
-                busy ||
-                !authorization ||
-                profileState !== "ready" ||
-                !newProjectName.trim()
-              }
-              onClick={() => void createProject()}
-            >
-              Create
-            </button>
-          </div>
+          {canStartProjects ? (
+            <div className="setup-inline-form">
+              <select
+                aria-label="Desktop new project kind"
+                value={newProjectKind}
+                onChange={(event) =>
+                  setNewProjectKind(event.target.value as "personal" | "shared")
+                }
+              >
+                <option value="personal">Personal</option>
+                <option value="shared">Shared</option>
+              </select>
+              <input
+                aria-label="New project name"
+                value={newProjectName}
+                maxLength={160}
+                placeholder="New project name"
+                onChange={(event) => setNewProjectName(event.target.value)}
+              />
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  !authorization ||
+                  profileState !== "ready" ||
+                  !newProjectName.trim()
+                }
+                onClick={() => void createProject()}
+              >
+                Create
+              </button>
+            </div>
+          ) : profileState === "ready" && !projects.length ? (
+            <p>Ask the VERA administrator to add you to a project.</p>
+          ) : null}
         </fieldset>
 
         <fieldset>

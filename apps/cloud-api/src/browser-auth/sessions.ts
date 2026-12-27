@@ -4,6 +4,7 @@ import {
   type IdentityProvider,
   type VerifiedTokens,
 } from "./provider.ts";
+import type { AuthenticatedActor } from "@research-video/contracts";
 import type { SessionVault } from "./session-vault.ts";
 import { usageLimits } from "../usage-limits.ts";
 
@@ -62,6 +63,8 @@ export function readCookie(
 }
 export type ServerSession = {
   subject: string;
+  canonicalUserId?: string;
+  discordObservationPendingAtMs?: number;
   admissionGeneration: number;
   tokens: VerifiedTokens;
   memberEmail: { email: string | null; observedAt: Date };
@@ -91,7 +94,9 @@ export class MemorySessionStore {
     private readonly cap = 1000,
     private readonly vault?: SessionVault,
     private readonly perAccount = usageLimits.signIn.sessionsPerAccount,
+    private readonly discordProvider?: IdentityProvider,
   ) {
+    let discardedDiscord = false;
     for (const { key, memberEmail, ...stored } of vault?.load() ?? []) {
       const session: ServerSession = {
         ...stored,
@@ -101,8 +106,29 @@ export class MemorySessionStore {
         },
         revoked: false,
       };
-      if (!this.expired(session, this.now())) this.sessions.set(key, session);
+      if (this.validIdentity(session) && !this.expired(session, this.now()))
+        this.sessions.set(key, session);
+      else if (session.tokens.provider === "discord") discardedDiscord = true;
     }
+    if (discardedDiscord) this.changed();
+  }
+  private providerFor(tokens: VerifiedTokens) {
+    return tokens.provider === "discord" ? this.discordProvider : this.provider;
+  }
+  private validIdentity(session: ServerSession) {
+    return session.tokens.provider === "discord"
+      ? Boolean(
+          this.discordProvider &&
+          session.canonicalUserId &&
+          session.tokens.subject.startsWith("discord:") &&
+          (session.subject === session.tokens.subject ||
+            session.subject.startsWith("cognito:")) &&
+          session.memberEmail.email === null,
+        )
+      : session.tokens.subject.startsWith("cognito:") &&
+          session.tokens.subject === session.subject &&
+          !session.canonicalUserId &&
+          session.discordObservationPendingAtMs === undefined;
   }
   private unsaved = false;
   private saving: Promise<void> | undefined;
@@ -120,6 +146,15 @@ export class MemorySessionStore {
         [...this.sessions].map(([key, session]) => ({
           key,
           subject: session.subject,
+          ...(session.canonicalUserId
+            ? { canonicalUserId: session.canonicalUserId }
+            : {}),
+          ...(session.discordObservationPendingAtMs !== undefined
+            ? {
+                discordObservationPendingAtMs:
+                  session.discordObservationPendingAtMs,
+              }
+            : {}),
           admissionGeneration: session.admissionGeneration,
           tokens: session.tokens,
           memberEmail: {
@@ -184,35 +219,50 @@ export class MemorySessionStore {
     tokens: VerifiedTokens,
     observedAtMs = this.now(),
     admissionGeneration = 0,
+    actor?: AuthenticatedActor,
   ): { id: string; session: ServerSession } {
     const time = this.now();
+    const discord = tokens.provider === "discord";
+    if (
+      discord
+        ? !actor ||
+          !this.discordProvider ||
+          !tokens.subject.startsWith("discord:") ||
+          (actor.externalSubject !== tokens.subject &&
+            !actor.externalSubject.startsWith("cognito:"))
+        : actor !== undefined || !tokens.subject.startsWith("cognito:")
+    )
+      throw new Error("Invalid session identity");
+    const subject = actor?.externalSubject ?? tokens.subject;
     for (const [key, session] of this.sessions)
       if (session.revoked || this.expired(session, time))
         this.end(key, session);
     // One account signing in repeatedly replaces its own oldest browsers. It
     // must not fill the capacity that everyone shares.
     const own = [...this.sessions]
-      .filter(([, session]) => session.subject === tokens.subject)
+      .filter(([, session]) => session.subject === subject)
       .sort(([, a], [, b]) => a.lastSeenMs - b.lastSeenMs);
     for (const [key, session] of own.slice(
       0,
       Math.max(0, own.length - this.perAccount + 1),
     )) {
       this.end(key, session);
-      void this.provider
-        .revoke(session.tokens.refreshToken)
+      void this.providerFor(session.tokens)
+        ?.revoke(session.tokens.refreshToken)
         .catch(() => undefined);
     }
     if (this.sessions.size >= this.cap)
       throw new Error("Too many active sessions");
     const id = secret();
     let memberEmail = {
-      email: tokens.verifiedEmail ?? null,
+      email: discord ? null : (tokens.verifiedEmail ?? null),
       observedAt: new Date(observedAtMs),
     };
     const sameSubject = [...this.sessions.values()].filter(
       (session) =>
-        session.subject === tokens.subject &&
+        !discord &&
+        session.tokens.provider !== "discord" &&
+        session.subject === subject &&
         session.admissionGeneration === admissionGeneration,
     );
     // A new login may supersede evidence held by another browser that has
@@ -229,7 +279,8 @@ export class MemorySessionStore {
     }
     for (const session of sameSubject) session.memberEmail = memberEmail;
     const session: ServerSession = {
-      subject: tokens.subject,
+      subject,
+      ...(actor ? { canonicalUserId: actor.userId } : {}),
       admissionGeneration,
       tokens,
       memberEmail,
@@ -259,6 +310,11 @@ export class MemorySessionStore {
     id: string | undefined,
     touch = true,
     admitted?: (session: ServerSession) => Promise<boolean>,
+    observeRefresh?: (
+      session: ServerSession,
+      tokens: VerifiedTokens,
+      observedAtMs: number,
+    ) => Promise<void>,
   ): Promise<ServerSession | undefined> {
     if (!id || !/^[\w-]{43}$/u.test(id)) return undefined;
     const key = digestSecret(id);
@@ -271,23 +327,39 @@ export class MemorySessionStore {
     if (admitted && !(await admitted(session))) return undefined;
     if (this.sessions.get(key) !== session || this.expired(session, this.now()))
       return undefined;
-    if (session.tokens.expiresAtMs <= this.now() + 30_000) {
+    if (
+      this.refreshes.has(key) ||
+      session.tokens.expiresAtMs <= this.now() + 30_000
+    ) {
       let ongoing = this.refreshes.get(key);
       if (!ongoing) {
         ongoing = (async () => {
-          const updated = await this.provider.refresh(
+          const provider = this.providerFor(session.tokens);
+          if (!provider) throw new RefreshRefusedError();
+          const observedAtMs = this.now();
+          const updated = await provider.refresh(
             session.tokens.refreshToken,
-            session.subject,
+            session.tokens.subject,
           );
           if (
-            updated.subject !== session.subject ||
+            updated.subject !== session.tokens.subject ||
+            (updated.provider ?? "cognito") !==
+              (session.tokens.provider ?? "cognito") ||
             updated.expiresAtMs <= this.now()
           )
             throw new RefreshRefusedError("Invalid refreshed identity");
-          if (this.sessions.get(key) !== session || session.revoked)
+          if (this.sessions.get(key) !== session || session.revoked) {
+            // A rotating Discord refresh may have completed after local
+            // logout. Never keep that credential or revive the session.
+            if (updated.provider === "discord")
+              void provider.revoke(updated.refreshToken).catch(() => undefined);
             throw new RefreshRefusedError("Session revoked");
+          }
           session.tokens = updated;
+          if (updated.provider === "discord")
+            session.discordObservationPendingAtMs = observedAtMs;
           this.changed();
+          if (updated.provider === "discord") await this.flush();
         })();
         this.refreshes.set(key, ongoing);
         void ongoing
@@ -311,6 +383,24 @@ export class MemorySessionStore {
     if (admitted && !(await admitted(session))) return undefined;
     if (this.sessions.get(key) !== session || this.expired(session, this.now()))
       return undefined;
+    if (observeRefresh && session.discordObservationPendingAtMs !== undefined) {
+      const at = session.discordObservationPendingAtMs;
+      const tokens = session.tokens;
+      await observeRefresh(session, tokens, at);
+      if (
+        session.tokens === tokens &&
+        session.discordObservationPendingAtMs === at
+      ) {
+        delete session.discordObservationPendingAtMs;
+        this.changed();
+      }
+      if (admitted && !(await admitted(session))) return undefined;
+      if (
+        this.sessions.get(key) !== session ||
+        this.expired(session, this.now())
+      )
+        return undefined;
+    }
     if (touch) this.touch(session);
     return session;
   }
@@ -335,7 +425,9 @@ export class MemorySessionStore {
     this.end(digestSecret(id), session);
     await this.flush();
     try {
-      await this.provider.revoke(session.tokens.refreshToken);
+      await this.providerFor(session.tokens)?.revoke(
+        session.tokens.refreshToken,
+      );
     } catch {
       /* Local logout is final even if remote revocation fails. */
     }

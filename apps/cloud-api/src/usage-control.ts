@@ -50,8 +50,14 @@ type Work = {
   transportEnded: boolean;
   /** Ends a wait for a place when the client leaves. */
   leave?: (() => void) | undefined;
+  /** Already admitted before the maintenance lock. */
+  personPlace?: string;
 };
 const work = new WeakMap<FastifyRequest, Work>();
+
+/** The signed-in account whose running place this request already holds. */
+export const requestPersonPlace = (request: FastifyRequest) =>
+  work.get(request)?.personPlace;
 
 /** Runs `release` once the request's own work has really ended. */
 export function onWorkEnd(request: FastifyRequest, release: () => void) {
@@ -143,6 +149,7 @@ export class UsageControl {
     request: FastifyRequest,
     keys: (readonly ["person" | "project", string])[],
   ) {
+    if (!keys.length) return;
     const release = this.running.enter(
       keys.map(([scope, key]) => [
         `${scope}:${key}`,
@@ -187,7 +194,13 @@ export class UsageControl {
     } else {
       for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
     }
-    this.enter(request, scopes);
+    this.enter(
+      request,
+      scopes.filter(
+        ([scope, key]) =>
+          scope !== "person" || requestPersonPlace(request) !== key,
+      ),
+    );
     if (deferredImport) this.importLookups.add(person);
     else
       for (const [scope, key] of scopes) {
@@ -216,13 +229,13 @@ export class UsageControl {
   }
 
   /**
-   * Takes one running place for an Authoring request (#890), reads included,
+   * Takes one running place for a request, reads included,
    * after a wait if the person has none left: a busy page is slowed, not broken.
    */
   async takePlace(
     request: FastifyRequest,
     person: string,
-    scope: "person" | "project" = "person",
+    scope: "person" | "project" | "access" = "person",
     key = person,
   ) {
     const state = work.get(request);
@@ -230,7 +243,11 @@ export class UsageControl {
     const { inFlight, waiting } = this.limits;
     const release = await this.running.enterInTurn(
       `${scope}:${key}`,
-      scope === "person" ? inFlight.perPerson : inFlight.perProject,
+      scope === "project"
+        ? inFlight.perProject
+        : scope === "person"
+          ? inFlight.perPerson
+          : usageLimits.ingress[scope],
       `${scope}:${person}`,
       waiting.perPerson,
       (leave) => (state.leave = leave),
@@ -238,14 +255,19 @@ export class UsageControl {
     state.leave = undefined;
     if (release === "full")
       throw new UsageLimitError(
-        `${scope}_busy`,
+        scope === "project" ? "project_busy" : "person_busy",
         changes.has(request.method)
           ? "Too many requests are still running. This one was not saved. Try again shortly."
           : "Too many requests are still running. Try again shortly.",
         5,
       );
-    if (typeof release === "function") onWorkEnd(request, release);
-    if (release === "left" || state.transportEnded) throw clientLeft();
+    if (release === "left") throw clientLeft();
+    if (state.transportEnded) {
+      release();
+      throw clientLeft();
+    }
+    onWorkEnd(request, release);
+    if (scope === "person") state.personPlace = key;
   }
 
   private spend(scope: "person" | "project", key: string, charge: Charge) {
@@ -365,7 +387,7 @@ export class MeteredLocalObjectStore extends LocalTranscriptObjectStore {
 export function trackRequestWork(
   app: FastifyInstance,
   usage?: UsageControl,
-  trackRead?: (request: FastifyRequest) => boolean,
+  trackAlso?: (request: FastifyRequest) => boolean,
 ) {
   const settle = (state: Work) => {
     if (!state.workEnded || !state.transportEnded || state.handlerRunning)
@@ -373,7 +395,7 @@ export function trackRequestWork(
     releaseAll(state);
   };
   app.addHook("onRequest", async (request, reply) => {
-    if (!changes.has(request.method) && !trackRead?.(request)) return;
+    if (!changes.has(request.method) && !trackAlso?.(request)) return;
     // Its `close` has been and gone, so a place could never be given back.
     if (request.raw.destroyed || reply.raw.destroyed) throw clientLeft();
     const state: Work = {
@@ -386,6 +408,7 @@ export function trackRequestWork(
     // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
       state.transportEnded = true;
+      if (reply.raw.writableEnded) state.workEnded = true;
       state.leave?.();
       settle(state);
     });
@@ -401,18 +424,36 @@ export function trackRequestWork(
   });
   app.addHook("onRoute", (route) => {
     const handler = route.handler;
-    // Not async: reads pass through untouched. The static website's handler
-    // replies later from a callback, which a returned promise would break.
+    // A static route can return nothing and reply later from a callback.
     route.handler = function (request, reply) {
       const state = work.get(request);
       if (!state) return handler.call(this, request, reply);
-      const action = async () => handler.call(this, request, reply);
-      state.handlerRunning = true;
-      return (usage ? usage.run(request, action) : action()).finally(() => {
+      const ended = () => {
         state.handlerRunning = false;
-        state.workEnded = true;
         settle(state);
-      });
+      };
+      state.handlerRunning = true;
+      try {
+        const result =
+          usage && changes.has(request.method)
+            ? usage.run(request, async () => handler.call(this, request, reply))
+            : handler.call(this, request, reply);
+        if (
+          result !== reply &&
+          typeof (result as PromiseLike<unknown> | undefined)?.then ===
+            "function"
+        )
+          return Promise.resolve(result).finally(() => {
+            state.workEnded = true;
+            ended();
+          });
+        ended();
+        return result;
+      } catch (error) {
+        state.workEnded = true;
+        ended();
+        throw error;
+      }
     };
   });
   // Also reached when a hook or the body parser refuses the request, after

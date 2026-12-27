@@ -49,6 +49,7 @@ async function fixture() {
     videoId = "M7lc1UVf-VE",
     wordTiming = true,
     sourcePolicy: "prefer-existing" | "force-generate" = "prefer-existing",
+    words?: string,
   ) {
     const created = await catalog.createTranscriptionBatch(worker, {
       projectId: project.id,
@@ -95,11 +96,11 @@ async function fixture() {
     );
     const base = await normalizeWebVttCaption({
       contents: new TextEncoder().encode(
-        "WEBVTT\n\n00:00.000 --> 00:02.000\nHello there world\n",
+        `WEBVTT\n\n00:00.000 --> 00:02.000\n${words ?? "Hello there world"}\n`,
       ),
       videoId,
       language: "en",
-      source: "youtube-manual",
+      source: words ? "youtube-auto" : "youtube-manual",
       provider: "fixture",
     });
     const transcript: NormalizedTranscript = {
@@ -440,6 +441,35 @@ describe("word timing after captions", () => {
       selection: exporting.selection,
     });
     expect((await clip(f, fine.id)).selection.exportStartMs).toBe(510);
+  });
+
+  it("keeps a missed word's caption start without changing a clip that ends on it (#1087)", async () => {
+    const f = await fixture();
+    await f.publishCaptions(
+      "M7lc1UVf-VE",
+      true,
+      "prefer-existing",
+      "Hello<00:00:00.500><c> there</c><00:00:01.000><c> world</c>",
+    );
+    const captions = (await f.read()).transcript;
+    expect(captions.track.timingPrecision).toBe("estimated");
+    const log = async (request: Awaited<ReturnType<typeof clipFrom>>) =>
+      f.catalog.createHostedClipCandidate(f.worker, f.project.id, request);
+    const missed = await log(await clipFrom(f, 1));
+    expect(await time(f, [1])).toEqual({ outcome: "published" });
+
+    const { track, tokens } = (await f.read()).transcript;
+    expect(track.timingPrecision).toBe("cue");
+    expect(tokens[1]).toEqual(captions.tokens[1]);
+    expect(tokens[1]).toMatchObject({ startMs: 500, endTiming: "derived" });
+    expect(tokens[2]!.alignmentStatus).toBe("acoustic");
+    expect(await clip(f, missed.id)).toEqual(missed);
+    // The timed version still logs that passage, at the line's own times.
+    expect((await log(await clipFrom(f, 1))).selection).toMatchObject({
+      transcriptStartMs: 0,
+      transcriptEndMs: 2_000,
+      timingPrecision: "cue",
+    });
   });
 
   it("still publishes when a clip cannot be tightened", async () => {

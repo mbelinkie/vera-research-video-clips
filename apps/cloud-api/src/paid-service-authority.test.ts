@@ -479,6 +479,8 @@ describe.each(services)("project authority for paid %s", (service) => {
     const elsewhere = await catalog.createProject(actors.researcher, {
       name: "Elsewhere " + randomUUID(),
     });
+    // Otherwise ready for paid work, so only the job's authority can refuse it.
+    await confirmRightsBasis(catalog, actors.researcher, elsewhere.id);
     await db.query(
       "INSERT INTO project_paid_service_policies(project_id,service,policy,version) VALUES ($1,$2,'everyone_except_viewers',1)",
       [elsewhere.id, service],
