@@ -10378,30 +10378,36 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   await quick("trim In", () => drag(middle(left), -2));
   await expect(from).not.toHaveValue("0:15.0");
   await expect(to).toHaveValue("0:16.4");
-  await quick("trim Out", async () => drag(middle(await box(outHandle)), 100));
+  // Finding an element among 16,000 words can stall a frame by itself, so look
+  // everything up before the clock starts.
+  const out = middle(await box(outHandle));
+  await quick("trim Out", () => drag(out, 100));
   await expect(to).toHaveValue(/^[78]:/u);
   const strip = await box(workspace.locator(".audio-overview"));
   await workspace.getByRole("button", { name: "Fit selection" }).click();
   await quick("move along the strip", () =>
     drag({ x: strip.x + 40, y: strip.y + 10 }, 200),
   );
+  const zoomIn = middle(await box(workspace.locator('[aria-label="Zoom in"]')));
+  const zoomOut = middle(
+    await box(workspace.locator('[aria-label="Zoom out"]')),
+  );
   await quick("zoom", async () => {
-    const zoomIn = middle(
-      await box(workspace.locator('[aria-label="Zoom in"]')),
-    );
-    for (let press = 0; press < 4; press++) {
-      await page.mouse.click(zoomIn.x, zoomIn.y);
-      await page.waitForTimeout(50);
-    }
+    for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
+      for (let press = 0; press < 4; press++) {
+        await page.mouse.click(at.x, at.y);
+        await page.waitForTimeout(50);
+      }
   });
+  const list = middle(await box(words));
   await quick("scroll", async () => {
-    const list = middle(await box(words));
     await page.mouse.move(list.x, list.y);
     for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
-    await expect
-      .poll(() => words.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(2000);
+    await page.waitForTimeout(300);
   });
+  await expect
+    .poll(() => words.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(2000);
 });
 
 test("1006 saving one clip keeps what is typed for the next", async ({
