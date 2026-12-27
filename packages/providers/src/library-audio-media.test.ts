@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   AudioPeakCount,
+  AudioWaveformDetailCount,
+  decodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -346,6 +348,9 @@ it("derives a bounded preview and whole-source peaks from a large seekable WAV",
   expect(result.mimeType).toBe("audio/wav");
   expect(result.peaks).toHaveLength(AudioPeakCount);
   expect(result.peaks.every((peak) => peak > 0 && peak <= 1)).toBe(true);
+  const detail = decodeAudioWaveformDetail(result.waveformDetail);
+  expect(detail).toHaveLength(AudioWaveformDetailCount);
+  expect(detail.every((peak) => peak > 0 && peak <= 1)).toBe(true);
   expect(result.preview.length).toBe(44 + AudioPreviewLimitMs * 16);
 }, 30_000);
 

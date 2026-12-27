@@ -5088,8 +5088,8 @@ async function createSource274(
     201,
   );
 }
-/** Publish a bounded synthetic PCM preview via the real file import route. */
-async function createAudio274(actor: Actor, root: string, title: string) {
+/** Shared exact-byte fixture for publication and checksum-verified relinking. */
+function audio274Bytes() {
   const durationMs = 1000;
   const size = durationMs * 16;
   const bytes = Buffer.alloc(44 + size);
@@ -5106,6 +5106,12 @@ async function createAudio274(actor: Actor, root: string, title: string) {
   bytes.write("data", 36);
   bytes.writeUInt32LE(size, 40);
   bytes.writeInt16LE(100, 44);
+  return bytes;
+}
+/** Publish a bounded synthetic PCM preview via the real file import route. */
+async function createAudio274(actor: Actor, root: string, title: string) {
+  const durationMs = 1000;
+  const bytes = audio274Bytes();
   const input = {
     title,
     role: "ambience",
@@ -10006,13 +10012,26 @@ test.describe("Research #276 live arrivals", () => {
       const saved = workspace.getByRole("region", {
         name: "Saved audio selections",
       });
-      await expect(saved.getByText("No selections yet.")).toBeVisible();
-      const name = workspace.getByLabel("Selection name");
+      await expect(saved.getByRole("heading")).toHaveText(
+        "Logged from this sound · 0",
+      );
+      // A file-backed preview alone cannot create a new clip in the approved Sound screen.
+      await expect(
+        workspace.getByText(
+          "Find the file first, so the clip is cut from the full-quality sound.",
+        ),
+      ).toBeVisible();
+      await workspace.locator('input[type="file"]').setInputFiles({
+        name: "live-pcm.wav",
+        mimeType: "audio/wav",
+        buffer: audio274Bytes(),
+      });
+      const name = workspace.getByLabel("Name", { exact: true });
       await name.fill("Unsaved audio");
-      const from = workspace.getByLabel("In (seconds)");
-      const to = workspace.getByLabel("Out (seconds)");
-      await from.fill("0.2");
-      await to.fill("0.8");
+      const from = workspace.getByLabel("In", { exact: true });
+      const to = workspace.getByLabel("Out", { exact: true });
+      await from.fill("0:00.2");
+      await to.fill("0:00.8");
       const item = accepted<SharedItem>(
         await browserWrite(
           b,
@@ -10024,7 +10043,10 @@ test.describe("Research #276 live arrivals", () => {
       );
       expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
       const savedAt = Date.now();
-      const arrived = saved.getByRole("button", { name: "New audio from Bob" });
+      const arrived = saved.getByRole("button", {
+        name: "New audio from Bob",
+        exact: true,
+      });
       await expect(arrived).toBeVisible({ timeout: 10_000 });
       await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
         timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
@@ -10032,8 +10054,8 @@ test.describe("Research #276 live arrivals", () => {
       const arrivalMs = Date.now() - savedAt;
       expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(name).toHaveValue("Unsaved audio");
-      await expect(from).toHaveValue("0.2");
-      await expect(to).toHaveValue("0.8");
+      await expect(from).toHaveValue("0:00.2");
+      await expect(to).toHaveValue("0:00.8");
       await expect(to).toBeFocused();
       await test.info().attach("live-arrivals", {
         body: JSON.stringify({
