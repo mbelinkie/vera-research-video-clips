@@ -1281,7 +1281,13 @@ export function ResearchCatalog({
     setItemNote("");
     setUndoItem(undefined);
     setLibHidden(false);
-    setUndoFocus({ id: item.id, scope: undoScope });
+    if (recoverEmptyLibrary) setUndoFocus({ id: item.id, scope: undoScope });
+    else {
+      // A notification target owns the page, so recovery never moved it and
+      // the restored row is still on the page shown.
+      setFocusId(item.id);
+      setFocusRow(item.id);
+    }
     setRetry((value) => value + 1);
   }
   function showHiddenItems(on: boolean, fromChip = false) {
