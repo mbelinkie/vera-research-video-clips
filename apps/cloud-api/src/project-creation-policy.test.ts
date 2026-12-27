@@ -3,7 +3,8 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { expect, test } from "vitest";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
-import { createCloudApi } from "./app.ts";
+import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { hostedProjectCreationPolicy } from "./project-creation-policy.ts";
 
 const cognitoIssuer =
@@ -51,6 +52,101 @@ test("local, desktop and managed-local installs stay unrestricted", () => {
     },
   ])
     expect(hostedProjectCreationPolicy(config, subject)).toBeUndefined();
+});
+
+test("Research access distinguishes configured Administrator from actual membership", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const local = new SharedProjectCatalog(database, store);
+  const hosted = new SharedProjectCatalog(
+    database,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    hostedProjectCreationPolicy(browser, subject),
+  );
+  const administrator = { userId: randomUUID(), externalSubject: subject };
+  const owner = { userId: randomUUID(), externalSubject: subject + "-owner" };
+  const outsider = {
+    userId: randomUUID(),
+    externalSubject: subject + "-other",
+  };
+  const app = createCloudApi({
+    catalog: hosted,
+    authenticate: authenticateDevBearer,
+  });
+  const localApp = createCloudApi({
+    catalog: local,
+    authenticate: authenticateDevBearer,
+  });
+  try {
+    for (const [actor, name] of [
+      [administrator, "Administrator"],
+      [owner, "Owner"],
+      [outsider, "Outsider"],
+    ] as const) {
+      await local.registerUser(actor, name);
+    }
+    const project = await local.createProject(owner, {
+      name: "Research access fixture",
+    });
+    const get = (
+      actor: typeof administrator,
+      suffix = "research-access",
+      server = app,
+    ) =>
+      server.inject({
+        method: "GET",
+        url: `/api/projects/${project.id}/${suffix}`,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+      });
+    const entry = await get(administrator);
+    expect(entry.statusCode).toBe(200);
+    expect(entry.json()).toMatchObject({
+      kind: "vera-administrator",
+      effectiveRole: "owner",
+      membership: null,
+      userId: administrator.userId,
+      project: { id: project.id },
+    });
+    expect((await get(administrator, "my-membership")).statusCode).toBe(403);
+    expect(
+      (await get(administrator, "research-access", localApp)).statusCode,
+    ).toBe(403);
+    expect((await get(outsider)).statusCode).toBe(403);
+    expect((await get(owner)).json()).toMatchObject({
+      kind: "member",
+      effectiveRole: "owner",
+      membership: { role: "owner" },
+    });
+    await inviteAndAcceptFixtureMember(
+      local,
+      owner,
+      project.id,
+      administrator.userId,
+      "viewer",
+    );
+    const member = await get(administrator, "my-membership");
+    expect(member.statusCode).toBe(200);
+    expect((await get(administrator)).json()).toMatchObject({
+      kind: "vera-administrator",
+      effectiveRole: "owner",
+      membership: member.json().membership,
+    });
+    await database.query(
+      "UPDATE users SET admission_disabled=true WHERE id=$1",
+      [administrator.userId],
+    );
+    expect((await get(administrator)).statusCode).toBe(403);
+  } finally {
+    await app.close();
+    await localApp.close();
+    await database.close();
+  }
 });
 
 test("POST /api/projects refuses without the permission, writes nothing, and follows it at once", async () => {

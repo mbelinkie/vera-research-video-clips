@@ -602,6 +602,7 @@ import {
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { readResearchProjectAccess } from "./project-authority.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import {
@@ -10332,6 +10333,19 @@ export class SharedProjectCatalog {
     projectId: string,
   ): Promise<OwnProjectMembership> {
     return (await this.getOwnProjectAccess(actor, projectId)).membership;
+  }
+
+  /** Research entry authority, distinct from the caller's actual membership. */
+  async getResearchProjectAccess(actor: AuthenticatedActor, projectId: string) {
+    const access = await readResearchProjectAccess(
+      this.sql,
+      actor,
+      projectId,
+      this.hostedProjectCreation,
+    );
+    if (!access)
+      throw new AuthorizationError("You do not have access to this project.");
+    return access;
   }
 
   /** The person's own membership and the project's state, read as one. */

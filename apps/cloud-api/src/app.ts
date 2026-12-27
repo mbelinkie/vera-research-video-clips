@@ -2155,6 +2155,14 @@ export function createCloudApi(
     return catalog.getOwnProjectAccess(await authenticate(request), projectId);
   });
 
+  app.get("/api/projects/:projectId/research-access", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getResearchProjectAccess(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
   app.post("/api/projects/:projectId/members", async (request, reply) => {
     IdParamsSchema.parse(request.params);
     await authenticate(request);
