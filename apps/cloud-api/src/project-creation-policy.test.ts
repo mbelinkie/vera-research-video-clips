@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  CreateSourceRequestSchema,
+  CreateItemRequestSchema,
+} from "@research-video/contracts";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { expect, test } from "vitest";
@@ -172,6 +176,61 @@ test("Research access distinguishes configured Administrator from actual members
       effectiveRole: "owner",
       membership: { role: "owner" },
     });
+    const sourceInput = CreateSourceRequestSchema.parse({
+      kind: "offline",
+      bibliography: {
+        title: { value: "Administrator fixture", state: "confirmed" },
+      },
+      details: { subtype: "book" },
+    });
+    const source = await hosted.library.createSource(
+      administrator,
+      project.id,
+      sourceInput,
+    );
+    expect(
+      await hosted.library.getSource(administrator, project.id, source.id),
+    ).toMatchObject({ id: source.id });
+    await expect(
+      hosted.library.getSource(outsider, project.id, source.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      local.library.createSource(administrator, project.id, sourceInput),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const item = await hosted.library.createItem(
+      administrator,
+      project.id,
+      CreateItemRequestSchema.parse({
+        kind: "quote",
+        sourceId: source.id,
+        content: { text: "Synthetic quote" },
+      }),
+    );
+    expect(
+      await hosted.library.getItem(administrator, project.id, item.id),
+    ).toMatchObject({ id: item.id });
+    await expect(
+      hosted.library.markLibrarySeen(administrator, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const importInput = {
+      originProjectId: project.id,
+      operationId: randomUUID(),
+      items: [{ itemId: item.id, version: item.version }],
+    };
+    await expect(
+      hosted.importLibrary(administrator, ownProject.id, importInput),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await hosted.listProjectInvitations(
+        administrator,
+        project.id,
+        true,
+        true,
+      ),
+    ).toEqual([]);
+    await expect(
+      hosted.listProjectInvitations(outsider, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
     await inviteAndAcceptFixtureMember(
       local,
       owner,
@@ -195,6 +254,18 @@ test("Research access distinguishes configured Administrator from actual members
       { userId: owner.userId, role: "owner" },
       { userId: administrator.userId, role: "viewer" },
     ]);
+    const second = await hosted.library.createSource(
+      administrator,
+      project.id,
+      sourceInput,
+    );
+    expect(second.id).toBeTruthy();
+    await expect(
+      hosted.importLibrary(administrator, ownProject.id, importInput),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await hosted.library.markLibrarySeen(administrator, project.id),
+    ).toMatchObject({ previousSeenAt: null });
     await database.query(
       "UPDATE users SET admission_disabled=true WHERE id=$1",
       [administrator.userId],

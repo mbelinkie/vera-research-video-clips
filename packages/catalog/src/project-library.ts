@@ -180,6 +180,10 @@ import {
 } from "./library-queries.ts";
 import { addTopics } from "./topics.ts";
 import {
+  readEffectiveProjectRole,
+  type HostedProjectAuthority,
+} from "./project-authority.ts";
+import {
   articleIdentity,
   canonicalWebLink,
   findArticle,
@@ -575,6 +579,7 @@ export class ProjectLibrary {
       sourceId: string,
       publication?: CreateTranscriptClipItemRequest["publication"],
     ) => Promise<ClipCandidate>,
+    private readonly hostedAuthority?: HostedProjectAuthority,
   ) {}
 
   async getSource(actor: Actor, projectId: string, id: string) {
@@ -693,9 +698,11 @@ export class ProjectLibrary {
        ORDER BY c.created_at, c.id LIMIT 51 OFFSET $4`,
       [projectId, sourceId, actor.userId, offset],
     );
-    const member = await this.db.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.db,
+      actor,
+      projectId,
+      this.hostedAuthority,
     );
     return {
       comments: result.rows.slice(0, 50).map((row) => ({
@@ -706,7 +713,7 @@ export class ProjectLibrary {
         unread: row.unread,
       })),
       more: result.rows.length > 50,
-      canReply: Boolean(member.rows[0] && member.rows[0].role !== "viewer"),
+      canReply: Boolean(role && role !== "viewer"),
     };
   }
 
@@ -754,13 +761,19 @@ export class ProjectLibrary {
     commentIds: string[],
   ) {
     await this.getSource(actor, projectId, sourceId);
-    await this.db.query(
-      `INSERT INTO source_discussion_reads(project_id,source_id,comment_id,reader_id)
+    await catalogTransaction(this.db, async (tx) => {
+      requirePermission(
+        await readEffectiveProjectRole(tx, actor, projectId, undefined, true),
+        "read",
+      );
+      await tx.query(
+        `INSERT INTO source_discussion_reads(project_id,source_id,comment_id,reader_id)
        SELECT project_id, source_id, id, $3 FROM source_discussion_comments
        WHERE project_id=$1 AND source_id=$2 AND id=ANY($4::uuid[]) AND author_id<>$3
        ON CONFLICT DO NOTHING`,
-      [projectId, sourceId, actor.userId, commentIds],
-    );
+        [projectId, sourceId, actor.userId, commentIds],
+      );
+    });
     return this.sourceDiscussionCounts(actor, projectId, [sourceId]);
   }
 
@@ -1071,13 +1084,10 @@ export class ProjectLibrary {
     return catalogTransaction(this.db, async (tx) => {
       // A concurrent membership removal cannot commit between this read
       // authorization and the marker write. No project write role is required.
-      const member = await tx.query<{ role: ProjectRole }>(
-        `SELECT m.role FROM project_members m
-         JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
-         FOR SHARE OF m`,
-        [projectId, actor.userId, actor.externalSubject],
+      requirePermission(
+        await readEffectiveProjectRole(tx, actor, projectId, undefined, true),
+        "read",
       );
-      requirePermission(member.rows[0]?.role, "read");
       const key = [projectId, actor.userId];
       const initial = this.now().toISOString();
       const inserted = await tx.query(
@@ -1239,13 +1249,14 @@ export class ProjectLibrary {
           "SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE",
           [projectId],
         );
-      const member = await tx.query<{ role: ProjectRole }>(
-        `SELECT m.role FROM project_members m
-        JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
-        ${lockProjectFirst ? "AND NOT u.admission_disabled AND NOT u.profile_pending FOR SHARE OF m, u" : "FOR SHARE OF m"}`,
-        [projectId, actor.userId, actor.externalSubject],
+      const role = await readEffectiveProjectRole(
+        tx,
+        actor,
+        projectId,
+        this.hostedAuthority,
+        true,
+        lockProjectFirst,
       );
-      const role = member.rows[0]?.role;
       requirePermission(role, "write");
       return work(tx, role);
     });

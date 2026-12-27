@@ -606,6 +606,7 @@ import {
   effectiveProjectRole,
   isVeraAdministrator,
   readResearchProjectAccess,
+  readEffectiveProjectRole,
 } from "./project-authority.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
@@ -1277,6 +1278,7 @@ export class SharedProjectCatalog {
           sourceId,
           publication,
         ),
+      this.hostedProjectCreation,
     );
   }
 
@@ -4431,7 +4433,13 @@ export class SharedProjectCatalog {
         targetProjectId,
         input,
         now,
-        (id) => this.authorizeLocked(actor, id, "write"),
+        (id) =>
+          this.authorizeLocked(
+            actor,
+            id,
+            "write",
+            id === input.originProjectId.toLowerCase(),
+          ),
         (id, clipId) => this.readClipCandidate(id, clipId),
         (id, videoId, versionId) =>
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
@@ -7536,7 +7544,7 @@ export class SharedProjectCatalog {
     clipId: string,
     input: UpdateClipFollowRequest,
   ): Promise<ClipFollow> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     const parsed = UpdateClipFollowRequestSchema.parse(input);
     const fingerprint = sha256Fingerprint({ projectId, clipId, input: parsed });
     return this.transaction(async () => {
@@ -9117,14 +9125,18 @@ export class SharedProjectCatalog {
     inviteeNames = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
-    const membership = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      this.hostedProjectCreation,
     );
-    requireProjectDecision({
-      operation: "manage_project",
-      actorRole: membership.rows[0]?.role,
-    });
+    requireProjectDecision({ operation: "manage_project", actorRole: role });
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const now = this.now().toISOString();
     await this.database.query(
       `UPDATE project_invitations
@@ -9134,13 +9146,14 @@ export class SharedProjectCatalog {
     );
     const result = await this.database.query<DbRow>(
       `${projectInvitationSelect}
-       JOIN project_members requester ON requester.project_id = pi.project_id
-         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
-       JOIN users account ON account.id = requester.user_id
-         AND account.external_subject = $3 AND NOT account.admission_disabled
-       WHERE pi.project_id = $1
+       JOIN users account ON account.id = $2 AND account.external_subject = $3
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       JOIN projects project ON project.id = pi.project_id AND project.state <> 'closed'
+       LEFT JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = account.id AND requester.role IN ('owner', 'administrator')
+       WHERE pi.project_id = $1 AND (requester.user_id IS NOT NULL OR $4::boolean)
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
-      [projectId, actor.userId, actor.externalSubject],
+      [projectId, actor.userId, actor.externalSubject, administrator],
     );
     const emails = names
       ? await this.invitedEmails(actor, projectId)
@@ -9175,20 +9188,33 @@ export class SharedProjectCatalog {
     projectId: string,
   ): Promise<Map<string, string>> {
     const commandType = "invitation.create_by_email";
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const { rows } = await this.database.query<DbRow>(
       `SELECT pi.id, pi.role, pi.created_at, pi.expires_at, e.email,
               c.idempotency_key, c.request_hash
        FROM project_invitations pi
-       JOIN project_members requester ON requester.project_id = pi.project_id
-         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
-       JOIN users account ON account.id = requester.user_id
-         AND account.external_subject = $3 AND NOT account.admission_disabled
+       JOIN users account ON account.id = $2 AND account.external_subject = $3
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       JOIN projects project ON project.id = pi.project_id AND project.state <> 'closed'
+       LEFT JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = account.id AND requester.role IN ('owner', 'administrator')
        JOIN verified_member_emails e ON e.user_id = pi.invitee_user_id
          AND e.email IS NOT NULL
        JOIN project_governance_commands c ON c.project_id = pi.project_id
          AND c.command_type = $4 AND c.result_json->>'id' = pi.id::text
-       WHERE pi.project_id = $1 AND pi.state = 'pending'`,
-      [projectId, actor.userId, actor.externalSubject, commandType],
+       WHERE pi.project_id = $1 AND pi.state = 'pending'
+         AND (requester.user_id IS NOT NULL OR $5::boolean)`,
+      [
+        projectId,
+        actor.userId,
+        actor.externalSubject,
+        commandType,
+        administrator,
+      ],
     );
     const emails = new Map<string, string>();
     for (const row of rows) {
@@ -14188,7 +14214,7 @@ export class SharedProjectCatalog {
     videoId: string,
     input: UpdateOwnProjectVideoFlagRequest,
   ): Promise<ProjectVideoOwnFlagResponse> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     const now = this.now().toISOString();
     return this.transaction(async () => {
       await this.requireProjectVideo(projectId, videoId);
@@ -15208,7 +15234,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: ProjectVideoActivityQuery,
   ): Promise<ProjectVideoActivityPage> {
-    await this.authorize(actor, projectId, "read");
+    await this.authorize(actor, projectId, "read", true);
     const query = ProjectVideoActivityQuerySchema.parse(input);
     const cursor = query.cursor
       ? parseProjectVideoActivityCursor(query.cursor)
@@ -15298,7 +15324,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: MarkProjectVideoActivitySeenRequest,
   ): Promise<MarkProjectVideoActivitySeenResponse> {
-    await this.authorize(actor, projectId, "read");
+    await this.authorize(actor, projectId, "read", true);
     const command = MarkProjectVideoActivitySeenRequestSchema.parse(input);
     const now = this.now().toISOString();
     return this.transaction(async () => {
@@ -25741,28 +25767,32 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     permission: "read" | "write" | "manage_project" | "manage_members",
+    membershipOnly = false,
   ) {
     await this.requireRegistered(actor);
-    const result = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      membershipOnly ? undefined : this.hostedProjectCreation,
     );
-    requirePermission(result.rows[0]?.role, permission);
+    requirePermission(role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
   }
 
-  /** For what only people who can write may read. It stays readable while the
-   * project is archived, when `authorize` refuses them a write (#286). */
+  /** For what only people who can write may read, including archived projects. */
   private async authorizeWriterToRead(
     actor: AuthenticatedActor,
     projectId: string,
   ) {
-    await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
+    await this.requireRegistered(actor);
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      this.hostedProjectCreation,
     );
-    requirePermission(result.rows[0]?.role, "write");
+    requirePermission(role, "write");
   }
 
   /** #286. In a statement of its own, so after a wait it reads the present
@@ -25785,15 +25815,17 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     permission: "read" | "write" | "manage_project" | "manage_members",
+    membershipOnly = false,
   ) {
     await this.requireRegistered(actor);
-    const result = await this.database.query<{ role: ProjectRole }>(
-      `SELECT role FROM project_members
-       WHERE project_id = $1 AND user_id = $2
-       FOR SHARE`,
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      membershipOnly ? undefined : this.hostedProjectCreation,
+      true,
     );
-    requirePermission(result.rows[0]?.role, permission);
+    requirePermission(role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
   }
 

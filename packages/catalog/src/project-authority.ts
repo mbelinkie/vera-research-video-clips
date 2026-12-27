@@ -54,6 +54,7 @@ export async function readEffectiveProjectRole(
   projectId: string,
   policy: HostedProjectAuthority | undefined,
   lock = false,
+  lockAccount = false,
 ): Promise<ProjectRole | undefined> {
   if (configuredAdministrator(actor, policy)) {
     // On a write, hold the project before the account, as governance does.
@@ -70,7 +71,7 @@ export async function readEffectiveProjectRole(
      JOIN users u ON u.id=m.user_id
      JOIN projects p ON p.id=m.project_id
      WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
-       AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state <> 'closed'${lock ? " FOR SHARE OF m" : ""}`,
+       AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state <> 'closed'${lock ? (lockAccount ? " FOR SHARE OF m, u" : " FOR SHARE OF m") : ""}`,
     [projectId, actor.userId, actor.externalSubject],
   );
   return effectiveProjectRole(result.rows[0]?.role, false);
