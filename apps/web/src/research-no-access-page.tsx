@@ -11,7 +11,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SessionProfileSchema } from "@research-video/contracts";
 
 import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
-import { NewProjectDialog } from "./research-project-actions.tsx";
+import {
+  NEW_PROJECT_DRAFT,
+  NewProjectDialog,
+} from "./research-project-actions.tsx";
+import {
+  ProjectDraftContext,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { LiftedVeraNoAccess } from "./lifted/vera-no-access.generated.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 
@@ -25,6 +32,7 @@ export type ResearchNoAccessPageProps = Readonly<{
   };
   /** Names of the member's own projects, for the design's "taken" check. */
   ownProjectNames: readonly string[];
+  drafts?: ProjectDraftRegistry | undefined;
   accountNotice?: ReactNode;
   signOutBusy?: boolean;
   onGoHome(): void;
@@ -38,7 +46,9 @@ export type ResearchNoAccessPageProps = Readonly<{
 
 export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
   const root = useRef<HTMLDivElement>(null);
-  const [newOpen, setNewOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(() =>
+    Boolean(props.drafts?.peek(NEW_PROJECT_DRAFT)),
+  );
   // The card names the account: the design's "(email)" is the member's
   // handle here, as in the account menu (the session carries no email). If
   // the profile can't be read it names the account by its display name.
@@ -114,11 +124,13 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
         />
       )}
       {newOpen && (
-        <NewProjectDialog
-          onCreate={props.onCreateProject}
-          ownProjectNames={props.ownProjectNames}
-          onClose={close}
-        />
+        <ProjectDraftContext.Provider value={props.drafts}>
+          <NewProjectDialog
+            onCreate={props.onCreateProject}
+            ownProjectNames={props.ownProjectNames}
+            onClose={close}
+          />
+        </ProjectDraftContext.Provider>
       )}
     </div>
   );

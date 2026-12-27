@@ -5,7 +5,7 @@ import {
   waitReason,
 } from "./off-reason.ts";
 import { wrapDialogTab } from "./dialog-focus.ts";
-import { useExpiryField } from "./project-expiry-drafts.tsx";
+import { SOURCE_BULK_DRAFT, useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useEffect,
   useLayoutEffect,
@@ -636,7 +636,7 @@ export function AddSourceDialog({
     picks: readonly SourceSearchCandidate[];
   }>();
   const [bulk, setBulk] = useExpiryField<string | undefined>(
-    "add:bulk",
+    SOURCE_BULK_DRAFT,
     undefined,
     canWrite && !searchReview,
     "Bulk source inputs",

@@ -9,3 +9,6 @@ related: log-clip, log-quote
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+If you sign in again in another tab with the same account, Research keeps
+the link you typed once it confirms you still have access to the project.

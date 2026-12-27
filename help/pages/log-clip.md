@@ -9,3 +9,6 @@ related: library, first-clip
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+If you sign in again in another tab with the same account, Research keeps
+your clip note and tags once it confirms you still have access to the project.

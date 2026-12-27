@@ -29,6 +29,8 @@ import { memberRequestError } from "./project-settings-command.ts";
 import { canEditSourceCaptions } from "./project-source-captions-settings.ts";
 import {
   DESCRIPTION_SAVE_DRAFT,
+  SOURCE_ADD_OPEN_DRAFT,
+  SOURCE_BULK_DRAFT,
   ProjectDraftContext,
   ProjectDraftRegistry,
   projectDraftLabels,
@@ -334,6 +336,10 @@ function App() {
       }
     | undefined
   >(undefined);
+  // New project can also be edited outside any admitted project.
+  const accountDrafts = useRef<
+    { userId: string; registry: ProjectDraftRegistry } | undefined
+  >(undefined);
   const legacyInputs = useRef({ url, query });
   legacyInputs.current = { url: loadRequest ? "" : url, query };
   const pendingProjectExpiry = useRef<
@@ -545,6 +551,7 @@ function App() {
     [captureExpiry],
   );
   const discardDrafts = useCallback(() => {
+    accountDrafts.current = undefined;
     pendingProjectExpiry.current = undefined;
     readmittedProjectExpiry.current = undefined;
     draftRegistryRef.current?.registry.discardPending();
@@ -553,6 +560,87 @@ function App() {
     expiredDraft.current = undefined;
     captureExpiry.clear();
   }, [captureExpiry]);
+  const snapshotProjectDrafts = useCallback(
+    (reason?: AccountFailure) => {
+      const previous = previousSession.current;
+      const admitted = activeAdmissionRef.current;
+      const observed = admissionRef.current;
+      const listed = latestProjects.current.find(
+        (project) => project.id === currentSettingsProject.current,
+      );
+      if (
+        browserMode &&
+        !explicitFixture &&
+        previous?.authenticated &&
+        previous.registered &&
+        admitted &&
+        observed?.generation === accountScope.capture() &&
+        sameAdmission(admitted, observed.membership) &&
+        admitted.userId === previous.user.id &&
+        admitted.projectId === currentSettingsProject.current &&
+        observed.role === listed?.currentUserRole
+      ) {
+        const registry = draftRegistryRef.current;
+        let drafts =
+          registry?.generation === accountScope.capture() &&
+          sameAdmission(registry.scope, admitted)
+            ? registry.registry.snapshot()
+            : undefined;
+        if (
+          !reason &&
+          drafts?.has(SOURCE_BULK_DRAFT) &&
+          sameAdmission(modalBulkDraft.current, admitted)
+        ) {
+          // Bulk add already restores its inputs when explicitly reopened.
+          const remaining = new Map(drafts);
+          remaining.delete(SOURCE_BULK_DRAFT);
+          remaining.delete(SOURCE_ADD_OPEN_DRAFT);
+          drafts = remaining;
+        }
+        let presentation: RetainedPresentation | undefined;
+        let outagePresentation: RetainedOutagePresentation | undefined;
+        try {
+          if (reason === "expired") {
+            presentation = retainProjectPresentation(projectView.current);
+          } else if (reason === "unavailable") {
+            outagePresentation = retainOutagePresentation(projectView.current);
+          }
+        } catch {
+          // A presentation failure must never prevent credential retirement.
+        }
+        pendingProjectExpiry.current = {
+          presentation,
+          outagePresentation,
+          covered: document.visibilityState === "hidden",
+          archived: listed?.state === "archived",
+          signInStarted: false,
+          drafts,
+          ...legacyInputs.current,
+          scope: { ...admitted, hadWritableRole: observed.role !== "viewer" },
+          displayName: previous.user.displayName,
+          tab: latestResearchTab.current,
+          source:
+            latestCaptureReceipt.current?.projectId === admitted.projectId
+              ? latestCaptureReceipt.current
+              : undefined,
+        };
+      }
+      if (previous?.authenticated && previous.registered) {
+        captureExpiry.expire(accountScope.capture(), previous.user.id);
+        const home = accountDrafts.current;
+        if (home?.userId === previous.user.id)
+          home.registry = new ProjectDraftRegistry(home.registry.snapshot());
+      }
+      if (
+        previous?.authenticated &&
+        previous.registered &&
+        currentDraft.current?.userId === previous.user.id
+      ) {
+        expiredDraft.current = currentDraft.current;
+      }
+    },
+    [accountScope, captureExpiry],
+  );
   // Both failures hide the page and hold its draft in memory. It returns only
   // to the same account, after a fresh check of its access to the project.
   const failAccount = useCallback(
@@ -563,68 +651,7 @@ function App() {
     ) => {
       readmittedProjectExpiry.current = undefined;
       if (keepDraft) {
-        const previous = previousSession.current;
-        const admitted = activeAdmissionRef.current;
-        const observed = admissionRef.current;
-        const listed = latestProjects.current.find(
-          (project) => project.id === currentSettingsProject.current,
-        );
-        if (
-          browserMode &&
-          !explicitFixture &&
-          previous?.authenticated &&
-          previous.registered &&
-          admitted &&
-          observed?.generation === accountScope.capture() &&
-          sameAdmission(admitted, observed.membership) &&
-          admitted.userId === previous.user.id &&
-          admitted.projectId === currentSettingsProject.current &&
-          observed.role === listed?.currentUserRole
-        ) {
-          const registry = draftRegistryRef.current;
-          let presentation: RetainedPresentation | undefined;
-          let outagePresentation: RetainedOutagePresentation | undefined;
-          try {
-            if (reason === "expired") {
-              presentation = retainProjectPresentation(projectView.current);
-            } else {
-              outagePresentation = retainOutagePresentation(
-                projectView.current,
-              );
-            }
-          } catch {
-            // A presentation failure must never prevent credential retirement.
-          }
-          pendingProjectExpiry.current = {
-            presentation,
-            outagePresentation,
-            covered: document.visibilityState === "hidden",
-            archived: listed?.state === "archived",
-            signInStarted: false,
-            drafts:
-              registry?.generation === accountScope.capture() &&
-              sameAdmission(registry.scope, admitted)
-                ? registry.registry.snapshot()
-                : undefined,
-            ...legacyInputs.current,
-            scope: { ...admitted, hadWritableRole: observed.role !== "viewer" },
-            displayName: previous.user.displayName,
-            tab: latestResearchTab.current,
-            source:
-              latestCaptureReceipt.current?.projectId === admitted.projectId
-                ? latestCaptureReceipt.current
-                : undefined,
-          };
-        }
-        if (previous?.authenticated && previous.registered)
-          captureExpiry.expire(accountScope.capture(), previous.user.id);
-        if (
-          previous?.authenticated &&
-          previous.registered &&
-          currentDraft.current?.userId === previous.user.id
-        ) {
-          expiredDraft.current = currentDraft.current;
-        }
+        snapshotProjectDrafts(reason);
         if (pendingProjectExpiry.current) {
           if (reason !== "expired")
             pendingProjectExpiry.current.presentation = undefined;
@@ -683,7 +710,7 @@ function App() {
       );
       setAccountScreen(reason);
     },
-    [accountScope, captureExpiry, clearPrivateState, discardDrafts],
+    [accountScope, clearPrivateState, discardDrafts, snapshotProjectDrafts],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -801,6 +828,18 @@ function App() {
           captureExpiry.acceptAccount(
             loaded.registered ? loaded.user.id : undefined,
           );
+        const sameAccountRenewal =
+          previous?.authenticated &&
+          previous.registered &&
+          loaded.authenticated &&
+          loaded.registered &&
+          previous.user.id === loaded.user.id &&
+          previous.csrfToken !== loaded.csrfToken;
+        if (sameAccountRenewal) {
+          // Snapshot with the old generation still current. The new one
+          // reopens a project only through the existing admission checks.
+          snapshotProjectDrafts();
+        }
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
@@ -814,23 +853,18 @@ function App() {
             loaded.authenticated &&
             previous.csrfToken === loaded.csrfToken;
           if (previous?.authenticated && !sameRegistration) {
-            // A renewed cookie for the same registered account invalidates
-            // every old response, but not its explicit URL link intent. Run
-            // both membership and list checks again under the new admission.
-            const sameAccount =
-              previous.registered &&
-              loaded.authenticated &&
-              loaded.registered &&
-              previous.user.id === loaded.user.id;
-            const link = sameAccount
-              ? sourceInAddress(window.location)
-              : undefined;
+            if (!sameAccountRenewal) discardDrafts();
+            const link =
+              sameAccountRenewal && !pendingProjectExpiry.current
+                ? sourceInAddress(window.location)
+                : undefined;
             clearPrivateState(
               link?.projectId === latestLinkedScope.current?.projectId
                 ? link
                 : undefined,
-              sameAccount,
+              sameAccountRenewal,
             );
+            currentDraft.current = undefined;
           }
           accountOperation.current = false;
           setSessionBusy(false);
@@ -838,6 +872,12 @@ function App() {
           setProfileInvalid(false);
         }
         if (loaded.authenticated) {
+          if (!loaded.registered) accountDrafts.current = undefined;
+          else if (accountDrafts.current?.userId !== loaded.user.id)
+            accountDrafts.current = {
+              userId: loaded.user.id,
+              registry: new ProjectDraftRegistry(),
+            };
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
           const left = leftInTab.current;
@@ -907,6 +947,7 @@ function App() {
       clearPrivateState,
       discardDrafts,
       failAccount,
+      snapshotProjectDrafts,
     ],
   );
   // Someone else may have signed in from another tab. Coming back to this one
@@ -1370,6 +1411,18 @@ function App() {
         }
         pendingProjectExpiry.current = undefined;
         if (disposition === "discard") {
+          // A fresh grant can reopen the selected project after renewal.
+          // Any drafts from the retired grant are discarded below.
+          if (retainedAdmission?.status !== "admitted")
+            renewalSelection.current = "";
+          if (retainedAdmission?.status === "denied") {
+            // Membership can be revoked after the list response arrives.
+            const accessible = loaded.filter(
+              (project) => project.id !== retained.scope.projectId,
+            );
+            latestProjects.current = accessible;
+            setProjects(accessible);
+          }
           currentSettingsProject.current = "";
           setProjectId("");
           setAdmission(undefined);
@@ -3548,6 +3601,7 @@ function App() {
     return (
       <FirstProjectPage
         key={generation}
+        drafts={accountDrafts.current?.registry}
         name={session.user.displayName}
         userId={sessionUserId}
         busy={sessionBusy}
@@ -3625,6 +3679,8 @@ function App() {
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
+        key={generation}
+        drafts={accountDrafts.current?.registry}
         account={{ name: session.user.displayName }}
         accountNotice={browserMode ? plannedDowntimeBanner : null}
         auth={{

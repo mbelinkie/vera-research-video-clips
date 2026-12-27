@@ -2256,16 +2256,24 @@ test("1054 same-account renewal keeps an unsaved clip note and tags", async ({
   await expect(tags).toHaveCount(0);
 });
 
-for (const place of ["Home", "project header"] as const) {
+for (const place of ["Home", "project header", "denied link"] as const) {
   test(`1054 same-account renewal keeps the new project draft from ${place}`, async ({
     context,
   }) => {
     const page = await signIn(context, "alice");
-    if (place === "Home") {
-      await page.locator("[data-newp-btn]").click();
-    } else {
+    if (place === "project header") {
       await createProjectInUi(page, "Header renewal " + randomUUID());
       await page.getByLabel("Target project").selectOption("__new_project__");
+    } else {
+      if (place === "denied link") {
+        await page.goto("/?projectId=" + randomUUID());
+        await expect(
+          page.getByRole("heading", {
+            name: "You don’t have access to this project",
+          }),
+        ).toBeVisible();
+      }
+      await page.locator("[data-newp-btn]").click();
     }
     const dialog = page.getByRole("dialog", { name: "New project" });
     const name = dialog.locator("[data-np-name]");
@@ -2298,9 +2306,11 @@ test("1054 source link draft returns only after the same member is readmitted", 
   const draft = "https://example.test/unsaved-source";
   const membership = project.root + "/my-membership";
   let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const hold = () =>
+    new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  let held = hold();
   try {
     await page
       .getByRole("button", { name: "+ Add source", exact: true })
@@ -2317,8 +2327,13 @@ test("1054 source link draft returns only after the same member is readmitted", 
     await expect(page.locator("[data-toptitle]")).toHaveCount(0);
     release();
     await expect(link).toHaveValue(draft);
-    await page.unroute("**" + membership);
 
+    // Revoke after the refreshed list included the project, while its
+    // independent membership check still waits.
+    held = hold();
+    const recheck = page.waitForRequest("**" + membership);
+    await renewInAnotherTab(page, "bob");
+    await recheck;
     const roster = await json<Member[]>(
       await api(owner!.context, project.root + "/members"),
     );
@@ -2335,9 +2350,7 @@ test("1054 source link draft returns only after the same member is readmitted", 
         )
       ).status(),
     ).toBe(204);
-    const refreshed = page.waitForResponse("**/cloud-api/api/projects");
-    await renewInAnotherTab(page, "bob");
-    expect((await refreshed).ok()).toBe(true);
+    release();
     await expect(
       page.getByRole("main", { name: "Your projects" }),
     ).toBeVisible();

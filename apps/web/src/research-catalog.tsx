@@ -1,6 +1,7 @@
 import { describeOff, offReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
+  SOURCE_ADD_OPEN_DRAFT,
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
 import {
@@ -390,7 +391,7 @@ export function ResearchCatalog({
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
   const [addOpen, setAddOpen] = useExpiryField(
-    `catalog:${tab}:add-open`,
+    sources ? SOURCE_ADD_OPEN_DRAFT : "catalog:library:add-open",
     false,
     canWrite && active && visible,
   );
