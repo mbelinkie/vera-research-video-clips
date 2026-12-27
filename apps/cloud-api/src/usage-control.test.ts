@@ -551,32 +551,77 @@ it("still serves the website's files from the same listener", async () => {
   }
 });
 
+async function chromeHeaders(person: Person) {
+  const key = randomBytes(32).toString("hex");
+  const origin = "chrome-extension://" + "a".repeat(32);
+  await catalog.connectChrome(person, {
+    id: randomUUID(),
+    digest: createHash("sha256").update(key, "hex").digest("hex"),
+    origin,
+    expiresAt: new Date(Date.now() + minute),
+  });
+  return { origin, "x-vera-capture-key": key };
+}
+
 it("counts Chrome captures against the paired person and project", async () => {
   const f = setup({ count: { perPerson: 3, perProject: 9, windowMs: minute } });
-  const pair = async (person: Person) => {
-    const key = randomUUID().replaceAll("-", "").repeat(2);
-    const origin = "chrome-extension://" + "a".repeat(32);
-    await catalog.connectChrome(person, {
-      id: randomUUID(),
-      digest: createHash("sha256").update(key, "hex").digest("hex"),
-      origin,
-      expiresAt: new Date(Date.now() + minute),
-    });
+  const paired = async (person: Person) => {
+    const headers = await chromeHeaders(person);
     return () =>
       f.app.inject({
         method: "POST",
         url: `/extension/v1/projects/${shared}/captures`,
-        headers: { origin, "x-vera-capture-key": key },
+        headers,
         payload: {},
       });
   };
-  const aliceCapture = await pair(alice);
-  const bobCapture = await pair(bob);
+  const aliceCapture = await paired(alice);
+  const bobCapture = await paired(bob);
   expect((await f.note(alice, shared)).statusCode).toBe(201);
   expect((await aliceCapture()).statusCode).toBe(400);
   expect((await aliceCapture()).statusCode).toBe(400);
   expect(refusal(await aliceCapture()).code).toBe("person_write_limit");
   expect((await bobCapture()).statusCode).toBe(400);
+});
+
+it("shares daily picture bytes across the browser and paired Chrome", async () => {
+  const picture = () => ({
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://example.org/byte-budget",
+    top: { data: png.toString("base64"), width: 2, height: 2 },
+  });
+  const bytes = Buffer.byteLength(JSON.stringify(picture()));
+  const windowMs = 24 * 60 * minute;
+  const f = setup({
+    bytes: { perPerson: bytes, perProject: 2 * bytes, windowMs },
+  });
+  const aliceHeaders = await chromeHeaders(alice);
+  const bobHeaders = await chromeHeaders(bob);
+  const send = (headers: typeof bobHeaders, project: string) =>
+    f.app.inject({
+      method: "POST",
+      url: `/extension/v1/projects/${project}/captures`,
+      headers,
+      payload: picture(),
+    });
+  const startingFiles = await objects();
+  const browser = await f.post(
+    alice,
+    `/api/projects/${shared}/extension-captures`,
+    picture(),
+  );
+  expect(browser.statusCode, browser.body).toBe(201);
+  expect(refusal(await send(aliceHeaders, shared))).toEqual({
+    status: 429,
+    code: "person_storage_limit",
+  });
+  expect(await objects()).toBe(startingFiles + 1);
+  const allowed = await send(bobHeaders, shared);
+  expect(allowed.statusCode, allowed.body).toBe(201);
+  f.advance(windowMs);
+  const retry = await send(aliceHeaders, shared);
+  expect(retry.statusCode, retry.body).toBe(201);
 });
 
 it("counts each selected Library item toward the write limit before copying", async () => {

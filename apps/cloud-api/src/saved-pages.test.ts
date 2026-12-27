@@ -365,6 +365,13 @@ describe("saving a long web page", () => {
     expect((await post(viewer, at.saveUrl, body)).statusCode).toBe(403);
     expect((await post(editor, at.saveUrl, body)).statusCode).toBe(404);
     expect((await post(other.owner, at.saveUrl, body)).statusCode).toBe(403);
+    const notOwned = await cloud.inject({
+      method: "POST",
+      url: at.saveUrl,
+      headers: { ...auth(editor), "content-type": "application/json" },
+      payload: "{",
+    });
+    expect(notOwned.statusCode, notOwned.body).toBe(404);
     expect(await stored(at.project)).toEqual(nothing);
     const page = (await post(at.owner, at.saveUrl, body)).json<SavedPage>();
 

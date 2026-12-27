@@ -46,11 +46,6 @@ export async function saveChromePage(
   captureId: string,
   body: unknown,
 ) {
-  await catalog.library.requireSavedPageCaptureOwner(
-    actor,
-    projectId,
-    captureId,
-  );
   const read = readSavedPageRequest(body);
   if (read.status === "refused") throw new SavedPageRefusedError(read.reason);
   const { page } = read;
@@ -90,9 +85,14 @@ export function registerSavedPageRoutes(
     {
       bodyLimit: SavedPageMaxRequestBytes,
       onRequest: async (request, reply) => {
-        const { projectId } = CaptureParams.parse(request.params);
+        const { projectId, captureId } = CaptureParams.parse(request.params);
         const actor = await authenticate(request);
         await catalog.authorizeSourceWrite(actor, projectId);
+        await catalog.library.requireSavedPageCaptureOwner(
+          actor,
+          projectId,
+          captureId,
+        );
         if (!enterSlot(request, actor.userId, projectId)) {
           reply.header("retry-after", 5);
           throw Object.assign(

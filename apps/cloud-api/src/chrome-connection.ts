@@ -194,11 +194,19 @@ export function registerChromeConnection(
         { actor: AuthenticatedActor; projectId: string }
       >();
       const admit =
-        (enterSlot: CaptureSlots[keyof CaptureSlots]) =>
+        (enterSlot: CaptureSlots[keyof CaptureSlots], savingPage = false) =>
         async (request: FastifyRequest, reply: FastifyReply) => {
           const { actor } = await authenticate(request);
           const { projectId } = captureProjectParams.parse(request.params);
           await catalog.authorizeSourceWrite(actor, projectId);
+          if (savingPage) {
+            const { captureId } = savedPageParams.parse(request.params);
+            await catalog.library.requireSavedPageCaptureOwner(
+              actor,
+              projectId,
+              captureId,
+            );
+          }
           // Before the upload is charged: being told to wait costs nothing.
           if (!enterSlot(request, actor.userId, projectId)) {
             reply.header("retry-after", 5);
@@ -216,7 +224,7 @@ export function registerChromeConnection(
         "/projects/:projectId/captures/:captureId/saved-page",
         {
           bodyLimit: SavedPageMaxRequestBytes,
-          onRequest: admit(slots.savedPage),
+          onRequest: admit(slots.savedPage, true),
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;

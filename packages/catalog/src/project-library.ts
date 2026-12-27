@@ -2562,7 +2562,7 @@ export class ProjectLibrary {
     });
   }
 
-  /** Check ownership before the API validates and decodes large page pictures. */
+  /** Check ownership before the API reads the upload body. */
   async requireSavedPageCaptureOwner(
     actor: Actor,
     projectId: string,
