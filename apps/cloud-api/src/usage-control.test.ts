@@ -589,6 +589,7 @@ it("shares daily picture bytes across the browser and paired Chrome", async () =
     kind: "page",
     requestId: randomUUID(),
     url: "https://example.org/byte-budget",
+    metadata: { title: "Picture byte budget" },
     top: { data: png.toString("base64"), width: 2, height: 2 },
   });
   const bytes = Buffer.byteLength(JSON.stringify(picture()));
