@@ -172,6 +172,11 @@ either finds it registered, or is found by that check.
 Authoring remembers ended session ids until their last possible moment, so a
 request already in flight cannot open anything for a session that has just ended.
 
+**Is this Library item used? (#1058)** Research signs one more message for no
+person: `POST /front-door/library-item-use?item=<id>`, answered `{ "used": true }`
+or `{ "used": false }`. It covers every project's script and names none of them.
+Research takes only a signed answer within five seconds; anything else is "unknown".
+
 **Activity.** A session ends after 30 idle minutes, and typing travels on the live
 connection, where the front door's session clock cannot see it. Without care, a
 person who only types would be signed out mid-sentence. The relay therefore reads

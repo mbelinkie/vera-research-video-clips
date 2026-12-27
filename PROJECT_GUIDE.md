@@ -1214,7 +1214,7 @@ unchanged. The negotiated exact-read contract, qualification limits and
 private authorization are documented in
 [Native Research PDF exact-page producer](docs/plans/research-pdf-exact-page-exporter-v1.md).
 
-Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
+Delete a clip, quote, still or audio item with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library. Research first asks Authoring, over the signed front door, whether any script uses the item (#1058). It refuses with 409 `library_item_in_use` if one does, 503 `library_item_use_unknown` if Authoring cannot say, and 409 `library_item_exported` for a clip with an export on record. Only a quote deletes unchecked, and only where Authoring is not connected. Hide always works.
 
 Saved Pages are not items, and no list returns them unless asked, so older clients keep working. The Library asks with `includePages=true` on `GET .../items` (with `known`), `.../items/snapshot`, `.../items/:itemId` (with `known` or `locate`) and `.../item-count`. Pages then share one order, paging, search and count with the items. `kind=page` lists only them, and search also matches the group names of the current revision. A Page row carries its current revision, that revision's hash and what each group holds; the Page itself is read at `.../pages/:pageId`. Pages can be hidden like items. A source's logged counts leave them out.
 
