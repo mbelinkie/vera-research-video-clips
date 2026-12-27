@@ -65,11 +65,26 @@ function rememberStatus(status) {
 
 // Short-lived, trusted session storage survives MV3 worker suspension. Never
 // persist selected text, images, or the installation credential for retry.
+async function exactUrlDigest(url) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(url),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 async function rememberFailedAction(action) {
   failedAction = action;
   try {
     const storage = chromeApi().storage?.session;
-    if (action) await storage?.set({ [FAILED_ACTION_KEY]: action });
+    // Do not retain a signed or otherwise sensitive media link across restart.
+    if (
+      action &&
+      (!action.sourceUrl || safePageUrl(action.sourceUrl) === action.sourceUrl)
+    )
+      await storage?.set({ [FAILED_ACTION_KEY]: action });
     else await storage?.remove(FAILED_ACTION_KEY);
   } catch {
     // The current worker can still offer a retry.
@@ -951,7 +966,7 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
             tabId,
             sourceUrl,
             title,
-            url: original.url,
+            urlDigest: await exactUrlDigest(original.url),
             binding,
             expiresAt: Date.now() + PENDING_CAPTURE_TTL_MS,
           }
@@ -1213,7 +1228,7 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
           "The capture connection changed. Save again from the source.",
         );
       const current = await activeTab(action.tabId, true);
-      if (current.url !== action.url)
+      if ((await exactUrlDigest(current.url)) !== action.urlDigest)
         throw new Error(
           "The capture page changed. Save again from the source.",
         );

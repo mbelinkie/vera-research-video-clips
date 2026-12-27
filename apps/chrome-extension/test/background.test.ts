@@ -1157,6 +1157,7 @@ it("retains a failed action through worker restart but refuses another tab and c
       popup,
     ),
   ).toMatchObject({ ok: false });
+  expect(JSON.stringify(sessionStore)).not.toContain("authToken");
   const second = createFixture({ sessionStore });
   await loadWorker(second.chrome);
   expect(
