@@ -333,6 +333,54 @@ export function catalogPageReader(
   );
 }
 
+/** A contradictory fresh count must not send the current page backwards. */
+export function lastMatchingLibraryPage(
+  requestedPage: number,
+  matched: number,
+): number | undefined {
+  const last = Math.max(0, Math.ceil(matched / researchPageSize) - 1);
+  return requestedPage > last ? last : undefined;
+}
+
+/** Keep the ordinary reader's revision cache and offset. Only an empty
+ * nonfirst Library page needs a fresh, identically filtered identity snapshot. */
+export function catalogPageWithRecoveryReader(
+  request: ResearchRequest,
+  projectId: string,
+  filterKey: string,
+  sources: boolean,
+  recoverEmptyLibrary: boolean,
+  requestedPage: number,
+) {
+  const read = catalogPageReader(request, projectId, filterKey, sources);
+  const matchQuery = new URLSearchParams(filterKey);
+  matchQuery.delete("limit");
+  matchQuery.delete("offset");
+  return async (
+    signal: AbortSignal,
+  ): Promise<{
+    rows: CountedSource[] | LibraryEntry[];
+    recoveryPage?: number;
+  }> => {
+    const rows = await read(signal);
+    signal.throwIfAborted();
+    if (sources || !recoverEmptyLibrary || requestedPage === 0 || rows.length)
+      return { rows };
+    const matching = await readItemSnapshot(
+      request,
+      projectId,
+      signal,
+      matchQuery,
+    );
+    signal.throwIfAborted();
+    const recoveryPage = lastMatchingLibraryPage(
+      requestedPage,
+      matching.length,
+    );
+    return recoveryPage === undefined ? { rows } : { rows, recoveryPage };
+  };
+}
+
 export function catalogDetailReader(
   request: ResearchRequest,
   projectId: string,
