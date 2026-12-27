@@ -761,6 +761,136 @@ export const SourceListQuerySchema = z.strictObject({
   includeLoggedCounts: z.literal("true").optional(),
 });
 
+/** Opt-in, current-only keyword projection. The legacy singular keywordId
+ * query intentionally keeps its historical-scan behavior. POST keeps the
+ * bounded set of selected IDs out of the native bridge's URL limit. */
+const SourceKeywordCountSchema = z.number().int().nonnegative();
+const DistinctKeywordIdsSchema = z
+  .array(IdSchema)
+  .max(200)
+  .refine(
+    (ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
+    "Selected keyword IDs must be distinct.",
+  )
+  .transform((ids) => ids.map((id) => id.toLowerCase()));
+
+export const SourceKeywordHitsQuerySchema = z.strictObject({
+  ...ListQueryFields,
+  kind: SourceKindSchema.optional(),
+  subtype: OfflineSubtypeSchema.optional(),
+  hidden: z.enum(["exclude", "only"]).default("exclude"),
+  selectedKeywordIds: DistinctKeywordIdsSchema.default([]),
+  sort: z.enum(["date", "title", "hits"]).default("date"),
+  direction: z.enum(["asc", "desc"]).default("desc"),
+});
+export type SourceKeywordHitsQuery = z.infer<
+  typeof SourceKeywordHitsQuerySchema
+>;
+
+const SourceKeywordCountEntrySchema = z.strictObject({
+  keywordId: IdSchema,
+  occurrenceCount: SourceKeywordCountSchema.positive(),
+});
+const SourceKeywordTotalSchema = z.strictObject({
+  keywordId: IdSchema,
+  label: TextSchema.min(1).max(120),
+  occurrenceCount: SourceKeywordCountSchema,
+  sourceCount: SourceKeywordCountSchema,
+});
+const SourceKeywordContentIdentitySchema = z.strictObject({
+  kind: z.literal("video"),
+  transcriptVersionId: IdSchema,
+  scanId: IdSchema,
+});
+const CompleteSourceKeywordHitsSchema = z
+  .strictObject({
+    state: z.literal("complete"),
+    total: SourceKeywordCountSchema,
+    counts: z.array(SourceKeywordCountEntrySchema).max(200),
+    identity: SourceKeywordContentIdentitySchema,
+  })
+  .refine(
+    ({ counts, total }) =>
+      new Set(counts.map(({ keywordId }) => keywordId.toLowerCase())).size ===
+        counts.length &&
+      counts.reduce((sum, count) => sum + count.occurrenceCount, 0) === total,
+    "Completed hit totals must agree with their distinct sparse counts.",
+  );
+const IncompleteSourceKeywordHitsSchema = z.strictObject({
+  state: z.enum(["pending", "no_text", "no_speech"]),
+  total: z.null(),
+  counts: z.tuple([]),
+  identity: z.null(),
+});
+export const SourceKeywordHitsSchema = z.union([
+  CompleteSourceKeywordHitsSchema,
+  IncompleteSourceKeywordHitsSchema,
+]);
+export type SourceKeywordHits = z.infer<typeof SourceKeywordHitsSchema>;
+
+export const SourceKeywordHitsPageSchema = z
+  .strictObject({
+    projectId: IdSchema,
+    keywordSetVersion: VersionSchema,
+    query: SourceKeywordHitsQuerySchema,
+    revision: z.string().regex(/^[a-f0-9]{64}$/),
+    visibleSourceCount: SourceKeywordCountSchema,
+    matchedSourceCount: SourceKeywordCountSchema,
+    totals: z.array(SourceKeywordTotalSchema).max(200),
+    rows: z
+      .array(
+        z.strictObject({
+          source: LibrarySourceSchema,
+          hits: SourceKeywordHitsSchema,
+        }),
+      )
+      .max(100),
+  })
+  .refine((page) => {
+    const enabled = new Set(
+      page.totals.map(({ keywordId }) => keywordId.toLowerCase()),
+    );
+    const selected = new Set(
+      page.query.selectedKeywordIds.map((id) => id.toLowerCase()),
+    );
+    return (
+      enabled.size === page.totals.length &&
+      page.totals.every(
+        (total) =>
+          total.sourceCount <= page.visibleSourceCount &&
+          total.sourceCount <= total.occurrenceCount &&
+          (total.sourceCount === 0) === (total.occurrenceCount === 0),
+      ) &&
+      (page.query.hidden === "only" ||
+        page.matchedSourceCount <= page.visibleSourceCount) &&
+      page.rows.length ===
+        Math.max(
+          0,
+          Math.min(
+            page.query.limit,
+            page.matchedSourceCount - page.query.offset,
+          ),
+        ) &&
+      new Set(page.rows.map(({ source }) => source.id.toLowerCase())).size ===
+        page.rows.length &&
+      page.rows.every(
+        ({ source, hits }) =>
+          source.projectId === page.projectId &&
+          source.hidden === (page.query.hidden === "only") &&
+          (hits.state !== "complete" ||
+            source.kind === "youtube" ||
+            source.kind === "provider_video") &&
+          hits.counts.every(
+            ({ keywordId }) =>
+              enabled.has(keywordId.toLowerCase()) &&
+              (!selected.size || selected.has(keywordId.toLowerCase())),
+          ) &&
+          (!selected.size || (hits.state === "complete" && hits.total > 0)),
+      )
+    );
+  }, "Keyword hit page does not agree with its project, selection or totals.");
+export type SourceKeywordHitsPage = z.infer<typeof SourceKeywordHitsPageSchema>;
+
 export const ClipExportStatusSchema = z.enum([
   "not_requested",
   "queued",

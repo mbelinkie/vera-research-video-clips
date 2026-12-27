@@ -1,3 +1,4 @@
+import { readSourceKeywordHits } from "./source-keyword-hits.ts";
 import {
   ObservedShellModeSchema,
   OwnProjectShellStateSchema,
@@ -56,6 +57,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type SourceKeywordHitsQuery,
   type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
@@ -10171,6 +10173,22 @@ export class SharedProjectCatalog {
       );
       return response;
     });
+  }
+
+  /** Authorization, enabled vocabulary and current hit projection share one
+   * consistent read snapshot. Keep the legacy Sources query untouched. */
+  async listSourceKeywordHits(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: SourceKeywordHitsQuery,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return readSourceKeywordHits(this.sql, projectId, query);
+      },
+      { repeatableRead: true },
+    );
   }
 
   async listProjectKeywords(

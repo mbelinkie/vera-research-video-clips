@@ -3615,3 +3615,86 @@ it("records Library visits privately and lets a viewer use New", async () => {
     [],
   );
 });
+
+it("#1046 authorizes and validates the keyword-hit read independently of legacy Sources", async () => {
+  const fixture = await createMigratedFixture();
+  const owner = await fixture.register("Keyword hits owner");
+  const outsider = await fixture.register("Keyword hits outsider");
+  const viewer = await fixture.register("Keyword hits viewer");
+  const project = await owner.read("POST", "/api/projects", {
+    name: "Keyword hits",
+    kind: "shared",
+  });
+  const path = `/api/projects/${project.id}/sources/keyword-hits`;
+  const result = await owner.request("POST", path, {});
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.headers["cache-control"]).toBe("private, no-store");
+  expect(result.json()).toMatchObject({
+    projectId: project.id,
+    keywordSetVersion: 1,
+    visibleSourceCount: 0,
+    matchedSourceCount: 0,
+    totals: [],
+    rows: [],
+  });
+  const forbidden = await outsider.request("POST", path, {});
+  expect(forbidden.statusCode).toBe(403);
+  const base = `/api/projects/${project.id}`;
+  await inviteAndAcceptHttpFixtureMember(
+    owner.request,
+    viewer.request,
+    base,
+    "viewer",
+  );
+  const source = await owner.read("POST", `${base}/sources`, {
+    kind: "offline",
+    bibliography: { title: confirmed("Keyword fixture") },
+    details: { subtype: "book" },
+  });
+  await owner.read("POST", `${base}/items`, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Fixture quote" },
+  });
+  const visible = await viewer.request("POST", path, {
+    kind: "offline",
+    subtype: "book",
+    q: "fixture",
+  });
+  expect(visible.statusCode, visible.body).toBe(200);
+  expect(visible.json()).toMatchObject({
+    matchedSourceCount: 1,
+    visibleSourceCount: 1,
+    rows: [
+      {
+        source: {
+          id: source.id,
+          projectId: project.id,
+          loggedCounts: [{ kind: "quote", count: 1 }],
+        },
+        hits: { state: "no_text", total: null, counts: [], identity: null },
+      },
+    ],
+  });
+  const uppercase = await viewer.request(
+    "POST",
+    `/api/projects/${project.id.toUpperCase()}/sources/keyword-hits`,
+    {},
+  );
+  expect(uppercase.statusCode, uppercase.body).toBe(200);
+  expect(uppercase.json().projectId).toBe(project.id);
+  const duplicate = randomUUID();
+  expect(
+    (
+      await owner.request("POST", path, {
+        selectedKeywordIds: [duplicate, duplicate],
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await owner.request("POST", path, { sort: "injected" })).statusCode,
+  ).toBe(400);
+  expect(
+    await owner.read("GET", `/api/projects/${project.id}/sources`),
+  ).toMatchObject([{ id: source.id }]);
+});

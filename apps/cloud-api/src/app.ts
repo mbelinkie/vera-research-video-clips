@@ -61,6 +61,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  SourceKeywordHitsQuerySchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
@@ -2792,6 +2793,17 @@ export function createCloudApi(
       CatalogKnownRowsSchema.parse(known),
     );
   });
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-hits",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const query = SourceKeywordHitsQuerySchema.parse(request.body);
+      reply.header("cache-control", "private, no-store");
+      return catalog.listSourceKeywordHits(actor, projectId, query);
+    },
+  );
 
   app.get(
     "/api/projects/:projectId/sources/youtube-lookup",

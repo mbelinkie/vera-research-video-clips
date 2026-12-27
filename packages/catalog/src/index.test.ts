@@ -29,6 +29,7 @@ import {
   type TranscriptManifest,
   LoggedExportAccessEndedCode,
   type UpdateProjectKeywordDetailsRequest,
+  type SourceKeywordHitsQuery,
 } from "@research-video/contracts";
 import {
   canonicalJson,
@@ -6068,6 +6069,36 @@ describe("project local processing policy", () => {
         );
       }
     }
+    // #1046: current-only projection differs deliberately from legacy fallback.
+    const projection = await catalog.listSourceKeywordHits(owner, project.id, {
+      selectedKeywordIds: [],
+      sort: "hits",
+      direction: "desc",
+      hidden: "exclude",
+      limit: 100,
+      offset: 0,
+    });
+    expect(projection.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 3, sourceCount: 2 },
+    ]);
+    expect(
+      projection.rows.map(({ source, hits }) => [
+        source.id,
+        hits.state,
+        hits.total,
+      ]),
+    ).toEqual([
+      [sources[0], "complete", 2],
+      [sources[1], "complete", 1],
+      [sources[2], "complete", 0],
+      [sources[3], "pending", null],
+    ]);
+    expect(projection.matchedSourceCount).toBe(4);
+    expect(projection.rows[0]?.hits.identity).toEqual({
+      kind: "video",
+      transcriptVersionId: transcripts[0],
+      scanId: "00000000-0000-4000-8000-000000000002",
+    });
     const result = await catalog.listProjectKeywords(owner, project.id);
     expect(result.keywords).toMatchObject([
       { id: keywordId, matchCount: 3, sourceCount: 2 },
@@ -6114,9 +6145,37 @@ describe("project local processing policy", () => {
       [project.id, sources[1]],
     );
     expect(await selectedForSecondSource()).toBe(priorSelection);
+    const noActive = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      noActive.rows.find(({ source }) => source.id === sources[1])?.hits,
+    ).toEqual({ state: "no_text", total: null, counts: [], identity: null });
+    expect(noActive.totals[0]?.occurrenceCount).toBe(2);
     await database.query(
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [transcripts[1], project.id, sources[1]],
+    );
+    await database.query(
+      `UPDATE project_keyword_scans SET scanner_schema_version=2,artifact_schema_version=2
+       WHERE project_id=$1 AND video_id=$2 AND keyword_set_version=2`,
+      [project.id, sources[0]],
+    );
+    const wrongSchema = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      wrongSchema.rows.find(({ source }) => source.id === sources[0])?.hits,
+    ).toEqual({ state: "pending", total: null, counts: [], identity: null });
+    expect(wrongSchema.totals[0]?.occurrenceCount).toBe(1);
+    await database.query(
+      `UPDATE project_keyword_scans SET scanner_schema_version=1,artifact_schema_version=1
+       WHERE project_id=$1 AND video_id=$2 AND keyword_set_version=2`,
+      [project.id, sources[0]],
     );
     const filter = { keywordId, limit: 50, offset: 0 };
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
@@ -6185,6 +6244,23 @@ describe("project local processing policy", () => {
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [replacementTranscript, project.id, sources[2]],
     );
+    const currentOnly = await catalog.listSourceKeywordHits(owner, project.id, {
+      selectedKeywordIds: [keywordId],
+      sort: "hits",
+      direction: "desc",
+      hidden: "exclude",
+      limit: 1,
+      offset: 0,
+    });
+    expect(currentOnly.visibleSourceCount).toBe(3);
+    expect(currentOnly.matchedSourceCount).toBe(1);
+    expect(currentOnly.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 1, sourceCount: 1 },
+    ]);
+    expect(currentOnly.rows.map(({ source }) => source.id)).toEqual([
+      sources[1],
+    ]);
+    expect(currentOnly.revision).not.toBe(projection.revision);
     const replaced = await catalog.listProjectKeywords(owner, project.id);
     expect(replaced.keywords).toMatchObject([
       { id: keywordId, matchCount: 12, sourceCount: 3 },
@@ -6240,6 +6316,24 @@ describe("project local processing policy", () => {
         VALUES ($1,$2,$3,$4,3,1,1,'failed',1,'fixture','Fixture failure',$5,now())`,
       [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
     );
+    const exactPending = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(exactPending.rows).toHaveLength(3);
+    expect(
+      exactPending.rows.every(
+        ({ hits }) => hits.state === "pending" && hits.total === null,
+      ),
+    ).toBe(true);
+    expect(exactPending.totals[0]?.occurrenceCount).toBe(0);
+    const queuedHidden = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      { ...projection.query, hidden: "only" },
+    );
+    expect(queuedHidden.rows[0]?.hits.state).toBe("pending");
     const pending = await catalog.listProjectKeywords(owner, project.id);
     // With no completed scan for the new identity, fallback is by completion
     // time, then scan ID for source 0, whose two scans completed together.
@@ -6276,6 +6370,179 @@ describe("project local processing policy", () => {
         },
       ),
     ).resolves.toEqual(approved);
+
+    // Add a second active keyword and a disabled one. These are synthetic
+    // persisted scan receipts, including a deliberately disabled count to
+    // prove that the projection itself enforces the enabled vocabulary.
+    const second = randomUUID();
+    const disabled = randomUUID();
+    await database.query(
+      `INSERT INTO project_keywords (id,project_id,label,normalized_label,enabled,created_by,updated_by)
+       VALUES ($1,$2,'Council','council',true,$3,$3),
+              ($4,$2,'Disabled','disabled',false,$3,$3)`,
+      [second, project.id, owner.userId, disabled],
+    );
+    await database.query(
+      "UPDATE projects SET keyword_set_version=4 WHERE id=$1",
+      [project.id],
+    );
+    const scanCounts = [
+      [{ keywordId, occurrenceCount: 70 }],
+      [{ keywordId: second, occurrenceCount: 3 }],
+      [
+        { keywordId, occurrenceCount: 5 },
+        { keywordId: second, occurrenceCount: 2 },
+        { keywordId: disabled, occurrenceCount: 100 },
+      ],
+    ];
+    for (const [i, counts] of scanCounts.entries()) {
+      await database.query(
+        `INSERT INTO project_keyword_scans
+         (id,project_id,video_id,transcript_version_id,keyword_set_version,
+          scanner_schema_version,state,attempt,approved_keyword_count,artifact_object_key,
+          artifact_object_version_id,artifact_sha256,artifact_size_bytes,artifact_schema_version,
+          occurrence_count,matched_keyword_count,duration_ms,terminal_actor_id,completed_at,keyword_counts)
+         VALUES ($1,$2,$3,$4,4,1,'completed',1,3,'fixtures/new-counts.json','fixture-version',
+           $5,1,1,$6,$7,60000,$8,now(),$9)`,
+        [
+          randomUUID(),
+          project.id,
+          sources[i],
+          transcripts[i],
+          "e".repeat(64),
+          counts.reduce((sum, c) => sum + c.occurrenceCount, 0),
+          counts.length,
+          owner.userId,
+          JSON.stringify(counts),
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE library_sources SET recent_sort_at='2026-01-01T00:00:00Z' WHERE project_id=$1`,
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO library_sources(project_id,id,kind,bibliography,recent_sort_at)
+       SELECT $1,gen_random_uuid(),'offline',
+              jsonb_build_object('title',jsonb_build_object('value','Filler ' || n)),
+              '2026-02-01T00:00:00Z'::timestamptz
+       FROM generate_series(1,105) n`,
+      [project.id],
+    );
+    const readHits = (overrides: Partial<SourceKeywordHitsQuery> = {}) =>
+      catalog.listSourceKeywordHits(owner, project.id, {
+        selectedKeywordIds: [],
+        sort: "date",
+        direction: "desc",
+        hidden: "exclude",
+        limit: 100,
+        offset: 0,
+        ...overrides,
+      });
+    const unfiltered = await readHits();
+    expect(unfiltered.visibleSourceCount).toBe(108);
+    expect(unfiltered.matchedSourceCount).toBe(108);
+    expect(
+      unfiltered.rows.every(
+        ({ source, hits }) =>
+          source.kind === "offline" &&
+          hits.state === "no_text" &&
+          hits.total === null,
+      ),
+    ).toBe(true);
+    expect(unfiltered.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 5, sourceCount: 1 },
+      {
+        keywordId: second,
+        label: "Council",
+        occurrenceCount: 5,
+        sourceCount: 2,
+      },
+    ]);
+    const selectedKeywordIds = [keywordId, second];
+    const sorted = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+    });
+    expect(sorted.matchedSourceCount).toBe(2);
+    expect(sorted.totals).toEqual(unfiltered.totals);
+    expect(
+      sorted.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[2], 7]]);
+    const next = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+      offset: 1,
+    });
+    expect(
+      next.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[1], 3]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "hits", direction: "asc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[1], sources[2]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "title", direction: "asc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[1], sources[2]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "title", direction: "desc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[2], sources[1]]);
+    expect(
+      (await readHits({ selectedKeywordIds: [second], sort: "hits" })).rows.map(
+        ({ source, hits }) => [source.id, hits.total],
+      ),
+    ).toEqual([
+      [sources[1], 3],
+      [sources[2], 2],
+    ]);
+    expect(
+      (await readHits({ selectedKeywordIds: [disabled] })).matchedSourceCount,
+    ).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, kind: "offline" }))
+        .matchedSourceCount,
+    ).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, q: "fixture 2" }))
+        .matchedSourceCount,
+    ).toBe(1);
+    const hidden = await readHits({ hidden: "only", selectedKeywordIds });
+    expect(
+      hidden.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[0], 70]]);
+    expect(hidden.totals).toEqual(unfiltered.totals);
+    const tenant = await catalog.listSourceKeywordHits(owner, other.id, {
+      ...unfiltered.query,
+      selectedKeywordIds,
+    });
+    expect(tenant.totals).toEqual([]);
+    expect(tenant.matchedSourceCount).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, sort: "hits", limit: 1 })).revision,
+    ).toBe(sorted.revision);
+    // A keyword edit advances the set version: the identical source rows can
+    // no longer offer those exact hits, and the response revision must change.
+    await database.query(
+      "UPDATE projects SET keyword_set_version=5 WHERE id=$1",
+      [project.id],
+    );
+    const edited = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+    });
+    expect(edited.matchedSourceCount).toBe(0);
+    expect(edited.totals.every((total) => total.occurrenceCount === 0)).toBe(
+      true,
+    );
+    expect(edited.revision).not.toBe(sorted.revision);
   });
 
   it.each(["researcher", "editor"] as const)(
