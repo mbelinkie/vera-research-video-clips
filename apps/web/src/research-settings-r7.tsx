@@ -17,6 +17,7 @@ import {
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
 import { ProjectNameCard } from "./project-name-card.tsx";
+import { ProjectDescriptionCard } from "./project-description-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 
@@ -52,7 +53,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     about: "Name, description, rights basis.",
     cards: [
       ["name", "Project name", ""],
-      ["desc", "Description", "You can’t change the description here yet."],
+      ["desc", "Description", ""],
       [
         "rights",
         "Rights basis",
@@ -468,16 +469,6 @@ function UnavailableControls({
     </label>
   );
   switch (id) {
-    case "desc":
-      return (
-        <textarea
-          className="ps-textarea"
-          aria-label="Description"
-          disabled
-          aria-description={reason}
-          rows={3}
-        />
-      );
     case "rights":
       return (
         writable && (
@@ -802,6 +793,12 @@ export function ResearchSettingsR7({
                 ) : id === "name" ? (
                   <ProjectNameCard
                     key={source.projectId}
+                    source={source}
+                    role={role}
+                  />
+                ) : id === "desc" ? (
+                  <ProjectDescriptionCard
+                    key={JSON.stringify([source.projectId, source.selfUserId])}
                     source={source}
                     role={role}
                   />

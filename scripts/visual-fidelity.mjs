@@ -481,7 +481,14 @@ export async function verifyReferences(
 // ---------------------------------------------------------------------------
 // Region map and exception list
 
-const STEP_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
+const STEP_ACTIONS = new Set([
+  "click",
+  "hover",
+  "press",
+  "focus",
+  "select",
+  "wait",
+]);
 /** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
 export const APP_STATES = new Set([
   "home-few",
@@ -630,6 +637,7 @@ function validateStep(label, step) {
       typeof step.value === "string" && step.value.length > 0,
       `${label}: select needs the option value`,
     );
+  if (step.action === "wait") validateTarget(`${label} wait`, step.target);
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null)
     validateTarget(`${label} app`, step.app);
