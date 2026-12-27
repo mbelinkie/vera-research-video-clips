@@ -191,6 +191,51 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
     expect(settled.totals).toEqual([
       { keywordId, label: "Finding", occurrenceCount: 8, sourceCount: 3 },
     ]);
+    const resolveInput = (
+      page: Awaited<ReturnType<typeof read>>,
+      sourceId: string,
+    ) => {
+      const hits = row(page, sourceId);
+      if (hits?.state !== "complete")
+        throw new Error("Expected completed fixture");
+      return {
+        sourceId,
+        keywordSetVersion: page.keywordSetVersion,
+        query: page.query,
+        identity: hits.identity,
+      };
+    };
+    const resolve = (
+      page: Awaited<ReturnType<typeof read>>,
+      sourceId: string,
+    ) =>
+      catalog.resolveSourceKeywordHit(owner, id, resolveInput(page, sourceId));
+    await expect(resolve(settled, web.id)).resolves.toMatchObject({
+      kind: "web_keyword",
+      projectId: id,
+      sourceId: web.id,
+      firstTerm: 0,
+      aliasPhrase: "finding",
+    });
+    await expect(resolve(settled, pdf.id)).resolves.toMatchObject({
+      kind: "pdf_keyword",
+      page: 1,
+      firstTerm: 1,
+      aliasPhrase: "finding",
+    });
+    await expect(resolve(settled, speech.id)).resolves.toMatchObject({
+      kind: "audio_keyword",
+      seekMs: 10,
+      firstTerm: 0,
+      aliasPhrase: "speech",
+    });
+    await expect(resolve(settled, blank.id)).resolves.toBeNull();
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, id, {
+        ...resolveInput(settled, web.id),
+        sourceId: pdf.id,
+      }),
+    ).resolves.toBeNull();
     expect(readPdf).toHaveBeenCalledTimes(2);
     await catalog.refreshSourceKeywordText(owner, id, readPdf);
     expect(readPdf).toHaveBeenCalledTimes(2);
@@ -242,7 +287,16 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
       total: 1,
       identity: { kind: "saved_page" },
     });
+    const savedProjection = await read();
+    await expect(
+      resolve(savedProjection, saved.sourceId),
+    ).resolves.toMatchObject({
+      kind: "saved_page_keyword",
+      firstTerm: 0,
+      aliasPhrase: "finding",
+    });
     const next = await save(20, "unrelated");
+    await expect(resolve(savedProjection, saved.sourceId)).resolves.toBeNull();
     expect(next.sourceId).toBe(saved.sourceId);
     expect(row(await read(), saved.sourceId)?.state).toBe("pending");
     await catalog.refreshSourceKeywordText(owner, id, readPdf);
@@ -255,6 +309,7 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
       `UPDATE library_sources SET details=jsonb_set(details,'{extraction,text}','"finding"') WHERE project_id=$1 AND id=$2`,
       [id, web.id],
     );
+    await expect(resolve(settled, web.id)).resolves.toBeNull();
     const old = (await discoverSourceTextInputs(db, id)).find(
       (i) => i.source_id === web.id,
     )!;

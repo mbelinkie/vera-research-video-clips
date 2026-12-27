@@ -81,6 +81,7 @@ export function AudioPlayer({
   player,
   onOriginalError,
   originalChecks = 0,
+  keywordSeek,
 }: {
   request: ResearchRequest;
   path: string;
@@ -92,6 +93,7 @@ export function AudioPlayer({
   originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
+  keywordSeek?: { intentId: string; seekMs: number } | undefined;
 }) {
   const [playback, setPlayback] = useState<{
     path: string;
@@ -178,6 +180,27 @@ export function AudioPlayer({
       if (url) URL.revokeObjectURL(url);
     };
   }, [activeOriginal, file, path, request, retry]);
+
+  const appliedKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !keywordSeek ||
+      !ready ||
+      !player.current ||
+      appliedKeyword.current === keywordSeek.intentId
+    )
+      return;
+    appliedKeyword.current = keywordSeek.intentId;
+    if (keywordSeek.seekMs >= playableMs) {
+      setNotice(
+        "The keyword hit is beyond the available preview. Relink the original to hear it.",
+      );
+      return;
+    }
+    stopAt.current = undefined;
+    player.current.pause();
+    player.current.currentTime = keywordSeek.seekMs / 1000;
+  }, [keywordSeek, ready, player, playableMs]);
 
   function playRange() {
     if (!range || !player.current) return;

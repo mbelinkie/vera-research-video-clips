@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
 import {
   ProjectKeywordScannerSchemaVersion,
+  ProjectKeywordMatchArtifactSchema,
+  SourceKeywordTargetSchema,
+  type SourceKeywordResolveRequest,
+  type SourceKeywordTarget,
   SourceKeywordHitsPageSchema,
   SourceKeywordHitsQuerySchema,
   type SourceKeywordHitsPage,
   type SourceKeywordHitsQuery,
 } from "@research-video/contracts";
+import type { TranscriptObjectStore } from "@research-video/storage";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import { canonicalJson } from "@research-video/export-settings";
 import {
@@ -190,4 +195,215 @@ export async function readSourceKeywordHits(
     ...page,
     revision: createHash("sha256").update(canonicalJson(page)).digest("hex"),
   });
+}
+
+/** Resolve only the exact current row from the same authorized snapshot.
+ * No object locator or caller-provided time/position is returned or trusted. */
+export async function resolveSourceKeywordHit(
+  db: Pick<SqlDatabase, "query">,
+  store: TranscriptObjectStore,
+  projectId: string,
+  input: SourceKeywordResolveRequest,
+): Promise<SourceKeywordTarget | null> {
+  const page = await readSourceKeywordHits(db, projectId, input.query);
+  const row = page.rows.find(({ source }) => source.id === input.sourceId);
+  if (
+    !row ||
+    page.keywordSetVersion !== input.keywordSetVersion ||
+    row.hits.state !== "complete" ||
+    row.hits.total === 0 ||
+    canonicalJson(row.hits.identity) !== canonicalJson(input.identity)
+  )
+    return null;
+  const ids = row.hits.counts.map((count) => count.keywordId);
+  const { rows: aliases } = await db.query(
+    `SELECT a.id, a.keyword_id, a.phrase FROM project_keyword_aliases a
+      JOIN project_keywords k ON (a.project_id,a.keyword_id)=(k.project_id,k.id)
+      WHERE a.project_id=$1 AND a.enabled AND k.enabled AND k.id=ANY($2::uuid[])`,
+    [projectId, ids],
+  );
+  const scope = { projectId: page.projectId, sourceId: row.source.id };
+  const identity = row.hits.identity;
+  if (identity.kind === "video") {
+    const {
+      rows: [scan],
+    } = await db.query(
+      `SELECT s.* FROM project_keyword_scans s
+       JOIN library_sources r ON r.project_id=s.project_id AND r.legacy_video_id=s.video_id
+       WHERE s.project_id=$1 AND r.id=$2 AND s.id=$3`,
+      [projectId, row.source.id, identity.scanId],
+    );
+    if (!scan || row.source.kind !== "youtube") return null;
+    const stored = await store.getBounded(
+      String(scan.artifact_object_key),
+      String(scan.artifact_object_version_id),
+      50_000_000,
+    );
+    if (
+      !stored ||
+      stored.bytes.byteLength !== Number(scan.artifact_size_bytes) ||
+      createHash("sha256").update(stored.bytes).digest("hex") !==
+        scan.artifact_sha256
+    )
+      return null;
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(new TextDecoder().decode(stored.bytes));
+    } catch {
+      return null;
+    }
+    const artifact = ProjectKeywordMatchArtifactSchema.safeParse(decoded);
+    if (
+      !artifact.success ||
+      artifact.data.projectId !== page.projectId ||
+      artifact.data.projectVideoId !== scan.video_id ||
+      artifact.data.transcriptVersionId !== identity.transcriptVersionId ||
+      artifact.data.keywordSetVersion !== page.keywordSetVersion
+    )
+      return null;
+    const selectedIds = new Set(ids);
+    const aliasesById = new Map(aliases.map((alias) => [alias.id, alias]));
+    const actualCounts = new Map<string, number>();
+    type Evidence =
+      (typeof artifact.data.occurrences)[number]["evidence"][number];
+    let first: { e: Evidence; phrase: unknown } | undefined;
+    for (const occurrence of artifact.data.occurrences) {
+      if (!selectedIds.has(occurrence.keywordId)) continue;
+      actualCounts.set(
+        occurrence.keywordId,
+        (actualCounts.get(occurrence.keywordId) ?? 0) + 1,
+      );
+      for (const e of occurrence.evidence) {
+        const alias = aliasesById.get(e.aliasId);
+        if (
+          e.keywordId !== occurrence.keywordId ||
+          alias?.keyword_id !== e.keywordId
+        )
+          continue;
+        const prior = first?.e;
+        if (
+          !prior ||
+          (e.startMs - prior.startMs ||
+            e.endMs - prior.endMs ||
+            e.trackId.localeCompare(prior.trackId) ||
+            e.aliasId.localeCompare(prior.aliasId)) < 0
+        )
+          first = { e, phrase: alias.phrase };
+      }
+    }
+    if (
+      row.hits.counts.some(
+        (count) => actualCounts.get(count.keywordId) !== count.occurrenceCount,
+      )
+    )
+      return null;
+    const media = row.source.sourceIdentity;
+    const providerMediaId =
+      media?.providerMediaId ?? row.source.providerMediaId;
+    if (!first || !providerMediaId || (media && media.provider !== "youtube"))
+      return null;
+    return SourceKeywordTargetSchema.parse({
+      ...scope,
+      kind: "keyword",
+      providerMediaId,
+      canonicalUrl:
+        media?.canonicalUrl ??
+        `https://www.youtube.com/watch?v=${providerMediaId}`,
+      seekMs: first.e.startMs,
+      timingPrecision: first.e.timingPrecision,
+      trackId: first.e.trackId,
+      transcriptVersionId: identity.transcriptVersionId,
+      segmentIds: first.e.segmentIds,
+      aliasPhrase: first.phrase,
+    });
+  }
+  const {
+    rows: [text],
+  } = await db.query(
+    `SELECT t.*, c.keyword_counts FROM current_source_keyword_text t
+     JOIN source_keyword_text_hits c ON (c.project_id,c.source_id,c.content_key)=(t.project_id,t.source_id,t.content_key)
+     WHERE t.project_id=$1 AND t.source_id=$2 AND t.content_key=$3
+       AND c.keyword_set_version=$4 AND c.matcher_version=$5 AND c.state='complete'`,
+    [
+      projectId,
+      row.source.id,
+      identity.contentKey,
+      page.keywordSetVersion,
+      identity.matcherVersion,
+    ],
+  );
+  if (!text) return null;
+  const first = (
+    text.keyword_counts as {
+      keywordId: string;
+      first: {
+        aliasId: string;
+        firstTerm: number;
+        page?: number;
+        startMs?: number;
+      };
+    }[]
+  )
+    .filter((c) => ids.includes(c.keywordId))
+    .flatMap((c) => {
+      const alias = aliases.find(
+        (a) => a.id === c.first.aliasId && a.keyword_id === c.keywordId,
+      );
+      return alias ? [{ ...c.first, phrase: alias.phrase }] : [];
+    })
+    .sort(
+      (a, b) =>
+        (a.page ?? 0) - (b.page ?? 0) ||
+        (a.startMs ?? 0) - (b.startMs ?? 0) ||
+        a.firstTerm - b.firstTerm ||
+        a.aliasId.localeCompare(b.aliasId),
+    )[0];
+  if (!first) return null;
+  const common = { ...scope, aliasPhrase: first.phrase };
+  const evidence = text.evidence;
+  switch (identity.kind) {
+    case "web_page":
+      return SourceKeywordTargetSchema.parse({
+        ...common,
+        kind: "web_keyword",
+        firstTerm: first.firstTerm,
+        textSha256: createHash("sha256").update(String(evidence)).digest("hex"),
+      });
+    case "saved_page":
+      return SourceKeywordTargetSchema.parse({
+        ...common,
+        kind: "saved_page_keyword",
+        firstTerm: first.firstTerm,
+        savedPageId: text.saved_page_id,
+        wordsSha256: (evidence as unknown[])[1],
+      });
+    case "pdf":
+      return SourceKeywordTargetSchema.parse({
+        ...common,
+        kind: "pdf_keyword",
+        firstTerm: first.firstTerm,
+        page: first.page,
+        documentSha256: text.pdf_sha256,
+      });
+    case "audio":
+    case "local_video":
+      return SourceKeywordTargetSchema.parse({
+        ...common,
+        kind:
+          identity.kind === "audio" ? "audio_keyword" : "local_video_keyword",
+        seekMs: first.startMs,
+        firstTerm: first.firstTerm,
+        transcriptSha256: createHash("sha256")
+          .update(
+            JSON.stringify(
+              (
+                evidence as {
+                  segments: { text: string; startMs: number; endMs: number }[];
+                }[]
+              )[0]!.segments.map((s) => [s.text, s.startMs, s.endMs]),
+            ),
+          )
+          .digest("hex"),
+      });
+  }
 }

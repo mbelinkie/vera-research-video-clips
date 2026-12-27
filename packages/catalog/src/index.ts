@@ -5,7 +5,10 @@ import {
   publishSourceTextHits,
   type PdfTextReader,
 } from "./source-keyword-text-cache.ts";
-import { readSourceKeywordHits } from "./source-keyword-hits.ts";
+import {
+  readSourceKeywordHits,
+  resolveSourceKeywordHit,
+} from "./source-keyword-hits.ts";
 import {
   ObservedShellModeSchema,
   OwnProjectShellStateSchema,
@@ -65,6 +68,7 @@ import {
   type PilotQueueList,
   type ResearchSearchQuery,
   type SourceKeywordHitsQuery,
+  type SourceKeywordResolveRequest,
   type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
@@ -10243,6 +10247,20 @@ export class SharedProjectCatalog {
       async () => {
         await this.authorize(actor, projectId, "read");
         return readSourceKeywordHits(this.sql, projectId, query);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async resolveSourceKeywordHit(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: SourceKeywordResolveRequest,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return resolveSourceKeywordHit(this.sql, this.store, projectId, input);
       },
       { repeatableRead: true },
     );

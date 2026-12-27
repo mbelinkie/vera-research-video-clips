@@ -1,3 +1,9 @@
+import {
+  keywordTextDigest,
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
@@ -175,10 +181,12 @@ export function WebPageWorkspace({
   records,
   userId,
   startOnPicture = false,
+  keywordTarget,
 }: {
   source: LibrarySource;
   /** Opened from its saved Page: show Page picture before Text. */
   startOnPicture?: boolean;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   request: ResearchRequest;
   canWrite: boolean;
   refresh: number;
@@ -305,6 +313,55 @@ export function WebPageWorkspace({
   const write = useResearchMutation();
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const [revealWord, setRevealWord] = useState<{
+    intentId: string;
+    word: number;
+  }>();
+  const handledKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!keywordTarget || handledKeyword.current === keywordTarget.intentId)
+      return;
+    if (keywordTarget.kind === "saved_page_keyword") {
+      handledKeyword.current = keywordTarget.intentId;
+      setView("picture");
+      return;
+    }
+    if (keywordTarget.kind !== "web_keyword") return;
+    let cancelled = false;
+    void keywordTextDigest(text)
+      .then((digest) => {
+        if (cancelled) return;
+        handledKeyword.current = keywordTarget.intentId;
+        const parts = words.W.map((_, i) =>
+          text.slice(
+            i === 0 ? 0 : words.WC[i]!,
+            words.WC[i + 1] ?? text.length,
+          ),
+        );
+        const word =
+          digest === keywordTarget.textSha256
+            ? keywordWordIndex(
+                parts,
+                keywordTarget.firstTerm,
+                keywordTarget.aliasPhrase,
+              )
+            : undefined;
+        if (word === undefined || word < 0)
+          setKeywordNotice(staleKeywordNotice);
+        else {
+          setView("text");
+          setRevealWord({ intentId: keywordTarget.intentId, word });
+          setKeywordNotice("Opened first keyword hit.");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setKeywordNotice(staleKeywordNotice);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [keywordTarget, text, words, setView]);
   const compact = useCompact();
   const phrases = useProjectKeywords(request, projectId, !!text, refresh);
   const keywords = useMemo(
@@ -372,6 +429,14 @@ export function WebPageWorkspace({
     refresh + retry,
   );
   const wordsPage = withWords.data ?? undefined;
+  useEffect(() => {
+    if (
+      keywordTarget?.kind === "saved_page_keyword" &&
+      (withWords.loaded || withWords.error) &&
+      wordsPage?.id !== keywordTarget.savedPageId
+    )
+      setKeywordNotice(staleKeywordNotice);
+  }, [keywordTarget, withWords.loaded, withWords.error, wordsPage]);
   const openQuoteId = selectedQuote?.id;
   const loadQuoteWords = useCallback(
     async (signal: AbortSignal) =>
@@ -389,6 +454,17 @@ export function WebPageWorkspace({
     quoteId: string | undefined;
     words: boolean;
   }>();
+  const selectedKeywordPicture = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind !== "saved_page_keyword" ||
+      wordsPage?.id !== keywordTarget.savedPageId ||
+      selectedKeywordPicture.current === keywordTarget.intentId
+    )
+      return;
+    selectedKeywordPicture.current = keywordTarget.intentId;
+    setPictureChoice({ quoteId: openQuoteId, words: true });
+  }, [keywordTarget, wordsPage, openQuoteId]);
   const choice =
     pictureChoice?.quoteId === openQuoteId ? pictureChoice?.words : undefined;
   const chooseWords = (words: boolean) =>
@@ -757,6 +833,7 @@ export function WebPageWorkspace({
       ref={workspace}
       className={`video-source-view research-article${showPageWorkspace || showWords ? " research-article--page" : ""}`}
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       <div className="video-source-frame video-source-body web-page-body">
         {text ? (
           <WebPageBody
@@ -770,6 +847,7 @@ export function WebPageWorkspace({
             compact={compact}
             quotesError={quotes.error}
             textRoot={textRoot}
+            revealWord={revealWord}
             keyboardSelection={pending?.fromKeys ? pending.span : undefined}
             draft={pending?.span}
             onSelectWords={selectWords}
@@ -861,6 +939,11 @@ export function WebPageWorkspace({
               source={source}
               canWrite={canWrite}
               newest={wordsPage}
+              keywordTarget={
+                keywordTarget?.kind === "saved_page_keyword"
+                  ? keywordTarget
+                  : undefined
+              }
               quote={openQuote}
               words={quoteWords.data}
               wordsError={quoteWords.error}

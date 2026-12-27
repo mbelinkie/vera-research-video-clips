@@ -266,6 +266,50 @@ function buildKeywordSearchTrack(track: NormalizedTranscript): {
   return { terms };
 }
 
+/** Recheck a first-hit receipt against the current verified track using the
+ * same term/token mapping and timing rule as the scanner. */
+export function matchesKeywordTrackEvidence(
+  track: NormalizedTranscript,
+  target: {
+    aliasPhrase: string;
+    segmentIds: readonly string[];
+    seekMs: number;
+    timingPrecision: "word" | "cue" | "estimated";
+  },
+): boolean {
+  const wanted = keywordTerms(target.aliasPhrase);
+  if (!wanted.length) return false;
+  const { terms } = buildKeywordSearchTrack(track);
+  for (let i = 0; i <= terms.length - wanted.length; i++) {
+    if (!wanted.every((term, j) => terms[i + j]?.term === term)) continue;
+    const matched = terms.slice(i, i + wanted.length);
+    const segments = [...new Set(matched.map((term) => term.segmentIndex))].map(
+      (index) => track.segments[index]!,
+    );
+    if (
+      segments.length !== target.segmentIds.length ||
+      segments.some((segment, j) => segment.id !== target.segmentIds[j])
+    )
+      continue;
+    const timed = matched.every(
+      (term) =>
+        term.token?.startMs !== undefined && term.token.endMs !== undefined,
+    );
+    const start = timed
+      ? matched[0]!.token!.startMs!
+      : Math.min(...segments.map((segment) => segment.startMs));
+    const precision =
+      track.track.timingPrecision === "estimated"
+        ? "estimated"
+        : timed
+          ? "word"
+          : "cue";
+    if (start === target.seekMs && precision === target.timingPrecision)
+      return true;
+  }
+  return false;
+}
+
 export function keywordTerms(value: string): string[] {
   return (
     value

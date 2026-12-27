@@ -3676,6 +3676,27 @@ it("#1046 authorizes and validates the keyword-hit read independently of legacy 
       },
     ],
   });
+  const resolver = base + "/sources/keyword-first-hit";
+  const hitInput = {
+    sourceId: source.id,
+    keywordSetVersion: 1,
+    query: {},
+    identity: {
+      kind: "web_page",
+      contentKey: "a".repeat(64),
+      matcherVersion: 1,
+    },
+  };
+  expect((await outsider.request("POST", resolver, hitInput)).statusCode).toBe(
+    403,
+  );
+  const missing = await viewer.request("POST", resolver, hitInput);
+  expect(missing.statusCode, missing.body).toBe(200);
+  expect(missing.json()).toEqual({ target: null });
+  expect(
+    (await owner.request("POST", resolver, { ...hitInput, seekMs: 0 }))
+      .statusCode,
+  ).toBe(400);
   const uppercase = await viewer.request(
     "POST",
     `/api/projects/${project.id.toUpperCase()}/sources/keyword-hits`,

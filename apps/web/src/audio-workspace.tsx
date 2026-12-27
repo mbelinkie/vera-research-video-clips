@@ -1,6 +1,19 @@
+import {
+  keywordTranscriptDigest,
+  keywordTimedSegment,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { offReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
-import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { z } from "zod";
 import {
   AudioAssetManifestSchema,
@@ -141,6 +154,7 @@ export function AudioWorkspace({
   source,
   canWrite,
   localSpeech,
+  keywordTarget,
   userId,
   refreshFromProject = 0,
   file,
@@ -152,6 +166,7 @@ export function AudioWorkspace({
   source: LibrarySource;
   canWrite: boolean;
   localSpeech: boolean;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   userId?: string | undefined;
   refreshFromProject?: number;
   file: File | undefined;
@@ -251,22 +266,53 @@ export function AudioWorkspace({
         { signal },
       );
       return transcript
-        ? normalizeGeneratedTranscript({
-            videoId: id,
-            language: transcript.language,
-            model: transcript.model,
-            provider: "whisper.cpp",
-            segments: transcript.segments,
-          })
+        ? {
+            ...(await normalizeGeneratedTranscript({
+              videoId: id,
+              language: transcript.language,
+              model: transcript.model,
+              provider: "whisper.cpp",
+              segments: transcript.segments,
+            })),
+            keywordDigest: await keywordTranscriptDigest(transcript.segments),
+          }
         : null;
     },
     [id, request, transcriptPath],
   );
-  const transcript = useResearchRead(
-    readTranscript,
-    Boolean(manifest),
-    transcriptRefresh,
-  );
+  const transcript = useResearchRead<
+    Awaited<ReturnType<typeof readTranscript>>
+  >(readTranscript, Boolean(manifest), transcriptRefresh);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const audioHit =
+    keywordTarget?.kind === "audio_keyword" &&
+    transcript.data &&
+    manifest &&
+    keywordTarget.transcriptSha256 === transcript.data.keywordDigest &&
+    keywordTarget.seekMs < manifest.durationMs
+      ? keywordTarget
+      : undefined;
+  const keywordSegment =
+    audioHit &&
+    transcript.data &&
+    keywordTimedSegment(transcript.data.segments, audioHit);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind === "audio_keyword" &&
+      (transcript.loaded || transcript.error)
+    )
+      setKeywordNotice(
+        audioHit && keywordSegment
+          ? "Opened first keyword hit."
+          : staleKeywordNotice,
+      );
+  }, [
+    keywordTarget,
+    transcript.loaded,
+    transcript.error,
+    audioHit,
+    keywordSegment,
+  ]);
   const loadSelections = useCallback(
     (signal: AbortSignal) =>
       readAudioSelections(request, projectId, id, page, signal),
@@ -579,6 +625,7 @@ export function AudioWorkspace({
       className="research-detail audio-workspace"
       aria-label="Audio workspace"
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       {!manifest &&
         (manifestError ? (
           <p role="alert">
@@ -605,6 +652,7 @@ export function AudioWorkspace({
             onOriginalError={original.refresh}
             originalChecks={original.checks}
             range={validRange ? selection : undefined}
+            keywordSeek={keywordSegment ? audioHit : undefined}
           />
           {reference && (
             <>
@@ -730,6 +778,14 @@ export function AudioWorkspace({
                   <VirtualTranscript
                     segments={transcript.data.segments}
                     tokens={transcript.data.tokens}
+                    keywordReveal={
+                      keywordSegment && audioHit
+                        ? {
+                            intentId: audioHit.intentId,
+                            segmentId: keywordSegment.id,
+                          }
+                        : undefined
+                    }
                     follow={false}
                     wrapCues
                     {...(canWrite

@@ -1,3 +1,8 @@
+import {
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { useEffect, useRef, useState } from "react";
 import {
   AnnotationMode,
@@ -18,14 +23,19 @@ export function PdfPage({
   zoom,
   onSelection,
   highlight,
+  keywordTarget,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
   zoom: number;
   highlight: Highlight | undefined;
+  keywordTarget?:
+    Extract<RetainedKeywordTarget, { kind: "pdf_keyword" }> | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const revealedKeyword = useRef<string | undefined>(undefined);
   const [availableWidth, setAvailableWidth] = useState(0);
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -103,7 +113,40 @@ export function PdfPage({
         viewport,
       });
       await Promise.all([render.promise, textLayer.render()]);
-      if (!cancelled) setStatus(layer.textContent?.trim() ? "ready" : "image");
+      if (cancelled) return;
+      setStatus(layer.textContent?.trim() ? "ready" : "image");
+      if (keywordTarget && revealedKeyword.current !== keywordTarget.intentId) {
+        // Match the same PDF.js extraction used by the cached count. Text
+        // divs use a separate rendering normalization; refuse mismatched runs.
+        const content = await selected.getTextContent();
+        if (cancelled) return;
+        revealedKeyword.current = keywordTarget.intentId;
+        const items = content.items.flatMap((item) =>
+          "str" in item ? [item] : [],
+        );
+        const parts = items.map(
+          (item) => item.str + (item.hasEOL ? "\n" : " "),
+        );
+        const index = keywordWordIndex(
+          parts,
+          keywordTarget.firstTerm,
+          keywordTarget.aliasPhrase,
+        );
+        const nonempty = items.flatMap((item, i) => (item.str ? [i] : []));
+        const divs = textLayer.textDivs.filter((div) => div.textContent);
+        const item = index === undefined ? undefined : items[index];
+        const div =
+          index === undefined ? undefined : divs[nonempty.indexOf(index)];
+        if (
+          item &&
+          div &&
+          divs.length === nonempty.length &&
+          item.str.normalize("NFKC") === div.textContent?.normalize("NFKC")
+        ) {
+          div.scrollIntoView({ block: "center", inline: "nearest" });
+          setKeywordNotice("Opened first keyword hit.");
+        } else setKeywordNotice(staleKeywordNotice);
+      }
     }
     void draw().catch(() => {
       if (!cancelled) setStatus("error");
@@ -114,7 +157,7 @@ export function PdfPage({
       textLayer?.cancel();
       layer.replaceChildren();
     };
-  }, [page, pdf, zoom, availableWidth]);
+  }, [page, pdf, zoom, availableWidth, keywordTarget]);
 
   useEffect(() => {
     const pageElement = wrapper.current;
@@ -131,6 +174,7 @@ export function PdfPage({
 
   return (
     <>
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       {status === "loading" && <p role="status">Rendering page…</p>}
       {status === "image" && <p>This page has no selectable text.</p>}
       {status === "error" && (

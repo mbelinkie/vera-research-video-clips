@@ -44,6 +44,10 @@ import {
   LibraryEntrySchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  SourceKeywordHitsPageSchema,
+  SourceKeywordHitsQuerySchema,
+  SourceKeywordResolveRequestSchema,
+  type SourceKeywordHitsPage,
   webPageExtractionMessages,
   type ExportRequest,
   type LibraryItem,
@@ -52,6 +56,7 @@ import {
   NormalizedTranscriptSchema,
   encodeCompactClipEvidence,
 } from "@research-video/contracts";
+import { keywordTerms } from "@research-video/transcript";
 import { resolveExportSettings } from "@research-video/export-settings";
 
 // Library in Research row 2: the VERA header's tab (RS-DF-10) once a signed-in
@@ -152,6 +157,7 @@ async function research(
     articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
+    keywordFixture?: boolean;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -654,6 +660,188 @@ async function research(
           )
           .slice(0, 2),
       });
+    }
+    if (path === "/sources/keyword-hits" && method === "POST") {
+      const input = SourceKeywordHitsQuerySchema.parse(req.postDataJSON());
+      sourceQueries.push(
+        new URLSearchParams(
+          Object.entries(input)
+            .filter(([, v]) => v !== undefined)
+            .map(([k, v]) => [k, String(v)]),
+        ),
+      );
+      const labels = options.keywordFixture
+        ? [
+            { keywordId: id(9800), label: "Canopy" },
+            { keywordId: id(9801), label: "Council" },
+          ]
+        : [];
+      const textFor = (source: LibrarySource) =>
+        source.id === articleId && !options.failedArticle
+          ? (options.articleBody ?? articleText)
+          : "";
+      const countsFor = (source: LibrarySource) =>
+        labels.flatMap(({ keywordId, label }) => {
+          const count = keywordTerms(textFor(source)).filter(
+            (term) => term === label.toLowerCase(),
+          ).length;
+          return count ? [{ keywordId, occurrenceCount: count }] : [];
+        });
+      const rows: SourceKeywordHitsPage["rows"] = scopedSources.flatMap(
+        (source) => {
+          if (
+            Boolean(source.hidden) !== (input.hidden === "only") ||
+            (input.kind && source.kind !== input.kind) ||
+            (input.subtype &&
+              (source.details as { subtype?: string }).subtype !==
+                input.subtype) ||
+            (input.q &&
+              !(source.bibliography.title?.value ?? "")
+                .toLowerCase()
+                .includes(input.q.toLowerCase())) ||
+            (input.topic &&
+              !scopedItems.some(
+                (item) =>
+                  item.sourceId === source.id &&
+                  item.topics.includes(input.topic!),
+              ))
+          )
+            return [];
+          const counts = countsFor(source).filter(
+            (count) =>
+              !input.selectedKeywordIds.length ||
+              input.selectedKeywordIds.includes(count.keywordId),
+          );
+          if (input.selectedKeywordIds.length && !counts.length) return [];
+          const logged = new Map<LibraryItem["kind"], number>();
+          for (const item of scopedItems
+            .filter((item) => item.sourceId === source.id)
+            .sort(
+              (a, b) =>
+                b.createdAt.localeCompare(a.createdAt) ||
+                a.id.localeCompare(b.id),
+            ))
+            logged.set(item.kind, (logged.get(item.kind) ?? 0) + 1);
+          return [
+            {
+              source: {
+                ...source,
+                loggedCounts: [...logged].map(([kind, count]) => ({
+                  kind,
+                  count,
+                })),
+              },
+              hits:
+                textFor(source) && options.keywordFixture
+                  ? {
+                      state: "complete" as const,
+                      total: counts.reduce(
+                        (sum, c) => sum + c.occurrenceCount,
+                        0,
+                      ),
+                      counts,
+                      identity: {
+                        kind: "web_page" as const,
+                        contentKey: createHash("sha256")
+                          .update(textFor(source))
+                          .digest("hex"),
+                        matcherVersion: 1,
+                      },
+                    }
+                  : {
+                      state: "no_text" as const,
+                      total: null,
+                      counts: [],
+                      identity: null,
+                    },
+            },
+          ];
+        },
+      );
+      if (input.sort === "hits")
+        rows.sort(
+          (a, b) =>
+            (input.direction === "asc" ? 1 : -1) *
+            ((a.hits.total ?? 0) - (b.hits.total ?? 0)),
+        );
+      if (input.sort === "title")
+        rows.sort(
+          (a, b) =>
+            (input.direction === "asc" ? 1 : -1) *
+            (a.source.bibliography.title?.value ?? "").localeCompare(
+              b.source.bibliography.title?.value ?? "",
+            ),
+        );
+      if (input.sort === "date" && input.direction === "asc") rows.reverse();
+      const totals = labels.map((label) => ({
+        ...label,
+        occurrenceCount: scopedSources
+          .filter((s) => !s.hidden)
+          .reduce(
+            (n, s) =>
+              n +
+              (countsFor(s).find((c) => c.keywordId === label.keywordId)
+                ?.occurrenceCount ?? 0),
+            0,
+          ),
+        sourceCount: scopedSources.filter(
+          (s) =>
+            !s.hidden &&
+            countsFor(s).some((c) => c.keywordId === label.keywordId),
+        ).length,
+      }));
+      const result = {
+        projectId: scope,
+        query: input,
+        keywordSetVersion: 1,
+        visibleSourceCount: scopedSources.filter((s) => !s.hidden).length,
+        visiblePendingSourceCount: 0,
+        visibleErrorSourceCount: 0,
+        matchedSourceCount: rows.length,
+        totals,
+        rows: rows.slice(input.offset, input.offset + input.limit),
+      };
+      return route.fulfill({
+        json: SourceKeywordHitsPageSchema.parse({
+          ...result,
+          revision: createHash("sha256")
+            .update(JSON.stringify(result))
+            .digest("hex"),
+        }),
+      });
+    }
+    if (path === "/sources/keyword-first-hit" && method === "POST") {
+      const input = SourceKeywordResolveRequestSchema.parse(req.postDataJSON());
+      const text = options.articleBody ?? articleText;
+      const digest = createHash("sha256").update(text).digest("hex");
+      const terms = keywordTerms(text);
+      const first = terms.findIndex((term) =>
+        ["canopy", "council"].some(
+          (label, i) =>
+            label === term &&
+            (!input.query.selectedKeywordIds.length ||
+              input.query.selectedKeywordIds.includes(id(9800 + i))),
+        ),
+      );
+      const source = scopedSources.find((s) => s.id === input.sourceId);
+      const target =
+        options.keywordFixture &&
+        source?.id === articleId &&
+        Boolean(source.hidden) === (input.query.hidden === "only") &&
+        input.identity.kind === "web_page" &&
+        input.identity.contentKey === digest &&
+        input.keywordSetVersion === 1 &&
+        first >= 0
+          ? {
+              kind: "web_keyword",
+              projectId: scope,
+              sourceId: articleId,
+              textSha256: digest,
+              firstTerm: first,
+              aliasPhrase: terms[first],
+            }
+          : null;
+      return route.fulfill({ json: { target } });
     }
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
@@ -3413,9 +3601,11 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     sources.slice(0, 30).map((source) => source.bibliography.title!.value),
   );
   expect(sourceQueries.length).toBeGreaterThan(0);
-  expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
-    true,
-  );
+  expect(
+    sourceQueries.every((query) =>
+      ["date", "recent"].includes(query.get("sort") ?? ""),
+    ),
+  ).toBe(true);
   // Paging shows with the list, at every size: a row list that scrolls inside
   // itself must not push it below the window (#792).
   const next = catalog.getByRole("button", { name: "Next" });
@@ -3482,9 +3672,11 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     "Extension arrival",
     { timeout: 8_000 },
   );
-  expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
-    true,
-  );
+  expect(
+    sourceQueries.every((query) =>
+      ["date", "recent"].includes(query.get("sort") ?? ""),
+    ),
+  ).toBe(true);
   // The "today" dating of an arrival needs a signed-in member identity, so it
   // is asserted in the browser-session test below (attribution config).
 });
@@ -3700,7 +3892,11 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   ).toBeVisible({ timeout: 10000 });
   expect(sourceQueries.length).toBeGreaterThan(initialReads);
   expect(
-    sourceQueries.every((query) => query.get("includeLoggedCounts") === "true"),
+    sourceQueries.every(
+      (query) =>
+        query.get("sort") === "date" ||
+        query.get("includeLoggedCounts") === "true",
+    ),
   ).toBe(true);
   assertOnlyScopedPictureReads();
   expect(itemQueries).toHaveLength(initialPictureReads);
@@ -19713,5 +19909,44 @@ for (const viewport of [
       .toEqual([]);
     await library.getByRole("button", { name: "Clear search" }).click();
     await expect(rows).toHaveCount(stressDenseCount + 5);
+  });
+}
+
+for (const desktop of [false, true]) {
+  test(`RS-1046 ${desktop ? "desktop" : "hosted"} opens first selected keyword and ordinary title separately`, async ({
+    page,
+  }) => {
+    const body =
+      "Canopy. " +
+      Array.from(
+        { length: 100 },
+        (_, i) => `Paragraph ${i}: words in the article.\n\n`,
+      ).join("") +
+      "Council appears here. Council again.";
+    await research(page, { desktop, articleBody: body, keywordFixture: true });
+    await page
+      .locator(".source-keyword-chip")
+      .filter({ hasText: "Council" })
+      .click();
+    await page
+      .getByRole("button", { name: "Open first of 2 keyword hits" })
+      .click();
+    await expect(
+      page.getByText("Opened first keyword hit.", { exact: true }),
+    ).toBeVisible();
+    const article = page.getByRole("document", { name: /^Article text/ });
+    await expect(article).toContainText("Council appears here.");
+    await expect(
+      article.getByText("Council appears here. Council again.", {
+        exact: true,
+      }),
+    ).toBeInViewport();
+    await page
+      .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+      .click();
+    await page.locator(`[data-srow="${articleId}"] [data-f="stitle"]`).click();
+    await expect(
+      page.getByText("Opened first keyword hit.", { exact: true }),
+    ).toHaveCount(0);
   });
 }

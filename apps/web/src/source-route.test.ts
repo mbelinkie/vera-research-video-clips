@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { LibrarySourceSchema } from "@research-video/contracts";
+import {
+  LibrarySourceSchema,
+  SourceKeywordResolveRequestSchema,
+} from "@research-video/contracts";
 import type { ResearchRequest } from "./research-library-data.ts";
-import { findYouTubeSource, matchingYouTubeSource } from "./source-route.ts";
+import {
+  findYouTubeSource,
+  matchingYouTubeSource,
+  keywordWordIndex,
+  keywordTimedSegment,
+  readFirstKeywordTarget,
+  revalidateFirstKeywordTarget,
+} from "./source-route.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const otherProject = "019fbb95-cd76-7920-93fa-e23ba755ee42";
@@ -333,4 +343,91 @@ it("keeps exact lookup receipts separate from rebuilt target authority", async (
       `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
     ),
   );
+});
+
+describe("exact Sources keyword target", () => {
+  it("maps normalized terms, not substring or raw offsets", () => {
+    expect(
+      keywordWordIndex(
+        ["Ｆｉｎｄ ", "finding, ", "Ｆｉｎｄ ", "café"],
+        2,
+        "find café",
+      ),
+    ).toBe(2);
+    expect(keywordWordIndex(["finding "], 0, "find")).toBeUndefined();
+    expect(keywordWordIndex(["one ", "two"], 1, "two one")).toBeUndefined();
+    const cues = [
+      { text: "first", startMs: 0, id: "a" },
+      { text: "second match", startMs: 0, id: "b" },
+    ];
+    expect(
+      keywordTimedSegment(cues, {
+        firstTerm: 2,
+        aliasPhrase: "match",
+        seekMs: 0,
+      })?.id,
+    ).toBe("b");
+    expect(
+      keywordTimedSegment(cues, {
+        firstTerm: 2,
+        aliasPhrase: "match",
+        seekMs: 1,
+      }),
+    ).toBeUndefined();
+  });
+  it("rejects foreign, mismatched and cancelled responses and rechecks current identity", async () => {
+    const input = SourceKeywordResolveRequestSchema.parse({
+      sourceId,
+      keywordSetVersion: 1,
+      query: {},
+      identity: {
+        kind: "web_page",
+        contentKey: "a".repeat(64),
+        matcherVersion: 1,
+      },
+    });
+    const target = {
+      kind: "web_keyword",
+      projectId,
+      sourceId,
+      aliasPhrase: "match",
+      firstTerm: 2,
+      textSha256: "b".repeat(64),
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(
+        Response.json({ target: { ...target, projectId: otherProject } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ target: { ...target, sourceId: otherId } }),
+      )
+      .mockResolvedValueOnce(Response.json({ target }))
+      .mockResolvedValueOnce(Response.json({ target: null }));
+    const signal = new AbortController().signal;
+    await expect(
+      readFirstKeywordTarget(request, projectId, input, signal),
+    ).rejects.toThrow();
+    await expect(
+      readFirstKeywordTarget(request, projectId, input, signal),
+    ).rejects.toThrow();
+    const accepted = await readFirstKeywordTarget(
+      request,
+      projectId,
+      input,
+      signal,
+    );
+    expect(accepted).toMatchObject({ ...target, resolution: input });
+    if (!accepted || accepted.kind === "local_clip")
+      throw new Error("Missing hit");
+    await expect(
+      revalidateFirstKeywordTarget(request, accepted, signal),
+    ).resolves.toBe(false);
+    const stopped = new AbortController();
+    stopped.abort();
+    await expect(
+      readFirstKeywordTarget(request, projectId, input, stopped.signal),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(4);
+  });
 });

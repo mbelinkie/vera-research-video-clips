@@ -5975,7 +5975,7 @@ describe("project local processing policy", () => {
   });
 
   it("projects keyword counts from only the latest completed scan per source", async () => {
-    const { database, catalog } = await authorityCatalog();
+    const { database, catalog, store } = await authorityCatalog();
     const owner = authorityActor("latest-scan-owner");
     await catalog.registerUser(owner, "Latest Scan Owner", "latest_scan_owner");
     const project = await catalog.createProject(owner, {
@@ -6527,6 +6527,124 @@ describe("project local processing policy", () => {
     expect(
       (await readHits({ selectedKeywordIds, sort: "hits", limit: 1 })).revision,
     ).toBe(sorted.revision);
+    // Store actual private scanner evidence for this current source. The
+    // earliest Climate hit must not win when Council alone is selected.
+    const {
+      rows: [climateAlias],
+    } = await database.query<{ id: string }>(
+      "SELECT id FROM project_keyword_aliases WHERE project_id=$1 AND keyword_id=$2",
+      [project.id, keywordId],
+    );
+    const councilAlias = randomUUID();
+    await database.query(
+      "INSERT INTO project_keyword_aliases(id,project_id,keyword_id,language,phrase,normalized_phrase,created_by,updated_by) VALUES($1,$2,$3,'en','council','council',$4,$4)",
+      [councilAlias, project.id, second, owner.userId],
+    );
+    const trackId = randomUUID(),
+      segmentId = randomUUID();
+    const occurrences = [
+      {
+        keywordId,
+        aliasId: String(climateAlias!.id),
+        count: 5,
+        start: 100,
+        context: "Climate",
+      },
+      {
+        keywordId: second,
+        aliasId: councilAlias,
+        count: 2,
+        start: 2000,
+        context: "Council",
+      },
+    ].flatMap((entry) =>
+      Array.from({ length: entry.count }, (_, i) => {
+        const startMs = entry.start + i * 100;
+        const evidence = {
+          keywordId: entry.keywordId,
+          aliasId: entry.aliasId,
+          trackId,
+          language: "en",
+          segmentIds: [segmentId],
+          startMs,
+          endMs: startMs + 90,
+          timingPrecision: "word",
+          context: entry.context,
+        };
+        return {
+          id: randomUUID(),
+          keywordId: entry.keywordId,
+          startMs,
+          endMs: startMs + 90,
+          timingPrecision: "word",
+          evidence: [evidence],
+        };
+      }),
+    );
+    const artifact = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        scannerSchemaVersion: 1,
+        projectId: project.id,
+        projectVideoId: sources[2],
+        transcriptVersionId: transcripts[2],
+        keywordSetVersion: 4,
+        occurrences,
+      }),
+    );
+    const stored = await store.put({
+      key: "fixtures/1046-first-hit.json",
+      bytes: artifact,
+      sha256: createHash("sha256").update(artifact).digest("hex"),
+      contentType: "application/json",
+    });
+    await database.query(
+      "UPDATE project_keyword_scans SET artifact_object_key=$1,artifact_object_version_id=$2,artifact_sha256=$3,artifact_size_bytes=$4 WHERE project_id=$5 AND video_id=$6 AND keyword_set_version=4",
+      [
+        stored.key,
+        stored.versionId,
+        stored.sha256,
+        artifact.length,
+        project.id,
+        sources[2],
+      ],
+    );
+    const selected = await readHits({
+      selectedKeywordIds: [second],
+      q: "fixture 2",
+    });
+    const selectedRow = selected.rows[0]!;
+    if (selectedRow.hits.state !== "complete")
+      throw new Error("Expected current video hits");
+    const resolverInput = {
+      sourceId: selectedRow.source.id,
+      identity: selectedRow.hits.identity,
+      query: selected.query,
+      keywordSetVersion: selected.keywordSetVersion,
+    };
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, resolverInput),
+    ).resolves.toMatchObject({
+      kind: "keyword",
+      trackId,
+      segmentIds: [segmentId],
+      seekMs: 2000,
+      aliasPhrase: "council",
+      transcriptVersionId: transcripts[2],
+    });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, {
+        ...resolverInput,
+        query: { ...selected.query, selectedKeywordIds: [keywordId, second] },
+      }),
+    ).resolves.toMatchObject({
+      kind: "keyword",
+      seekMs: 100,
+      aliasPhrase: "climate",
+    });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, other.id, resolverInput),
+    ).resolves.toBeNull();
     // A keyword edit advances the set version: the identical source rows can
     // no longer offer those exact hits, and the response revision must change.
     await database.query(
@@ -6543,6 +6661,9 @@ describe("project local processing policy", () => {
       true,
     );
     expect(edited.revision).not.toBe(sorted.revision);
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, resolverInput),
+    ).resolves.toBeNull();
   });
 
   it.each(["researcher", "editor"] as const)(

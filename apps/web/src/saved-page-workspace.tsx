@@ -1,3 +1,8 @@
+import {
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 /**
  * Page picture for a web page saved with its words (#865): select, copy, log
  * and open a quote as on a PDF page, on the exact page the quote was made on.
@@ -61,6 +66,7 @@ export function SavedPageWorkspace({
   source,
   canWrite,
   newest,
+  keywordTarget,
   quote,
   words,
   wordsError,
@@ -76,6 +82,8 @@ export function SavedPageWorkspace({
   source: LibrarySource;
   canWrite: boolean;
   newest: SavedPage;
+  keywordTarget?:
+    Extract<RetainedKeywordTarget, { kind: "saved_page_keyword" }> | undefined;
   /** The open quote. */
   quote: Quote | undefined;
   /** Its words: undefined while they load, null if it has none here. */
@@ -173,6 +181,22 @@ export function SavedPageWorkspace({
   );
   const read = useResearchRead(load, true, retry);
   const { page, index } = read.data ?? {};
+  const keywordWord =
+    keywordTarget &&
+    page &&
+    index &&
+    page.id === keywordTarget.savedPageId &&
+    page.words.sha256 === keywordTarget.wordsSha256
+      ? keywordWordIndex(
+          index.words.map((word) => word.before + word.text),
+          keywordTarget.firstTerm,
+          keywordTarget.aliasPhrase,
+        )
+      : undefined;
+  const keywordReveal =
+    keywordTarget && keywordWord !== undefined && keywordWord >= 0
+      ? { intentId: keywordTarget.intentId, word: keywordWord }
+      : undefined;
 
   // The words waiting to be logged survive a new sign-in, like a PDF's.
   useLayoutEffect(() => {
@@ -317,6 +341,9 @@ export function SavedPageWorkspace({
           shorter passage to log a quote.
         </p>
       )}
+      {keywordTarget && read.loaded && !keywordReveal && (
+        <p role="status">{staleKeywordNotice}</p>
+      )}
       {error && <p role="alert">{error}</p>}
       {wordsError && (
         <p role="alert">
@@ -346,6 +373,7 @@ export function SavedPageWorkspace({
           zoom={zoom}
           selection={selection}
           mark={pending ?? open?.words}
+          keywordReveal={keywordReveal}
           locked={!!pending || busy}
           focusTurn={focusTurn}
           onSelect={select}

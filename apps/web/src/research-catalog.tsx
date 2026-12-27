@@ -78,7 +78,11 @@ import {
   readLibraryClipSourceTarget,
   readLocalClipTarget,
 } from "./library-clip-metadata.ts";
-import type { SourceOpenTarget } from "./source-route.ts";
+import {
+  readFirstKeywordTarget,
+  staleKeywordNotice,
+  type SourceOpenTarget,
+} from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -720,6 +724,60 @@ export function ResearchCatalog({
   // Keep only global totals during a same-scope query transition so chips retain focus.
   const keywordPage =
     keywordRead.error || countsRead.refused ? undefined : keywordRead.data;
+  const hitRequest = useRef<AbortController | undefined>(undefined);
+  const hitScope = useMemo(
+    () => ({}),
+    [
+      keywordScope,
+      keywordQueryKey,
+      keywordPage?.revision,
+      active,
+      visible,
+      refresh,
+      retry,
+    ],
+  );
+  const latestHitScope = useRef(hitScope);
+  latestHitScope.current = hitScope;
+  const [hitNotice, setHitNotice] = useState<{ scope: object; text: string }>();
+  useEffect(() => () => hitRequest.current?.abort(), [hitScope]);
+  async function openFirstHit(
+    source: LibrarySource,
+    hits: SourceKeywordHitsPage["rows"][number]["hits"],
+  ) {
+    if (
+      !keywordPage ||
+      hits.state !== "complete" ||
+      !hits.total ||
+      !active ||
+      !visible
+    )
+      return;
+    hitRequest.current?.abort();
+    const controller = new AbortController();
+    hitRequest.current = controller;
+    setHitNotice(undefined);
+    const scope = hitScope;
+    try {
+      const target = await readFirstKeywordTarget(
+        request,
+        projectId,
+        {
+          sourceId: source.id,
+          identity: hits.identity,
+          query: keywordPage.query,
+          keywordSetVersion: keywordPage.keywordSetVersion,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || latestHitScope.current !== scope) return;
+      if (target) onOpenSource(source.id, target);
+      else setHitNotice({ scope, text: staleKeywordNotice });
+    } catch {
+      if (!controller.signal.aborted && latestHitScope.current === scope)
+        setHitNotice({ scope, text: staleKeywordNotice });
+    }
+  }
   const [lastKeywordPage, setLastKeywordPage] = useState<{
     scope: object;
     page: Pick<
@@ -2172,50 +2230,61 @@ export function ResearchCatalog({
                       <p>No sources match this view.</p>
                     </div>
                   ) : (
-                    sourceRows.map((source) => {
-                      const hits = keywordPage?.rows.find(
-                        (row) => row.source.id === source.id,
-                      )?.hits;
-                      const evidence = processing.error
-                        ? undefined
-                        : processing.data;
-                      return (
-                        <VisibleSourceRow
-                          key={source.id}
-                          source={source}
-                          keywordCell={
-                            hits && keywordPage ? (
-                              <SourceKeywordCell
-                                hits={hits}
-                                totals={keywordPage.totals}
-                              />
-                            ) : undefined
-                          }
-                          projectId={projectId}
-                          request={request}
-                          userId={userId}
-                          memberList={memberList}
-                          enabled={active && visible && !error && !refused}
-                          refresh={refresh + retry}
-                          transcriptReady={
-                            evidence?.transcriptReadyIds.has(source.id) === true
-                          }
-                          item={evidence?.items.get(source.id)}
-                          wide={wide}
-                          fresh={arrivalIds?.has(source.id) ?? false}
-                          canWrite={canWrite && active && visible}
-                          onOpen={() => {
-                            if (!error && !refused && onOpenSourceReceipt)
-                              onOpenSourceReceipt(source);
-                            else onOpenSource(source.id);
-                          }}
-                          onToggleHidden={() => void toggleHidden(source)}
-                          onProcessingRefresh={() =>
-                            setProcessingRefresh((value) => value + 1)
-                          }
-                        />
-                      );
-                    })
+                    <>
+                      {hitNotice?.scope === hitScope && (
+                        <p role="status">{hitNotice.text}</p>
+                      )}
+                      {sourceRows.map((source) => {
+                        const hits = keywordPage?.rows.find(
+                          (row) => row.source.id === source.id,
+                        )?.hits;
+                        const evidence = processing.error
+                          ? undefined
+                          : processing.data;
+                        return (
+                          <VisibleSourceRow
+                            key={source.id}
+                            source={source}
+                            keywordCell={
+                              hits && keywordPage ? (
+                                <SourceKeywordCell
+                                  hits={hits}
+                                  totals={keywordPage.totals}
+                                  onOpen={() => void openFirstHit(source, hits)}
+                                />
+                              ) : undefined
+                            }
+                            projectId={projectId}
+                            request={request}
+                            userId={userId}
+                            memberList={memberList}
+                            enabled={active && visible && !error && !refused}
+                            refresh={refresh + retry}
+                            transcriptReady={
+                              evidence?.transcriptReadyIds.has(source.id) ===
+                              true
+                            }
+                            item={evidence?.items.get(source.id)}
+                            wide={wide}
+                            fresh={arrivalIds?.has(source.id) ?? false}
+                            canWrite={canWrite && active && visible}
+                            onOpen={() => {
+                              hitRequest.current?.abort();
+                              if (!error && !refused && onOpenSourceReceipt)
+                                onOpenSourceReceipt(source);
+                              else onOpenSource(source.id);
+                            }}
+                            onToggleHidden={() => {
+                              hitRequest.current?.abort();
+                              void toggleHidden(source);
+                            }}
+                            onProcessingRefresh={() =>
+                              setProcessingRefresh((value) => value + 1)
+                            }
+                          />
+                        );
+                      })}
+                    </>
                   )
                 }
               />

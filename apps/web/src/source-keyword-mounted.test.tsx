@@ -35,12 +35,34 @@ describe("mounted Sources keyword controls", () => {
       [0, 0, 0],
     ];
     const queries: ReturnType<typeof SourceKeywordHitsQuerySchema.parse>[] = [];
+    let release: ((response: Response) => void) | undefined;
+    let hold = false;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path.endsWith("/source-counts"))
         return Response.json({
           visible: sources.filter((s) => !s.hidden).length,
           hidden: sources.filter((s) => s.hidden).length,
         });
+      if (path.endsWith("/sources/keyword-first-hit")) {
+        const input = JSON.parse(String(init?.body));
+        const response = Response.json({
+          target: {
+            kind: "web_keyword",
+            projectId: keywordProject,
+            sourceId: input.sourceId,
+            aliasPhrase: input.query.selectedKeywordIds.includes(b)
+              ? "Council"
+              : "Canopy",
+            firstTerm: 3,
+            textSha256: "a".repeat(64),
+          },
+        });
+        if (hold)
+          return new Promise<Response>((resolve) => {
+            release = () => resolve(response);
+          });
+        return response;
+      }
       if (path.endsWith("/sources/keyword-hits")) {
         const query = SourceKeywordHitsQuerySchema.parse(
           JSON.parse(String(init?.body)),
@@ -156,14 +178,33 @@ describe("mounted Sources keyword controls", () => {
       expect(chip("Zero").textContent).toContain("0");
       await click(chip("Canopy"));
       expect(rowIds()).toEqual([sources[0]!.id]);
-      expect(panel.find(".source-keyword-number").textContent).toBe("7");
+      expect(panel.find(".source-keyword-hit-link").textContent).toBe("7");
       expect(panel.find(".source-keyword-cell").textContent).not.toContain(
         "Council",
       );
       expect(panel.host.textContent).toContain("1 of 3 sources mention Canopy");
+      hold = true;
+      await click(panel.find(".source-keyword-hit-link"));
+      expect(release).toBeDefined();
       await click(chip("Council"));
+      await act(async () => release!(Response.json({})));
+      expect(props.onOpenSource).not.toHaveBeenCalled();
+      hold = false;
+      await click(panel.find(".source-keyword-hit-link"));
+      expect(props.onOpenSource).toHaveBeenCalledWith(
+        sources[0]!.id,
+        expect.objectContaining({
+          kind: "web_keyword",
+          sourceId: sources[0]!.id,
+          projectId: keywordProject,
+          firstTerm: 3,
+          resolution: expect.objectContaining({
+            query: expect.objectContaining({ selectedKeywordIds: [a, b] }),
+          }),
+        }),
+      );
       expect(rowIds()).toEqual([sources[0]!.id, sources[1]!.id]);
-      expect(panel.find(".source-keyword-number").textContent).toBe("9");
+      expect(panel.find(".source-keyword-hit-link").textContent).toBe("9");
       expect(queries.at(-1)?.selectedKeywordIds).toEqual([a, b]);
       await click(panel.find('[data-sort="hits"]'));
       expect(rowIds()).toEqual([sources[1]!.id, sources[0]!.id]);
@@ -195,7 +236,7 @@ describe("mounted Sources keyword controls", () => {
         hidden: "exclude",
         sort: "hits",
       });
-      expect(panel.find(".source-keyword-number").textContent).toBe("4");
+      expect(panel.find(".source-keyword-hit-link").textContent).toBe("4");
       await panel.rerender(
         <ResearchCatalog {...props} canHide={false} canWrite={false} />,
       );

@@ -117,6 +117,7 @@ const NOT_WIRED = 'label:has(> [data-f="showimgs"])';
 
 export function WebPageBody({
   textRoot,
+  revealWord,
   keyboardSelection,
   draft,
   onSelectWords,
@@ -137,6 +138,7 @@ export function WebPageBody({
   compact: boolean;
   quotesError?: string | undefined;
   textRoot: RefObject<HTMLDivElement | null>;
+  revealWord?: { intentId: string; word: number } | undefined;
   /** A selection made with the keyboard, which the runs draw. */
   keyboardSelection?: { start: number; end: number } | undefined;
   /** The selection waiting to be logged, however it was made. */
@@ -209,6 +211,17 @@ export function WebPageBody({
       [top, n] = [top + n.offsetTop, n.offsetParent as HTMLElement | null];
     sc.scrollTop = Math.max(0, top - 110);
   };
+  const revealedKeyword = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (
+      !revealWord ||
+      revealedKeyword.current === revealWord.intentId ||
+      !scRef.current
+    )
+      return;
+    revealedKeyword.current = revealWord.intentId;
+    scrollTo(revealWord.word);
+  });
   const jump = (
     [a, b]: [number, number],
     next: Partial<ArticleState>,

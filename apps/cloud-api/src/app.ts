@@ -65,6 +65,7 @@ import {
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
   SourceKeywordHitsQuerySchema,
+  SourceKeywordResolveRequestSchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
@@ -2813,6 +2814,19 @@ export function createCloudApi(
           request.log.warn("Source keyword text refresh failed");
         });
       return page;
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-first-hit",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const input = SourceKeywordResolveRequestSchema.parse(request.body);
+      reply.header("cache-control", "private, no-store");
+      return {
+        target: await catalog.resolveSourceKeywordHit(actor, projectId, input),
+      };
     },
   );
 

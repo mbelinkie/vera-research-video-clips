@@ -1,4 +1,8 @@
 import {
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
+import {
   ProjectDraftContext,
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
@@ -116,12 +120,14 @@ export function PdfWorkspace({
   onEdit,
   refresh,
   recentQuote,
+  keywordTarget,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
   canWrite: boolean;
   refresh: number;
   recentQuote: Quote | undefined;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   onLogged(): void;
   onEdit(quote: Quote): void;
 }) {
@@ -144,6 +150,28 @@ export function PdfWorkspace({
   const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const [pdfHit, setPdfHit] =
+    useState<Extract<RetainedKeywordTarget, { kind: "pdf_keyword" }>>();
+  const handledKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind !== "pdf_keyword" ||
+      !view?.pdf ||
+      handledKeyword.current === keywordTarget.intentId
+    )
+      return;
+    handledKeyword.current = keywordTarget.intentId;
+    if (
+      view.sha256 !== keywordTarget.documentSha256 ||
+      keywordTarget.page > view.pdf.numPages
+    ) {
+      setKeywordNotice(staleKeywordNotice);
+      return;
+    }
+    setPage(keywordTarget.page);
+    setPdfHit(keywordTarget);
+  }, [keywordTarget, view, setPage]);
 
   useEffect(() => {
     if (
@@ -290,6 +318,7 @@ export function PdfWorkspace({
   if (quotes.refused) return <p role="alert">{quotes.error}</p>;
 
   function openPage(next: number) {
+    setPdfHit(undefined);
     setPage(next);
     dispatchSelection({ kind: "reset" });
     setSaved(undefined);
@@ -297,6 +326,7 @@ export function PdfWorkspace({
 
   return (
     <div className="research-detail pdf-workspace" aria-label="PDF workspace">
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       {view?.error && (
         <p role="alert">
           {view.error}{" "}
@@ -422,6 +452,11 @@ export function PdfWorkspace({
               page={page}
               zoom={zoom}
               highlight={(pending ?? selected)?.highlight}
+              keywordTarget={
+                pdfHit?.page === page && pdfHit.documentSha256 === view?.sha256
+                  ? pdfHit
+                  : undefined
+              }
               {...(canWrite && !pending
                 ? { onSelection: dispatchSelection }
                 : {})}

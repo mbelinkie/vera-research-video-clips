@@ -43,7 +43,14 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { seekLocalSource } from "./local-file-player-values.ts";
-import { savedRangeOutside, type LocalClipTarget } from "./source-route.ts";
+import {
+  savedRangeOutside,
+  keywordTranscriptDigest,
+  keywordTimedSegment,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+  type LocalClipTarget,
+} from "./source-route.ts";
 import {
   useMemberNames,
   recordAuthorDescription,
@@ -57,6 +64,7 @@ const TranscriptResponse = z.object({
 export function LocalFilesWorkspace({
   source,
   openClip,
+  keywordTarget,
   request,
   canWrite,
   userId,
@@ -66,6 +74,7 @@ export function LocalFilesWorkspace({
   source: LibrarySource;
   /** The Library clip this source was opened from. */
   openClip?: LocalClipTarget | undefined;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   request: ResearchRequest;
   canWrite: boolean;
   userId?: string | undefined;
@@ -100,6 +109,7 @@ export function LocalFilesWorkspace({
           path={path}
           source={source}
           openClip={openClip}
+          keywordTarget={keywordTarget}
           durationMs={durationMs}
           originalUrl={original.url}
           pastPreviewHelp={originalHelp(original, canWrite)}
@@ -120,6 +130,7 @@ function LocalVideoWorkspace({
   path,
   source,
   openClip,
+  keywordTarget,
   durationMs,
   originalUrl,
   pastPreviewHelp,
@@ -136,6 +147,7 @@ function LocalVideoWorkspace({
   path: string;
   source: LibrarySource;
   openClip: LocalClipTarget | undefined;
+  keywordTarget: RetainedKeywordTarget | undefined;
   durationMs: number;
   originalUrl: string | undefined;
   pastPreviewHelp: string;
@@ -237,19 +249,56 @@ function LocalVideoWorkspace({
         { signal },
       );
       return value
-        ? normalizeGeneratedTranscript({
-            videoId: source.id,
-            language: value.language,
-            model: value.model,
-            provider: "whisper.cpp",
-            segments: value.segments,
-          })
+        ? {
+            ...(await normalizeGeneratedTranscript({
+              videoId: source.id,
+              language: value.language,
+              model: value.model,
+              provider: "whisper.cpp",
+              segments: value.segments,
+            })),
+            keywordDigest: await keywordTranscriptDigest(value.segments),
+          }
         : null;
     },
     [request, source.id, transcriptPath],
   );
-  const stored = useResearchRead(loadTranscript, true, transcriptRefresh);
+  const stored = useResearchRead<Awaited<ReturnType<typeof loadTranscript>>>(
+    loadTranscript,
+    true,
+    transcriptRefresh,
+  );
   const transcript = stored.data;
+  const videoHit =
+    keywordTarget?.kind === "local_video_keyword" &&
+    transcript &&
+    transcript.keywordDigest === keywordTarget.transcriptSha256 &&
+    keywordTarget.seekMs < durationMs
+      ? keywordTarget
+      : undefined;
+  const keywordSegment =
+    videoHit &&
+    transcript &&
+    keywordTimedSegment(transcript.segments, videoHit);
+  const handledKeyword = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (
+      keywordTarget?.kind !== "local_video_keyword" ||
+      handledKeyword.current === keywordTarget.intentId ||
+      (!stored.loaded && !stored.error)
+    )
+      return;
+    handledKeyword.current = keywordTarget.intentId;
+    if (!videoHit || !keywordSegment) {
+      setOpenNotice(staleKeywordNotice);
+      return;
+    }
+    openAt.current = videoHit.seekMs;
+    openedIn.current = null;
+    setOpenNotice("Opened first keyword hit.");
+    showOpenClip();
+  }, [keywordTarget, stored.loaded, stored.error, videoHit, keywordSegment]);
+
   const selected =
     selectedDraft &&
     selectedDraft.trackId === transcript?.track.id &&
@@ -457,6 +506,14 @@ function LocalVideoWorkspace({
             <VirtualTranscript
               segments={transcript.segments}
               tokens={transcript.tokens}
+              keywordReveal={
+                keywordSegment && videoHit
+                  ? {
+                      intentId: videoHit.intentId,
+                      segmentId: keywordSegment.id,
+                    }
+                  : undefined
+              }
               follow={false}
               wrapCues
               onFollowSuspended={() => {}}

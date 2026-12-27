@@ -32,6 +32,7 @@ import {
   parseSrt,
   resolvePreferredTranscript,
   scanProjectKeywords,
+  matchesKeywordTrackEvidence,
   searchTranscript,
   searchTranscriptOccurrences,
   segmentAtTime,
@@ -198,6 +199,33 @@ describe("deterministic project keyword scanning", () => {
         }),
       ]),
     );
+    for (const evidence of result.artifact.occurrences[0]!.evidence) {
+      const track = baseInput.tracks.find(
+        (track) => track.track.id === evidence.trackId,
+      )!;
+      const alias = baseInput.aliases.find(
+        (alias) => alias.aliasId === evidence.aliasId,
+      )!;
+      const target = {
+        aliasPhrase: alias.phrase,
+        segmentIds: evidence.segmentIds,
+        seekMs: evidence.startMs,
+        timingPrecision: evidence.timingPrecision,
+      };
+      expect(matchesKeywordTrackEvidence(track, target)).toBe(true);
+      expect(
+        matchesKeywordTrackEvidence(track, {
+          ...target,
+          seekMs: target.seekMs + 1,
+        }),
+      ).toBe(false);
+      expect(
+        matchesKeywordTrackEvidence(track, {
+          ...target,
+          segmentIds: [ids.keyword],
+        }),
+      ).toBe(false);
+    }
     expect(result.sha256).toMatch(/^[a-f0-9]{64}$/u);
   });
 
