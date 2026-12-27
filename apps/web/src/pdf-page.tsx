@@ -13,8 +13,10 @@ import {
 } from "./pdf-reader-controls.tsx";
 import {
   firstPdfTextInView,
-  pdfInkBlend,
+  pdfInkBlends,
   pdfInkClip,
+  pdfInkRuns,
+  pdfInkSlices,
   pdfMatchGeometry,
   pdfMatchScroll,
   pdfTextInView,
@@ -238,41 +240,52 @@ export function PdfPage({
     if (!source || !source.width || !source.height) return;
     const ownerDocument = original.ownerDocument;
     const scale = source.width / pageElement.getBoundingClientRect().width;
-    // Sample every keyword's rectangle in one small read of the page.
-    const [tileWidth, tileHeight, columns] = [48, 8, 16];
+    // Sample every keyword in one small read of the page: a strip each, eight
+    // rows high and four columns to a slice, with its line laid left to right.
+    const [stripHeight, perSlice, sheetWidth] = [8, 4, 1024];
+    let [x, y] = [0, 0];
+    const strips = rects.map((rect) => {
+      const { vertical, count } = pdfInkSlices(rect);
+      const width = count === 1 ? stripHeight : count * perSlice;
+      if (x + width > sheetWidth) [x, y] = [0, y + stripHeight];
+      const strip = { rect, vertical, count, width, x, y };
+      x += width;
+      return strip;
+    });
     const samples = ownerDocument.createElement("canvas");
-    samples.width = tileWidth * columns;
-    samples.height = tileHeight * Math.ceil(rects.length / columns);
+    samples.width = sheetWidth;
+    samples.height = y + stripHeight;
     const sampler = samples.getContext("2d", { willReadFrequently: true });
     if (!sampler) return;
     sampler.imageSmoothingEnabled = false;
-    const tile = (i: number) =>
-      [
-        (i % columns) * tileWidth,
-        Math.floor(i / columns) * tileHeight,
-        tileWidth,
-        tileHeight,
-      ] as const;
-    rects.forEach(({ left, top, width, height }, i) =>
+    const groups = new Map<PdfInkBlend, PageRect[]>();
+    for (const { rect, vertical, width, x, y } of strips) {
+      if (vertical) sampler.setTransform(0, 1, 1, 0, x, y);
+      else sampler.setTransform(1, 0, 0, 1, x, y);
       sampler.drawImage(
         source,
-        left * scale,
-        top * scale,
-        width * scale,
-        height * scale,
-        ...tile(i),
-      ),
-    );
-    const blends = new Map<PdfInkBlend, PageRect[]>();
-    rects.forEach((rect, i) => {
-      const blend = pdfInkBlend(sampler.getImageData(...tile(i)).data);
-      const group = blends.get(blend);
-      if (group) group.push(rect);
-      else blends.set(blend, [rect]);
-    });
+        rect.left * scale,
+        rect.top * scale,
+        rect.width * scale,
+        rect.height * scale,
+        0,
+        0,
+        vertical ? stripHeight : width,
+        vertical ? width : stripHeight,
+      );
+    }
+    for (const { rect, vertical, count, width, x, y } of strips) {
+      const { data } = sampler.getImageData(x, y, width, stripHeight);
+      const blends = pdfInkBlends(data, width, count);
+      for (const run of pdfInkRuns(rect, vertical, blends)) {
+        const group = groups.get(run.blend);
+        if (group) group.push(run.rect);
+        else groups.set(run.blend, [run.rect]);
+      }
+    }
     // Reinforce the original raster's ink horizontally, not the approximate
     // PDF.js text-layer glyphs. Most pages need only the one layer.
-    for (const [blend, group] of blends) {
+    for (const [blend, group] of groups) {
       const copy = ownerDocument.createElement("canvas");
       copy.width = source.width;
       copy.height = source.height;

@@ -13,10 +13,11 @@ export function longPdfFixture(pages = 300, banner = false) {
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   ];
   for (let page = 1; page <= pages; page++) {
-    // White words on black, then black words on pale yellow, over page 2.
+    // White words on black, black words on pale yellow, and black words that
+    // run from a grey highlight onto white paper, at the foot of page 2.
     const marks =
       banner && page === 2
-        ? " 0 g 40 60 400 40 re f 1 1 .6 rg 40 10 400 40 re f BT /F1 20 Tf 1 g 60 73 Td (Storm surge) Tj 0 g 0 -50 Td (Tidal flood) Tj ET"
+        ? " 0 g 40 60 400 40 re f 1 1 .6 rg 40 10 400 40 re f BT /F1 20 Tf 1 g 60 73 Td (Storm surge) Tj 0 g 0 -50 Td (Tidal flood) Tj ET .45 g 40 108 144 34 re f BT /F1 20 Tf 0 g 60 119 Td (Infrastructure policy) Tj ET"
         : "";
     const contents =
       page % 10 === 0

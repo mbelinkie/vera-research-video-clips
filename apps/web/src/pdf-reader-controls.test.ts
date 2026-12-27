@@ -14,8 +14,10 @@ import {
   localPdfRect,
   matchesForPdfPage,
   mergePdfMatches,
-  pdfInkBlend,
+  pdfInkBlends,
   pdfInkClip,
+  pdfInkRuns,
+  pdfInkSlices,
   pdfMatchGeometry,
   pdfMatchScroll,
 } from "./pdf-reader-geometry.ts";
@@ -165,20 +167,72 @@ it("anchors a split-item match to verified original UTF-16 nodes, and refuses st
   expect(get?.({ page: 2, start: 2, end: 9 })).toBeUndefined();
 });
 
-it("thickens keyword letters by darkening or lightening, whichever the letters are", () => {
-  const sample = (background: number[], ink: number[]) =>
-    Array.from({ length: 20 }, (_, i) => [
-      ...(i % 4 ? background : ink),
-      255,
-    ]).flat();
-  const [white, black] = [
-    [255, 255, 255],
-    [0, 0, 0],
-  ];
-  expect(pdfInkBlend(sample(white, black))).toBe("multiply");
-  expect(pdfInkBlend(sample(black, white))).toBe("lighten");
-  expect(pdfInkBlend(sample([20, 40, 90], [250, 240, 200]))).toBe("lighten");
-  expect(pdfInkBlend(sample([255, 255, 150], black))).toBe("darken");
+it("thickens keyword letters by darkening or lightening, whichever the letters nearby are", () => {
+  // Each part is so many slices of four columns, with a letter's stem in the
+  // second column, over eight rows. The top and bottom rows are clear.
+  const blends = (...parts: [number, number[], number[]][]) => {
+    const columns = parts.flatMap(([slices, background, ink]) =>
+      Array.from({ length: slices * 4 }, (_, i) => ({
+        background,
+        ink: i % 4 === 1 ? ink : background,
+      })),
+    );
+    const pixels = Array.from({ length: 8 }, (_, row) =>
+      columns.map(({ background, ink }) => [
+        ...(row > 0 && row < 7 ? ink : background),
+        255,
+      ]),
+    ).flat(2);
+    return pdfInkBlends(pixels, columns.length, columns.length / 4).join(" ");
+  };
+  const white = [255, 255, 255];
+  const black = [0, 0, 0];
+  const gray = [180, 180, 180];
+  const all = (blend: string, times: number) => Array(times).fill(blend);
+  expect(blends([6, white, black])).toBe(all("multiply", 6).join(" "));
+  expect(blends([6, black, white])).toBe(all("lighten", 6).join(" "));
+  expect(blends([6, [20, 40, 90], [250, 240, 200]])).toBe(
+    all("lighten", 6).join(" "),
+  );
+  expect(blends([6, [255, 255, 150], black])).toBe(all("darken", 6).join(" "));
+  // The background changes partway along the phrase, or the letters do too.
+  for (const [left, right] of [
+    [12, 5],
+    [5, 12],
+    [6, 6],
+  ] as const) {
+    expect(blends([left, gray, black], [right, white, black])).toBe(
+      [...all("darken", left), ...all("multiply", right)].join(" "),
+    );
+    expect(blends([left, black, white], [right, white, black])).toBe(
+      [...all("lighten", left), ...all("multiply", right)].join(" "),
+    );
+  }
+  expect(blends([1, black, white])).toBe("lighten");
+});
+it("cuts a keyword into slices along its line, and rejoins equal neighbours", () => {
+  const line = { left: 10, top: 20, width: 100, height: 20 };
+  expect(pdfInkSlices(line)).toEqual({ vertical: false, count: 20 });
+  expect(pdfInkSlices({ ...line, width: 20, height: 100 })).toEqual({
+    vertical: true,
+    count: 20,
+  });
+  // Too short to tell which way it runs.
+  expect(pdfInkSlices({ ...line, width: 15 }).count).toBe(1);
+  expect(
+    pdfInkRuns({ ...line, width: 80 }, false, [
+      "darken",
+      "darken",
+      "multiply",
+      "multiply",
+    ]),
+  ).toEqual([
+    { blend: "darken", rect: { left: 10, top: 20, width: 40, height: 20 } },
+    { blend: "multiply", rect: { left: 50, top: 20, width: 40, height: 20 } },
+  ]);
+  expect(pdfInkRuns(line, true, ["lighten", "lighten"])).toEqual([
+    { blend: "lighten", rect: line },
+  ]);
 });
 it("starts a keyboard selection at the first text in view by position, not by PDF text order", () => {
   // Ten-unit characters, twelve high: [text, left, top].

@@ -109,18 +109,70 @@ export function pdfInkClip(rects: readonly PageRect[]) {
 
 export type PdfInkBlend = "multiply" | "darken" | "lighten";
 
-/** How to thicken a keyword's letters without changing what is behind them,
- * from samples of its rectangle. Most of the samples are background. */
-export function pdfInkBlend(pixels: ArrayLike<number>): PdfInkBlend {
-  const light: number[] = [];
-  for (let i = 0; i + 3 < pixels.length; i += 4)
-    light.push(
-      0.299 * pixels[i]! + 0.587 * pixels[i + 1]! + 0.114 * pixels[i + 2]!,
+/** A keyword is thickened in short slices along its line, because what is
+ * behind it can change partway: a highlight that stops, or a dark cell. */
+export function pdfInkSlices({ width, height }: PageRect) {
+  const vertical = height > width;
+  const [along, across] = vertical ? [height, width] : [width, height];
+  // About four slices to a line's height. A box this short could be a line
+  // running either way, so it stays whole.
+  const count =
+    along < 2 * across
+      ? 1
+      : Math.min(256, Math.max(1, Math.round((along / across) * 4)));
+  return { vertical, count };
+}
+
+/** How to thicken the letters in each slice without changing what is behind
+ * them. `pixels` samples the keyword with its line running left to right. The
+ * background is the middle value of the slice and its near neighbours, since
+ * letters cover less than half of a line. The slice itself counts twice, so
+ * the background next door does not win at the edge between two. */
+export function pdfInkBlends(
+  pixels: ArrayLike<number>,
+  columns: number,
+  slices: number,
+): PdfInkBlend[] {
+  const wide = columns / slices;
+  const light: number[][] = Array.from({ length: slices }, () => []);
+  for (let i = 0; i * 4 + 3 < pixels.length; i++)
+    light[Math.floor((i % columns) / wide)]!.push(
+      0.299 * pixels[i * 4]! +
+        0.587 * pixels[i * 4 + 1]! +
+        0.114 * pixels[i * 4 + 2]!,
     );
-  const background = light.sort((a, b) => a - b)[light.length >> 1] ?? 255;
-  if (background >= 250) return "multiply"; // paper
-  const mean = light.reduce((sum, each) => sum + each, 0) / light.length;
-  return mean > background ? "lighten" : "darken";
+  return light.map((own, i) => {
+    const near = light
+      .slice(Math.max(0, i - 2), i + 3)
+      .concat([own])
+      .flat()
+      .sort((a, b) => a - b);
+    const background = near[near.length >> 1] ?? 255;
+    const ink = own.reduce((sum, each) => sum + each - background, 0);
+    if (ink > 0) return "lighten";
+    return background >= 250 ? "multiply" : "darken"; // 250 and up is paper
+  });
+}
+
+/** Join neighbouring slices that are thickened the same way. */
+export function pdfInkRuns(
+  { left, top, width, height }: PageRect,
+  vertical: boolean,
+  blends: readonly PdfInkBlend[],
+) {
+  const runs: { blend: PdfInkBlend; rect: PageRect }[] = [];
+  for (let from = 0, to = 0; from < blends.length; from = to) {
+    const blend = blends[from]!;
+    while (to < blends.length && blends[to] === blend) to++;
+    const [start, size] = [from / blends.length, (to - from) / blends.length];
+    runs.push({
+      blend,
+      rect: vertical
+        ? { left, top: top + height * start, width, height: height * size }
+        : { left: left + width * start, top, width: width * size, height },
+    });
+  }
+  return runs;
 }
 
 export function pdfMatchScroll(

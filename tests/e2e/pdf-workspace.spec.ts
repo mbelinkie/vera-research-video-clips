@@ -99,7 +99,11 @@ async function pdfWorkspaceScenario(
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
     if (readerCheck === "review") {
-      for (const label of ["storm surge", "tidal flood"]) {
+      for (const label of [
+        "storm surge",
+        "tidal flood",
+        "infrastructure policy",
+      ]) {
         const keyword = await cloud.inject({
           method: "POST",
           url: `/api/projects/${research}/keywords`,
@@ -622,11 +626,15 @@ async function pdfWorkspaceScenario(
         const plain = await light(words);
         await ink.evaluate((el) => (el.style.display = ""));
         const bold = await light(words);
-        expect(bold.corner).toEqual(plain.corner);
+        // Blending rounds; one level in 255 cannot be seen.
+        bold.corner.forEach((value, i) =>
+          expect(Math.abs(value - plain.corner[i]!)).toBeLessThanOrEqual(1),
+        );
         return bold.mean - plain.mean;
       };
       expect(await compare("Storm surge")).toBeGreaterThan(2);
       expect(await compare("Tidal flood")).toBeLessThan(-2);
+      expect(await compare("Infrastructure policy")).toBeLessThan(-2);
 
       // A role without a name is shown in the Library.
       await tabToReader();
