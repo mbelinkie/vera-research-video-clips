@@ -4,7 +4,7 @@ import {
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
 import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +67,7 @@ import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrate
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import { createAuthoringResearchApi } from "./authoring-research.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
@@ -608,6 +609,8 @@ describe("cloud API", () => {
     apps.add(cloud);
     const root = await mkdtemp(join(tmpdir(), "vera121-http-cut-"));
     let local: ReturnType<typeof createLocalAgent> | undefined;
+    let privateResearch:
+      ReturnType<typeof createAuthoringResearchApi> | undefined;
     try {
       const cloudUrl = await cloud.listen({ host: "127.0.0.1", port: 0 });
       const owner = {
@@ -743,13 +746,35 @@ describe("cloud API", () => {
       );
       const reader = new HttpProjectClipCatalog(cloudUrl);
       const exportDirectory = join(root, "exports");
+      const media = {
+        exportDirectory,
+        inspector: new FfprobeVideoInspector(),
+        renderer: new FfmpegVideoRangeRenderer(),
+        acquirer: {
+          acquireAuthorizedVideo: async ({
+            videoId,
+            scratchDirectory,
+          }: {
+            videoId: string;
+            scratchDirectory: string;
+          }) => {
+            const scratchPath = join(scratchDirectory, `video-${videoId}.mp4`);
+            await copyFile(source, scratchPath);
+            return {
+              videoId,
+              scratchPath,
+              format: "mp4" as const,
+              byteSize: (await stat(scratchPath)).size,
+              contentSha256: await hashMediaFile(scratchPath),
+            };
+          },
+        },
+      };
       local = createLocalAgent({
         cutLoggedClips: (input) =>
           cutLoggedClips(input, {
+            ...media,
             catalog: reader,
-            exportDirectory,
-            inspector: new FfprobeVideoInspector(),
-            renderer: new FfmpegVideoRangeRenderer(),
             transcripts: {
               getVerifiedTracks: async ({ clip, authorization }) => {
                 const response = await fetch(
@@ -764,22 +789,6 @@ describe("cloud API", () => {
                   english: tracks.english,
                   transcriptVersionId: tracks.transcriptVersionId,
                   ...(tracks.original ? { original: tracks.original } : {}),
-                };
-              },
-            },
-            acquirer: {
-              acquireAuthorizedVideo: async ({ videoId, scratchDirectory }) => {
-                const scratchPath = join(
-                  scratchDirectory,
-                  `video-${videoId}.mp4`,
-                );
-                await copyFile(source, scratchPath);
-                return {
-                  videoId,
-                  scratchPath,
-                  format: "mp4",
-                  byteSize: (await stat(scratchPath)).size,
-                  contentSha256: await hashMediaFile(scratchPath),
                 };
               },
             },
@@ -881,7 +890,75 @@ describe("cloud API", () => {
         state: "unavailable",
         reason: "bytes_unverifiable",
       });
+
+      const secret = "synthetic shared front-door secret";
+      const privateExports = join(root, "authoring-exports");
+      privateResearch = createAuthoringResearchApi({
+        catalog,
+        database: asCloudDatabase(database),
+        secret,
+        cutMedia: { ...media, exportDirectory: privateExports },
+      });
+      const privateUrl = await privateResearch.listen({
+        host: "127.0.0.1",
+        port: 0,
+      });
+      const body = JSON.stringify({
+        personId: owner.userId,
+        admissionGeneration: "0",
+        issuedAt: Date.now(),
+      });
+      const proof = createHmac("sha256", secret)
+        .update("vera-authoring-research/v1\n")
+        .update(body)
+        .digest("base64url");
+      const exchange = await fetch(
+        privateUrl + "/internal/authoring/v1/credential",
+        {
+          method: "POST",
+          body,
+          headers: {
+            "content-type": "application/json",
+            "x-vera-authoring-proof": proof,
+          },
+        },
+      );
+      expect(exchange.status, await exchange.text()).toBe(204);
+      const authorization = `Bearer ${exchange.headers.get("x-vera-research-credential")}`;
+      const workspace = await fetch(
+        `${privateUrl}/api/projects/${project.id}/videos/${projectVideo.id}/transcript?preferredLanguage=en`,
+        { headers: { authorization } },
+      );
+      expect(workspace.status, await workspace.clone().text()).toBe(200);
+      expect(await workspace.json()).toMatchObject({
+        projectId: project.id,
+        catalogVideoId: projectVideo.id,
+        catalogState: "active_verified",
+        english: { track: { id: transcript.track.id } },
+      });
+      const authoringCut = (expectedClipVersion: number) =>
+        fetch(privateUrl + clipsPath + "/cut", {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body: JSON.stringify({
+            clipIds: [revised.id],
+            expectedClipVersion,
+            authorizationConfirmed: true,
+          }),
+        });
+      expect((await authoringCut(first.version)).status).toBe(422);
+      const exact = await authoringCut(revised.version);
+      expect(exact.status, await exact.clone().text()).toBe(200);
+      expect(await exact.json()).toMatchObject({
+        clips: [
+          {
+            clipId: revised.id,
+            folder: join(privateExports, `${revised.id}-v${revised.version}`),
+          },
+        ],
+      });
     } finally {
+      await privateResearch?.close();
       await local?.close();
       await cloud.close();
       apps.delete(cloud);

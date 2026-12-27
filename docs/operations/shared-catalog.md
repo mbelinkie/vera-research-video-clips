@@ -5,6 +5,11 @@ and Authoring (`stt_authoring`). Shared mode is **off**. Nothing in this file ha
 been run on the Producer's Mac, and nothing here turns it on. One setting will:
 `PILOT_SHARED_CATALOG=on`.
 
+Research's credential listener for Authoring (#2055) is off when
+`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. The listener binds to
+`127.0.0.1` on its own port and uses the existing `front-door.secret`.
+Authoring's private Research origin is configured separately.
+
 ## What each operation promises
 
 All four stop and drain both services first, under one fence. They live in

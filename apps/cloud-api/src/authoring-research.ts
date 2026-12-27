@@ -1,0 +1,369 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { AuthenticationError, AuthorizationError } from "@research-video/auth";
+import {
+  CatalogConflictError,
+  type SharedProjectCatalog,
+} from "@research-video/catalog";
+import type { AppConfig } from "@research-video/config";
+import {
+  TranscriptWorkspaceResponseSchema,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
+import type { CloudDatabase } from "@research-video/db-cloud";
+import {
+  createFullVideoAcquirer,
+  FfmpegVideoRangeRenderer,
+  FfprobeVideoInspector,
+} from "@research-video/media";
+import { z } from "zod";
+import { safeClipCutMessage } from "../../local-agent/src/app.ts";
+import {
+  cutLoggedClips,
+  type ClipCutterDependencies,
+} from "../../local-agent/src/clip-cutter.ts";
+import { ClipSourceDisabledError } from "../../local-agent/src/clip-cut-runtime.ts";
+import { createCloudApi, type CloudApiDependencies } from "./app.ts";
+
+const credentialPath = "/internal/authoring/v1/credential";
+const project = "/api/projects/:projectId";
+const cutPath = `${project}/clips/cut`;
+const transcriptPath = `${project}/videos/:videoId/transcript`;
+const pageRevision = `${project}/pages/:pageId/revisions/:revision`;
+const savedPage = `${project}/saved-pages/:savedPageId`;
+const picture = `${project}/library-reference-pictures/:ownerKind/:ownerId`;
+// Matched route templates, not path prefixes. Mirrors the read-only client
+// in Script to Timeline #2215, including its exact Page and picture reads.
+const reads = new Set([
+  "/api/projects",
+  "/api/authoring/projects/:projectId/clip-catalog",
+  `${project}/members`,
+  `${project}/clips/:clipId`,
+  `${project}/items`,
+  `${project}/items/:itemId`,
+  `${project}/sources/:sourceId`,
+  `${project}/audio/:sourceId`,
+  `${project}/audio/:sourceId/playback`,
+  `${project}/stills/:itemId/assets`,
+  `${project}/stills/:itemId/assets/:role`,
+  `${project}/sources/:sourceId/extension-captures`,
+  `${project}/extension-captures/:captureId/assets/:role`,
+  picture,
+  `${picture}/:role`,
+  `${project}/sources/:sourceId/page`,
+  pageRevision,
+  `${pageRevision}/raster`,
+  `${pageRevision}/pdf-representation`,
+  `${pageRevision}/pdf-representation/artifacts/:artifactId`,
+  savedPage,
+  `${savedPage}/words`,
+  `${savedPage}/strips/:index`,
+  transcriptPath,
+]);
+
+const proofWindowMs = 5_000;
+const credentialLifetimeMs = 30_000;
+const ProofClaims = z.strictObject({
+  personId: z.uuid(),
+  admissionGeneration: z.string().regex(/^(0|[1-9][0-9]{0,18})$/u),
+  issuedAt: z.number().int().nonnegative(),
+});
+const ProjectParams = z.object({ projectId: z.uuid().optional() });
+const ExactCut = z.strictObject({
+  clipIds: z.tuple([z.uuid()]),
+  authorizationConfirmed: z.literal(true),
+  expectedClipVersion: z.number().int().positive(),
+});
+
+type Admission = Pick<
+  z.infer<typeof ProofClaims>,
+  "personId" | "admissionGeneration"
+>;
+type Credential = Admission & { expiresAt: number };
+type CutMedia = Omit<ClipCutterDependencies, "catalog" | "transcripts">;
+
+export function authoringCutMedia(config: AppConfig): CutMedia | undefined {
+  const acquirer = createFullVideoAcquirer({
+    mode: config.exportSourceProvider,
+    ytDlpPath: config.ytDlpPath,
+  });
+  if (!acquirer) return undefined;
+  return {
+    acquirer,
+    inspector: new FfprobeVideoInspector({ executable: config.ffprobePath }),
+    renderer: new FfmpegVideoRangeRenderer({
+      executable: config.ffmpegPath,
+      ffprobe: config.ffprobePath,
+    }),
+    exportDirectory: config.clipExportDir,
+  };
+}
+
+async function activeTracks(
+  catalog: SharedProjectCatalog,
+  actor: AuthenticatedActor,
+  projectId: string,
+  videoId: string,
+) {
+  const bundle = await catalog.getActiveTranscript(actor, projectId, videoId);
+  const youtubeVideoId = bundle.manifest.videoId;
+  const tracks = await catalog.readPublishedClipEvidenceTracks(
+    actor,
+    projectId,
+    youtubeVideoId,
+  );
+  if (bundle.transcriptVersionId !== tracks.transcriptVersionId)
+    throw new CatalogConflictError(
+      "The active transcript changed during the read.",
+    );
+  return { bundle, youtubeVideoId, tracks };
+}
+
+export function createAuthoringResearchApi({
+  database,
+  secret,
+  cutMedia,
+  now = Date.now,
+  ...dependencies
+}: Pick<
+  CloudApiDependencies,
+  "catalog" | "sharedAdmission" | "localArtifacts"
+> & {
+  database: Pick<CloudDatabase, "query">;
+  secret: string;
+  cutMedia?: CutMedia | undefined;
+  now?: () => number;
+}) {
+  const { catalog } = dependencies;
+  // Authoring shares this host clock. Refusing proofs from before startup
+  // keeps a restart from reopening the previous listener's replay window.
+  const startedAt = now();
+  const usedProofs = new Map<string, number>();
+  const credentials = new Map<string, Credential>();
+  const refused = () =>
+    new AuthenticationError("Research credential was refused.");
+
+  const checkAdmission = async (
+    { personId, admissionGeneration }: Admission,
+    projectId?: string,
+  ) => {
+    const { rows } = await database.query<{ external_subject: string }>(
+      `SELECT u.external_subject FROM public.users u
+       WHERE u.id = $1 AND u.admission_generation::text = $2
+         AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND EXISTS (SELECT 1 FROM public.project_members m WHERE m.user_id = u.id
+                     AND ($3::uuid IS NULL OR m.project_id = $3))`,
+      [personId, admissionGeneration, projectId ?? null],
+    );
+    const person = rows[0];
+    if (!person) throw new AuthorizationError("Research access was refused.");
+    return { userId: personId, externalSubject: person.external_subject };
+  };
+
+  const bearer = (authorization: string | undefined) => {
+    const token = /^Bearer ([A-Za-z0-9_-]{43})$/u.exec(
+      authorization ?? "",
+    )?.[1];
+    const credential = token && credentials.get(token);
+    if (!credential || credential.expiresAt <= now()) throw refused();
+    return credential;
+  };
+  const app = createCloudApi({
+    ...dependencies,
+    authenticate: (request) =>
+      checkAdmission(
+        bearer(request.headers.authorization),
+        ProjectParams.parse(request.params ?? {}).projectId,
+      ),
+    async ingressGuard(request) {
+      const route = request.routeOptions.url;
+      const role = (request.params as { role?: string } | undefined)?.role;
+      if (
+        request.hostname !== "127.0.0.1" ||
+        request.headers.origin !== undefined
+      )
+        throw new AuthorizationError("Private Research request was refused.");
+      if (request.method === "POST" && route === credentialPath) return;
+      if (
+        (request.method === "POST" && route === cutPath) ||
+        (request.method === "GET" &&
+          route &&
+          reads.has(route) &&
+          (route !== `${project}/extension-captures/:captureId/assets/:role` ||
+            role === "top") &&
+          (route !== `${project}/stills/:itemId/assets/:role` ||
+            role === "thumbnail"))
+      ) {
+        // Refuse unauthenticated callers before reading a body or taking a lease.
+        bearer(request.headers.authorization);
+        return;
+      }
+      throw Object.assign(new Error("Not found."), { statusCode: 404 });
+    },
+  });
+
+  app.register(async (exchange) => {
+    exchange.removeContentTypeParser("application/json");
+    exchange.addContentTypeParser(
+      "application/json",
+      { parseAs: "buffer" },
+      (_request, body, done) => done(null, body),
+    );
+    exchange.post(
+      credentialPath,
+      { bodyLimit: 1_024 },
+      async (request, reply) => {
+        const proof = request.headers["x-vera-authoring-proof"];
+        const body = request.body;
+        if (
+          typeof proof !== "string" ||
+          !/^[A-Za-z0-9_-]{43}$/u.test(proof) ||
+          !Buffer.isBuffer(body)
+        )
+          throw refused();
+        const expected = createHmac("sha256", secret)
+          .update("vera-authoring-research/v1\n")
+          .update(body)
+          .digest("base64url");
+        if (!timingSafeEqual(Buffer.from(proof), Buffer.from(expected)))
+          throw refused();
+        let input: unknown;
+        try {
+          input = JSON.parse(body.toString("utf8"));
+        } catch {
+          throw refused();
+        }
+        const parsed = ProofClaims.safeParse(input);
+        const time = now();
+        if (!parsed.success) throw refused();
+        const { issuedAt, ...admission } = parsed.data;
+        if (
+          issuedAt <= startedAt ||
+          issuedAt > time ||
+          time - issuedAt > proofWindowMs
+        )
+          throw refused();
+        for (const [key, until] of usedProofs)
+          if (until < time) usedProofs.delete(key);
+        if (usedProofs.has(proof)) throw refused();
+        // Reserve synchronously before the admission query, including concurrent replays.
+        usedProofs.set(proof, issuedAt + proofWindowMs);
+        await checkAdmission(admission);
+        const issued = now();
+        if (issued > issuedAt + proofWindowMs) throw refused();
+        for (const [key, { expiresAt }] of credentials)
+          if (expiresAt <= issued) credentials.delete(key);
+        const token = randomBytes(32).toString("base64url");
+        credentials.set(token, {
+          ...admission,
+          expiresAt: issued + credentialLifetimeMs,
+        });
+        return reply
+          .header("cache-control", "no-store")
+          .header("x-vera-research-credential", token)
+          .code(204)
+          .send();
+      },
+    );
+  });
+
+  app.get(transcriptPath, async (request, reply) => {
+    const { projectId, videoId } = z
+      .object({ projectId: z.uuid(), videoId: z.uuid() })
+      .parse(request.params);
+    const actor = await checkAdmission(
+      bearer(request.headers.authorization),
+      projectId,
+    );
+    const { youtubeVideoId, tracks } = await activeTracks(
+      catalog,
+      actor,
+      projectId,
+      videoId,
+    );
+    return reply.send(
+      TranscriptWorkspaceResponseSchema.parse({
+        schemaVersion: 1,
+        projectId,
+        catalogVideoId: videoId,
+        youtubeVideoId,
+        transcriptVersionId: tracks.transcriptVersionId,
+        source: "shared-store",
+        catalogState: "active_verified",
+        original: tracks.original,
+        english: tracks.english,
+        preferred: {
+          state: "ready",
+          source: "english",
+          transcript: tracks.english,
+        },
+      }),
+    );
+  });
+
+  app.post(cutPath, { bodyLimit: 1_024 }, async (request) => {
+    const { projectId } = z
+      .object({ projectId: z.uuid() })
+      .parse(request.params);
+    const actor = await checkAdmission(
+      bearer(request.headers.authorization),
+      projectId,
+    );
+    const body = ExactCut.parse(request.body);
+    if (!cutMedia) throw new ClipSourceDisabledError();
+    try {
+      const clips = await cutLoggedClips(
+        { projectId, ...body, authorization: request.headers.authorization! },
+        {
+          ...cutMedia,
+          catalog: {
+            getAuthorizedClip: ({ clipId }) =>
+              catalog.getClipCandidate(actor, projectId, clipId),
+            isRightsBasisConfirmed: async () =>
+              (await catalog.getProjectRightsBasis(actor, projectId)).state ===
+              "confirmed",
+          },
+          transcripts: {
+            async getVerifiedTracks({ clip, sourceLanguageClass }) {
+              const { bundle, youtubeVideoId, tracks } = await activeTracks(
+                catalog,
+                actor,
+                projectId,
+                clip.catalogVideoId,
+              );
+              if (
+                youtubeVideoId !== clip.video.youtubeVideoId ||
+                bundle.manifest.version !== clip.selection.transcriptVersion ||
+                (clip.video.sourceLanguage &&
+                  bundle.manifest.sourceLanguage.toLowerCase() !==
+                    clip.video.sourceLanguage.toLowerCase())
+              )
+                throw new CatalogConflictError(
+                  "The active transcript does not match the logged clip.",
+                );
+              const { english, original, transcriptVersionId } = tracks;
+              return {
+                english,
+                transcriptVersionId,
+                ...(original && sourceLanguageClass !== "confirmed_english"
+                  ? { original }
+                  : {}),
+              };
+            },
+          },
+        },
+      );
+      return { clips };
+    } catch (error) {
+      if (error instanceof Error && "statusCode" in error) throw error;
+      throw Object.assign(new Error(safeClipCutMessage(error)), {
+        statusCode: 422,
+        code: "clip_cut_failed",
+      });
+    }
+  });
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("cache-control", "no-store");
+    return payload;
+  });
+  return app;
+}
