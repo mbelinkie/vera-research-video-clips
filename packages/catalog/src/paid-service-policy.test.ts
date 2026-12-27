@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import type { CloudDatabase } from "@research-video/db-cloud";
 import {
   AccountPaidServicesSchema,
@@ -221,6 +222,7 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
         await a.registerUser(owner, "Owner");
         await a.registerUser(administrator, "Administrator");
         const project = await a.createProject(owner, { name: "CAS fixture" });
+        await confirmRightsBasis(a, owner, project.id);
         await first.query(
           "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'administrator')",
           [project.id, administrator.userId],

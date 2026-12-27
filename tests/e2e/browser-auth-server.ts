@@ -119,6 +119,7 @@ const codes = [
   "bob",
   "carol",
   "live276owner",
+  "rights335owner",
   "expiry622owner",
   "expiry622editor",
   "expiry772owner",

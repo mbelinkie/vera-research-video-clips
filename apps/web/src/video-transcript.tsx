@@ -37,6 +37,10 @@ import {
   type TranscriptText,
 } from "./lifted/video-transcript-values.ts";
 
+import {
+  keywordPhrasesFor,
+  type ProjectKeywordPhrase,
+} from "./project-keyword-phrases.ts";
 import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
 import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
@@ -94,7 +98,7 @@ export function VideoTranscript({
   /** Word times still on their way for these captions, or not coming. */
   timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
-  keywords: readonly string[];
+  keywords: readonly ProjectKeywordPhrase[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
   /** The playhead in seconds, and whether the player is playing. */
@@ -129,6 +133,12 @@ export function VideoTranscript({
   const alternateText = useMemo(
     () => (alternate ? transcriptText(alternate) : undefined),
     [alternate],
+  );
+  // Follows the track on screen, so the original marks its own phrases.
+  const language = shown?.track.language;
+  const phrases = useMemo(
+    () => keywordPhrasesFor(keywords, language),
+    [keywords, language],
   );
   if (load.state !== "ready") {
     const status =
@@ -212,7 +222,7 @@ export function VideoTranscript({
           ? undefined
           : capture
       }
-      keywords={keywords}
+      keywords={phrases}
       clips={clips}
       userId={userId}
       ph={ph}
