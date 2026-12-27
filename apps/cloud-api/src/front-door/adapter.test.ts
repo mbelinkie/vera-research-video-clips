@@ -704,7 +704,7 @@ describe("every Authoring address", () => {
     expect(f.authoring.seen).toEqual([]);
   });
 
-  it("carries a dictionary removal through to Authoring's project check", async () => {
+  it("lets a project member remove a dictionary word and refuses a non-member", async () => {
     const words = new Set([dictionaryWord]);
     const authoring = await standIn({
       respond: ({ method, url, claims }) => {
@@ -723,12 +723,12 @@ describe("every Authoring address", () => {
     });
     const f = await frontDoor({ authoring });
     await f.start();
-    const headers = f.headers(f.signIn(), true);
+    const path = `${dictionaryWords}/${encodedWord}`;
     const refused = await send(
       f.port,
       "DELETE",
-      `/authoring/projects/${other}/dictionary/words/${encodedWord}`,
-      headers,
+      path,
+      f.headers(f.signIn("two"), true),
     );
     expect(refused.status).toBe(403);
     expect(words.has(dictionaryWord)).toBe(true);
@@ -736,8 +736,8 @@ describe("every Authoring address", () => {
     const removed = await send(
       f.port,
       "DELETE",
-      `${dictionaryWords}/${encodedWord}`,
-      headers,
+      path,
+      f.headers(f.signIn(), true),
     );
     expect(removed.status).toBe(200);
     expect(JSON.parse(removed.body)).toEqual({
