@@ -4,6 +4,21 @@ import { expect, it, vi } from "vitest";
 
 it.each([
   { kind: "pdf", actions: ["pdf"], message: "" },
+  {
+    kind: "page",
+    actions: [],
+    message: "You don't have a project to save to yet",
+    projects: [],
+  },
+  {
+    kind: "page",
+    actions: [],
+    message: "Choose a project.",
+    projects: [
+      { id: "one", name: "One" },
+      { id: "two", name: "Two" },
+    ],
+  },
   { kind: "page", actions: ["page"], message: "" },
   { kind: "quote", actions: ["quote"], message: "" },
   { kind: "youtube", actions: ["youtube-moment", "youtube"], message: "" },
@@ -15,7 +30,7 @@ it.each([
   { kind: "local-pdf", actions: [], message: "Add this file in Research." },
 ])(
   "offers only actions for $kind and actual shortcuts",
-  async ({ kind, actions, message }) => {
+  async ({ kind, actions, message, projects }) => {
     const html = await readFile(
       new URL("../popup.html", import.meta.url),
       "utf8",
@@ -32,9 +47,25 @@ it.each([
       disabled: tag.includes("disabled"),
       addEventListener: vi.fn(),
     }));
-    const nodes = new Map<string, { textContent: string; hidden: boolean }>();
+    const nodes = new Map<
+      string,
+      {
+        textContent: string;
+        hidden: boolean;
+        value: string;
+        replaceChildren: () => void;
+        add: () => void;
+      }
+    >();
     const node = (id: string) => {
-      if (!nodes.has(id)) nodes.set(id, { textContent: "", hidden: true });
+      if (!nodes.has(id))
+        nodes.set(id, {
+          textContent: "",
+          hidden: true,
+          value: "",
+          replaceChildren() {},
+          add() {},
+        });
       return nodes.get(id)!;
     };
     const sendMessage = vi.fn(async () => ({
@@ -43,7 +74,16 @@ it.each([
       title: "Fixture article",
       selection: "Selected words",
     }));
-    runInNewContext(script, {
+    runInNewContext(script.replace(/^import [\s\S]*?;\s*/u, ""), {
+      connection: async () => ({
+        origin: "https://vera.example",
+        key: "fixture",
+      }),
+      gateway: async () => projects ?? [{ id: "one", name: "Editorial" }],
+      rememberedProject: async () => "",
+      rememberProject: async () => {},
+      Option: class {},
+      URL,
       document: { querySelector: node, querySelectorAll: () => buttons },
       chrome: {
         runtime: { sendMessage },
@@ -70,6 +110,7 @@ it.each([
     );
     expect(node("#status").textContent).toBe(message);
     expect(node("#source-title").textContent).toBe("Fixture article");
+    expect(node("#new-project").hidden).toBe(projects?.length !== 0);
     expect(node("#selected-words").hidden).toBe(kind !== "quote");
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
       type: "vera.capture.toolbar-state",

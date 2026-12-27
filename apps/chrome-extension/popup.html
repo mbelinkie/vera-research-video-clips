@@ -31,6 +31,9 @@
         margin-top: 10px;
         white-space: pre-wrap;
       }
+      [hidden] {
+        display: none !important;
+      }
       a {
         display: inline-block;
         margin-top: 8px;
@@ -41,6 +44,11 @@
     <h1>VERA</h1>
     <button type="button" data-kind="quote" hidden disabled>Log quote</button>
     <button type="button" data-kind="page" hidden disabled>Save page</button>
+    <label id="project-field" hidden
+      >Project
+      <select id="project"></select
+    ></label>
+    <a id="new-project" target="_blank" hidden rel="noopener">New project…</a>
     <p id="source-title"></p>
     <p id="selected-words" hidden></p>
     <p id="shortcuts"></p>
@@ -55,6 +63,6 @@
       VERA checks the current tab’s type. Choose what to save.
     </p>
     <a href="options.html" target="_blank">Connection and privacy settings</a>
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

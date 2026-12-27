@@ -77,7 +77,7 @@ byId("disconnect").onclick = async () => {
     } catch (error) {
       if (!error.message.startsWith("Connect the extension")) throw error;
     }
-    await chrome.storage.local.remove("connection");
+    await chrome.storage.local.remove(["connection", "lastCaptureProject"]);
     const host = new URL(saved.origin);
     await chrome.permissions.remove({
       origins: [host.protocol + "//" + host.hostname + "/*"],

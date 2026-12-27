@@ -46,6 +46,7 @@ async function runConfirmation(
     captureResponses?: Array<unknown | Error>;
     formStore?: Map<string, string>;
     freshId?: string;
+    lastProject?: string;
   } = {},
 ) {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
@@ -59,6 +60,7 @@ async function runConfirmation(
   const captures: unknown[] = [];
   const formStore = options.formStore ?? new Map<string, string>();
   const close = vi.fn();
+  const rememberProject = vi.fn(async () => {});
   const byId = (id: string) => {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id)!;
@@ -120,7 +122,7 @@ async function runConfirmation(
   );
   await runInNewContext(
     script
-      .replace(/^import .*?;\s*/u, "")
+      .replace(/^import [\s\S]*?;\s*/u, "")
       .replace("void load();\n", "load();\n"),
     {
       document: { getElementById: byId, createElement: () => element() },
@@ -145,13 +147,30 @@ async function runConfirmation(
         },
       },
       connection: async () => paired,
+      rememberedProject: async (
+        _paired: unknown,
+        list: Array<{ id: string }>,
+      ) =>
+        list.some((p) => p.id === options.lastProject)
+          ? options.lastProject
+          : "",
+      rememberProject,
       gateway,
     },
   );
   await vi.waitFor(() =>
     expect(byId("status").textContent).toContain("Connected"),
   );
-  return { byId, gateway, captures, sendMessage, requestId, formStore, close };
+  return {
+    byId,
+    gateway,
+    captures,
+    sendMessage,
+    requestId,
+    formStore,
+    close,
+    rememberProject,
+  };
 }
 
 it("prefills and explicitly clears a general YouTube reason", async () => {
@@ -736,4 +755,19 @@ it("clears a pending form and explicitly discards the capture before closing on 
   expect(fixture.formStore.size).toBe(0);
   expect(fixture.close).toHaveBeenCalledOnce();
   expect(fixture.captures).toHaveLength(0);
+});
+
+it("preselects the remembered writable project but permits changing it", async () => {
+  const projects = [
+    { id: "one", name: "One" },
+    { id: "two", name: "Two" },
+  ];
+  const fixture = await runConfirmation({ projects, lastProject: "two" });
+  expect(fixture.byId("project").value).toBe("two");
+  fixture.byId("project").value = "one";
+  fixture.byId("project").onchange!();
+  expect(fixture.rememberProject).toHaveBeenCalledWith(
+    expect.objectContaining({ origin: "https://vera.example" }),
+    "one",
+  );
 });

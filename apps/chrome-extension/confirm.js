@@ -1,4 +1,9 @@
-import { connection, gateway } from "./connect.js";
+import {
+  connection,
+  gateway,
+  rememberedProject,
+  rememberProject,
+} from "./connect.js";
 
 const byId = (id) => document.getElementById(id);
 const names = {
@@ -336,6 +341,7 @@ note.oninput = () => {
   if (activeProjectId) noteDrafts.set(activeProjectId, note.value);
 };
 projects.onchange = () => {
+  if (paired && projects.value) void rememberProject(paired, projects.value);
   if (draft?.kind !== "youtube") {
     persistForm();
     return;
@@ -449,9 +455,10 @@ async function load() {
     if (!list.length) throw new Error("Your account has no writable projects.");
     const preferred = list.some((project) => project.id === previousProject)
       ? previousProject
-      : list.length === 1 && !restoredProjectId
-        ? list[0].id
-        : "";
+      : previousProject
+        ? ""
+        : (await rememberedProject(paired, list)) ||
+          (list.length === 1 ? list[0].id : "");
     restoredProjectId = "";
     projects.value = preferred;
     if (draft.kind === "youtube") {
@@ -647,6 +654,7 @@ byId("save").onsubmit = async (event) => {
         : body,
       paired.key,
     );
+    await rememberProject(paired, projectId);
     await releaseCapture();
     const reused = receipt.sourceDisposition === "reused";
     const link = byId("open-source");

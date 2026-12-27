@@ -73,3 +73,45 @@ export async function gateway(origin, path, body, key) {
   }
   return response.json();
 }
+
+// Scope this convenience preference to the paired server and installation key.
+// Never copy the key itself into preferences, and never trust a preference as
+// authorization: callers must resolve the ID in the current writable list.
+async function preferenceScope(paired) {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(paired.key)),
+  );
+  return (
+    paired.origin +
+    ":" +
+    Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+export async function rememberedProject(paired, list) {
+  try {
+    const scope = await preferenceScope(paired);
+    const { lastCaptureProject } =
+      await chrome.storage.local.get("lastCaptureProject");
+    if (
+      lastCaptureProject?.scope === scope &&
+      list.some((project) => project.id === lastCaptureProject.id)
+    )
+      return lastCaptureProject.id;
+  } catch {
+    // Storage is a convenience only.
+  }
+  return "";
+}
+
+export async function rememberProject(paired, id) {
+  if (!id) return;
+  try {
+    const scope = await preferenceScope(paired);
+    const current = await connection();
+    if (current?.origin === paired.origin && current?.key === paired.key)
+      await chrome.storage.local.set({ lastCaptureProject: { scope, id } });
+  } catch {
+    // Do not prevent a save if preferences cannot be written.
+  }
+}
