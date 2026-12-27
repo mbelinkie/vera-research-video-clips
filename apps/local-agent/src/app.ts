@@ -106,6 +106,7 @@ import {
   MaxWebPageHtmlBytes,
   MaxAudioBytes,
   AudioAssetManifestSchema,
+  AudioSpeechTranscriptSchema,
   LocalOperationFailureSchema,
   LocalRuntimeDrainResultSchema,
   LocalRuntimeQuiescenceSchema,
@@ -209,6 +210,8 @@ import {
   registerLocalFileRoutes,
   type LocalFileDependencies,
 } from "./local-files.ts";
+import { requestLocalFileCloud } from "./local-files.ts";
+import { runAudioTranscriptJob } from "./audio-transcript-job.ts";
 
 import { LocalOriginalRelinkMessage } from "./export-storage-preflight.ts";
 
@@ -790,10 +793,16 @@ export function createLocalAgent(
   if (dependencies?.audioSpeech) {
     const { cloudOrigin, transcribe } = dependencies.audioSpeech;
     const { desktopSession } = dependencies;
+    const transcribing = new Set<AbortController>();
+    app.addHook("preClose", async () => {
+      for (const job of transcribing) job.abort();
+    });
     const contexts = new WeakMap<
       FastifyRequest,
       {
         sourceId: string;
+        projectId: string;
+        authorization: string;
         sha256: string;
         durationMs: number;
         origin: "file" | "url";
@@ -860,6 +869,8 @@ export function createLocalAgent(
               );
             contexts.set(request, {
               sourceId,
+              projectId,
+              authorization,
               sha256:
                 manifest.origin.kind === "file"
                   ? manifest.origin.originalSha256
@@ -885,16 +896,72 @@ export function createLocalAgent(
             );
           const abort = new AbortController();
           const cancel = () => abort.abort();
-          reply.raw.once("close", cancel);
+          // The desktop app stops work itself, as at sign-out. A browser page
+          // goes away whenever someone opens Authoring, so there the claim
+          // keeps the work going until it is refused or this agent stops.
+          if (desktopSession) reply.raw.once("close", cancel);
+          transcribing.add(abort);
           try {
             reply.header("Cache-Control", "private, no-store");
-            return await transcribe!(
-              context.sourceId,
-              request.body,
-              context.durationMs,
-              abort.signal,
-            );
+            const bytes = request.body;
+            const path = `/api/projects/${context.projectId}/audio/${context.sourceId}/transcript`;
+            const { retry } = z
+              .object({ retry: z.enum(["true", "false"]).optional() })
+              .parse(request.query);
+            const status = await runAudioTranscriptJob({
+              cloud: (suffix, schema, signal, method, body) =>
+                requestLocalFileCloud(
+                  { cloudOrigin },
+                  fetch,
+                  context.authorization,
+                  path + suffix,
+                  schema,
+                  signal,
+                  method,
+                  body,
+                ),
+              identity: {
+                origin: context.origin,
+                audioSha256: context.sha256,
+                durationMs: context.durationMs,
+              },
+              retry: retry === "true",
+              signal: abort.signal,
+              verify: async (signal) => {
+                signal.throwIfAborted();
+                if (
+                  createHash("sha256").update(bytes).digest("hex") !==
+                  context.sha256
+                )
+                  throw new LibraryAudioSpeechError(
+                    409,
+                    "Audio no longer matches the source.",
+                  );
+              },
+              recognize: (signal) =>
+                transcribe!(
+                  context.sourceId,
+                  bytes,
+                  context.durationMs,
+                  signal,
+                ),
+            });
+            if (status.state === "ready") {
+              const ready = await requestLocalFileCloud(
+                { cloudOrigin },
+                fetch,
+                context.authorization,
+                path,
+                z.object({
+                  transcript: AudioSpeechTranscriptSchema.nullable(),
+                }),
+                abort.signal,
+              );
+              if (ready.transcript) return ready.transcript;
+            }
+            return status;
           } finally {
+            transcribing.delete(abort);
             reply.raw.off("close", cancel);
           }
         },

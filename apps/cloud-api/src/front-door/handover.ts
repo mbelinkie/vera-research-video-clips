@@ -6,6 +6,7 @@ import { readPilotPeopleToken } from "../pilot-operations.ts";
 
 export const FRONT_DOOR_HEADER = "x-vera-front-door";
 export const SESSION_ENDED_PATH = "/front-door/session-ended";
+const ITEM_USE_PATH = "/front-door/library-item-use";
 
 export type Handover = {
   method: string;
@@ -16,7 +17,8 @@ export type Handover = {
   expiresAt: number;
 } & (
   | { kind: "http" | "upgrade"; personId: string; csrfToken: string }
-  /** Page files and "this session has ended" speak for no person. */
+  /** Page files, "this session has ended" and "is this item used?" speak for
+   * no person. */
   | { kind: "asset" | "control" }
 );
 
@@ -89,6 +91,71 @@ export function askAuthoring(
     );
     outgoing.on("timeout", () => outgoing.destroy());
     outgoing.on("error", () => done("unreachable"));
+    outgoing.end();
+  });
+}
+
+/** Does any script use this Library item (#1058)? Undefined unless Authoring
+ * itself says yes or no: silence, a refusal or an older version is not "no". */
+export function askItemUse(
+  port: number,
+  secret: string,
+  itemId: string,
+): Promise<boolean | undefined> {
+  const path = `${ITEM_USE_PATH}?item=${itemId}`;
+  const statement = signHandover(secret, {
+    kind: "control",
+    method: "POST",
+    path,
+    issuedAt: Date.now(),
+    sessionId: authoringSessionId("library item use"),
+    expiresAt: Date.now() + 30_000,
+  });
+  return new Promise((done) => {
+    const outgoing = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method: "POST",
+        agent: false,
+        // The whole answer, not only its silences: the item stays locked.
+        signal: AbortSignal.timeout(5_000),
+        headers: {
+          host: `127.0.0.1:${port}`,
+          [FRONT_DOOR_HEADER]: statement,
+        },
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (part: string) => {
+          body += part;
+          if (body.length > 1_024) outgoing.destroy();
+        });
+        response.once("error", () => done(undefined));
+        response.once("close", () => done(undefined));
+        response.once("end", () => {
+          if (
+            response.statusCode !== 200 ||
+            body.length > 1_024 ||
+            !isAuthoringAnswer(
+              secret,
+              statement,
+              response.headers[ANSWER_HEADER],
+            )
+          )
+            return done(undefined);
+          try {
+            const { used } = JSON.parse(body) as { used?: unknown };
+            done(typeof used === "boolean" ? used : undefined);
+          } catch {
+            done(undefined);
+          }
+        });
+      },
+    );
+    outgoing.on("error", () => done(undefined));
     outgoing.end();
   });
 }

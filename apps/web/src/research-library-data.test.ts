@@ -6,13 +6,15 @@ import {
 } from "@research-video/contracts";
 import {
   createResearchSource,
-  deleteLibraryQuote,
+  deleteLibraryItem,
   jsonWrite,
   catalogPageReader,
   listAllItems,
   readSourceSnapshot,
   readItemSnapshot,
   catalogDetailReader,
+  keptItemReason,
+  ResearchRequestError,
   ResearchScopeError,
   listSources,
   readItemCount,
@@ -421,7 +423,7 @@ describe("Library quote deletion", () => {
     const request = vi
       .fn()
       .mockResolvedValue(new Response(null, { status: 204 }));
-    await deleteLibraryQuote(request, quote, signal);
+    await deleteLibraryItem(request, quote, signal);
     expect(request).toHaveBeenCalledWith(
       `/api/projects/${projectId}/items/${quote.id}`,
       {
@@ -433,8 +435,8 @@ describe("Library quote deletion", () => {
       undefined,
     );
     request.mockResolvedValue(new Response(null, { status: 200 }));
-    await expect(deleteLibraryQuote(request, quote, signal)).rejects.toThrow(
-      "Unexpected quote deletion status",
+    await expect(deleteLibraryItem(request, quote, signal)).rejects.toThrow(
+      "Unexpected item deletion status",
     );
     request.mockResolvedValue(
       Response.json(
@@ -449,24 +451,37 @@ describe("Library quote deletion", () => {
       ),
     );
     await expect(
-      deleteLibraryQuote(request, quote, signal),
+      deleteLibraryItem(request, quote, signal),
     ).rejects.toMatchObject({ status: 409 });
   });
 
-  it("never sends a delete for another item kind or an already aborted intent", async () => {
-    const request = vi.fn();
-    const clip = LibraryItemSchema.parse({
-      ...quote,
-      kind: "clip",
-      content: { startMs: 0, endMs: 1000 },
-    });
-    await expect(deleteLibraryQuote(request, clip, signal)).rejects.toThrow(
-      "Only quotes",
-    );
+  it("sends the same delete for a clip, still or audio item, and nothing once aborted (#1058)", async () => {
+    const request = vi
+      .fn()
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    for (const [kind, content] of [
+      ["clip", { startMs: 0, endMs: 1000 }],
+      ["still", {}],
+      ["audio", { startMs: 0, endMs: 1000 }],
+    ] as const) {
+      const item = LibraryItemSchema.parse({ ...quote, kind, content });
+      await deleteLibraryItem(request, item, signal);
+    }
+    expect(request).toHaveBeenCalledTimes(3);
     await expect(
-      deleteLibraryQuote(request, quote, AbortSignal.abort()),
+      deleteLibraryItem(request, quote, AbortSignal.abort()),
     ).rejects.toThrow();
-    expect(request).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("says why an item was kept only when hiding it would still work (#1058)", () => {
+    const why = (code: string, status = 409) =>
+      keptItemReason(new ResearchRequestError(status, "Server", code), "clip");
+    expect(why("library_item_in_use")).toContain("A script uses this clip");
+    expect(why("library_item_exported")).toContain("has been exported");
+    expect(why("library_item_use_unknown", 503)).toContain("couldn’t check");
+    expect(why("conflict")).toBeUndefined();
+    expect(keptItemReason(new Error("Offline"), "clip")).toBeUndefined();
   });
 });
 

@@ -1941,6 +1941,10 @@
           "1280x800": "#F1280",
           "1024x768": "#F1024"
         },
+        "frameHeight": {
+          "1280x800": 737.9375,
+          "1024x768": 701.9375
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -1987,6 +1991,10 @@
         "frame": {
           "1280x800": "#F1280",
           "1024x768": "#F1024"
+        },
+        "frameHeight": {
+          "1280x800": 737.9375,
+          "1024x768": 701.9375
         },
         "window": {
           "width": 1600,
@@ -3208,7 +3216,7 @@
       },
       "app": {
         "state": "source-audio",
-        "selector": "#card-audio",
+        "selector": ".audio-form",
         "setup": []
       },
       "routes": []

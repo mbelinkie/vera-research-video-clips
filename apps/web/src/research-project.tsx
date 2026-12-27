@@ -33,6 +33,7 @@ import {
   projectPath,
   readResearch,
   researchRequest,
+  setSourceHidden,
   ResearchScopeError,
   ResearchRequestError,
   type ResearchAuth,
@@ -50,10 +51,12 @@ import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
-import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
-import { AudioWorkspace } from "./audio-workspace.tsx";
+import {
+  useAudioTranscriptController,
+  type AudioTranscriptController,
+} from "./audio-transcript-controller.ts";
 import { desktopBridge } from "./api-client.ts";
 import {
   offlineVideoTarget,
@@ -108,6 +111,11 @@ import {
 import { VeraLoading } from "./vera-logo.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
+const AudioWorkspace = lazy(() =>
+  import("./audio-workspace.tsx").then(({ AudioWorkspace }) => ({
+    default: AudioWorkspace,
+  })),
+);
 const PdfWorkspace = lazy(() =>
   import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
     default: PdfWorkspace,
@@ -127,6 +135,7 @@ export function ResearchProject({
   localImport,
   canWrite,
   viewer = false,
+  audioTranscriptRunner,
   canHide = false,
   tab,
   sourceId,
@@ -159,6 +168,8 @@ export function ResearchProject({
   canWrite: boolean;
   /** The member's role is Viewer, not merely unconfirmed yet. */
   viewer?: boolean;
+  /** The Mac app's own runner, which keeps going while Authoring is open. */
+  audioTranscriptRunner?: AudioTranscriptController | undefined;
   /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
@@ -188,14 +199,26 @@ export function ResearchProject({
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const audioTarget =
+    openTarget?.kind === "audio_selection" ? openTarget : undefined;
   const sourceTarget =
-    openTarget?.kind === "local_clip" ? undefined : openTarget;
+    openTarget?.kind === "local_clip" || openTarget?.kind === "audio_selection"
+      ? undefined
+      : openTarget;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
   );
+  const ownTranscripts = useAudioTranscriptController(
+    request,
+    projectId,
+    userId,
+    canWrite && !audioTranscriptRunner,
+    localImport,
+  );
+  const audioTranscripts = audioTranscriptRunner ?? ownTranscripts;
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
   const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
@@ -1037,7 +1060,9 @@ export function ResearchProject({
           className={
             framed || earlyPlayback
               ? "research-source-workspace research-source-workspace--video"
-              : "research-source-workspace"
+              : source?.kind === "audio"
+                ? "research-source-workspace research-source-workspace--audio"
+                : "research-source-workspace"
           }
           aria-label="Source workspace"
         >
@@ -1048,32 +1073,34 @@ export function ResearchProject({
               <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
                 {sourceTitle(framed)}
               </h2>
-              <FramedSourceHead
-                request={request}
-                projectId={projectId}
-                source={framed}
-                canWrite={canWrite}
-                pending={pendingReasonFor(
-                  pendingWhy,
-                  request,
-                  projectId,
-                  framed.id,
-                )}
-                onBack={onCloseSource}
-                onSaved={bump}
-                onResolved={() =>
-                  setPendingWhy((current) =>
-                    resolvePendingReason(
-                      current,
-                      request,
-                      projectId,
-                      framed.id,
-                    ),
-                  )
-                }
-              />
+              {framed.kind !== "web_page" && (
+                <FramedSourceHead
+                  request={request}
+                  projectId={projectId}
+                  source={framed}
+                  canWrite={canWrite}
+                  pending={pendingReasonFor(
+                    pendingWhy,
+                    request,
+                    projectId,
+                    framed.id,
+                  )}
+                  onBack={onCloseSource}
+                  onSaved={bump}
+                  onResolved={() =>
+                    setPendingWhy((current) =>
+                      resolvePendingReason(
+                        current,
+                        request,
+                        projectId,
+                        framed.id,
+                      ),
+                    )
+                  }
+                />
+              )}
             </>
-          ) : (
+          ) : source?.kind !== "audio" ? (
             <div className="section-heading research-source-heading">
               <button type="button" onClick={onCloseSource}>
                 Back to Sources
@@ -1103,7 +1130,7 @@ export function ResearchProject({
               )}
               {textSizeControl}
             </div>
-          )}
+          ) : null}
           {(sourceState.error || refusedDetails) && (
             <p role="alert">
               {refusedDetails ?? sourceState.error}{" "}
@@ -1168,8 +1195,8 @@ export function ResearchProject({
                   />
                 </label>
                 <p>
-                  Copy your address or apply it in Details after reviewing the
-                  saved citation.
+                  Copy your address or apply it in Source details after
+                  reviewing the saved citation.
                 </p>
                 <button
                   type="button"
@@ -1193,6 +1220,17 @@ export function ResearchProject({
               canWrite={canWrite}
               refresh={refresh}
               onSourceChange={sourceChanged}
+              pendingReason={pendingReasonFor(
+                pendingWhy,
+                request,
+                projectId,
+                source.id,
+              )}
+              onReasonResolved={() =>
+                setPendingWhy((current) =>
+                  resolvePendingReason(current, request, projectId, source.id),
+                )
+              }
               onBackToSources={onCloseSource}
               onLogged={bump}
               onCaptureCrop={chooseCaptureCrop}
@@ -1227,7 +1265,7 @@ export function ResearchProject({
                   : undefined
               }
               records={sourceRecords}
-              comments={
+              comments={(onOpen) => (
                 <div className="research-toolbar">
                   <SourceDiscussion
                     key={JSON.stringify([projectId, source.id, userId])}
@@ -1237,10 +1275,11 @@ export function ResearchProject({
                     sourceId={source.id}
                     refresh={refresh}
                     onChanged={bump}
+                    onOpen={onOpen}
                   />
                   {textSizeControl}
                 </div>
-              }
+              )}
             />
           )}
           {videoSourceId && (
@@ -1390,23 +1429,38 @@ export function ResearchProject({
             </>
           )}
           {source?.kind === "audio" && (
-            <AudioWorkspace
-              key={source.id}
-              request={request}
-              source={source}
-              canWrite={canWrite}
-              userId={userId}
-              refreshFromProject={refresh}
-              localSpeech={localImport}
-              file={
-                localAudio?.sourceId === source.id ? localAudio.file : undefined
-              }
-              onRelinked={(file) =>
-                setLocalAudio({ sourceId: source.id, file })
-              }
-              onSourceChange={sourceChanged}
-              onLogged={bump}
-            />
+            <Suspense fallback={<VeraLoading>Loading sound…</VeraLoading>}>
+              <AudioWorkspace
+                key={source.id}
+                onBack={onCloseSource}
+                headingRef={sourceHeading}
+                onHide={
+                  canHide
+                    ? async (signal) => {
+                        await setSourceHidden(request, source, true, signal);
+                        bump();
+                        onCloseSource();
+                      }
+                    : undefined
+                }
+                openSelection={audioTarget}
+                transcriptController={audioTranscripts}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                userId={userId}
+                refreshFromProject={refresh}
+                file={
+                  localAudio?.sourceId === source.id
+                    ? localAudio.file
+                    : undefined
+                }
+                onRelinked={(file) =>
+                  setLocalAudio({ sourceId: source.id, file })
+                }
+                onLogged={bump}
+              />
+            </Suspense>
           )}
           {source &&
             (source.kind === "image" || source.kind === "local_video") &&
@@ -1440,6 +1494,17 @@ export function ResearchProject({
                 onEdit={(quote) =>
                   openManualQuote({ sourceId: source.id, quote })
                 }
+                onLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== source.id ||
+                    item.kind !== "quote"
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
               />
             </Suspense>
           )}
@@ -1573,21 +1638,6 @@ function FramedSourceHead({
     onSaved,
     onResolved,
   );
-  if (
-    source.kind === "web_page" &&
-    !(
-      "extraction" in source.details &&
-      source.details.extraction?.status === "ready"
-    )
-  )
-    return (
-      <WebPageFailedHead
-        title={sourceTitle(source)}
-        kind={sourceKinds[source.kind]}
-        onBack={onBack}
-        head={head}
-      />
-    );
   return (
     <VideoSourceHead
       title={sourceTitle(source)}

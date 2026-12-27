@@ -23,6 +23,7 @@ import { pdfProcessor } from "@research-video/media/pdf-documents";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   pdfFixture,
+  restrictedPdfFixture,
   scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
@@ -282,6 +283,50 @@ it("refuses an oversized scanned page before publishing a PDF source", async () 
   expect(sources.json()).toEqual([]);
 });
 
+it("publishes and retains an owner-password-only PDF with object streams", async () => {
+  const owner = await user("Restricted PDF owner");
+  const base = await project(owner);
+  const bytes = restrictedPdfFixture();
+  const imported = await upload(base, owner, "restricted-pdf", bytes);
+  expect(imported.statusCode, imported.body).toBe(201);
+  const source = imported.json<{ id: string }>();
+  expect(source).toMatchObject({ kind: "pdf", details: { pageCount: 3 } });
+  const document = await cloud.inject({
+    url: `${base}/pdfs/${source.id}/document`,
+    headers: auth(owner),
+  });
+  expect(document.statusCode, document.body).toBe(200);
+  expect(document.rawPayload).toEqual(bytes);
+  expect(document.headers.etag).toBe(
+    `"${createHash("sha256").update(bytes).digest("hex")}"`,
+  );
+}, 30_000);
+
+it("refuses a PDF requiring a user password before publishing a source", async () => {
+  const owner = await user("Password PDF owner");
+  const base = await project(owner);
+  const rejected = await upload(
+    base,
+    owner,
+    "password-pdf",
+    restrictedPdfFixture("user-password"),
+  );
+  expect(rejected.statusCode, rejected.body).toBe(422);
+  expect(rejected.json()).toMatchObject({
+    error: {
+      code: "invalid_pdf",
+      message: "Password-protected PDFs cannot be imported.",
+      retryable: false,
+    },
+  });
+  const sources = await cloud.inject({
+    url: `${base}/sources`,
+    headers: auth(owner),
+  });
+  expect(sources.statusCode, sources.body).toBe(200);
+  expect(sources.json()).toEqual([]);
+});
+
 it("distinguishes historical PDFs without retained documents from other missing assets", async () => {
   const owner = await user("Historical PDF owner");
   const viewer = await user("Historical PDF viewer");
@@ -462,6 +507,303 @@ it("authorizes URL import before downloading and reads the retained PDF without 
   const replay = await add(owner);
   expect(replay.statusCode, replay.body).toBe(201);
   expect(replay.json()).toMatchObject({ id: source.id });
+});
+
+it("replays a saved PDF URL after the origin disappears and rejects mismatched retries", async () => {
+  const owner = await user("PDF lost reply");
+  const outsider = await user("PDF outsider");
+  const viewer = await user("PDF retry viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const url = "https://example.org/retry.pdf";
+  const payload = { url: url + "#page=2", idempotencyKey: "lost-pdf-reply" };
+  const add = (actor: string, fields = payload) =>
+    cloud.inject({
+      method: "POST",
+      url: `${base}/pdfs/from-url`,
+      headers: auth(actor),
+      payload: fields,
+    });
+  publicPdfReader.mockClear();
+  transport.request.mockClear();
+  processor.validate.mockClear();
+  try {
+    const first = await add(owner);
+    expect(first.statusCode, first.body).toBe(201);
+    const saved = first.json<{ id: string; version: number }>();
+    // Independently reconstruct the pre-fix persisted fingerprint.
+    const oldFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify([
+          `pdf:${createHash("sha256").update(pdf).digest("hex")}`,
+          {
+            kind: "pdf",
+            idempotencyKey: payload.idempotencyKey,
+            bibliography: { url: { value: url, state: "automatic" } },
+            details: { pageCount: 3 },
+          },
+        ]),
+      )
+      .digest("hex");
+    const receipt = await database.query(
+      "SELECT create_fingerprint FROM library_sources WHERE id=$1",
+      [saved.id],
+    );
+    expect(receipt.rows).toEqual([{ create_fingerprint: oldFingerprint }]);
+    const pins = () =>
+      database.query(
+        "SELECT * FROM library_pdf_documents WHERE project_id=$1",
+        [base.split("/").pop()],
+      );
+    const original = (await pins()).rows;
+    expect(original).toHaveLength(1);
+    const objectPrefix = `projects/${base.split("/").pop()}/library/pdfs/`;
+    const objects = await store.list(objectPrefix);
+    expect(objects).toHaveLength(1);
+
+    transport.request.mockImplementation(async () =>
+      transportResponse({ status: 404 }),
+    );
+    const replay = await add(owner);
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toEqual(first.json());
+    expect(
+      (await add(owner, { ...payload, url: "https://example.org/other.pdf" }))
+        .statusCode,
+    ).toBe(409);
+    for (const actor of [viewer, outsider]) {
+      const denied = await add(actor);
+      const unknown = await add(actor, {
+        ...payload,
+        idempotencyKey: "unknown",
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json()).toEqual(unknown.json());
+    }
+    expect(publicPdfReader).toHaveBeenCalledTimes(1);
+    expect(transport.request).toHaveBeenCalledTimes(1);
+    expect(processor.validate).toHaveBeenCalledTimes(1);
+
+    const retained = await cloud.inject({
+      url: `${base}/pdfs/${saved.id}/document`,
+      headers: auth(owner),
+    });
+    expect(retained.statusCode, retained.body).toBe(200);
+    expect(retained.rawPayload).toEqual(pdf);
+    expect((await pins()).rows).toEqual(original);
+    expect(await store.list(objectPrefix)).toEqual(objects);
+    // The receipt is not permission to return an unavailable retained document.
+    const get = store.getBounded.bind(store);
+    const corrupt = vi
+      .spyOn(store, "getBounded")
+      .mockImplementation(async (...args) => {
+        const object = await get(...args);
+        return object
+          ? { ...object, bytes: new Uint8Array(object.bytes.length) }
+          : object;
+      });
+    try {
+      expect((await add(owner)).statusCode).toBe(503);
+      expect(publicPdfReader).toHaveBeenCalledTimes(1);
+    } finally {
+      corrupt.mockRestore();
+    }
+    expect(
+      (
+        await cloud.inject({ url: base + "/sources", headers: auth(owner) })
+      ).json(),
+    ).toHaveLength(1);
+    expect(
+      (await add(owner, { ...payload, idempotencyKey: "fresh-key" }))
+        .statusCode,
+    ).toBe(422);
+  } finally {
+    transport.request.mockImplementation(async () => transportResponse());
+  }
+});
+
+it("returns the committed PDF URL winner when concurrent downloads differ", async () => {
+  const owner = await user("PDF race owner");
+  const base = await project(owner);
+  const projectId = base.split("/").pop()!;
+  const payload = {
+    url: "https://example.org/race.pdf",
+    idempotencyKey: "race-pdf",
+  };
+  const add = () =>
+    cloud.inject({
+      method: "POST",
+      url: base + "/pdfs/from-url",
+      headers: auth(owner),
+      payload,
+    });
+  let signal!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    signal = resolve;
+  });
+  const resume = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const changed = pdfFixture("Concurrent changed document.");
+  transport.request.mockResolvedValueOnce(transportResponse());
+  processor.validate.mockImplementationOnce(async (...args) => {
+    signal();
+    await resume;
+    return pdfProcessor.validate(...args);
+  });
+  transport.request.mockResolvedValueOnce(transportResponse({ body: changed }));
+  const first = add().then((response) => response);
+  try {
+    await Promise.race([
+      entered,
+      first.then((response) => {
+        throw new Error("First PDF finished before download: " + response.body);
+      }),
+    ]);
+    const winner = await add();
+    expect(winner.statusCode, winner.body).toBe(201);
+    release();
+    const loser = await first;
+    expect(loser.statusCode, loser.body).toBe(201);
+    expect(loser.json()).toEqual(winner.json());
+    const id = winner.json<{ id: string }>().id;
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_sources WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([{ id }]);
+    expect(
+      (
+        await database.query(
+          "SELECT source_id FROM library_pdf_documents WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([{ source_id: id }]);
+    const retained = await cloud.inject({
+      url: base + "/pdfs/" + id + "/document",
+      headers: auth(owner),
+    });
+    expect(retained.statusCode, retained.body).toBe(200);
+    expect(retained.rawPayload).toEqual(changed);
+    expect(
+      await store.list(`projects/${projectId}/library/pdfs/`),
+    ).toHaveLength(1);
+  } finally {
+    release();
+    await first;
+    transport.request.mockReset();
+    transport.request.mockImplementation(async () => transportResponse());
+  }
+});
+
+it("scopes PDF URL receipts to actor and project and ignores editable bibliography", async () => {
+  const owner = await user("PDF scoped owner");
+  const peer = await user("PDF scoped peer");
+  const base = await project(owner);
+  const other = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(peer)),
+    base,
+    "researcher",
+  );
+  const payload = {
+    url: "https://example.org/scoped.pdf",
+    idempotencyKey: "scoped-pdf",
+  };
+  const add = (path: string, actor: string, key = payload.idempotencyKey) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/pdfs/from-url",
+      headers: auth(actor),
+      payload: { ...payload, idempotencyKey: key },
+    });
+  publicPdfReader.mockClear();
+  const first = await add(base, owner);
+  expect(first.statusCode, first.body).toBe(201);
+  const id = first.json<{ id: string }>().id;
+  const edited = await cloud.inject({
+    method: "PATCH",
+    url: base + "/sources/" + id,
+    headers: auth(owner),
+    payload: {
+      expectedVersion: 1,
+      bibliography: {
+        title: { value: "Edited PDF", state: "confirmed" },
+        url: { value: "https://example.org/edited.pdf", state: "confirmed" },
+      },
+    },
+  });
+  expect(edited.statusCode, edited.body).toBe(200);
+  const replay = await add(base, owner);
+  expect(replay.statusCode, replay.body).toBe(201);
+  expect(replay.json()).toEqual(edited.json());
+  expect(publicPdfReader).toHaveBeenCalledTimes(1);
+  const ids = new Set([id]);
+  for (const [path, actor] of [
+    [base, peer],
+    [other, owner],
+  ] as const) {
+    const result = await add(path, actor);
+    expect(result.statusCode, result.body).toBe(201);
+    ids.add(result.json<{ id: string }>().id);
+  }
+  expect(ids.size).toBe(3);
+  const projectId = base.split("/").pop()!;
+  const member = await database.query<{ version: number }>(
+    "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [projectId, peer],
+  );
+  const demoted = await cloud.inject({
+    method: "PATCH",
+    url: base + "/members/" + peer,
+    headers: auth(owner),
+    payload: { role: "viewer", expectedVersion: member.rows[0]!.version },
+  });
+  expect(demoted.statusCode, demoted.body).toBe(204);
+  expect((await add(base, peer)).statusCode).toBe(403);
+  // Bypass the HTTP hook to prove that the catalog independently checks
+  // the current membership before touching a known receipt.
+  const direct = new SharedProjectCatalog(database, store).library;
+  await expect(
+    direct.replayPdfUrlImport(
+      { userId: peer, externalSubject: "fixture:" + peer },
+      projectId,
+      payload.url,
+      payload.idempotencyKey,
+    ),
+  ).rejects.toMatchObject({ statusCode: 403 });
+  const ordinary = await cloud.inject({
+    method: "POST",
+    url: base + "/sources",
+    headers: auth(owner),
+    payload: {
+      kind: "web_page",
+      idempotencyKey: "web-key",
+      bibliography: {
+        url: { value: "https://example.org/web", state: "confirmed" },
+      },
+      details: { submittedUrl: "https://example.org/web" },
+    },
+  });
+  expect(ordinary.statusCode, ordinary.body).toBe(201);
+  expect((await add(base, owner, "web-key")).statusCode).toBe(409);
+  expect((await upload(base, owner, "file-key")).statusCode).toBe(201);
+  expect((await add(base, owner, "file-key")).statusCode).toBe(409);
+  expect((await upload(base, owner, payload.idempotencyKey)).statusCode).toBe(
+    409,
+  );
+  expect(publicPdfReader).toHaveBeenCalledTimes(3);
 });
 
 async function pairedPdfClient(owner: string) {

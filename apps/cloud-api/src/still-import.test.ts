@@ -228,7 +228,7 @@ describe("direct still publication (migrated catalog)", () => {
           otherPng,
           provenance,
         ),
-      ).rejects.toMatchObject({ statusCode: 409 });
+      ).resolves.toEqual(first);
       expect(
         (
           await db.query(

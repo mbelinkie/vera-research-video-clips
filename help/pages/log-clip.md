@@ -9,3 +9,12 @@ related: library, first-clip
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+In a Sound source, mark In and Out, optionally select transcript words, and
+give the clip a name. You can also add a speaker, Topics and notes. You can log
+time ranges while a transcript is pending or if no speech was detected.
+Use the waveform overview and zoom buttons to inspect the selection. Play a
+logged clip with its play button without changing the new clip’s bounds.
+If the original recording is missing, the shared preview has limited playback;
+use **Find the file…** to reconnect an identical original when you have write
+access before logging another clip. Existing transcripts and logged clips remain available.

@@ -31,15 +31,14 @@ export async function api(context, app) {
   };
 }
 
-/** Start the host with the local video, and invite the readers. */
-export async function startVideoHost(browser) {
-  const app = await startAppHost("local-video");
+/** Sign in project members and let each accept a real invitation. */
+export async function inviteFixtureMembers(browser, app, roles) {
   const project = `/projects/${app.sampleProject}`;
   const owner = await newAppContext(browser, app);
   const contexts = [owner];
   try {
     const asOwner = await api(owner, app);
-    for (const role of ["viewer", "editor"]) {
+    for (const role of roles) {
       const context = await newAppContext(browser, app, `shell-${role}`);
       contexts.push(context);
       const member = await api(context, app);
@@ -56,25 +55,47 @@ export async function startVideoHost(browser) {
         idempotencyKey: randomUUID(),
       });
     }
-    return app;
-  } catch (error) {
-    await app.stop();
-    throw error;
   } finally {
     for (const context of contexts) await context.close();
   }
 }
 
+export async function startVideoHost(browser, roles = ["viewer", "editor"]) {
+  const app = await startAppHost("local-video");
+  try {
+    await inviteFixtureMembers(browser, app, roles);
+    return app;
+  } catch (error) {
+    await app.stop();
+    throw error;
+  }
+}
+
 /** An isolated host where the Producer releases the queued transcript. */
-export async function startPendingVideoHost() {
+export async function startPendingVideoHost(browser, role) {
   const app = await startAppHost("transcript-pending");
-  return {
-    ...app,
-    async releaseTranscript(context) {
-      const asOwner = await api(context, app);
-      await asOwner("POST", "/fixture/release-transcript");
-    },
-  };
+  let owner;
+  try {
+    if (role === "viewer") await inviteFixtureMembers(browser, app, ["viewer"]);
+    owner = await newAppContext(browser, app);
+    const asOwner = await api(owner, app);
+    return {
+      ...app,
+      asOwner,
+      releaseTranscript: () => asOwner("POST", "/fixture/release-transcript"),
+      async stop() {
+        try {
+          await owner.close();
+        } finally {
+          await app.stop();
+        }
+      },
+    };
+  } catch (error) {
+    await owner?.close();
+    await app.stop();
+    throw error;
+  }
 }
 
 // Serialized into the page. A player that keeps real time and paints nothing:
@@ -232,7 +253,7 @@ function installDesktopRenderer(origin) {
   };
 }
 
-/** One signed-in page: `role` is producer, editor or viewer. */
+/** One signed-in page, as the Producer or an invited project member. */
 export async function openAppPage(
   browser,
   app,

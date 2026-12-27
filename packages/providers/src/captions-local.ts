@@ -138,6 +138,15 @@ export function createCaptionProvider(
     : undefined;
 }
 
+/** Running YouTube's player script only unlocks media, and takes 10 seconds or
+ * more. Without it yt-dlp stops asking its usual first client, the only one of
+ * the two that lists a children's video's own captions, so both are named. */
+const CAPTIONS_ONLY = [
+  "--no-js-runtimes",
+  "--extractor-args",
+  "youtube:player_client=tv_samsung,visionos",
+];
+
 export class YtDlpCaptionProvider implements CaptionProvider {
   readonly #executable: string;
   readonly #runner: CommandRunner;
@@ -164,6 +173,7 @@ export class YtDlpCaptionProvider implements CaptionProvider {
         "--no-config",
         "--no-playlist",
         "--skip-download",
+        ...CAPTIONS_ONLY,
         "--print",
         "%(language|-)s\t%(subtitles|-)l\t%(automatic_captions|-)l",
         "--no-warnings",
@@ -272,6 +282,7 @@ export class YtDlpCaptionProvider implements CaptionProvider {
           "--no-config",
           "--no-playlist",
           "--skip-download",
+          ...CAPTIONS_ONLY,
           track.kind === "manual" ? "--write-subs" : "--write-auto-subs",
           track.kind === "manual" ? "--no-write-auto-subs" : "--no-write-subs",
           "--sub-langs",
