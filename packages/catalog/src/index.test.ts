@@ -4135,6 +4135,151 @@ describe("project local processing policy", () => {
     ).toBe("1");
   });
 
+  it.each(["approve", "reject", "withdraw"] as const)(
+    "#1033 resolves an old suggestion by ID when reviewed history exceeds the catalog limit (%s)",
+    async (action) => {
+      const { catalog, database, store } = await authorityCatalog(
+        () => new Date("2026-01-01T00:00:00Z"),
+      );
+      const owner = authorityActor("1033-owner");
+      const researcher = authorityActor("1033-researcher");
+      await catalog.registerUser(owner, "History Owner", "history_owner");
+      await catalog.registerUser(
+        researcher,
+        "History Researcher",
+        "history_researcher",
+      );
+      const project = await catalog.createProject(owner, {
+        name: "Long suggestion history",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        researcher.userId,
+        "researcher",
+      );
+      const pending = await catalog.suggestProjectKeyword(
+        researcher,
+        project.id,
+        {
+          proposedLabel: "Old coast",
+          language: "en",
+          phrase: "Old coast",
+          rationale: "Retained context",
+          idempotencyKey: "1033-create-old",
+        },
+      );
+      if (pending.resolution === "already_approved")
+        throw new Error("Expected pending");
+      const id = pending.suggestion.id;
+      await database.query(
+        `INSERT INTO project_keyword_suggestions
+          (id, project_id, proposed_label, language, phrase, normalized_phrase,
+           state, version, proposed_by, reviewed_by, reviewed_at, created_at, updated_at)
+         SELECT gen_random_uuid(), $1, 'Newer filler ' || n, 'en',
+           'Newer filler ' || n, 'newer filler ' || n,
+           'rejected', 2, $2, $3, '2026-01-02T00:00:00Z'::timestamptz,
+           '2026-01-02T00:00:00Z'::timestamptz,
+           '2026-01-02T00:00:00Z'::timestamptz
+         FROM generate_series(1, 201) AS n`,
+        [project.id, researcher.userId, owner.userId],
+      );
+      const before = await catalog.listProjectKeywords(owner, project.id);
+      expect(before.suggestions).toHaveLength(200);
+      expect(before.suggestions[0]?.id).toBe(id);
+      const key = "1033-resolve-old";
+      const reason = "Decided after newer suggestions";
+      const base = {
+        expectedSuggestionVersion: 1,
+        reason,
+        idempotencyKey: key,
+      };
+      const run = (service: SharedProjectCatalog) =>
+        action === "withdraw"
+          ? service.withdrawProjectKeywordSuggestion(
+              researcher,
+              project.id,
+              id,
+              base,
+            )
+          : service.reviewProjectKeywordSuggestion(owner, project.id, id, {
+              ...base,
+              action,
+              expectedKeywordSetVersion: before.keywordSetVersion,
+            });
+      const result = await run(catalog);
+      const state =
+        action === "approve"
+          ? "approved"
+          : action === "reject"
+            ? "rejected"
+            : "withdrawn";
+      expect(result).toMatchObject({
+        projectId: project.id,
+        keywordSetVersion:
+          before.keywordSetVersion + (action === "approve" ? 1 : 0),
+        suggestion: {
+          id,
+          projectId: project.id,
+          state,
+          version: 2,
+          normalizedPhrase: "old coast",
+          rationale: "Retained context",
+          proposedBy: {
+            userId: researcher.userId,
+            handle: "history_researcher",
+          },
+          ...(action === "withdraw"
+            ? {
+                withdrawnBy: { userId: researcher.userId },
+                withdrawReason: reason,
+              }
+            : { reviewedBy: { userId: owner.userId }, reviewReason: reason }),
+        },
+      });
+      if (action === "approve") {
+        expect(result).toMatchObject({
+          keyword: { label: "Old coast" },
+          alias: { language: "en", normalizedPhrase: "old coast" },
+        });
+      } else {
+        expect(result).not.toHaveProperty("keyword");
+        expect(result).not.toHaveProperty("alias");
+      }
+      const after = await catalog.listProjectKeywords(owner, project.id);
+      expect(after.suggestions).toHaveLength(200);
+      expect(after.suggestions.some((entry) => entry.id === id)).toBe(false);
+      expect(after.keywordSetVersion).toBe(result.keywordSetVersion);
+      expect(after.keywords).toHaveLength(action === "approve" ? 1 : 0);
+      expect(
+        (
+          await database.query(
+            "SELECT state, version FROM project_keyword_suggestions WHERE project_id = $1 AND id = $2",
+            [project.id, id],
+          )
+        ).rows,
+      ).toEqual([{ state, version: 2 }]);
+      // Fresh service instance proves receipt comes from storage, not process cache.
+      expect(await run(new SharedProjectCatalog(database, store))).toEqual(
+        result,
+      );
+      const receipts = await database.query(
+        "SELECT response_json FROM project_keyword_commands WHERE project_id = $1 AND actor_id = $2 AND idempotency_key = $3",
+        [
+          project.id,
+          action === "withdraw" ? researcher.userId : owner.userId,
+          key,
+        ],
+      );
+      expect(receipts.rows).toEqual([{ response_json: result }]);
+      expect(
+        (await catalog.listProjectKeywords(owner, project.id))
+          .keywordSetVersion,
+      ).toBe(result.keywordSetVersion);
+    },
+  );
+
   it("withdraws own suggestions and maintains disabled keyword vocabulary with optimistic receipts", async () => {
     const { catalog, database } = await authorityCatalog();
     const owner = authorityActor("maintenance-owner");
