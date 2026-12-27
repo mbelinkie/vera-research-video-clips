@@ -371,6 +371,7 @@ it("restricts keys to the originating extension and writable projects, refusing 
       url: pageAddress,
       metadata: {},
       quote: { text: "Synthetic quote" },
+      topics: ["News", "Editorial"],
     },
   );
   expect(created.statusCode, created.body).toBe(201);
@@ -382,9 +383,19 @@ it("restricts keys to the originating extension and writable projects, refusing 
     sourceId: null,
     quoteCount: 0,
   });
+  const topicLookup = (id: string, search = "") =>
+    post(gateway + "/projects/" + id + "/capture-topics", client, { search });
+  expect((await topicLookup(owned.id)).json()).toEqual(["Editorial", "News"]);
+  expect((await topicLookup(owned.id, "NEWS")).json()).toEqual(["News"]);
   for (const { id } of [viewer, foreign]) {
     gatewayError(
       await pageLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+    gatewayError(
+      await topicLookup(id),
       403,
       projectDenied,
       "project_access_denied",

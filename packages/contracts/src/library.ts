@@ -1028,6 +1028,7 @@ export const ExtensionDraftSchema = z.discriminatedUnion("kind", [
     title: TitleSchema,
     altText: TextSchema.max(2000).optional(),
     credit: BibliographyFields.credit.shape.value.optional(),
+    topics: TopicsSchema.optional(),
     data: encodedBytes(20 * 1024 * 1024),
     mimeType: StillImageMimeSchema,
   }),

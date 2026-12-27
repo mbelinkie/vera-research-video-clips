@@ -9,6 +9,9 @@ type FakeElement = {
   checked: boolean;
   textContent: string;
   href?: string;
+  children: FakeElement[];
+  attributes: Record<string, string>;
+  setAttribute(name: string, value: string): void;
   selectedOptions: Array<{ text: string }>;
   focus(): void;
   replaceChildren(...children: unknown[]): void;
@@ -29,9 +32,18 @@ function element(): FakeElement {
     textContent: "",
     selectedOptions: [{ text: "Editorial" }],
     focus() {},
-    replaceChildren() {},
+    children: [],
+    attributes: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
+    replaceChildren(...children) {
+      this.children = children as FakeElement[];
+    },
     add() {},
-    append() {},
+    append(...children) {
+      this.children.push(...(children as FakeElement[]));
+    },
   };
 }
 
@@ -47,6 +59,8 @@ async function runConfirmation(
     formStore?: Map<string, string>;
     freshId?: string;
     lastProject?: string;
+    topics?: string[];
+    repairPayload?: Record<string, unknown>;
   } = {},
 ) {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
@@ -75,6 +89,7 @@ async function runConfirmation(
             { id: "11111111-1111-4111-8111-111111111111", name: "Editorial" },
           ]
         );
+      if (path.endsWith("/capture-topics")) return options.topics ?? [];
       if (path.endsWith("/youtube-source")) {
         if (options.lookupForProject) return options.lookupForProject(path);
         await options.delayReason;
@@ -112,6 +127,8 @@ async function runConfirmation(
   );
   const sendMessage = vi.fn(async (message: { type: string }) => {
     if (message.type === "vera.capture.read") return { ...draft };
+    if (message.type === "vera.capture.repair-pictures")
+      return { ok: true, payload: options.repairPayload };
     if (message.type === "vera.capture.youtube-playhead")
       return { ok: true, playheadMs: 193001 };
     return undefined;
@@ -520,7 +537,7 @@ it.each([
   );
 });
 
-it("retains quote draft and repair instructions on reuse, with a verified source link", async () => {
+it("retains quote draft and offers automatic repair on reuse, with a verified source link", async () => {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
   const sourceId = "22222222-2222-4222-8222-222222222222";
   const fixture = await runConfirmation({
@@ -552,7 +569,8 @@ it("retains quote draft and repair instructions on reuse, with a verified source
   expect(fixture.byId("status").textContent).toContain(
     "existing source citation retained",
   );
-  expect(fixture.byId("status").textContent).toContain(requestId);
+  expect(fixture.byId("status").textContent).not.toContain(requestId);
+  expect(fixture.byId("repair-pictures").hidden).toBe(false);
   expect(fixture.byId("open-source").href).toContain(sourceId);
 });
 
@@ -707,7 +725,6 @@ it("restores the selected project and every quote field, including failed-save r
     "speaker-title": "Author",
     topics: "news, editorial",
     notes: "First draft",
-    "repair-code": "22222222-2222-4222-8222-222222222222",
   };
   for (const [id, value] of Object.entries(fields)) {
     first.byId(id).value = value;
@@ -747,8 +764,7 @@ it("clears a pending form and explicitly discards the capture before closing on 
   const fixture = await runConfirmation({
     draft: { kind: "page", requestId, url: "https://example.test/article" },
   });
-  fixture.byId("repair-code").value = "22222222-2222-4222-8222-222222222222";
-  fixture.byId("repair-code").oninput!();
+  fixture.byId("project").onchange!();
   expect(fixture.formStore.size).toBe(1);
   await fixture.byId("cancel").onclick!();
   expect(fixture.sendMessage).toHaveBeenCalledWith({
@@ -773,4 +789,77 @@ it("preselects the remembered writable project but permits changing it", async (
     expect.objectContaining({ origin: "https://vera.example" }),
     "one",
   );
+});
+
+it("selects a matching existing topic rather than creating a differently cased duplicate, and sends the selection for stills", async () => {
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "still",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/still.png",
+      pageUrl: "https://example.test",
+      title: "Picture",
+      mimeType: "image/png",
+      data: "aGVsbG8=",
+    },
+    topics: ["News", "Editorial", "Archive", "Local", "Fifth"],
+  });
+  await vi.waitFor(() =>
+    expect(
+      fixture
+        .byId("topic-buttons")
+        .children.map((button) => button.textContent),
+    ).toEqual(["News", "Editorial", "Archive", "Local"]),
+  );
+  fixture.byId("more-topics").onclick!();
+  fixture.byId("topic-search").value = "NEWS";
+  fixture.byId("topic-search").oninput!();
+  await vi.waitFor(() =>
+    expect(fixture.byId("topic-results").children.length).toBe(5),
+  );
+  expect(fixture.byId("add-topic").disabled).toBe(true);
+  fixture.byId("topic-results").children[0].onclick!();
+  expect(
+    fixture.byId("topic-buttons").children[0].attributes["aria-pressed"],
+  ).toBe("true");
+  fixture.byId("still-credit").value = "Photographer";
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({
+    kind: "still",
+    topics: ["News"],
+    credit: "Photographer",
+  });
+});
+it("repairs the acknowledged capture in its original project without entering a code", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const payload = {
+    kind: "page",
+    requestId: "33333333-3333-4333-8333-333333333333",
+    url: "https://example.test/article",
+    metadata: {},
+    top: { data: "aGVsbG8=", width: 1, height: 1 },
+  };
+  const fixture = await runConfirmation({
+    draft: { kind: "page", requestId, url: payload.url, metadata: {} },
+    captureResponses: [
+      { captureId: requestId, missingPictures: ["top"] },
+      { captureId: requestId, missingPictures: [] },
+    ],
+    repairPayload: payload,
+  });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.sendMessage).not.toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
+  await fixture.byId("repair-pictures").onclick!();
+  expect(fixture.captures[1]).toEqual({
+    ...payload,
+    repairCaptureId: requestId,
+  });
+  expect(fixture.byId("repair-pictures").hidden).toBe(true);
+  expect(fixture.sendMessage).toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
 });

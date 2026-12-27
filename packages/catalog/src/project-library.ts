@@ -588,6 +588,26 @@ export class ProjectLibrary {
       return { sourceId: sourceId ?? null, quoteCount };
     });
   }
+  async captureTopics(actor: Actor, projectId: string, search: string) {
+    return this.write(actor, projectId, async (tx) => {
+      const result = await tx.query<{ name: string }>(
+        `SELECT t.name FROM clip_tags t
+         LEFT JOIN project_library_item_topics it ON it.tag_id=t.id
+         LEFT JOIN project_library_items i ON i.id=it.item_id AND i.project_id=t.project_id
+         WHERE t.project_id=$1 AND ($2='' OR strpos(t.normalized_name,$2)>0)
+         GROUP BY t.id,t.name,t.normalized_name,t.created_at
+         ORDER BY (t.normalized_name=$2) DESC,
+           COALESCE(max(i.updated_at),t.created_at) DESC,t.normalized_name,t.id
+         LIMIT $3`,
+        [
+          projectId,
+          search.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
+          search ? 50 : 4,
+        ],
+      );
+      return result.rows.map(({ name }) => name);
+    });
+  }
   async sourceChanges(
     actor: Actor,
     projectId: string,

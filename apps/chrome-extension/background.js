@@ -330,7 +330,12 @@ function quotePayload(request, core, top, passage) {
   return result;
 }
 
-async function openConfirmation(payload, sampleContext, binding) {
+async function openConfirmation(
+  payload,
+  sampleContext,
+  binding,
+  repairContext,
+) {
   const id = payload.requestId;
   const url = chromeApi().runtime.getURL(`confirm.html#${id}`);
   const expiresAt = Date.now() + PENDING_CAPTURE_TTL_MS;
@@ -338,6 +343,7 @@ async function openConfirmation(payload, sampleContext, binding) {
     payload,
     binding,
     sampleContext,
+    repairContext,
     expiresAt,
     expectedUrl: url,
     confirmTabId: null,
@@ -757,7 +763,12 @@ async function toolbarState() {
     return {
       kind: tab.url.startsWith("file:") ? "local-pdf" : "pdf",
       title: textField(tab.title, 500) || "PDF",
-      url: tab.url.startsWith("file:") ? undefined : safePageUrl(tab.url),
+      url: tab.url.startsWith("file:")
+        ? undefined
+        : await pdfDraft(tab).then(
+            (value) => value.url,
+            () => undefined,
+          ),
     };
   }
   if (!supportedPage(tab)) return { kind: "restricted" };
@@ -870,6 +881,7 @@ async function startCapture({ kind, tabId, sourceUrl, title }) {
     payload,
     kind === "youtube" && context.youtubeIdentity ? context : undefined,
     binding,
+    kind === "quote" || kind === "page" ? context : undefined,
   );
   rememberStatus({
     scope: "global",
@@ -1191,6 +1203,63 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "vera.capture.youtube-playhead") {
     void sampleYouTube(message.requestId, sender).then(sendResponse);
+    return true;
+  }
+  if (message.type === "vera.capture.repair-pictures") {
+    const record = confirmationRecord(message.requestId, sender);
+    if (!record?.repairContext || record.repairing) {
+      sendResponse({
+        ok: false,
+        error: "The original capture is no longer available.",
+      });
+      return false;
+    }
+    record.repairing = true;
+    void (async () => {
+      const original = record.repairContext;
+      const active = (
+        await chromeApi().tabs.query({
+          active: true,
+          windowId: original.windowId,
+        })
+      )[0];
+      if (
+        active?.id !== original.tabId ||
+        !sameSourceUrl(original.url, active.url ?? "")
+      )
+        throw new Error("Return to the original page and try again.");
+      const identity = await sendContent(original.tabId, {
+        type: "vera.capture.identity",
+      });
+      if (identity.value.navigationKey !== original.navigationKey)
+        throw new Error("The original page changed. Its saved text is kept.");
+      await releaseLongPage(original.tabId);
+      // The explicit retry may bring the original browser window forward, but
+      // never activates another tab or navigates it.
+      await chromeApi().windows.update(original.windowId, { focused: true });
+      const context = await captureContext(original.tabId, true);
+      context.requestId = requestId();
+      const payload =
+        record.payload.kind === "quote"
+          ? await captureQuote(context)
+          : await capturePage(context);
+      if (
+        context.navigationKey !== original.navigationKey ||
+        payload.url !== record.payload.url ||
+        (payload.kind === "quote" &&
+          payload.quote.text !== record.payload.quote.text)
+      )
+        throw new Error(
+          "The original page or selected passage changed. Its saved text is kept.",
+        );
+      return { ok: true, payload };
+    })()
+      .then(sendResponse, (error) =>
+        sendResponse({ ok: false, error: statusError(error) }),
+      )
+      .finally(() => {
+        record.repairing = false;
+      });
     return true;
   }
   if (message.type === "vera.capture.keepalive") {

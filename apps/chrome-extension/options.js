@@ -34,6 +34,7 @@ async function showConnected() {
   byId("pair").hidden = true;
   byId("check").hidden = true;
   byId("heading").textContent = "Settings";
+  status.textContent = "Connected. You can close Settings.";
   byId("account").textContent = verified.account;
   byId("expires").textContent = new Date(verified.expiresAt).toLocaleDateString(
     undefined,

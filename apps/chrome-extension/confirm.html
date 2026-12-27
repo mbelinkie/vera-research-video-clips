@@ -95,28 +95,28 @@
                   /></label>
                 </div>
                 <label
-                  >Topics<input
-                    id="topics"
-                    placeholder="Separate topics with commas"
-                /></label>
-                <label
                   >Note<textarea id="notes" maxlength="20000"></textarea>
                 </label>
               </div>
-              <details id="repair" hidden>
-                <summary>Add missing pictures to an earlier save</summary>
-                <label
-                  >Picture repair code<input
-                    id="repair-code"
-                    maxlength="36"
-                    spellcheck="false"
-                    autocomplete="off"
-                /></label>
-                <p>
-                  Use the code from your earlier save in this project. This adds
-                  available pictures to that item and keeps its text and notes.
-                </p>
-              </details>
+              <label id="still-credit-field" hidden
+                >Credit<input id="still-credit" maxlength="2000"
+              /></label>
+              <section id="topic-fields" hidden aria-label="Topics">
+                <p>Topics</p>
+                <input id="topics" type="hidden" />
+                <div id="topic-buttons" class="topic-buttons"></div>
+                <button id="more-topics" type="button">More…</button>
+                <div id="topic-search-panel" hidden>
+                  <label
+                    >Find or add a topic<input id="topic-search" maxlength="80"
+                  /></label>
+                  <div id="topic-results" class="topic-buttons"></div>
+                  <button id="add-topic" type="button" disabled>
+                    Add topic
+                  </button>
+                  <p id="topic-status" role="status"></p>
+                </div>
+              </section>
             </fieldset>
           </section>
           <section id="picture-view" hidden>
@@ -129,6 +129,7 @@
           >
           <button type="button" id="settings">Settings</button>
           <button type="button" id="retry" hidden>Try again</button>
+          <button type="button" id="repair-pictures" hidden>Try again</button>
         </div>
         <footer class="dialog-footer">
           <button type="button" id="cancel">Cancel</button>

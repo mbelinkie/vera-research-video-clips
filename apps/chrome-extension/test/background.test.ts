@@ -185,6 +185,7 @@ function createFixture(
       onRemoved: tabsOnRemoved,
     },
     windows: {
+      update: vi.fn(async () => undefined),
       create: vi.fn(async ({ url }: { url: string }) => {
         const tab = {
           id: nextConfirmationTabId++,
@@ -1100,5 +1101,40 @@ describe("capture worker", () => {
     );
     expect(capture.kind).toBe("audio");
     expect(fixture.chrome.action.setBadgeText).toHaveBeenCalled();
+  });
+});
+
+it("allows picture retry only from the bound confirmation tab for the original active source", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const start = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.start", kind: "page" },
+    { url: fixture.chrome.runtime.getURL("popup.html") },
+  );
+  expect(start.ok).toBe(true);
+  const url = fixture.chrome.runtime.getURL("confirm.html#" + start.requestId);
+  await readDraft(fixture, start, 100);
+  const message = {
+    type: "vera.capture.repair-pictures",
+    requestId: start.requestId,
+  };
+  expect(
+    await runtimeMessage(fixture, message, {
+      url,
+      frameId: 0,
+      tab: { id: 101 },
+      documentId: "doc-1",
+    }),
+  ).toMatchObject({ ok: false });
+  const sender = { url, frameId: 0, tab: { id: 100 }, documentId: "doc-1" };
+  const repaired = await runtimeMessage(fixture, message, sender);
+  expect(repaired).toMatchObject({
+    ok: true,
+    payload: { kind: "page", url: "https://example.test/article?story=7" },
+  });
+  fixture.setActiveTab({ ...source, id: 8 });
+  expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
+    ok: false,
   });
 });

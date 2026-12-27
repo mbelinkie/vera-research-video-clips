@@ -383,3 +383,20 @@ figcaption {
 .options main {
   max-width: 460px;
 }
+
+.topic-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.topic-buttons button {
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 15px;
+  font-size: 12px;
+}
+.topic-buttons button[aria-pressed="true"] {
+  border-color: var(--gold);
+  color: var(--gold-text);
+}

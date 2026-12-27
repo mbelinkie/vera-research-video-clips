@@ -216,12 +216,26 @@ export function registerChromeConnection(
             address.password
           )
             fail(400, "Select a public web address.");
+          await catalog.authorizeSourceWrite(actor, projectId);
           return catalog.library.lookupCaptureSource(
             actor,
             projectId,
             kind,
             url,
           );
+        },
+      );
+      gateway.post(
+        "/projects/:projectId/capture-topics",
+        { bodyLimit: 2048 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          const { search } = z
+            .strictObject({ search: z.string().trim().max(80) })
+            .parse(request.body);
+          await catalog.authorizeSourceWrite(actor, projectId);
+          return catalog.library.captureTopics(actor, projectId, search);
         },
       );
       gateway.post("/disconnect", async (request) => {
@@ -319,6 +333,7 @@ export function registerChromeConnection(
                 idempotencyKey: draft.requestId,
                 altText: draft.altText,
                 credit: draft.credit,
+                topics: draft.topics,
                 originalUrl: draft.url,
                 pageUrl: draft.pageUrl,
               }),

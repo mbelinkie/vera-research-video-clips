@@ -29,6 +29,7 @@ let draft;
 let paired;
 let boundAccount;
 let busy = false;
+let readyToSave = false;
 let complete = false;
 let writeRequestId = requestId;
 let attemptedIntent;
@@ -54,12 +55,13 @@ const formFields = [
   "speaker-title",
   "topics",
   "notes",
-  "repair-code",
+  "still-credit",
 ];
 const formKey = "vera.capture.form:" + requestId;
 let keepalive;
 let released = false;
 let restoredProjectId = "";
+let restoredForm = false;
 
 // Session storage belongs to this confirmation tab, not the browser profile.
 // Keep only form text and retry IDs here; never copy captured pictures or keys.
@@ -87,6 +89,7 @@ function restoreForm() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(formKey) || "null");
     if (!saved) return "";
+    restoredForm = true;
     if (saved.boundAccount) boundAccount = saved.boundAccount;
     for (const id of formFields) {
       if (typeof saved.fields?.[id] === "string")
@@ -145,6 +148,137 @@ async function releaseCapture() {
 }
 
 for (const id of formFields) byId(id).oninput = persistForm;
+// Selections are names rather than IDs. The server resolves normalized names
+// atomically in the destination project when saving the item.
+const topicKey = (value) =>
+  value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+let recentTopics = [],
+  searchTopics = [],
+  topicGeneration = 0;
+function selectedTopics() {
+  try {
+    const parsed = JSON.parse(byId("topics").value || "[]");
+    if (Array.isArray(parsed))
+      return parsed.filter((value) => typeof value === "string");
+  } catch {
+    // Retained forms from the old confirmation used comma-separated values.
+    return byId("topics")
+      .value.split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+function chooseTopic(name, toggle = false) {
+  const names = selectedTopics();
+  const key = topicKey(name);
+  const matching = names.findIndex((value) => topicKey(value) === key);
+  if (matching >= 0 && toggle) names.splice(matching, 1);
+  else if (matching < 0 && names.length < 50) names.push(name);
+  byId("topics").value = names.length ? JSON.stringify(names) : "";
+  persistForm();
+  renderTopics();
+}
+function renderTopics() {
+  const selected = selectedTopics();
+  function fill(id, names) {
+    const root = byId(id);
+    root.replaceChildren();
+    const seen = new Set();
+    for (const name of names) {
+      if (seen.has(topicKey(name))) continue;
+      seen.add(topicKey(name));
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.setAttribute(
+        "aria-pressed",
+        String(selected.some((value) => topicKey(value) === topicKey(name))),
+      );
+      button.onclick = () => chooseTopic(name, true);
+      root.append(button);
+    }
+  }
+  fill("topic-buttons", [...recentTopics, ...selected]);
+  fill("topic-results", searchTopics);
+  const value = byId("topic-search").value.trim();
+  const existing = [...recentTopics, ...searchTopics].some(
+    (name) => topicKey(name) === topicKey(value),
+  );
+  byId("add-topic").disabled =
+    !value ||
+    existing ||
+    value.length > 80 ||
+    /[\u0000-\u001f\u007f]/u.test(value) ||
+    selected.length >= 50;
+}
+async function lookupTopics(search = "") {
+  const generation = ++topicGeneration;
+  const projectId = projects.value;
+  const connectionAtStart = paired;
+  if (
+    !draft ||
+    !["quote", "still"].includes(draft.kind) ||
+    !projectId ||
+    !paired
+  )
+    return;
+  byId("add-topic").disabled = true;
+  try {
+    const names = await gateway(
+      paired.origin,
+      "projects/" + encodeURIComponent(projectId) + "/capture-topics",
+      { search },
+      paired.key,
+    );
+    if (
+      generation !== topicGeneration ||
+      projects.value !== projectId ||
+      paired !== connectionAtStart ||
+      complete
+    )
+      return;
+    if (
+      !Array.isArray(names) ||
+      !names.every((name) => typeof name === "string")
+    )
+      throw new Error("Topics unavailable");
+    if (search) searchTopics = names;
+    else recentTopics = names.slice(0, 4);
+    byId("topic-status").textContent = "";
+    renderTopics();
+  } catch {
+    if (generation !== topicGeneration) return;
+    byId("topic-status").textContent = "Could not load topics. Try again.";
+    byId("add-topic").disabled = true;
+  }
+}
+function resetTopicSearch() {
+  recentTopics = [];
+  searchTopics = [];
+  byId("topic-search").value = "";
+  byId("topic-search-panel").hidden = true;
+  byId("topic-status").textContent = "";
+  if (draft && ["quote", "still"].includes(draft.kind)) renderTopics();
+  void lookupTopics();
+}
+byId("more-topics").onclick = () => {
+  byId("topic-search-panel").hidden = false;
+  byId("topic-search").focus();
+};
+byId("topic-search").oninput = () => {
+  searchTopics = [];
+  renderTopics();
+  byId("add-topic").disabled = true;
+  void lookupTopics(byId("topic-search").value.trim());
+};
+byId("add-topic").onclick = () => {
+  if (byId("add-topic").disabled) return;
+  chooseTopic(byId("topic-search").value.trim());
+  byId("topic-search").value = "";
+  searchTopics = [];
+  renderTopics();
+};
 byId("cancel").onclick = async () => {
   await releaseCapture();
   window.close();
@@ -369,6 +503,7 @@ projects.onchange = () => {
   if (draft?.kind !== "youtube") {
     byId("submit").disabled = !projects.value;
     persistForm();
+    resetTopicSearch();
     return;
   }
   rememberProjectDraft();
@@ -379,6 +514,7 @@ projects.onchange = () => {
 
 async function load() {
   prefillGeneration++;
+  readyToSave = false;
   byId("fields").disabled = true;
   byId("submit").disabled = true;
   projects.disabled = true;
@@ -435,6 +571,8 @@ async function load() {
           void probeYouTubeTime();
         }
       }
+      if (["quote", "still"].includes(draft.kind))
+        byId("topic-fields").hidden = false;
       if (draft.kind === "quote") {
         byId("quote-fields").hidden = false;
         byId("excerpt").hidden = false;
@@ -465,6 +603,8 @@ async function load() {
         if (missing.length) byId("capture-warning").classList?.add("warning");
       }
       if (draft.kind === "still") {
+        byId("still-credit-field").hidden = false;
+        if (!restoredForm) byId("still-credit").value = draft.credit || "";
         byId("picture-view").hidden = false;
         byId("back-pictures").hidden = true;
         picture(
@@ -507,6 +647,7 @@ async function load() {
         note.value = previousNote;
     }
     persistForm();
+    readyToSave = true;
     byId("fields").disabled = false;
     projects.disabled = false;
     byId("submit").disabled = !preferred;
@@ -515,6 +656,7 @@ async function load() {
     projects.focus();
     syncYouTubeSubmit();
     void prefillYouTubeReason(preferred);
+    resetTopicSearch();
   } catch (error) {
     status.textContent = error.message;
     byId("retry").hidden = false;
@@ -574,7 +716,15 @@ byId("why-accept").onclick = () => {
 byId("retry").onclick = () => void load();
 byId("save").onsubmit = async (event) => {
   event.preventDefault();
-  if (busy || complete || !draft || !projects.value) return;
+  if (
+    busy ||
+    complete ||
+    !draft ||
+    !paired ||
+    !projects.value ||
+    byId("fields").disabled
+  )
+    return;
   busy = true;
   byId("fields").disabled = true;
   byId("submit").disabled = true;
@@ -651,22 +801,16 @@ byId("save").onsubmit = async (event) => {
           ...(speaker && { speaker }),
           ...(speakerTitle && { speakerTitle }),
         },
-        topics: byId("topics")
-          .value.split(",")
-          .map((x) => x.trim())
-          .filter(Boolean),
+        topics: selectedTopics(),
         notes: byId("notes").value,
       };
     }
-    if (draft.kind === "page" || draft.kind === "quote") {
-      const code = byId("repair-code").value.trim();
-      if (code) {
-        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(code))
-          throw new Error(
-            "Check the picture repair code from your earlier save.",
-          );
-        body = { ...body, repairCaptureId: code };
-      }
+    if (draft.kind === "still") {
+      body = {
+        ...draft,
+        topics: selectedTopics(),
+        credit: byId("still-credit").value.trim() || undefined,
+      };
     }
     if (draft.kind !== "youtube") {
       // All other capture data is immutable for this confirmation request.
@@ -677,7 +821,7 @@ byId("save").onsubmit = async (event) => {
         speakerTitle: body.quote?.speakerTitle,
         topics: body.topics,
         notes: body.notes,
-        repairCaptureId: body.repairCaptureId,
+        credit: body.credit,
       });
       if (!intentRequestIds.has(intent))
         intentRequestIds.set(
@@ -699,7 +843,7 @@ byId("save").onsubmit = async (event) => {
       paired.key,
     );
     await rememberProject(paired, projectId);
-    await releaseCapture();
+    if (!receipt.missingPictures?.length) await releaseCapture();
     const reused = receipt.sourceDisposition === "reused";
     const link = byId("open-source");
     const href = verifiedSourceLink(receipt, projectId, paired.origin);
@@ -739,13 +883,15 @@ byId("save").onsubmit = async (event) => {
         projectName +
         ". Still missing: " +
         receipt.missingPictures.join(", ") +
-        ". Capture the same page or passage again and enter this picture repair code: " +
-        receipt.captureId;
-    } else if (body.repairCaptureId) {
-      status.textContent =
-        "Both pictures are available on your earlier save in " +
-        projectName +
-        ".";
+        ". Try again from the same page.";
+      byId("repair-pictures").hidden = false;
+      repairTarget = {
+        captureId: receipt.captureId,
+        projectId,
+        projectName,
+        origin: paired.origin,
+        binding: boundAccount,
+      };
     } else status.textContent = "Saved to " + projectName + ".";
     if (
       reused &&
@@ -757,7 +903,7 @@ byId("save").onsubmit = async (event) => {
         status.textContent;
     wholePage?.attach({ ...paired, projectId, captureId: receipt.captureId });
     complete = true;
-    draft = undefined;
+    if (!receipt.missingPictures?.length) draft = undefined;
     byId("cancel").textContent = "Close";
     byId("settings").hidden = true;
     byId("cancel").focus();
@@ -799,13 +945,65 @@ byId("save").onsubmit = async (event) => {
   } finally {
     busy = false;
     byId("cancel").disabled = false;
-    byId("fields").disabled = complete;
-    projects.disabled = complete;
-    byId("submit").disabled = complete || !projects.value;
-    if (!complete) syncYouTubeSubmit();
+    byId("fields").disabled = complete || !readyToSave;
+    projects.disabled = complete || !readyToSave;
+    byId("submit").disabled = complete || !readyToSave || !projects.value;
+    if (!complete && readyToSave) syncYouTubeSubmit();
   }
 };
 
+let repairTarget;
+byId("repair-pictures").onclick = async () => {
+  if (!repairTarget || busy) return;
+  busy = true;
+  byId("repair-pictures").disabled = true;
+  try {
+    const current = await verifiedConnection(await connection());
+    if (
+      !(await sameCaptureAccount(repairTarget.binding, current)) ||
+      current.origin !== repairTarget.origin
+    )
+      throw new Error("Connect to the original account before retrying.");
+    const result = await chrome.runtime.sendMessage({
+      type: "vera.capture.repair-pictures",
+      requestId,
+    });
+    if (!result?.ok)
+      throw new Error(
+        result?.error ||
+          "Return to the original page and select the same passage.",
+      );
+    const receipt = await gateway(
+      current.origin,
+      "projects/" + encodeURIComponent(repairTarget.projectId) + "/captures",
+      {
+        ...result.payload,
+        repairCaptureId: repairTarget.captureId,
+      },
+      current.key,
+    );
+    if (receipt.missingPictures?.length) {
+      status.textContent =
+        "Still missing: " +
+        receipt.missingPictures.join(", ") +
+        ". Try again from the same page.";
+      return;
+    }
+    status.textContent =
+      "Pictures added to your earlier save in " +
+      repairTarget.projectName +
+      ".";
+    byId("repair-pictures").hidden = true;
+    await releaseCapture();
+    if (wholePage) wholePage.whenSaved(() => window.close());
+    else setTimeout(() => window.close(), 900);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    busy = false;
+    byId("repair-pictures").disabled = false;
+  }
+};
 function hasTypedText() {
   return (
     formFields.some((id) => byId(id).value.trim()) ||
