@@ -1467,10 +1467,20 @@ export function createCloudApi(
     },
   );
 
+  // The authenticated actor always keeps the real canonical subject on the
+  // server. The historical profile wire field is not an authentication proof;
+  // do not expose a standalone Discord snowflake to the browser.
+  const publicSessionProfile = (
+    user: Awaited<ReturnType<typeof catalog.getCurrentUser>>,
+  ) =>
+    user.externalSubject.startsWith("discord:")
+      ? { ...user, externalSubject: `account:${user.id}` }
+      : user;
+
   app.get("/api/session/profile", async (request) => {
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
-      ...(await catalog.getCurrentUser(actor)),
+      ...publicSessionProfile(await catalog.getCurrentUser(actor)),
       canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
@@ -1489,7 +1499,9 @@ export function createCloudApi(
       throw parsed.error;
     }
     return SessionProfileSchema.parse({
-      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      ...publicSessionProfile(
+        await catalog.updateSessionProfile(actor, parsed.data),
+      ),
       canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
@@ -1927,10 +1939,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/invitations", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const { names, inviteeNames } = ProjectInvitationListQuerySchema.parse(
+      request.query,
+    );
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
-      ...askedForNames(request.query),
+      ...(inviteeNames
+        ? ([names === "1", true] as const)
+        : askedForNames(request.query)),
     );
   });
 
@@ -3737,7 +3754,9 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const options = await resolveBatchOptions(actor, projectId, body);
+        const { directAdd, ...batchBody } = body;
+        if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const options = await resolveBatchOptions(actor, projectId, batchBody);
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
@@ -3767,6 +3786,18 @@ export function createCloudApi(
             preflight.paidEstimate.estimateMicros,
             body.acceptedEstimateMicros,
           );
+        if (
+          directAdd &&
+          preflight.items.length === 1 &&
+          preflight.items[0]?.status === "metadata-failed"
+        ) {
+          // This specific refusal precedes any catalog admission, so a
+          // direct Link caller can safely retry after metadata recovers.
+          throw Object.assign(new Error("Video details are unavailable."), {
+            statusCode: 422,
+            code: "direct_youtube_metadata_unavailable",
+          });
+        }
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,

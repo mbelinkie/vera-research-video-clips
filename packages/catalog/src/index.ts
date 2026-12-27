@@ -285,6 +285,8 @@ import {
   ManualTimedTranscriptCandidateReviewQuerySchema,
   languagesEquivalent,
   normalizeUserHandle,
+  DiscordIdentityObservationSchema,
+  type DiscordIdentityObservation,
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
@@ -1044,7 +1046,8 @@ const loggedExportDeliverySelect = `SELECT
    ON export_success.export_request_id = er.id`;
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
-   invitee.handle AS invitee_handle, pi.inviter_user_id,
+   invitee.handle AS invitee_handle, invitee.display_name AS invitee_display_name,
+   pi.inviter_user_id,
    inviter.handle AS inviter_handle,
    inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
@@ -1329,6 +1332,10 @@ export class SharedProjectCatalog {
     displayName: string,
     requestedHandle?: string,
   ): Promise<User> {
+    // Discord proof must resolve an explicitly provisioned identity, never
+    // enter the generic upsert (including through non-browser callers).
+    if (actor.externalSubject.startsWith("discord:"))
+      throw new AuthenticationError("Discord account approval is required.");
     displayName =
       RegisterUserRequestSchema.shape.displayName.parse(displayName);
     const now = this.now().toISOString();
@@ -1379,7 +1386,7 @@ export class SharedProjectCatalog {
     return mapUser(result.rows[0]);
   }
 
-  /** Only call from a server-verified Cognito session, never with HTTP-supplied identity. */
+  /** Only call from a server-verified canonical session, never with HTTP-supplied identity. */
   async findUserByVerifiedSubject(
     subject: string,
     options: { includePendingProfile?: boolean } = {},
@@ -1436,6 +1443,262 @@ export class SharedProjectCatalog {
       await saveMemberEmail(this.database, user.id, observation);
       return user;
     });
+  }
+
+  /**
+   * Resolve a verified Discord observation against a previously provisioned
+   * mapping. No account/membership creation or admission generation changes
+   * occur here. A standalone provisioned user may have a pending profile;
+   * only that exact identity can complete it. The operator admission path
+   * must provision both rows before login; it is not an HTTP operation.
+   */
+  async resolveDiscordIdentity(
+    observation: DiscordIdentityObservation,
+    attemptAdmissionClock: number,
+  ): Promise<{ user: User; generation: number }> {
+    const verified = DiscordIdentityObservationSchema.parse(observation);
+    const discordId = verified.subject.slice("discord:".length);
+    if (
+      !Number.isSafeInteger(attemptAdmissionClock) ||
+      attemptAdmissionClock < 0
+    )
+      throw new AuthenticationError("Sign in to continue.");
+
+    // Retry only handle uniqueness races, in a fresh transaction. The
+    // mapping and canonical account are rechecked on every attempt.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        return await this.transaction(async () => {
+          const locked = await this.database.query<DbRow>(
+            `SELECT u.* FROM users u
+             JOIN discord_account_identities d ON d.user_id = u.id
+             WHERE d.discord_id = $1 FOR UPDATE OF u`,
+            [discordId],
+          );
+          const user = locked.rows[0];
+          if (
+            !user ||
+            user.admission_disabled ||
+            Number(user.admission_generation) > attemptAdmissionClock ||
+            (user.external_subject !== verified.subject &&
+              (!String(user.external_subject).startsWith("cognito:") ||
+                user.profile_pending))
+          )
+            throw new AuthenticationError(
+              "Discord account approval is required.",
+            );
+          const mapping = await this.database.query<DbRow>(
+            `SELECT username, observed_at FROM discord_account_identities
+             WHERE discord_id = $1 AND user_id = $2 FOR UPDATE`,
+            [discordId, user.id],
+          );
+          if (
+            !mapping.rows[0] ||
+            (await this.hasConflictingDiscordCanonical(
+              verified.subject,
+              String(user.id),
+            ))
+          )
+            throw new AuthenticationError(
+              "Discord account approval is required.",
+            );
+          await this.observeDiscordUsername(
+            discordId,
+            String(user.id),
+            verified,
+          );
+          const current = await this.database.query<{ username: string }>(
+            "SELECT username FROM discord_account_identities WHERE discord_id = $1 AND user_id = $2",
+            [discordId, user.id],
+          );
+          // Linked accounts retain their chosen VERA name and handle. Only a
+          // standalone Discord profile follows the observed Discord username.
+          if (user.external_subject === verified.subject) {
+            const username = current.rows[0]!.username;
+            let handle: string | null = null;
+            if (user.profile_pending) {
+              const suffix = String(user.id).replaceAll("-", "").slice(0, 12);
+              let base: string;
+              try {
+                base = normalizeUserHandle(username);
+              } catch {
+                base = "user_" + suffix;
+              }
+              // Check for an existing handle without touching its owner.
+              // A simultaneous claim can still race the unique index, so
+              // the enclosing transaction retries with a fresh snapshot.
+              for (let i = 0; i < 16; i++) {
+                const ending = "_" + suffix + (i ? "_" + i : "");
+                const candidate =
+                  i === 0 && attempt === 0
+                    ? base
+                    : base.slice(0, 32 - ending.length) + ending;
+                const taken = await this.database.query(
+                  "SELECT 1 FROM users WHERE normalized_handle = $1 AND id <> $2",
+                  [candidate, user.id],
+                );
+                if (!taken.rows.length) {
+                  handle = candidate;
+                  break;
+                }
+              }
+              if (!handle)
+                throw new CatalogConflictError("A handle is unavailable.");
+            }
+            const updated = await this.database.query<DbRow>(
+              `UPDATE users SET display_name = $2,
+                 handle = COALESCE($3, handle),
+                 normalized_handle = COALESCE($3, normalized_handle),
+                 profile_pending = false, updated_at = $4
+               WHERE id = $1 AND (profile_pending OR display_name IS DISTINCT FROM $2)
+               RETURNING *`,
+              [user.id, username, handle, this.now().toISOString()],
+            );
+            return {
+              user: mapUser(updated.rows[0] ?? user),
+              generation: Number(user.admission_generation),
+            };
+          }
+          return {
+            user: mapUser(user),
+            generation: Number(user.admission_generation),
+          };
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error) || attempt === 7) throw error;
+      }
+    }
+    throw new CatalogConflictError("A handle is unavailable.");
+  }
+
+  /**
+   * Only a server-verified, current admitted session can link. Lock the
+   * durable session revocation relation before the canonical account row so
+   * a concurrent logout cannot commit between the fence and our commit.
+   * Existing authority and verified email rows are never modified.
+   */
+  async linkDiscordIdentity(
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+    observation: DiscordIdentityObservation,
+    stillHeld: () => boolean = () => true,
+  ): Promise<void> {
+    const verified = DiscordIdentityObservationSchema.parse(observation);
+    const discordId = verified.subject.slice("discord:".length);
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      !actor.externalSubject.startsWith("cognito:")
+    )
+      throw new AuthenticationError("Sign in to continue.");
+    await this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE browser_session_revocations IN SHARE MODE",
+      );
+      if (await this.isBrowserSessionRevoked(sessionKeyDigest))
+        throw new AuthenticationError("Sign in to continue.");
+      const locked = await this.database.query(
+        `SELECT id FROM users WHERE id = $1 AND external_subject = $2
+         AND admission_generation = $3 AND NOT admission_disabled AND NOT profile_pending FOR UPDATE`,
+        [actor.userId, actor.externalSubject, generation],
+      );
+      if (!locked.rows[0] || !stillHeld())
+        throw new AuthenticationError("Sign in to continue.");
+      if (
+        await this.hasConflictingDiscordCanonical(
+          verified.subject,
+          actor.userId,
+        )
+      )
+        throw new CatalogConflictError(
+          "That Discord account is already connected.",
+        );
+      await this.database.query(
+        `INSERT INTO discord_account_identities (discord_id, user_id, username, observed_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [discordId, actor.userId, verified.username, verified.observedAt],
+      );
+      // Both uniqueness constraints may cause the insert to lose. Never
+      // overwrite the winner; only the exact existing pair is idempotent.
+      const claimed = await this.database.query(
+        "SELECT 1 FROM discord_account_identities WHERE discord_id = $1 AND user_id = $2 FOR UPDATE",
+        [discordId, actor.userId],
+      );
+      if (!claimed.rows[0])
+        throw new CatalogConflictError(
+          "That Discord account is already connected.",
+        );
+      await this.observeDiscordUsername(discordId, actor.userId, verified);
+      // The route's browser lease can expire while waiting for a row lock.
+      // Refuse inside this transaction, so even a new mapping rolls back.
+      if (!stillHeld()) throw new AuthenticationError("Sign in to continue.");
+    });
+  }
+
+  private async hasConflictingDiscordCanonical(
+    subject: string,
+    userId: string,
+  ): Promise<boolean> {
+    const result = await this.database.query(
+      "SELECT 1 FROM users WHERE external_subject = $1 AND id <> $2",
+      [subject, userId],
+    );
+    return result.rows.length !== 0;
+  }
+
+  private async observeDiscordUsername(
+    discordId: string,
+    userId: string,
+    observation: DiscordIdentityObservation,
+  ): Promise<void> {
+    // Equal-time observations retain the first committed value. A delayed
+    // response cannot overwrite a newer name or change identity/authority.
+    await this.database.query(
+      `UPDATE discord_account_identities SET username = $3, observed_at = $4
+       WHERE discord_id = $1 AND user_id = $2 AND observed_at < $4`,
+      [discordId, userId, observation.username, observation.observedAt],
+    );
+  }
+
+  /** Check on every Discord session admission, before and after refresh. */
+  async isDiscordSessionAdmitted(
+    subject: string,
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+  ): Promise<boolean> {
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0 ||
+      (actor.externalSubject !== subject &&
+        !actor.externalSubject.startsWith("cognito:"))
+    )
+      return false;
+    const parsed = DiscordIdentityObservationSchema.safeParse({
+      subject,
+      username: "unused",
+      observedAt: "2000-01-01T00:00:00Z",
+    });
+    if (!parsed.success) return false;
+    const result = await this.database.query(
+      `SELECT 1 FROM users u JOIN discord_account_identities d ON d.user_id = u.id
+       WHERE d.discord_id = $1 AND u.id = $2 AND u.external_subject = $3
+         AND u.admission_generation = $4 AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $5)
+         AND NOT EXISTS (SELECT 1 FROM users conflict WHERE conflict.external_subject = $6 AND conflict.id <> u.id)`,
+      [
+        subject.slice("discord:".length),
+        actor.userId,
+        actor.externalSubject,
+        generation,
+        sessionKeyDigest,
+        subject,
+      ],
+    );
+    return result.rows.length !== 0;
   }
 
   /** An idempotent durable fence independent of the local session vault.
@@ -8676,6 +8939,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     names = false,
+    inviteeNames = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -8695,9 +8959,13 @@ export class SharedProjectCatalog {
     );
     const result = await this.database.query<DbRow>(
       `${projectInvitationSelect}
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
        WHERE pi.project_id = $1
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
-      [projectId],
+      [projectId, actor.userId, actor.externalSubject],
     );
     const emails = names
       ? await this.invitedEmails(actor, projectId)
@@ -8705,7 +8973,18 @@ export class SharedProjectCatalog {
     return result.rows.map((row) => {
       const invitation = mapProjectInvitation(row);
       const invitedEmail = emails?.get(invitation.id);
-      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+      return {
+        ...invitation,
+        ...(names && inviteeNames
+          ? {
+              invitee: {
+                ...invitation.invitee,
+                displayName: String(row.invitee_display_name),
+              },
+            }
+          : {}),
+        ...(invitedEmail ? { invitedEmail } : {}),
+      };
     });
   }
 
@@ -24916,30 +25195,62 @@ export class SharedProjectCatalog {
   }): Promise<void> {
     const handles = [
       ...new Set(
-        [...input.body.matchAll(/@([a-z][a-z0-9_]{2,31})/giu)].map((match) =>
+        [...input.body.matchAll(/@([a-z0-9_.]{2,})/giu)].map((match) =>
           match[1]!.normalize("NFKC").toLocaleLowerCase("en-US"),
         ),
       ),
     ].slice(0, 50);
-    const mentions = handles.length
+    // Prefer a real expanded handle, then sentence punctuation, then the
+    // prefix that the old mention grammar would have recognized. Newly
+    // recognized text (e.g. @12:34) is not a mention if no handle resolves.
+    const tokens = handles.map((handle) => ({
+      legacy: /^[a-z][a-z0-9_]{2,31}/u.exec(handle)?.[0],
+      candidates: [
+        handle,
+        handle.replace(/\.$/u, ""),
+        handle.replace(/\.+$/u, ""),
+      ],
+    }));
+    const candidates = [
+      ...new Set(
+        tokens.flatMap(({ legacy, candidates }) =>
+          legacy ? [...candidates, legacy] : candidates,
+        ),
+      ),
+    ];
+    const matches = candidates.length
       ? await this.database.query<DbRow>(
           `SELECT user_record.id, user_record.handle,
-                  user_record.display_name, member.user_id AS member_user_id
+                  user_record.normalized_handle, user_record.display_name,
+                  member.user_id AS member_user_id
            FROM users user_record
            LEFT JOIN project_members member
              ON member.project_id = $1 AND member.user_id = user_record.id
            WHERE user_record.normalized_handle = ANY($2::text[])`,
-          [input.projectId, handles],
+          [input.projectId, candidates],
         )
       : { rows: [] as DbRow[] };
-    if (
-      mentions.rows.length !== handles.length ||
-      mentions.rows.some((row) => !row.member_user_id)
-    ) {
-      throw new CatalogInvalidRequestError(
-        "Every @mention must resolve to a current member of this project.",
-      );
+    const byHandle = new Map(
+      matches.rows.map((row) => [row.normalized_handle, row]),
+    );
+    const selected: DbRow[] = [];
+    for (const { legacy, candidates } of tokens) {
+      const row =
+        candidates.map((handle) => byHandle.get(handle)).find(Boolean) ??
+        (legacy ? byHandle.get(legacy) : undefined);
+      if (!row && !legacy) continue;
+      // Preserve rejection of old-style unresolved mentions and known
+      // non-members. Never fall back from a real non-member to a member.
+      if (!row?.member_user_id) {
+        throw new CatalogInvalidRequestError(
+          "Every @mention must resolve to a current member of this project.",
+        );
+      }
+      selected.push(row);
     }
+    const mentions = {
+      rows: [...new Map(selected.map((row) => [row.id, row])).values()],
+    };
     await this.database.query(
       "DELETE FROM clip_comment_mentions WHERE comment_id = $1",
       [input.commentId],

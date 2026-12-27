@@ -38,6 +38,15 @@ the API validating it again with the Access signing keys, then Cognito and
 project permissions. Removing or misconfiguring the Access application
 therefore locks everyone out instead of exposing the sign-in page.
 
+**Discord sign-in (#1047) is not an alternative to Cloudflare Access.**
+The server foundation is disabled by default (`DISCORD_SIGN_IN_ENABLED` is
+off unless exactly `true`); the current explicit-email Access policy,
+Cognito pool, People operator and origin checks remain unchanged. Do not
+enable it on the pilot: email-free users still cannot traverse today's
+edge. The separate ingress decision, screens #1045 and security review #278
+are release prerequisites. See [the gate decision](../research/discord-sign-in.md).
+No public bypass, real Discord credentials or additional service is approved.
+
 The pilot uses its own port (`CLOUD_API_PORT=43211`); the tools refuse the
 development default 43111. The tunnel runs under a supervisor that starts
 `cloudflared` only after confirming, on the operator port, that the pilot API

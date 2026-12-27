@@ -47,6 +47,22 @@ describe("account state and admission generation", () => {
       }).registered,
     ).toBe(false);
   });
+  it("reads a renamed email-free account without changing its identity", () => {
+    const before = BrowserSessionSchema.parse({
+      authenticated: true,
+      registered: true,
+      csrfToken,
+      user: { id: "stable", displayName: "jordan.okafor" },
+    });
+    const after = BrowserSessionSchema.parse({
+      ...before,
+      user: { id: "stable", displayName: "new.name" },
+    });
+    expect(after).toMatchObject({
+      user: { id: "stable", displayName: "new.name" },
+    });
+    expect(sessionIdentity(after)).toEqual(sessionIdentity(before));
+  });
   it("does not mistake a new cookie for the same account or allow a late reply to invalidate it", () => {
     const scope = new AccountScope();
     expect(scope.replace(sessionIdentity(registered("a")))).toBe(true);
