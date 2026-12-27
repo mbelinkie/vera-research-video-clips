@@ -12782,6 +12782,29 @@ async function createReaderFixture(context: BrowserContext) {
   return { project, source, title, content };
 }
 
+const webReaderChunk = /\/assets\/web-page-workspace-[\w-]+\.js(?:\?|$)/;
+const addSourceChunk = /\/assets\/add-source-dialog-[\w-]+\.js(?:\?|$)/;
+
+async function watchFirstScreenFrame(page: Page, rules: [string, string][]) {
+  await page.addInitScript((rules) => {
+    // Read styles at the first visible commit, before the browser can paint.
+    const observer = new MutationObserver(() => {
+      const elements = rules.map(([selector]) =>
+        document.querySelector(selector),
+      );
+      if (!elements.every((element) => element?.getClientRects().length))
+        return;
+      const styles = rules.map(([, property], index) =>
+        getComputedStyle(elements[index]!).getPropertyValue(property),
+      );
+      observer.disconnect();
+      document.documentElement.dataset.firstScreenStyles =
+        JSON.stringify(styles);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  }, rules);
+}
+
 test("opens the saved web reader by link and retries a failed production chunk from Sources", async ({
   browser,
 }) => {
@@ -12792,12 +12815,22 @@ test("opens the saved web reader by link and retries a failed production chunk f
       await createReaderFixture(context);
     const address = `/p/${project.id}/research`;
     const sourceAddress = `${address}?sourceId=${source.id}`;
+    await watchFirstScreenFrame(page, [
+      [".web-page-body-frame", "display"],
+      ['.web-page-body-frame div:has(> [data-f="search"])', "flex-basis"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["grid", "150px"]),
+      );
     await page.goto(sourceAddress);
     await expect(page.getByText(content, { exact: true })).toBeVisible();
+    await firstStyles();
 
     const release = deferred();
     let requests = 0;
-    await page.route("**/assets/web-page-workspace-*.js", async (route) => {
+    await page.route(webReaderChunk, async (route) => {
       if (++requests === 1) {
         await release.promise;
         await route.abort();
@@ -12829,6 +12862,8 @@ test("opens the saved web reader by link and retries a failed production chunk f
       new RegExp(sourceAddress.replace("?", "\\?") + "$"),
     );
     await expect(page.getByText(content, { exact: true })).toBeVisible();
+    expect(requests).toBe(2);
+    await firstStyles();
     await expect(
       page.locator('[aria-label="Source workspace"] h2[tabindex="-1"]'),
     ).toBeFocused();
@@ -12840,55 +12875,182 @@ test("opens the saved web reader by link and retries a failed production chunk f
   }
 });
 
-test("loads Add a source only when opened and restores the dialog after a failed production chunk", async ({
+test("loads Add a source on demand and keeps Hide undo after a failed production chunk", async ({
   browser,
 }) => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await signIn(context, "alice");
-    const project = await json<{ id: string }>(
-      await api(context, "/cloud-api/api/projects", "POST", {
-        name: "Deferred Add source " + randomUUID(),
-      }),
-    );
-    const release = deferred();
-    let requests = 0;
-    await page.route("**/assets/add-source-dialog-*.js", async (route) => {
-      if (++requests === 1) {
-        await release.promise;
-        await route.abort();
-      } else await route.continue();
-    });
-    await page.goto(`/p/${project.id}/research`);
+    const { project, title } = await createReaderFixture(context);
+    await watchFirstScreenFrame(page, [
+      [".research-add-dialog", "position"],
+      [".research-add-dialog .research-add-actions", "display"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["fixed", "flex"]),
+      );
+    const address = `/p/${project.id}/research`;
     const add = page.getByRole("button", { name: "+ Add source", exact: true });
-    await expect(add).toBeVisible();
-    expect(requests).toBe(0);
-    await add.press("Enter");
-    await expect(
-      page.getByText("Loading Add source…", { exact: true }),
-    ).toBeVisible();
-    release.release();
-    const retry = page
-      .getByRole("alert")
-      .getByRole("button", { name: "Try again" });
-    await expect(retry).toBeVisible();
-    await retry.press("Enter");
     const dialog = page.getByRole("dialog", {
       name: "Add a source",
       exact: true,
     });
     const link = dialog.getByLabel("Link", { exact: true });
-    await expect(dialog).toBeVisible();
+    await page.goto(address);
+    await add.click();
     await expect(link).toBeFocused();
+    await firstStyles();
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(addSourceChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    await page.goto(address);
+    await page.getByRole("button", { name: `Hide source: ${title}` }).click();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toBeVisible();
+    expect(requests).toBe(0);
+    await add.press("Enter");
+    await expect(
+      dialog.getByText("Loading Add source…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = dialog
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeFocused();
+    await retry.press("Enter");
+    await expect(link).toBeFocused();
+    expect(requests).toBe(2);
+    await firstStyles();
     await expect(link).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
     await link.press("Escape");
     await expect(add).toBeFocused();
+    await expect(undo).toBeVisible();
+    await undo.click();
+    await expect(
+      page.getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
   } finally {
     await context.close();
   }
 });
 
-test("Desktop reopens the selected web page after its production chunk fails", async ({
+for (const phase of ["loading", "error"] as const) {
+  test(`Escape cancels Add source during chunk ${phase} and returns focus`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const release = deferred();
+    try {
+      const page = await signIn(context, "alice");
+      const { project } = await createReaderFixture(context);
+      const requested = deferred();
+      await page.route(
+        addSourceChunk,
+        async (route) => {
+          requested.release();
+          if (phase === "error") await route.abort();
+          else {
+            await release.promise;
+            await route.continue();
+          }
+        },
+        { times: 1 },
+      );
+      await page.goto(`/p/${project.id}/research`);
+      const add = page.getByRole("button", {
+        name: "+ Add source",
+        exact: true,
+      });
+      const dialog = page.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      await add.press("Enter");
+      await requested.promise;
+      if (phase === "error")
+        await expect(
+          dialog.getByRole("button", { name: "Try again" }),
+        ).toBeFocused();
+      else
+        await expect(dialog.getByRole("status")).toHaveText(
+          "Loading Add source…",
+        );
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(add).toBeFocused();
+      if (phase === "loading") {
+        const download = page.waitForResponse(addSourceChunk);
+        release.release();
+        await (await download).finished();
+        await expect(dialog).toHaveCount(0);
+        await expect(add).toBeFocused();
+      }
+      await add.press("Enter");
+      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    } finally {
+      release.release();
+      await context.close();
+    }
+  });
+}
+
+test("retrying the web reader keeps a Why note whose save was refused", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project } = await createReaderFixture(context);
+    await page.route(
+      `**/cloud-api/api/projects/${project.id}/sources/*/reason`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") return route.continue();
+        await route.fulfill({
+          status: 403,
+          json: { error: "Forbidden", message: "The Why note was refused." },
+        });
+      },
+    );
+    await page.route(webReaderChunk, (route) => route.abort(), { times: 1 });
+    await page.goto(`/p/${project.id}/research`);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .press("Enter");
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://fixture.example.test/retry-why-note");
+    const note = "The researcher wants to retain this explanation.";
+    await add.getByLabel(/^Why this\?/).fill(note);
+    const denied = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/reason") &&
+        response.request().method() === "PATCH",
+    );
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    expect((await denied).status()).toBe(403);
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const why = page.getByRole("dialog", { name: "Why this source is here" });
+    await expect(why.getByRole("textbox")).toHaveValue(note);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Desktop stays on the selected web page after its production chunk fails", async ({
   browser,
 }) => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -12901,13 +13063,9 @@ test("Desktop reopens the selected web page after its production chunk fails", a
     );
     await page.goto("/");
     await openProjectInUi(page, project.id);
-    await page.route(
-      "**/assets/web-page-workspace-*.js",
-      (route) => route.abort(),
-      {
-        times: 1,
-      },
-    );
+    await page.route(webReaderChunk, (route) => route.abort(), {
+      times: 1,
+    });
     await page.getByRole("button", { name: title, exact: true }).press("Enter");
     await page
       .getByRole("alert")

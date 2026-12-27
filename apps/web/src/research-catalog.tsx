@@ -242,7 +242,6 @@ export function ResearchCatalog({
   onOpenSource,
   onOpenSourceReceipt,
   onOpenPage,
-  initiallyAddOpen = false,
   renderAddDialog,
   textSizeControl,
   localAudio,
@@ -285,7 +284,6 @@ export function ResearchCatalog({
   /** The project's Text size menu, for this screen's own toolbar. */
   textSizeControl?: ReactNode;
   refresh: number;
-  initiallyAddOpen?: boolean;
   /** Render the scoped Add dialog only while it is open. */
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
   localAudio?: { sourceId: string; file: File } | undefined;
@@ -432,7 +430,7 @@ export function ResearchCatalog({
   const [focusRow, setFocusRow] = useState("");
   const [addOpen, setAddOpen] = useExpiryField(
     `catalog:${tab}:add-open`,
-    initiallyAddOpen && canWrite && active && visible,
+    false,
     canWrite && active && visible,
   );
   const [focusTarget, setFocusTarget] = useState("");

@@ -109,12 +109,7 @@ import {
   targetReviewTrack,
 } from "./video-transcript-records.ts";
 import { VeraLoading } from "./vera-logo.tsx";
-import { deferredScreen } from "./deferred-screen.tsx";
-import {
-  readScreenRetry,
-  retryScreen,
-  clearScreenRetry,
-} from "./screen-retry.ts";
+import { deferredScreen, retryScreenChunk } from "./deferred-screen.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const AudioWorkspace = lazy(() =>
@@ -128,18 +123,32 @@ const PdfWorkspace = lazy(() =>
   })),
 );
 
-const WebPageWorkspace = deferredScreen(
-  () =>
-    import("./web-page-workspace.tsx").then(
-      (module) => module.WebPageWorkspace,
-    ),
-  "web page",
-);
-const AddSourceDialog = deferredScreen(
-  () =>
-    import("./add-source-dialog.tsx").then((module) => module.AddSourceDialog),
-  "Add source",
-);
+const WebPageWorkspace = deferredScreen(async (attempt) => {
+  const module =
+    attempt === 0
+      ? await import("./web-page-workspace.tsx")
+      : await retryScreenChunk<typeof import("./web-page-workspace.tsx")>(
+          import.meta.env.DEV
+            ? "./web-page-workspace.tsx"
+            : "__VERA_WEB_PAGE_CHUNK__",
+          import.meta.url,
+          attempt,
+        );
+  return module.WebPageWorkspace;
+}, "web page");
+const AddSourceDialog = deferredScreen(async (attempt) => {
+  const module =
+    attempt === 0
+      ? await import("./add-source-dialog.tsx")
+      : await retryScreenChunk<typeof import("./add-source-dialog.tsx")>(
+          import.meta.env.DEV
+            ? "./add-source-dialog.tsx"
+            : "__VERA_ADD_SOURCE_CHUNK__",
+          import.meta.url,
+          attempt,
+        );
+  return module.AddSourceDialog;
+}, "Add source");
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -350,20 +359,7 @@ export function ResearchProject({
   );
   // A Page opened from Library shows its picture first (#808). The choice ends
   // when that source closes, so opening it from Sources starts on its text.
-  const [screenRetry] = useState(() => {
-    const retry = readScreenRetry();
-    return retry && retry.projectId === projectId && retry.userId === userId
-      ? retry
-      : undefined;
-  });
-  useEffect(() => {
-    clearScreenRetry();
-  }, []);
-  const [openOnPicture, setOpenOnPicture] = useState(() =>
-    screenRetry?.kind === "page" && screenRetry.picture
-      ? screenRetry.sourceId
-      : undefined,
-  );
+  const [openOnPicture, setOpenOnPicture] = useState<string>();
   useEffect(() => {
     setOpenOnPicture((id) => (id === sourceId ? id : undefined));
   }, [sourceId]);
@@ -964,10 +960,8 @@ export function ResearchProject({
           setTypedQuotes(false);
           onOpenSource(receipt.id);
         }}
-        initiallyAddOpen={screenRetry?.kind === "add"}
         renderAddDialog={(close) => (
           <AddSourceDialog
-            onLoadRetry={() => retryScreen({ kind: "add", projectId, userId })}
             onLoadCancel={() => close()}
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
@@ -1247,15 +1241,7 @@ export function ResearchProject({
             )}
           {source?.kind === "web_page" && (
             <WebPageWorkspace
-              onLoadRetry={() =>
-                retryScreen({
-                  kind: "page",
-                  projectId,
-                  userId,
-                  sourceId: source.id,
-                  picture: openOnPicture === source.id,
-                })
-              }
+              recoveryFocus={sourceHeading}
               key={source.id}
               request={request}
               source={source}

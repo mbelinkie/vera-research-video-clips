@@ -412,28 +412,24 @@ function createMainWindow(): BrowserWindow {
   window.webContents.on("will-attach-webview", (event) =>
     event.preventDefault(),
   );
-  window.webContents.on("will-navigate", (event) => {
-    // A failed screen module can be retried by reloading the trusted renderer.
-    const rendererPage = `${trustedRendererOrigin}/index.html`;
-    if (
-      event.url !== rendererPage ||
-      window.webContents.getURL() !== rendererPage
-    )
-      event.preventDefault();
-  });
+  window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.once("ready-to-show", () => window.show());
   return window;
 }
 
 async function serveTrustedRenderer(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  const screenRetry =
+    /^\/assets\/(?:add-source-dialog|web-page-workspace)-[\w-]+\.js$/.test(
+      url.pathname,
+    ) && /^\?screen-retry=[1-9]\d*$/.test(url.search);
   if (
     request.method !== "GET" ||
     url.hostname !== "app" ||
     url.username ||
     url.password ||
     url.port ||
-    url.search ||
+    (url.search && !screenRetry) ||
     url.hash
   ) {
     return new Response("Not found", { status: 404 });
