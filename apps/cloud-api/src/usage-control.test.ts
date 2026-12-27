@@ -593,9 +593,7 @@ it("shares daily picture bytes across the browser and paired Chrome", async () =
   });
   const bytes = Buffer.byteLength(JSON.stringify(picture()));
   const windowMs = 24 * 60 * minute;
-  const f = setup({
-    bytes: { perPerson: bytes, perProject: 2 * bytes, windowMs },
-  });
+  const f = setup({ bytes: { perPerson: bytes, perProject: bytes, windowMs } });
   const aliceHeaders = await chromeHeaders(alice);
   const bobHeaders = await chromeHeaders(bob);
   const send = (headers: typeof bobHeaders, project: string) =>
@@ -616,8 +614,12 @@ it("shares daily picture bytes across the browser and paired Chrome", async () =
     status: 429,
     code: "person_storage_limit",
   });
+  expect(refusal(await send(bobHeaders, shared))).toEqual({
+    status: 429,
+    code: "project_storage_limit",
+  });
   expect(await objects()).toBe(startingFiles + 1);
-  const allowed = await send(bobHeaders, shared);
+  const allowed = await send(bobHeaders, other);
   expect(allowed.statusCode, allowed.body).toBe(201);
   f.advance(windowMs);
   const retry = await send(aliceHeaders, shared);
