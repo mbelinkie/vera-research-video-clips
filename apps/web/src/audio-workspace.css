@@ -274,6 +274,8 @@
   font:
     400 15px/1.65 Inter,
     sans-serif;
+  /* 15px at the project's standard Text size. */
+  font-size: calc(var(--research-text-size, 1rem) * 0.9375);
 }
 .audio-workspace .audio-speech .cue-time {
   width: 36px;

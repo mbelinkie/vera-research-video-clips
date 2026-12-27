@@ -4102,6 +4102,15 @@ for (const desktop of [false, true]) {
         .getByRole("button", { name: title, exact: true })
         .first()
         .click();
+      // The approved Sound screen has no Text size menu (#1006). The size
+      // chosen on other screens still sets its words.
+      if (title === "Fixture audio") {
+        const back = page.getByRole("button", { name: "← Sources" });
+        await expect(back).toBeVisible();
+        await expect(scale).toHaveCount(0);
+        await back.click();
+        continue;
+      }
       // A video's and a web page's own head replaces the plain heading.
       if (!["A fixture video", "A fixture article"].includes(title))
         await page.locator(".research-source-heading h2").evaluate((node) => {
@@ -10033,6 +10042,28 @@ test("1006 every Sound control works: handles, keys, sentences, zoom, playing an
   await expect(from).toHaveValue("0:05.0");
   await expect(to).toHaveValue("0:05.5");
   expect(sent).toHaveLength(1);
+});
+
+test("1006 the project's Text size still sets the transcript's words", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  for (const [size, pixels] of [
+    ["standard", "15px"],
+    ["large", "17.25px"],
+  ] as const) {
+    await page
+      .getByRole("combobox", { name: "Text size", exact: true })
+      .selectOption(size);
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(page.locator(".transcript-text").first()).toHaveCSS(
+      "font-size",
+      pixels,
+    );
+    await page.getByRole("button", { name: "← Sources" }).click();
+  }
 });
 
 test("1006 hides a sound from its own menu and returns to Sources", async ({
