@@ -25,8 +25,11 @@ export const usageLimits = {
       perProject: 10 * 1024 ** 3,
       windowMs: 24 * 60 * 60_000,
     },
-    /** Requests still running at one moment, including shared catalog reads. */
-    inFlight: { perPerson: 20, perProject: 60 },
+    /**
+     * Requests still running at one moment, including shared catalog reads.
+     * A full 30-row Research page peaked at 36 concurrent reads (#1052).
+     */
+    inFlight: { perPerson: 48, perProject: 60 },
     /**
      * Requests that wait for one of those places instead of being
      * refused (#890). A browser sends at most about 100 at once to one address,

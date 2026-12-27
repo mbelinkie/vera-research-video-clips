@@ -1494,7 +1494,7 @@ describe("one busy person (#890)", () => {
     return { ...f, finish };
   }
 
-  it("sends 512 requests, runs 20, refuses the rest, and holds nobody else up", async () => {
+  it("caps running and waiting places during 512 requests without holding anyone else up", async () => {
     let turns = 0;
     const gate = {
       admit: async () => {
