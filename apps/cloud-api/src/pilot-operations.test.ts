@@ -746,7 +746,14 @@ it("private people operator binds deployment, token and maintenance admission, w
     expect(
       (await post({}, { ...payload, protocol: 1, audience })).statusCode,
     ).toBe(400);
+    expect((await post({}, { ...payload, protocol: 1 })).statusCode).toBe(400);
     expect((await post({}, { ...payload, audience })).statusCode).toBe(400);
+    const {
+      protocol: _protocol,
+      producerSubject: _producer,
+      ...oldPayload
+    } = payload;
+    expect((await post({}, { ...oldPayload, audience })).statusCode).toBe(400);
     expect(
       (await post({}, { ...payload, producerSubject: subject })).statusCode,
     ).toBe(403);
@@ -880,7 +887,10 @@ it("private transcription operator strictly binds Producer and deployment; reads
     expect((await post({ ...payload, protocol: 1, audience })).statusCode).toBe(
       400,
     );
+    expect((await post({ ...payload, protocol: 1 })).statusCode).toBe(400);
     expect((await post({ ...payload, audience })).statusCode).toBe(400);
+    const { protocol: _protocol, ...oldPayload } = payload;
+    expect((await post({ ...oldPayload, audience })).statusCode).toBe(400);
     expect(
       (await post({ ...payload, publicOrigin: "https://wrong.example" }))
         .statusCode,

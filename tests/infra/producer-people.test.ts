@@ -8,6 +8,7 @@ import {
   peopleBinding,
   migrateLegacyPeopleJournal,
   localQueueProvider,
+  localPeopleTransport,
   ProviderPeoplePort,
   requestPeopleCatalog,
   type PeopleTransport,
@@ -17,7 +18,7 @@ import {
   MemoryPeopleJournal,
   type PeopleStore,
 } from "../../scripts/producer-controls/people-journal.ts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   hasMismatch,
   PeoplePortRefusal,
@@ -793,6 +794,83 @@ describe("private People adapters", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it("constructs the real People client without a CF credential and refuses a legacy operator without fallback", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-people-transport-"));
+    const tokenFile = join(root, "token");
+    const token = "p".repeat(43);
+    await writeFile(tokenFile, token, { mode: 0o600 });
+    const calls: unknown[] = [];
+    let legacy = false;
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      calls.push({
+        path: req.url,
+        token: req.headers["x-vera-people-token"],
+        body,
+      });
+      // The previous strict server required audience, and rejected additional fields.
+      res.writeHead(
+        legacy && (!body.audience || body.protocol !== undefined) ? 400 : 200,
+        { "content-type": "application/json" },
+      );
+      res.end(JSON.stringify([]));
+    });
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("No public provider calls allowed"));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No fixture port");
+      const config = {
+        ...env,
+        PILOT_PEOPLE_TOKEN_FILE: tokenFile,
+        PILOT_PEOPLE_AWS_CLI: join(root, "unused-cli"),
+        PILOT_PEOPLE_AWS_PROFILE: "fixture",
+        OPERATOR_PORT: String(address.port),
+        PILOT_INVITED_TRANSCRIPTION_ENABLED: "true",
+      };
+      const transport = await localPeopleTransport(
+        config,
+        peopleBinding(config),
+      );
+      expect(Object.keys(transport).sort()).toEqual(["aws", "catalog"]);
+      await expect(transport.catalog({ action: "projects" })).resolves.toEqual(
+        [],
+      );
+      expect(calls).toEqual([
+        {
+          path: "/__operator/people",
+          token,
+          body: {
+            action: "projects",
+            protocol: 2,
+            issuer,
+            publicOrigin: env.BROWSER_PUBLIC_ORIGIN,
+            producerSubject,
+          },
+        },
+      ]);
+      legacy = true;
+      await expect(
+        transport.catalog({ action: "projects" }),
+      ).rejects.toMatchObject({ reason: "unverified" });
+      const queue = await localQueueProvider(config);
+      await expect(queue.list()).rejects.toMatchObject({
+        reason: "unverified",
+      });
+      expect(calls).toHaveLength(3);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   const producerEmail = "producer@example.test";
   const guestEmail = target.email;
   const account = (email: string, sub: string, username: string) => ({
@@ -1150,23 +1228,37 @@ describe("private People adapters", () => {
         .digest("hex");
       const legacy = {
         version: 1,
-        records: current.records.map((record: PeopleRecord) => ({
-          ...record,
-          version: 1,
-          target: { ...record.target, deployment: oldDeployment },
-          baseline: {
-            ...record.baseline,
-            access: {
-              state: record.goal === "invite" ? "present" : "absent",
-              revision: "legacy-edge",
-              identity: record.goal === "invite" ? guestEmail : null,
-              subject: null,
-              role: null,
-              removalConfirmed: record.goal === "remove",
-              operationProof: null,
+        records: current.records.map((record: PeopleRecord) => {
+          const access = (present: boolean, revision: string) => ({
+            state: present ? "present" : "absent",
+            revision,
+            identity: present ? guestEmail : null,
+            subject: null,
+            role: null,
+            removalConfirmed: !present,
+            operationProof: null,
+          });
+          const before = access(record.goal === "remove", "legacy-edge-before");
+          const confirmed = access(
+            record.goal === "invite",
+            "legacy-edge-after",
+          );
+          return {
+            ...record,
+            version: 1,
+            target: { ...record.target, deployment: oldDeployment },
+            baseline: { ...record.baseline, access: before },
+            steps: {
+              ...record.steps,
+              access: {
+                before,
+                desired: confirmed.state,
+                intermediate: null,
+                confirmed,
+              },
             },
-          },
-        })),
+          };
+        }),
         confirmations: Object.fromEntries(
           Object.entries(current.confirmations).map(([key, value]) => [
             key.replace(f.binding.deployment, oldDeployment),
@@ -1208,6 +1300,14 @@ describe("private People adapters", () => {
       ).rejects.toThrow();
       expect(await readFile(path, "utf8")).toBe(pending);
       await writeFile(path, original);
+      const archivePath = join(dir, "journal.v1.json");
+      await writeFile(archivePath, "different archive", { mode: 0o600 });
+      await expect(
+        migrateLegacyPeopleJournal(next, oldEnv, env),
+      ).rejects.toThrow();
+      expect(await readFile(path, "utf8")).toBe(original);
+      expect(await readFile(archivePath, "utf8")).toBe("different archive");
+      await rm(archivePath);
       await migrateLegacyPeopleJournal(next, oldEnv, env);
       expect(await readFile(join(dir, "journal.v1.json"), "utf8")).toBe(
         original,
@@ -1225,6 +1325,37 @@ describe("private People adapters", () => {
         ),
       ).toMatchObject({ ok: true });
       expect(f.writes.slice(-2)).toEqual(["enable", "grant"]);
+      await rm(path);
+      await expect(next.records()).rejects.toThrow("journal");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it("refuses a fresh cross-project operation ID while a durable operation is unresolved", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-people-pending-"));
+    try {
+      const file = new FilePeopleJournal(dir);
+      const f = adapterFixture(file);
+      f.options.failGrant = true;
+      expect(
+        await runPeopleSteps(f.port("invite"), file, f.t, "invite"),
+      ).toMatchObject({ ok: false, layer: "membership" });
+      const next = new FilePeopleJournal(dir);
+      const original = await next.load(f.t.operationId);
+      expect(original?.status).toBe("pending");
+      await expect(
+        next.exclusive(() =>
+          next.save({
+            ...original!,
+            target: {
+              ...original!.target,
+              operationId: "new-project-op",
+              projectId: "00000000-0000-4000-8000-000000000099",
+            },
+          }),
+        ),
+      ).rejects.toThrow("journal");
+      expect(await next.records()).toEqual([original]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

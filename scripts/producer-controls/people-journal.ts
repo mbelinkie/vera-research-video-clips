@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rm, rmdir } from "node:fs/promises";
+import { link, lstat, mkdir, open, rename, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -131,7 +131,16 @@ export class FilePeopleJournal implements PeopleStore {
     try {
       raw = await privateText(this.path);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return empty();
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        // A migrated journal must not silently become a fresh installation.
+        // A leftover archive proves there was durable state to reconcile.
+        try {
+          await lstat(join(this.directory, "journal.v1.json"));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT")
+            return empty();
+        }
+      }
       throw new Error("journal");
     }
     try {
@@ -157,7 +166,7 @@ export class FilePeopleJournal implements PeopleStore {
   private async write(state: State) {
     await this.writePrivate(this.path, JSON.stringify(decode(state)));
   }
-  private async writePrivate(path: string, data: string) {
+  private async writePrivate(path: string, data: string, archive = false) {
     if (!this.held) throw new Error("journal");
     if (Buffer.byteLength(data) > MAX_BYTES) throw new Error("journal");
     const temp = join(this.directory, `.${randomUUID()}.tmp`);
@@ -169,7 +178,9 @@ export class FilePeopleJournal implements PeopleStore {
       } finally {
         await file.close();
       }
-      await rename(temp, path);
+      if (archive)
+        await link(temp, path); // never overwrite an archive
+      else await rename(temp, path);
       const dir = await open(this.directory, "r");
       try {
         await dir.sync();
@@ -214,7 +225,7 @@ export class FilePeopleJournal implements PeopleStore {
           throw new Error("journal");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        await this.writePrivate(archive, original);
+        await this.writePrivate(archive, original, true);
       }
       await this.write(state);
     });
