@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { build } from "esbuild";
 import { Client } from "pg";
 import {
   createPostgresCloudDatabase,
@@ -28,14 +29,12 @@ import {
   serverBinaryFolder,
   startDisposablePostgres,
 } from "../disposable-postgres.ts";
-import type { HostSettings } from "../operations.ts";
 import {
   sharedReleaseDigests,
   sharedPrincipalNames,
 } from "../shared-backup-inventory.ts";
 import type { SharedSettings } from "../shared-config.ts";
 import type { DatabaseFenceConnection } from "../shared-database-fence.ts";
-import type { SharedHostContext, StagedPair } from "../shared-host.ts";
 import { readClosedInventory } from "../shared-promotion.ts";
 import {
   provisionSharedCatalog,
@@ -44,36 +43,12 @@ import {
 import { fencedRoles } from "../shared-maintenance.ts";
 import type { ReleaseDigests } from "../shared-release.ts";
 
+import { hostFor, type OpeningConfig } from "./opening-host.ts";
+
 const run = promisify(execFile);
 const child = fileURLToPath(new URL("./opening-child.ts", import.meta.url));
 
-export type OpeningConfig = {
-  settings: HostSettings;
-  shared: SharedSettings;
-  database: string;
-  pictures: string;
-  staged: StagedPair;
-  approved: ReleaseDigests;
-};
-
-/** launchd with nothing loaded: which jobs were asked for is what matters. */
-export const hostFor = (
-  config: OpeningConfig,
-  seen: string[] = [],
-): SharedHostContext => ({
-  settings: config.settings,
-  shared: config.shared,
-  launchd: {
-    loaded: () => Promise.resolve(false),
-    load: (job) => void seen.push("load " + job) as never,
-    unload: () => Promise.resolve(),
-    setEnabled: (job, on) => void (on && seen.push("enable " + job)) as never,
-  },
-  writePlists: () => Promise.resolve(),
-  waitForApi: () => Promise.resolve(),
-  log: (line) => void seen.push(line),
-});
-
+export { hostFor, type OpeningConfig };
 export type Opening = Awaited<ReturnType<typeof startOpening>>;
 
 export async function startOpening() {
@@ -270,6 +245,31 @@ export async function startOpening() {
     const file = at("config.json");
     await writeFile(file, JSON.stringify(config));
 
+    // One plain file, built once: it is started well over a hundred times.
+    const bundle = at("opening-child.mjs");
+    await build({
+      entryPoints: [child],
+      outfile: bundle,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      external: ["pg-native"],
+      banner: {
+        js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+      },
+      logLevel: "error",
+    });
+    const prepare = () =>
+      spawn(process.execPath, [bundle, file], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, NODE_COMPILE_CACHE: at("compiled") },
+      });
+    let ready: ReturnType<typeof prepare> | undefined;
+    const stopAll = async () => {
+      ready?.kill("SIGKILL");
+      await stop();
+    };
+
     /** What recovery put aside is kept on purpose, a write that was cut off may
      * leave a nameless temporary file, and a refused start says why. */
     const files = async (folder: string) =>
@@ -288,20 +288,19 @@ export async function startOpening() {
       secrets,
       pending,
       query,
-      stop,
+      stop: stopAll,
       /** Run it in a process of its own, killed just before its step `at`, or not
        * at all. Returns what it did, with the step it was killed at last. */
       async cutOff(what: "open" | "recover", step = 0): Promise<string[]> {
         const trace = at("trace");
         await rm(trace, { force: true });
-        const started = spawn(
-          process.execPath,
-          ["--import", "tsx", child, file, what, String(step), trace],
-          { stdio: ["ignore", "pipe", "pipe"] },
-        );
+        const started = ready ?? prepare();
+        // The next one loads while recovery waits for the dead one's lock.
+        ready = step ? prepare() : undefined;
         let output = "";
         started.stdout.on("data", (chunk) => (output += chunk));
         started.stderr.on("data", (chunk) => (output += chunk));
+        started.stdin.end(JSON.stringify([what, step, trace]));
         const [code, signal] = (await once(started, "close")) as [
           number | null,
           string | null,
