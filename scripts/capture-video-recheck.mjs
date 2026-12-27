@@ -925,7 +925,7 @@ for (const [desktop, role] of [
         },
       );
       await check(
-        "Library: the exact range, and back to the source",
+        "#825: reopen from Library after reload and play the saved range",
         async () => {
           const call = await api(context, app);
           const items = await call(
@@ -935,17 +935,55 @@ for (const [desktop, role] of [
           const item = items.find(({ notes }) => notes === "Use early");
           assert.equal(item.content.startMs, 4525);
           assert.equal(item.content.endMs, 7975);
-          const detail = await library(page, /shade|Shelter/);
+          await page.reload();
+          await openSources(page, app, desktop);
+          const detail = await library(page, /Shelter shade/);
           await visible(detail.getByText("Use early"));
           await snap("local-library");
           const line = await rangeIn(detail);
           await detail.getByRole("button", { name: "Open source" }).click();
           await localReady(page);
           await visible(page.getByRole("heading", { name: LOCAL_TITLE }));
-          await snap("local-from-library");
           const shown = [await start.inputValue(), await end.inputValue()];
           assert.deepEqual(shown, ["4.525", "7.975"]);
-          return `stored 4525–7975 ms, Library ${line.join(" – ")}, source form ${shown.join(" – ")}`;
+          const play = page.getByRole("button", { name: "Play saved range" });
+          await play.scrollIntoViewIfNeeded();
+          await snap("local-from-library");
+          await video.evaluate((element) => {
+            element.muted = true;
+            // Capture the clock before play() can advance it. The source
+            // can already be cued to In, so a new seek event is optional.
+            const play = element.play;
+            element.play = function () {
+              this.dataset.recheckPlayStart = String(this.currentTime);
+              return play.call(this);
+            };
+          });
+          await play.click();
+          const began = await until(
+            () => video.getAttribute("data-recheck-play-start"),
+            (value) => value !== null,
+            "saved range requests playback",
+          );
+          assert.equal(Number(began), 4.525);
+          await until(
+            () =>
+              video.evaluate(
+                (element) => !element.paused && element.currentTime,
+              ),
+            (now) => now > 4.525 && now < 7.975,
+            "saved range advances after In",
+          );
+          const stopped = await until(
+            () =>
+              video.evaluate((element) =>
+                element.paused && !element.seeking ? element.currentTime : null,
+              ),
+            (now) => now === 7.975,
+            "saved range pauses at Out",
+          );
+          await snap("local-from-library-stopped");
+          return `stored 4525–7975 ms, Library ${line.join(" – ")}, playback ${began}–${stopped} s`;
         },
       );
       await check(

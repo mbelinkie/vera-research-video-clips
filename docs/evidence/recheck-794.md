@@ -4,8 +4,10 @@
 
 The app was built from `0b811c2779d0d5e5c897c1d85beb7db487ed6c40` with
 synthetic catalog data. The transcript matrix used headless Chromium
-151.0.7922.34. The saved-clip recheck used 159.0.8154.112. The builder reviewed the full-window captures, including the scrolled positions needed to
-read the saved-range explanation and use the narrow transcript.
+151.0.7922.34. The saved-clip recheck used 151.0.7922.34, and the local playback walkthrough used Chrome
+159.0.8154.112. The builder reviewed the full-window captures, including the
+scrolled positions needed to read the saved-range explanation and use the
+narrow transcript.
 
 Opened a video with queued captions and no active transcript version. Each
 window showed **Transcript pending** and its explanation. After the Producer
@@ -25,19 +27,26 @@ The search controls were visible after release, and scrolling brought the
 matched word into view for playback. The Web Producer comparison also passed
 for **Transcript loading** and **Transcript unavailable** at 1280×800.
 
-| Previously failing row                    | Renderer, role and window                                                      | Action, expectation and observed result                                                                                                                                                                                                                                      |
-| ----------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| #825 Open source restores saved range     | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. Open source from Library restored the YouTube selection and both bounds, 0:14.0–0:17.0. Opening the local clip restored 20–26 seconds in the form. [Windows](794/saved-range.jpg)                                                                                      |
-| #826 View in Library after logging        | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. After Log clip the button was visible and opened the exact saved item. [Windows](794/view-in-library.jpg)                                                                                                                                                              |
-| #827 Clip extends past the shared preview | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. The 20–26 second clip saved, and the source and Library explained why Play saved range was disabled with the 15-second preview. At Desktop 1024×768 the reason wraps. The capture checks each rendered line for clipping and coverage. [Windows](794/past-preview.jpg) |
-| Why this? Escape after save               | Web Producer, Editor and Researcher, and Desktop Producer and Editor, 1280×800 | PASS. Saved the note, pressed Escape, checked that the popover closed and focus returned to Why this?, then reloaded and saw the saved note. [Web Researcher](794/web-researcher-why.png), [Desktop Editor](794/desktop-editor-why.png)                                      |
+| Previously failing row                         | Renderer, role and window                                                      | Action, expectation and observed result                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| #825 YouTube Open source restores saved range  | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. Open source from Library restored the selection and both bounds, 0:14.0–0:17.0. [Windows](794/saved-range.jpg)                                                                                                                                                                                                                                                                                                     |
+| #825 Playable local clip reopened after reload | Web and Desktop Producer, 1280×800                                             | PASS. Logged 4525–7975 ms, reloaded, selected Shelter shade in Library and used Open source. The form restored 4.525 and 7.975. Play saved range started the shared video at 4.525 s, advanced, and paused at exactly 7.975 s. Web [Library](794/local-web-library.jpg), [stopped player](794/local-web-stopped.jpg). Desktop [Library](794/local-desktop-library.jpg), [stopped player](794/local-desktop-stopped.jpg). |
+| #826 View in Library after logging             | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. After Log clip the button was visible and opened the exact saved item. [Windows](794/view-in-library.jpg)                                                                                                                                                                                                                                                                                                          |
+| #827 Clip extends past the shared preview      | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. The 20–26 second clip saved, and the source and Library explained why Play saved range was disabled with the 15-second preview. At Desktop 1024×768 the reason wraps. The capture checks each rendered line for clipping and coverage. [Windows](794/past-preview.jpg)                                                                                                                                             |
+| Why this? Escape after save                    | Web Producer, Editor and Researcher, and Desktop Producer and Editor, 1280×800 | PASS. Saved the note, pressed Escape, checked that the popover closed and focus returned to Why this?, then reloaded and saw the saved note. [Web Researcher](794/web-researcher-why.png), [Desktop Editor](794/desktop-editor-why.png)                                                                                                                                                                                  |
 
 ```sh
 npm run build:web
 node scripts/capture-video-recheck.mjs states --all
 node scripts/capture-video-recheck.mjs video- --all
+node scripts/capture-video-recheck.mjs local- --all
 node scripts/capture-saved-clip-faults.mjs
+node --test scripts/capture-visibility.test.mjs
 ```
+
+The visibility test rejects an explanation with two missing lines, one with
+only the bottom of its last line clipped, and one with the start of a line
+covered. The hit test requires the explanation or one of its descendants.
 
 The transcript CI step attaches its failure pictures and report. Local output
 is under `out/video-recheck` and `out/saved-clip-faults`. The existing #267
