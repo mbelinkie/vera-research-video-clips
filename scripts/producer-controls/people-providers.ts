@@ -793,7 +793,6 @@ export class ProviderPeoplePort implements PeoplePort {
                 row.accountStatus !== "pending-password") ||
               !state.userId ||
               state.disabled ||
-              state.pending ||
               typeof state.canStartProjects !== "boolean"
             )
               return row;
@@ -854,12 +853,7 @@ export class ProviderPeoplePort implements PeoplePort {
       )
         return refusal("conflict");
       const before = await this.inspect(projectId, subject);
-      if (
-        !before.userId ||
-        before.disabled ||
-        before.pending ||
-        before.revision !== revision
-      )
+      if (!before.userId || before.disabled || before.revision !== revision)
         return refusal("conflict");
       const changed = catalogSchema.parse(
         await this.transport.catalog({
@@ -945,7 +939,9 @@ export class ProviderPeoplePort implements PeoplePort {
       this.goal === "invite" &&
       target.canStartProjects &&
       catalog?.role &&
-      catalog.canStartProjects !== true
+      catalog.canStartProjects !== true &&
+      // Once this invitation has granted it, it may be taken away again.
+      !(await this.journal.load(target.operationId))?.steps.membership
     )
       return refusal("conflict");
     if (!policy.include.some((i) => i.email.email === producer.email))
@@ -1025,7 +1021,12 @@ export class ProviderPeoplePort implements PeoplePort {
       catalog && (catalog.userId || catalog.role)
         ? known(
             role ? "present" : "absent",
-            catalog.revision,
+            // An invitation is about one membership. Its journal, older ones
+            // included, compares only account, sign-in and membership numbers,
+            // so a renamed project or another permission never blocks its Undo.
+            this.goal === "remove"
+              ? catalog.revision
+              : catalog.revision.split(":").slice(0, 4).join(":"),
             catalog.userId,
             catalog.userId ? catalog.subject : null,
             role,

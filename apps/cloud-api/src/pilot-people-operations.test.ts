@@ -137,6 +137,21 @@ it("private people operator forwards explicit invitation and account permission 
         canStartProjects,
       });
     }
+    // #944: their sessions end when they are shut out, even if a later step fails.
+    changePilotPerson.mockImplementationOnce((async (input: {
+      onShutOut(generation: number): void;
+    }) => {
+      input.onShutOut(9);
+      throw new Error("stopped before clearing");
+    }) as never);
+    expect(
+      (await post({}, { ...payload, wholeAccount: true })).statusCode,
+    ).toBe(503);
+    expect(changePilotPerson).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: "remove", wholeAccount: true }),
+    );
+    expect(invalidateSubject).toHaveBeenLastCalledWith(subject, 9);
+    expect(gate.inFlightWrites).toBe(0);
   } finally {
     await app.close();
   }

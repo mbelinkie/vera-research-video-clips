@@ -888,7 +888,8 @@ describe("private People adapters", () => {
       otherMemberships: 0,
       // #944: "lost" answers nothing after finishing, "partial" stops after
       // the person is shut out, with rows still to clear.
-      removal: "whole" as "whole" | "lost" | "partial",
+      removal: "whole" as "whole" | "lost" | "partial" | "refused",
+      projectName: "Pilot",
       externalError: false,
       unknownField: false,
       mutatePolicy: false,
@@ -918,7 +919,7 @@ describe("private People adapters", () => {
           inventory("Theirs " + (i + 1), disabled ? "administrator" : "owner"),
         ),
       ],
-      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}:${Number(canStartProjects)}:${options.otherMemberships}`,
+      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}:${Number(canStartProjects)}:${options.otherMemberships}:${options.projectName}`,
     });
     const transport: PeopleTransport = {
       async cloudflare(method, path, payload) {
@@ -1055,6 +1056,7 @@ describe("private People adapters", () => {
           expect(typeof input.canStartProjects).toBe("boolean");
           canStartProjects = input.canStartProjects === true;
         } else if (input.action === "remove") {
+          if (options.removal === "refused") throw new Error("paused");
           writes.push(input.wholeAccount ? "remove" : "undo-remove");
           role = null;
           generation++;
@@ -1084,6 +1086,10 @@ describe("private People adapters", () => {
       );
     return {
       state,
+      setMembership: (member: boolean) => {
+        role = member ? "viewer" : null;
+        version++;
+      },
       resetPassword: () => {
         guest = {
           ...guest!,
@@ -1351,6 +1357,52 @@ describe("private People adapters", () => {
       expect((await f.journal.load(t.operationId))?.status).toBe("complete");
     },
   );
+  it("undoes an invitation after a rename, a permission change, or from an older journal", async () => {
+    for (const change of ["rename", "given", "taken", "older"] as const) {
+      const f = adapterFixture();
+      const t =
+        change === "taken" ? { ...f.t, canStartProjects: true as const } : f.t;
+      const run = (mode: "run" | "undo") =>
+        runPeopleSteps(f.port("invite"), f.journal, t, "invite", mode);
+      expect((await run("run")).ok).toBe(true);
+      if (change === "rename") f.options.projectName = "Renamed";
+      else if (change !== "older") {
+        const row = (await f.port("invite").list(projectId)).rows.find(
+          (r) => r.email === guestEmail,
+        )!;
+        await f
+          .port("invite")
+          .permission(
+            projectId,
+            guestEmail,
+            row.subject!,
+            row.permissionRevision!,
+            change === "given",
+          );
+      }
+      // The format journals already on the pilot Mac hold: four numbers.
+      const record = (await f.journal.load(t.operationId))!;
+      expect(record.steps.membership!.confirmed!.revision).toBe(
+        `${guestId}:1:1:1`,
+      );
+      expect((await run("undo")).ok, change).toBe(true);
+    }
+  });
+  it("Retry goes on when a membership came back before anything was taken away", async () => {
+    const f = await invited();
+    f.options.removal = "refused";
+    const t = removing();
+    const run = () => runPeopleSteps(f.port("remove"), f.journal, t, "remove");
+    expect((await run()).ok).toBe(false);
+    // Someone else takes their only memberships away, and it fails again.
+    f.setMembership(false);
+    f.options.otherMemberships = 0;
+    expect((await run()).ok).toBe(false);
+    f.setMembership(true);
+    f.options.removal = "whole";
+    expect((await run()).ok).toBe(true);
+    expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+  });
   it("undoing an invitation still refuses an account with other projects", async () => {
     const f = await invited();
     expect(

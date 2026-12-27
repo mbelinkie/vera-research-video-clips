@@ -473,10 +473,16 @@ export async function runPeopleSteps(
         else if (step?.confirmed) return fail("conflict", layer);
         else if (gone) step.intermediate = actual;
         // Taken away by this removal, and then given back by someone else.
-        else if (step?.intermediate) return fail("conflict", layer);
+        else if (step?.intermediate && layer !== "membership")
+          return fail("conflict", layer);
         else {
+          // Nobody can join again once shut out, so a membership that is back
+          // was never removed here: somebody else had only taken one away.
           r.baseline[layer] = actual;
-          if (step) step.before = actual;
+          if (step) {
+            step.before = actual;
+            step.intermediate = null;
+          }
         }
         await save();
       };

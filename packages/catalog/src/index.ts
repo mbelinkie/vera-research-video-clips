@@ -1804,7 +1804,7 @@ export class SharedProjectCatalog {
         if (before.revision !== input.expectedRevision)
           throw new CatalogConflictError("People state changed.");
         if (input.action === "permission") {
-          if (!before.userId || before.disabled || before.pending)
+          if (!before.userId || before.disabled)
             throw new AuthorizationError("Protected or conflicting account.");
           await this.database.query(
             "UPDATE users SET can_start_projects = $1 WHERE id = $2",

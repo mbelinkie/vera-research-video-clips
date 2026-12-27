@@ -54,7 +54,20 @@ it("enforces a live account permission across project roles, with the configured
       guest.userId,
       "viewer",
     );
-    for (const actor of [guest, producer]) {
+    const others = [];
+    for (const role of ["administrator", "editor", "researcher"] as const) {
+      const member = await register(role);
+      await inviteAndAcceptFixtureMember(
+        local,
+        owner,
+        project.id,
+        member.userId,
+        role,
+      );
+      others.push(member);
+    }
+    const outsider = await register("outsider");
+    for (const actor of [guest, producer, ...others, outsider]) {
       expect(await hosted.canStartProjects(actor)).toBe(false);
       await expect(
         hosted.createProject(actor, { name: "Denied" }),
@@ -92,6 +105,40 @@ it("enforces a live account permission across project roles, with the configured
       producerSubject: ownerSubject,
     });
     expect(granted.canStartProjects).toBe(true);
+    // An unanswered invitation elsewhere can't keep the permission in place.
+    const handle = (await local.getCurrentUser(guest)).handle;
+    const waiting = await local.createProjectInvitation(
+      producer,
+      producerProject.id,
+      {
+        handle,
+        role: "viewer",
+        idempotencyKey: randomUUID(),
+        expiresInDays: 7,
+      },
+    );
+    for (const canStartProjects of [false, true]) {
+      const current = await hosted.pilotPeopleState(
+        ownerSubject,
+        project.id,
+        guest.externalSubject,
+      );
+      expect(current.pending).toBe(true);
+      expect(
+        await hosted.changePilotPerson({
+          ...input,
+          producerSubject: ownerSubject,
+          expectedRevision: current.revision,
+          canStartProjects,
+        }),
+      ).toMatchObject({ canStartProjects });
+    }
+    await local.revokeProjectInvitation(
+      producer,
+      producerProject.id,
+      waiting.id,
+      { expectedVersion: waiting.version, idempotencyKey: randomUUID() },
+    );
     expect(await noOwner.canStartProjects(guest)).toBe(true);
     const owned = await hosted.createProject(guest, { name: "Allowed" });
     const afterCreate = await hosted.pilotPeopleState(
@@ -177,6 +224,9 @@ it("enforces a live account permission across project roles, with the configured
       ),
     );
     expect(await noOwner.canStartProjects(producer)).toBe(true);
+    // Everyone who already had an account but owns nothing, whatever their role.
+    for (const actor of [...others, outsider])
+      expect(await noOwner.canStartProjects(actor)).toBe(false);
     const newcomer = await register("newcomer");
     expect(await noOwner.canStartProjects(newcomer)).toBe(false);
   } finally {
