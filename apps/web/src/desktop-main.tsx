@@ -865,7 +865,7 @@ function App() {
       frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
-      {...(user ? { user } : {})}
+      {...(authorization && user ? { user } : {})}
       unreadCount={unreadActivityCount}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {

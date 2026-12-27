@@ -618,7 +618,11 @@ export function ResearchProject({
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
   useHelpScreen(
-    tab === "sources" && source ? sourceHelpScreen(source) : undefined,
+    tab === "sources"
+      ? offlineCache
+        ? "video"
+        : source && sourceHelpScreen(source)
+      : undefined,
     1,
   );
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;

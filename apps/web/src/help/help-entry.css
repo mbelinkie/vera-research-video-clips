@@ -4,6 +4,25 @@
   flex: 0 0 auto;
   display: flex;
 }
+.vera-header-account {
+  display: contents;
+}
+.vera-header-account:has(> .help-slot) {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 8px;
+}
+@media (max-width: 620px) {
+  .vera-header-account:has(> .help-slot) {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+  }
+  .vera-header-account:has(> .help-slot) > .account-menu {
+    position: static;
+  }
+}
 .help-slot .help-button {
   height: 30px;
   min-width: 27px;

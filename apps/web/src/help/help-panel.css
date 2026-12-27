@@ -286,6 +286,12 @@
 :root[data-help] .shell > .research-frame-header {
   margin-inline-end: calc(-8px - var(--help-width));
 }
+:root[data-help] .vera-shell:has(> .vera-header) {
+  padding-inline-end: calc(var(--help-width) + 18px);
+}
+:root[data-help] .vera-shell > .vera-header {
+  width: calc(100% + var(--help-width));
+}
 :root[data-help] .research-frame-page {
   padding-inline-end: var(--help-width);
 }

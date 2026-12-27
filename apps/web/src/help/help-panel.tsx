@@ -52,7 +52,9 @@ function useRoomBesideWork() {
     const restore = fitStylesToWork(width);
     let watched: Element | null = null;
     const place = () => {
-      const header = document.querySelector(".research-frame-header");
+      const header = document.querySelector(
+        ".research-frame-header, .vera-header",
+      );
       if (header !== watched) {
         if (watched) sizes.unobserve(watched);
         if (header) sizes.observe(header);

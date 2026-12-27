@@ -1,7 +1,18 @@
 import { expect, type Page } from "@playwright/test";
+import {
+  BatchPreflightRequestSchema,
+  LibrarySourceSchema,
+} from "@research-video/contracts";
+import { normalizeTranscriptFixture } from "@research-video/transcript";
 
 // @ts-expect-error The recheck helper is plain JavaScript.
 import { addPdfSource } from "../../scripts/composition-openers.mjs";
+import {
+  processingBatch,
+  processingFixture,
+  processingItem,
+} from "../fixtures/batches/source-processing.ts";
+import englishFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 import { helpButton, openLocal, openSources, panel, test } from "./app.ts";
 
 async function checkTopic(page: Page, screen: string, topic: string) {
@@ -39,6 +50,12 @@ async function checkTopic(page: Page, screen: string, topic: string) {
   await expect(
     help.getByRole("heading", { name: title, exact: true }),
   ).toBeFocused();
+  if (screen === "Add a source") {
+    await page.keyboard.press("Tab");
+    await expect(
+      help.getByRole("button", { name: /^Sample page: save a clip/ }),
+    ).toBeFocused();
+  }
   await help.getByRole("button", { name: "‹ All help" }).click();
   await expect(search).toBeFocused();
   await recommended.focus();
@@ -61,6 +78,7 @@ test("Projects, Sources, Add a source, Library and a Library item have contextua
   await project.waitFor();
   await checkTopic(page, "Projects", "projects");
   await project.click();
+  await page.getByRole("region", { name: "Research sources" }).waitFor();
   await checkTopic(page, "Sources", "source catalog");
 
   await page.getByRole("button", { name: "+ Add source" }).click();
@@ -109,6 +127,102 @@ test("Projects has contextual Help for a member without project creation permiss
   await checkTopic(page, "Projects", "projects");
 });
 
+test("signed-in Desktop Projects has contextual Help after VERA home", async ({
+  app,
+  open,
+}) => {
+  const page = await open({ desktop: true });
+  await openSources(page, app, true);
+  await page.locator("[data-vera-home]").click();
+  await expect(page.getByLabel("Active project", { exact: true })).toHaveValue(
+    "",
+  );
+  await checkTopic(page, "Projects", "projects");
+});
+
+test("Escape from closed Help keeps Bulk add open during batch creation", async ({
+  app,
+  open,
+}) => {
+  const page = await open();
+  await openSources(page, app);
+  const projectId = app.sampleProject;
+  const batchPath = `**/api/projects/${projectId}/transcription-batches`;
+  const input = "abcdefghijk";
+  const receipt = processingBatch(projectId, [
+    {
+      ...processingItem(
+        processingFixture.videoId,
+        processingFixture.itemId,
+        "queued",
+      ),
+      input,
+    },
+  ]);
+  await page.route(`**/api/projects/${projectId}/videos/preflight`, (route) => {
+    const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+      route.request().postDataJSON(),
+    );
+    expect(inputs).toEqual([input]);
+    return route.fulfill({
+      json: {
+        projectId,
+        reviewId: crypto.randomUUID(),
+        options,
+        items: [
+          {
+            input,
+            inputIndex: 0,
+            status: "ready",
+            processingNeed: "transcription",
+          },
+        ],
+        summary: receipt.summary,
+      },
+    });
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(batchPath, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await held;
+    return route.fulfill({
+      status: 201,
+      json: {
+        ...receipt,
+        batch: { ...receipt.batch, name: route.request().postDataJSON().name },
+      },
+    });
+  });
+  await page.getByRole("button", { name: "+ Add source" }).click();
+  await page.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
+  await bulk.getByLabel("YouTube URLs or video IDs, one per line").fill(input);
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+  const started = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/transcription-batches") &&
+      request.method() === "POST",
+  );
+  try {
+    await bulk.getByRole("button", { name: "Create batch" }).click();
+    await started;
+    await expect(bulk.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    const button = bulk.getByRole("button", { name: "Help", exact: true });
+    await button.click();
+    await expect(panel(page).getByRole("searchbox")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(bulk).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(bulk).toHaveCount(0);
+});
+
 test("each source kind has contextual Help", async ({ app, open }) => {
   const page = await open();
   await (addPdfSource as (page: Page, app: unknown) => Promise<void>)(
@@ -133,6 +247,73 @@ test("each source kind has contextual Help", async ({ app, open }) => {
     await page.locator('[data-restab="sources"]').click();
   }
   await openLocal(page, app);
+  await checkTopic(page, "Watching a video", "video viewer");
+});
+
+test("a verified cached Desktop video has contextual Video Help", async ({
+  app,
+  open,
+}) => {
+  const page = await open({ desktop: true });
+  await openSources(page, app, true);
+  const prefix = `/api/projects/${app.sampleProject}`;
+  const row = page.getByRole("button", { name: /^Cooling cities/ }).first();
+  const sourceId = await row.evaluate((element) =>
+    element.closest("[data-srow]")!.getAttribute("data-srow"),
+  );
+  const sourcePath = `${prefix}/sources/${sourceId}`;
+  const response = await page.request.get(
+    `${app.origin}/cloud-api${sourcePath}`,
+  );
+  expect(response.ok()).toBe(true);
+  const source = LibrarySourceSchema.parse(await response.json());
+  const videoId = source.sourceIdentity!.providerMediaId;
+  const transcript = normalizeTranscriptFixture({
+    ...englishFixture,
+    track: { ...englishFixture.track, videoId },
+  });
+  await page.route(`**${sourcePath}`, (route) =>
+    route.fulfill({
+      status: 503,
+      json: { error: { message: "Fixture offline" } },
+    }),
+  );
+  await page.evaluate(
+    ({ path, cache }) => {
+      const bridge = window.researchVideoDesktop!;
+      window.researchVideoDesktop = {
+        ...bridge,
+        async request(request) {
+          if (request.target === "local" && request.path.startsWith(path + "?"))
+            return {
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify(cache),
+            };
+          return bridge.request(request);
+        },
+      };
+    },
+    {
+      path: `${prefix}/videos/${source.id}/transcript`,
+      cache: {
+        schemaVersion: 1,
+        projectId: app.sampleProject,
+        catalogVideoId: source.id,
+        youtubeVideoId: videoId,
+        transcriptVersionId: crypto.randomUUID(),
+        source: "verified-local-cache",
+        catalogState: "offline_cached",
+        original: transcript,
+        english: transcript,
+        preferred: { state: "ready", source: "original", transcript },
+      },
+    },
+  );
+  await row.click();
+  await expect(
+    page.getByRole("region", { name: "Verified offline transcript" }),
+  ).toContainText(transcript.segments[0]!.text);
   await checkTopic(page, "Watching a video", "video viewer");
 });
 

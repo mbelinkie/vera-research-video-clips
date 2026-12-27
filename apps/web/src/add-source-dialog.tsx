@@ -607,6 +607,7 @@ export function AddSourceDialog({
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const bulkEscape = useRef<() => boolean>(null);
   const [kind, setKind] = useExpiryField<AddKind>("add:kind", "link", canWrite);
   const [typedKind, setTypedKind] = useExpiryField<AddTypedKind>(
     "add:typed-kind",
@@ -1464,6 +1465,7 @@ export function AddSourceDialog({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (bulkEscape.current?.()) return;
       const filters = root.current?.querySelector<HTMLButtonElement>(
         '[data-f="yt-morefilters"][aria-expanded="true"]',
       );
@@ -1562,6 +1564,7 @@ export function AddSourceDialog({
             ? { onDraftChange: onBulkDraftChange }
             : {})}
           onClose={searchReview ? finishClose : close}
+          escapeRef={bulkEscape}
           {...(searchReview
             ? {
                 searchOrigin: {

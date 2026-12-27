@@ -24,13 +24,21 @@ const BESIDE = '[data-popwrap="settings"], [data-newp-btn]';
 
 export function HelpButton({
   header,
+  beside = BESIDE,
 }: {
   header: RefObject<HTMLElement | null>;
+  beside?: string;
 }) {
-  return helpText ? <Button header={header} /> : null;
+  return helpText ? <Button header={header} beside={beside} /> : null;
 }
 
-function Button({ header }: { header: RefObject<HTMLElement | null> }) {
+function Button({
+  header,
+  beside,
+}: {
+  header: RefObject<HTMLElement | null>;
+  beside: string;
+}) {
   const { open, panelParent, buttonAnchor } = useHelp();
   const [tipDismissed, setTipDismissed] = useState(false);
   const [slot] = useState(() => {
@@ -53,10 +61,10 @@ function Button({ header }: { header: RefObject<HTMLElement | null> }) {
       if (buttonAnchor.nextSibling !== slot) buttonAnchor.after(slot);
       return;
     }
-    const beside =
-      header.current?.querySelector(BESIDE) ??
+    const anchor =
+      header.current?.querySelector(beside) ??
       header.current?.querySelector('[data-popwrap="acct"]');
-    if (beside && beside.previousSibling !== slot) beside.before(slot);
+    if (anchor && anchor.previousSibling !== slot) anchor.before(slot);
   });
   useLayoutEffect(
     () => () => {
