@@ -32,7 +32,10 @@ async function checkTopic(page: Page, screen: string, topic: string) {
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
   await page.keyboard.type(topic);
-  await help.getByRole("button", { name: new RegExp(title) }).first().click();
+  await help
+    .getByRole("button", { name: new RegExp(title) })
+    .first()
+    .click();
   await expect(
     help.getByRole("heading", { name: title, exact: true }),
   ).toBeFocused();
