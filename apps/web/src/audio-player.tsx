@@ -356,6 +356,13 @@ export function SoundWaveform({
               </div>
             )}
         </div>
+        {/* Under the brackets, so it never takes their place to grab. */}
+        {position >= view.startMs && position <= view.endMs && (
+          <div
+            className="audio-waveform-position"
+            style={{ left: pct(position) + "%" }}
+          />
+        )}
         {selection &&
           (["startMs", "endMs"] as const).map(
             (bound) =>
@@ -420,12 +427,6 @@ export function SoundWaveform({
                 />
               ),
           )}
-        {position >= view.startMs && position <= view.endMs && (
-          <div
-            className="audio-waveform-position"
-            style={{ left: pct(position) + "%" }}
-          />
-        )}
       </div>
       <div className="audio-zoom">
         <span className="audio-window-start">{clockTenths(view.startMs)}</span>

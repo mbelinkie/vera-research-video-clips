@@ -9313,7 +9313,10 @@ test.describe("Research #276 live arrivals", () => {
       );
       expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
       const savedAt = Date.now();
-      const arrived = saved.getByRole("button", { name: "New audio from Bob" });
+      const arrived = saved.getByRole("button", {
+        name: "New audio from Bob",
+        exact: true,
+      });
       await expect(arrived).toBeVisible({ timeout: 10_000 });
       await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
         timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
