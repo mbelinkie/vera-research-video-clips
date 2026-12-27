@@ -196,7 +196,11 @@ export async function preflightSearchPicks(
     const here = new Set<number>();
     const rows = result.items.map((item) => {
       const { inputIndex } = rest[item.inputIndex]!;
-      if (item.error?.code !== "already_in_project")
+      // Existing transcripts are already scoped to this project.
+      if (
+        item.error?.code !== "already_in_project" &&
+        item.status !== "existing-transcript"
+      )
         return { ...item, inputIndex };
       here.add(inputIndex);
       return { ...item, inputIndex, status: "duplicate" as const };
