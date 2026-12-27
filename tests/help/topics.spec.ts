@@ -89,6 +89,26 @@ test("Projects, Sources, Add a source, Library and a Library item have contextua
   await checkTopic(page, "Library item", "selected item");
 });
 
+test("Projects has contextual Help for a member without project creation permission", async ({
+  app,
+  open,
+}) => {
+  const page = await open({ role: "viewer" });
+  await page.route("**/cloud-api/api/session", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), canStartProjects: false },
+    });
+  });
+  await page.goto(app.origin);
+  await expect(
+    page.getByRole("link", { name: /^Open Urban Heat/ }),
+  ).toBeVisible();
+  await expect(page.locator("[data-newp-btn]")).toHaveCount(0);
+  await checkTopic(page, "Projects", "projects");
+});
+
 test("each source kind has contextual Help", async ({ app, open }) => {
   const page = await open();
   await (addPdfSource as (page: Page, app: unknown) => Promise<void>)(

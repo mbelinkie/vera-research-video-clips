@@ -17,8 +17,8 @@ const HelpPanel = lazy(() =>
 
 /**
  * The header's markup is generated from its approved design, which has no
- * place for the button. It goes in beside the gear, or New project on
- * Projects. The bug button, once Research has one, goes between them.
+ * place for the button. It goes beside the gear, or beside New project on
+ * Projects. When New project is hidden, use the account menu as the anchor.
  */
 const BESIDE = '[data-popwrap="settings"], [data-newp-btn]';
 
@@ -53,7 +53,9 @@ function Button({ header }: { header: RefObject<HTMLElement | null> }) {
       if (buttonAnchor.nextSibling !== slot) buttonAnchor.after(slot);
       return;
     }
-    const beside = header.current?.querySelector(BESIDE);
+    const beside =
+      header.current?.querySelector(BESIDE) ??
+      header.current?.querySelector('[data-popwrap="acct"]');
     if (beside && beside.previousSibling !== slot) beside.before(slot);
   });
   useLayoutEffect(
