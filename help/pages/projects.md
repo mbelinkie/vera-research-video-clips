@@ -4,7 +4,7 @@ summary: PLACEHOLDER. Waiting for the approved text (#841).
 status: placeholder
 kind: page
 order: 7
-screens: projects 1
+screens: projects 1, settings 2
 related: first-clip, invite
 ---
 
@@ -23,3 +23,17 @@ Use the ⋯ menu at the right of a project row to mark a project as released, ar
 Archiving takes the project off the open projects list and makes it read-only for everyone. Use Undo immediately after archiving, or open Archived and choose Bring back as a Producer. The owner can delete an open or archived project permanently after typing its exact name. Deleting removes access for everyone; existing Resolve timelines, rendered MP4s, uploads and research imported into other projects stay where they are.
 
 In Archived, you can tab to a project’s ⋯ button and press Enter to open its menu.
+
+## Confirm a project’s rights basis
+
+Open **Project settings**, then **General**. Under **Rights basis**, a Producer
+can choose the basis for using the project’s footage and select **Confirm for
+this project**. Until then, you can read transcripts, log clips and comment.
+Paid online work and media exports wait, and a Producer can’t approve a paid
+request.
+
+To update a confirmed basis, select **Change basis…** and choose the new basis.
+Review how many exports keep the earlier basis before selecting **Change basis**.
+If another export is requested while you review, check the updated count and
+select **Change basis** again. Press Escape to cancel the draft and stay in
+Project settings.

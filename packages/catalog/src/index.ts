@@ -489,6 +489,11 @@ import {
   type UpdateProjectVideoTriageRequest,
   type UpdateHostedTranscriptionApprovalRequest,
   type UpdateProjectLocalProcessingRequest,
+  ProjectRightsBasisSchema,
+  UpdateProjectRightsBasisRequestSchema,
+  UpdateProjectRightsBasisResponseSchema,
+  type ProjectRightsBasis,
+  type UpdateProjectRightsBasisRequest,
   type UpdateProjectLocalProcessingResponse,
   type UpdateClipCandidateRequest,
   type ReviseClipRangeRequest,
@@ -567,7 +572,10 @@ import {
   CatalogKeywordExistsError,
   CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
-import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import {
+  lockPaidServiceMembership,
+  requirePaidServiceAllowed,
+} from "./paid-service-policy.ts";
 import {
   batchProviderConsents,
   deterministicProviderOperationId,
@@ -591,6 +599,12 @@ import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
+import {
+  ProjectRightsBasisExportCountChangedError,
+  requireConfirmedRightsBasis,
+  requireRightsBasisForBatch,
+} from "./rights-basis.ts";
+export { ProjectRightsBasisRequiredError } from "./rights-basis.ts";
 
 export {
   CatalogNotFoundError,
@@ -1001,7 +1015,12 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
   };
 
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
+const exportRightsBasisSelect = `(SELECT rights.basis
+     FROM project_rights_bases rights
+     WHERE rights.project_id = er.project_id
+       AND rights.version = er.rights_basis_version) AS rights_basis`;
 const loggedExportRequestSelect = `SELECT er.*, j.state,
+   ${exportRightsBasisSelect},
    export_success.result_json AS export_success_result_json
  FROM export_requests er
  JOIN jobs j ON j.id = er.job_id
@@ -1011,6 +1030,7 @@ const loggedExportDeliverySelect = `SELECT
    d.id AS delivery_id, d.generation AS delivery_generation,
    d.reservation_token, d.worker_id, d.worker_epoch, d.reserved_at,
    d.reservation_expires_at, d.accepted_at, er.*, j.state,
+   ${exportRightsBasisSelect},
    export_success.result_json AS export_success_result_json,
    delivery_clip.export_status AS delivery_clip_export_status,
    delivery_batch_item.batch_id AS delivery_batch_id
@@ -2270,6 +2290,7 @@ export class SharedProjectCatalog {
     await this.transaction(async () => {
       const result = await this.database.query<DbRow>(
         `SELECT er.*, j.state,
+                ${exportRightsBasisSelect},
                 export_success.result_json AS export_success_result_json,
                 cancel_clip.export_status AS cancel_clip_export_status,
                 delivery.accepted_at AS delivery_accepted_at,
@@ -4207,6 +4228,17 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     let lineageId: string = randomUUID();
     await this.transaction(async () => {
+      const paidProvider = await this.database.query(
+        "SELECT 1 FROM language_service_providers WHERE id = $1",
+        [request.identity.provider],
+      );
+      if (
+        paidProvider.rows[0] &&
+        // A finished translation is only read again.
+        !(await this.findDerivedTranslationLineage(request.identity))
+          ?.active_version_id
+      )
+        await requireConfirmedRightsBasis(this.database, projectId);
       const inserted = await this.database.query<DbRow>(
         `INSERT INTO transcript_translation_lineages
            (id, project_id, video_id, base_transcript_version_id,
@@ -7118,6 +7150,11 @@ export class SharedProjectCatalog {
     const jobId = randomUUID();
     const now = this.now().toISOString();
     await this.transaction(async () => {
+      // Hold the basis steady until the new export is counted by a later change.
+      await this.database.query(
+        "SELECT id FROM projects WHERE id = $1 FOR KEY SHARE",
+        [projectId],
+      );
       await this.authorizeLocked(actor, projectId, "write");
       const lockedClip = await this.database.query<DbRow>(
         `SELECT * FROM clip_candidates
@@ -7137,6 +7174,10 @@ export class SharedProjectCatalog {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
       }
+      const rightsBasisVersion = await requireConfirmedRightsBasis(
+        this.database,
+        projectId,
+      );
       const clip = mapClipCandidate(
         lockedClip.rows[0],
         await this.loadClipTags(clipId),
@@ -7302,8 +7343,8 @@ export class SharedProjectCatalog {
             (id, job_id, clip_id, project_id, mode, video_snapshot,
             selection_snapshot, source_language_class, subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
-            created_at, updated_at)
-         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
+            created_at, updated_at, rights_basis_version)
+         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)`,
         [
           requestId,
           jobId,
@@ -7319,6 +7360,7 @@ export class SharedProjectCatalog {
           actor.userId,
           input.requestOrigin ?? "selection_action",
           now,
+          rightsBasisVersion,
         ],
       );
       const queued = await this.database.query<{ version: number }>(
@@ -7404,6 +7446,10 @@ export class SharedProjectCatalog {
         batchId = String(existing.rows[0].id);
         return;
       }
+      const rightsBasisVersion = await requireConfirmedRightsBasis(
+        this.database,
+        projectId,
+      );
 
       const resolvedItems: Array<{
         clip: ClipCandidate;
@@ -7592,9 +7638,9 @@ export class SharedProjectCatalog {
               subtitle_tracks_snapshot, preset_snapshot,
               source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
               batch_item_id,
-              created_at, updated_at)
+              created_at, updated_at, rights_basis_version)
          VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10,
-                   $11, $12, $13, $14, $15, $15)`,
+                   $11, $12, $13, $14, $15, $15, $16)`,
           [
             requestId,
             jobId,
@@ -7613,6 +7659,7 @@ export class SharedProjectCatalog {
             resolved.input.requestOrigin ?? "selection_action",
             batchItemId,
             now,
+            rightsBasisVersion,
           ],
         );
         await this.database.query(
@@ -7899,13 +7946,14 @@ export class SharedProjectCatalog {
             subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, retry_of_request_id,
             retry_ordinal, retry_idempotency_key, request_origin, batch_item_id,
-            created_at, updated_at)
+            created_at, updated_at, rights_basis_version)
          SELECT $1, $2, parent.clip_id, parent.project_id, parent.mode,
                 parent.video_snapshot, parent.selection_snapshot,
                 parent.source_language_class, parent.subtitle_tracks_snapshot,
                 parent.preset_snapshot, parent.source_rights_snapshot,
                 parent.resolved_settings_snapshot, $3, parent.id, $4, $5,
-                parent.request_origin, parent.batch_item_id, $6, $6
+                parent.request_origin, parent.batch_item_id, $6, $6,
+                parent.rights_basis_version
          FROM export_requests parent
          WHERE parent.id = $7
          ON CONFLICT DO NOTHING
@@ -10171,6 +10219,142 @@ export class SharedProjectCatalog {
       );
       return response;
     });
+  }
+
+  async getProjectRightsBasis(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ProjectRightsBasis> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return this.loadProjectRightsBasis(projectId);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  /** The first confirmation and every later change are the same command. */
+  async updateProjectRightsBasis(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: UpdateProjectRightsBasisRequest,
+  ) {
+    await this.requireRegistered(actor);
+    const command = UpdateProjectRightsBasisRequestSchema.parse(input);
+    const now = this.now().toISOString();
+    return this.transaction(async () => {
+      requirePermission(
+        await lockPaidServiceMembership(this.database, projectId, actor.userId),
+        "manage_project",
+      );
+      await this.requireActiveProject(projectId);
+      const replay = await this.readGovernanceReplay(
+        actor,
+        projectId,
+        command.idempotencyKey,
+        "rights_basis_set",
+        command,
+      );
+      if (replay !== undefined)
+        return UpdateProjectRightsBasisResponseSchema.parse(replay);
+      const current = await this.loadProjectRightsBasis(projectId);
+      if (command.expectedVersion !== current.version) {
+        throw new CatalogConflictError(
+          "Another Producer changed the rights basis; reload before trying again.",
+        );
+      }
+      if (
+        command.expectedExportsCovered !== undefined &&
+        command.expectedExportsCovered !== current.exportsCovered
+      ) {
+        throw new ProjectRightsBasisExportCountChangedError();
+      }
+      if (command.basis !== current.basis) {
+        await this.database.query(
+          `INSERT INTO project_rights_bases
+             (project_id, version, basis, confirmed_by, confirmed_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [projectId, current.version + 1, command.basis, actor.userId, now],
+        );
+        await this.database.query(
+          `UPDATE projects
+           SET rights_basis_version = $1, updated_at = $2 WHERE id = $3`,
+          [current.version + 1, now, projectId],
+        );
+      }
+      const result = {
+        ...(await this.loadProjectRightsBasis(projectId)),
+        previousExportsCovered: current.exportsCovered,
+      };
+      await this.storeGovernanceCommand(
+        actor,
+        projectId,
+        command.idempotencyKey,
+        "rights_basis_set",
+        command,
+        result,
+        now,
+      );
+      return result;
+    });
+  }
+
+  /** Refuses before any provider, limit or video lookup. The write repeats it. */
+  async requireRightsBasisForBatchOptions(
+    actor: AuthenticatedActor,
+    projectId: string,
+    options: BatchOptions,
+  ): Promise<void> {
+    if (!isPaidBatch(options)) return;
+    await this.authorize(actor, projectId, "read");
+    await this.requireActiveProject(projectId);
+    await requireConfirmedRightsBasis(this.database, projectId);
+  }
+
+  private async requireRightsBasisForBatchRestart(
+    projectId: string,
+    batchId: string,
+    jobIds: string[],
+  ): Promise<void> {
+    // A retry can recover an active provider operation or publish a result
+    // the job already paid for. Each new provider operation still checks rights.
+    if (jobIds.length) {
+      const { rows: jobs } = await this.database.query<{
+        id: string;
+        translation_provider: string | null;
+      }>(
+        `SELECT id, payload->'translationConsent'->>'provider' AS translation_provider
+         FROM jobs WHERE project_id = $1 AND id = ANY($2::uuid[])`,
+        [projectId, jobIds],
+      );
+      const operationsByJob = jobs.map(({ id, translation_provider }) => [
+        id,
+        ...(translation_provider
+          ? [
+              deterministicProviderOperationId(
+                id,
+                "translation",
+                translation_provider,
+              ),
+            ]
+          : []),
+      ]);
+      const { rows } = await this.database.query<{ id: string }>(
+        `SELECT id FROM cloud_provider_operations
+         WHERE id = ANY($2::uuid[])
+           AND (project_id = $1 OR project_id IS NULL)
+           AND (state IN ('staging', 'submitted', 'running') OR result IS NOT NULL)`,
+        [projectId, operationsByJob.flat()],
+      );
+      const recoverable = new Set(rows.map(({ id }) => id));
+      if (
+        jobs.length === jobIds.length &&
+        operationsByJob.every((ids) => ids.some((id) => recoverable.has(id)))
+      )
+        return;
+    }
+    await requireRightsBasisForBatch(this.database, projectId, batchId);
   }
 
   async listProjectKeywords(
@@ -14915,6 +15099,8 @@ export class SharedProjectCatalog {
       }
       let transcriptionGrantId: string | undefined;
       let translationGrantId: string | undefined;
+      if (isPaidBatch(input.options))
+        await requireConfirmedRightsBasis(tx, input.projectId);
       const consents = batchProviderConsents(input.options);
       if (
         input.paidStart &&
@@ -15672,6 +15858,9 @@ export class SharedProjectCatalog {
             "The transcription job is no longer failed; reload it before retrying.",
           );
         }
+        await this.requireRightsBasisForBatchRestart(projectId, batchId, [
+          String(item.job_id),
+        ]);
         await this.recordPilotAdmission(
           String(item.job_id),
           projectId,
@@ -15899,6 +16088,16 @@ export class SharedProjectCatalog {
           [updatedAt, batchId],
         );
       } else if (command.action === "resume") {
+        const queued = await this.database.query<{ job_id: string }>(
+          `SELECT DISTINCT job_id FROM transcription_batch_items
+           WHERE batch_id = $1 AND state = 'queued' AND job_id IS NOT NULL`,
+          [batchId],
+        );
+        await this.requireRightsBasisForBatchRestart(
+          projectId,
+          batchId,
+          queued.rows.map((row) => row.job_id),
+        );
         dispatchStatus = "active";
         await this.database.query(
           `UPDATE jobs j
@@ -15994,12 +16193,17 @@ export class SharedProjectCatalog {
         }
       } else if (command.action === "retry_failed") {
         dispatchStatus = "active";
-        const retryJobs = await this.database.query<DbRow>(
+        const retryJobs = await this.database.query<{ job_id: string }>(
           `SELECT DISTINCT job_id
            FROM transcription_batch_items
            WHERE batch_id = $1 AND state = 'failed'
              AND error_retryable = true AND job_id IS NOT NULL`,
           [batchId],
+        );
+        await this.requireRightsBasisForBatchRestart(
+          projectId,
+          batchId,
+          retryJobs.rows.map((row) => row.job_id),
         );
         // Cancellation is not a general resume operation. Only an explicit
         // retry of a retained retryable failure may reactivate a canceled batch.
@@ -16122,6 +16326,9 @@ export class SharedProjectCatalog {
             : "Only an approved hosted batch can be revoked.",
         );
       }
+      // Approval is what lets hosted work start spending.
+      if (command.action === "approve")
+        await requireConfirmedRightsBasis(this.database, projectId);
 
       const nextState = command.action === "approve" ? "approved" : "revoked";
       const updated = await this.database.query<DbRow>(
@@ -21326,6 +21533,11 @@ export class SharedProjectCatalog {
         "Only language-confirmation items can be explicitly requeued.",
       );
     }
+    await requireRightsBasisForBatch(
+      this.database,
+      input.projectId,
+      String(item.batch_id),
+    );
     const creatorReportedLanguage = LanguageTagSchema.safeParse(
       item.source_language,
     );
@@ -22042,6 +22254,46 @@ export class SharedProjectCatalog {
     });
   }
 
+  private async loadProjectRightsBasis(
+    projectId: string,
+  ): Promise<ProjectRightsBasis> {
+    const result = await this.database.query<DbRow>(
+      `SELECT p.rights_basis_version, rights.basis, rights.confirmed_by,
+              rights.confirmed_at, users.handle, users.display_name,
+              (SELECT count(*)::integer FROM export_requests er
+               WHERE er.project_id = p.id
+                 AND er.rights_basis_version = p.rights_basis_version
+                 AND er.retry_of_request_id IS NULL) AS exports_covered
+       FROM projects p
+       LEFT JOIN project_rights_bases rights
+         ON rights.project_id = p.id
+        AND rights.version = p.rights_basis_version
+       LEFT JOIN users ON users.id = rights.confirmed_by
+       WHERE p.id = $1`,
+      [projectId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new CatalogNotFoundError("Project not found.");
+    const version = Number(row.rights_basis_version);
+    return ProjectRightsBasisSchema.parse({
+      projectId,
+      version,
+      state: version > 0 ? "confirmed" : "not_confirmed",
+      ...(version > 0
+        ? {
+            basis: row.basis,
+            confirmedBy: {
+              userId: row.confirmed_by,
+              handle: row.handle,
+              displayName: row.display_name,
+            },
+            confirmedAt: iso(row.confirmed_at),
+          }
+        : {}),
+      exportsCovered: Number(row.exports_covered),
+    });
+  }
+
   private async loadProjectLocalProcessingStatus(
     projectId: string,
   ): Promise<ProjectLocalProcessingStatus> {
@@ -22402,6 +22654,8 @@ export class SharedProjectCatalog {
     transcriptionGrantId?: string,
     translationGrantId?: string,
   ): Promise<void> {
+    if (isPaidBatch(options))
+      await requireConfirmedRightsBasis(this.database, projectId);
     await this.database.query(
       `INSERT INTO transcription_batches
          (id, project_id, name, target_language, execution_location,
@@ -24552,6 +24806,14 @@ export class SharedProjectCatalog {
   }
 }
 
+/** Local speech recognition and local translation are free and never gated. */
+function isPaidBatch(options: BatchOptions): boolean {
+  return (
+    options.transcriptionExecutionPolicy?.execution === "cloud" ||
+    options.translationConsent !== undefined
+  );
+}
+
 const maximumWordTimingAttempts = 3;
 
 const WordTimingJobPayloadSchema = z.object({
@@ -25634,6 +25896,14 @@ function mapLoggedExportRequest(row: DbRow): ExportRequest {
     sourceLanguageClass: row.source_language_class,
     ...(row.source_rights_snapshot
       ? { sourceRights: row.source_rights_snapshot }
+      : {}),
+    ...(row.rights_basis
+      ? {
+          rightsBasis: {
+            version: Number(row.rights_basis_version),
+            basis: row.rights_basis,
+          },
+        }
       : {}),
     ...(row.subtitle_tracks_snapshot
       ? { subtitleTracks: row.subtitle_tracks_snapshot }
