@@ -61,9 +61,15 @@ type FakeCode =
   | "home611new"
   | "signin850"
   | "signin850other"
+  | "shell306owner"
+  | "shell306editor"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number];
+
+/** Every opened project notes the person's own last mode (#306). That is never a
+ * change to the project, so tests that count changes leave it out. */
+const isOwnMark = (url: string) => /\/api\/projects\/[^/]+\/opened$/u.test(url);
 
 async function completeLogin(context: BrowserContext, code: FakeCode) {
   // Production CSP now permits the hosted API. Synthetic signed-in tests
@@ -892,7 +898,8 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
         new URL(request.url()).pathname.startsWith(
           "/cloud-api/api/projects/" + id + "/",
         ) &&
-        !["GET", "HEAD"].includes(request.method())
+        !["GET", "HEAD"].includes(request.method()) &&
+        !isOwnMark(request.url())
       )
         writes.push(request.url());
     });
@@ -1464,6 +1471,98 @@ for (const outage of ["renewal", "connection"] as const) {
     };
   };
 
+  if (outage === "connection") {
+    for (const failure of ["offline", "server error"] as const) {
+      test(`967 failed sign-out (${failure}) restores the capture draft only after fresh project admission`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          const tools = await f.draft();
+          const range = await tools.getByLabel("Selected text").textContent();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            failure === "offline"
+              ? route.abort("internetdisconnected")
+              : route.fulfill({ status: 503, json: { error: "unavailable" } }),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await expect(f.page.locator("[data-unavail]")).toContainText(
+            "Your unsaved clip edits are kept in this tab.",
+          );
+          await f.expectNothingPrivate();
+          const membership = f.page.waitForResponse(
+            (response) =>
+              response
+                .url()
+                .endsWith(`/projects/${f.projectId}/my-membership`) &&
+              response.status() === 200,
+          );
+          await f.page.unroute("**/cloud-api/auth/logout");
+          await f.focus();
+          await membership;
+          await expect(f.note).toHaveValue("Unsaved private note");
+          await expect(f.topics).toHaveValue("kept");
+          await expect(tools.getByLabel("Selected text")).toHaveText(range!);
+        } finally {
+          await f.close();
+        }
+      });
+    }
+
+    for (const ending of ["confirmed sign-out", "different account"] as const) {
+      test(`967 failed sign-out never restores a draft after ${ending}`, async ({
+        browser,
+      }) => {
+        test.setTimeout(120_000);
+        const f = await open850(browser);
+        try {
+          await f.draft();
+          await f.page.route("**/cloud-api/auth/logout", (route) =>
+            route.abort("internetdisconnected"),
+          );
+          await signOut(f.page);
+          await expect(
+            f.page.getByRole("heading", { name: "VERA is unavailable" }),
+          ).toBeVisible();
+          await f.expectNothingPrivate();
+          await f.page.unroute("**/cloud-api/auth/logout");
+          if (ending === "confirmed sign-out") {
+            // The logout completed elsewhere after this tab lost its response.
+            expect(
+              (await api(f.context, "/cloud-api/auth/logout", "POST")).ok(),
+            ).toBe(true);
+            await f.focus();
+            await expect(
+              f.page.getByRole("heading", { name: "Your session has ended" }),
+            ).toBeVisible();
+          } else {
+            await f.context.clearCookies();
+            await (await signIn(f.context, "signin850other")).close();
+            await f.focus();
+            await expect(signedInAs(f.page, "signin850other")).toBeVisible();
+          }
+          await f.expectNothingPrivate();
+          // Return to the original account and source in the same tab. The
+          // old draft must actually be gone, not just temporarily hidden.
+          await f.context.clearCookies();
+          await (await signIn(f.context, "signin850")).close();
+          await f.focus();
+          await expect(signedInAs(f.page, "signin850")).toBeVisible();
+          await openCaptureSource(f.page, f.projectId, f.sourceId, false);
+          await selectCaptureRange(f.page);
+          await expect(f.note).toHaveValue("");
+          await expect(f.topics).toHaveValue("");
+        } finally {
+          await f.close();
+        }
+      });
+    }
+  }
+
   test(`850 a brief ${outage} failure keeps the range and note, and the page recovers by itself`, async ({
     browser,
   }) => {
@@ -1898,7 +1997,8 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       (url) => url.pathname.startsWith(base + "/"),
       async (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (route.request().method() === "POST") writes.push(path);
+        if (route.request().method() === "POST" && !isOwnMark(path))
+          writes.push(path);
         if (
           route.request().method() === "GET" &&
           (new RegExp(
@@ -3094,6 +3194,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "inv-err",
     );
     await expect(bobRole).toHaveValue("V");
+    await expect(bobRole).toHaveAttribute("aria-describedby", "mem-conflict");
+    await expect(
+      membersPanel.locator('select[aria-describedby="mem-conflict"]'),
+    ).toHaveCount(1);
     const [retry] = await Promise.all([
       owner.waitForResponse(
         (response) =>
@@ -3114,6 +3218,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       "Membership updated.",
     );
     await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+    await expect(bobRole).not.toHaveAttribute(
+      "aria-describedby",
+      "mem-conflict",
+    );
     await expect(bobRole).toHaveValue("E");
     await membersPanel.locator("[data-set-close]").click();
 
@@ -7114,7 +7222,8 @@ for (const { width, height } of [
         if (
           request.method() !== "GET" &&
           request.method() !== "HEAD" &&
-          new URL(request.url()).pathname.startsWith(base + "/")
+          new URL(request.url()).pathname.startsWith(base + "/") &&
+          !isOwnMark(request.url())
         )
           memberWrites.push(
             request.method() + " " + new URL(request.url()).pathname,
@@ -7655,6 +7764,8 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
+                // The design's plain button has 10px each side, its red one 12px.
+                padding: button.matches(".ps-btn-danger") ? 12 : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7663,8 +7774,10 @@ for (const { width, height } of [
         );
         for (const button of buttons) {
           expect(button.width, button.name!).toBeLessThan(button.card / 2);
-          // The text, 10px each side and the border.
-          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The text, its padding and the border.
+          expect(button.width, button.name!).toBeLessThan(
+            button.text + 2 * button.padding + 4,
+          );
           // The card's own 12px padding and border.
           if (button.alone)
             expect(button.left, button.name!).toBeCloseTo(13, 0);
@@ -7685,9 +7798,21 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only the project's name is connected so far (#286).
+        // Only the name and description are connected so far. Archive and
+        // Delete are on the projects list alone (#980).
         const connected =
-          section === "general" ? [body.getByLabel("Project name")] : [];
+          section === "general"
+            ? [
+                body.getByLabel("Project name"),
+                body.getByRole("textbox", { name: "Description", exact: true }),
+              ]
+            : [];
+        await expect(
+          panel.locator("[data-closure-open], [data-closure-note]"),
+        ).toHaveCount(0);
+        await expect(
+          body.getByText(/Archive project|Delete project/),
+        ).toHaveCount(0);
         for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
@@ -7991,6 +8116,168 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   }
 });
 
+async function openDescriptionInGear(page: Page) {
+  await page.locator("[data-gear]").click();
+  await page.locator('#tl-settings [data-set-nav="general"]').click();
+}
+
+test("735 a Producer resolves a stale description in the Research gear and sees it after reload", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string; version: number }>(
+      await api(context, accessListPath, "POST", {
+        name: `Description ${crypto.randomUUID()}`,
+        description: "Original outline",
+      }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Original outline");
+    await expect(description).toBeEditable();
+    await description.fill("Updated outline\nSecond line");
+    await json(
+      await api(
+        context,
+        `${accessListPath}/${project.id}/description`,
+        "PATCH",
+        {
+          description: "A teammate’s outline",
+          expectedVersion: project.version,
+          idempotencyKey: crypto.randomUUID(),
+        },
+      ),
+    );
+    await card.getByRole("button", { name: "Save description" }).click();
+    await expect(card.getByRole("alert")).toContainText("A teammate’s outline");
+    await expect(description).toHaveValue("Updated outline\nSecond line");
+    await card.getByRole("button", { name: "Apply again" }).click();
+    await expect(card.getByRole("status")).toHaveText("Saved");
+
+    await page.reload();
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Updated outline\nSecond line");
+  } finally {
+    await context.close();
+  }
+});
+
+test("735 a lost description save response can be retried after session recovery", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string; version: number }>(
+      await api(context, accessListPath, "POST", {
+        name: `Description ${crypto.randomUUID()}`,
+        description: "Original outline",
+      }),
+    );
+    const path = `**${accessListPath}/${project.id}/description`;
+    const attempts: (string | null)[] = [];
+    await page.route(path, async (route) => {
+      attempts.push(route.request().postData());
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      if (attempts.length === 1) await route.abort("failed");
+      else await route.fulfill({ response });
+    });
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await openDescriptionInGear(page);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await description.fill("  Updated outline  ");
+    await card.getByRole("button", { name: "Save description" }).click();
+    await expect(
+      page.getByRole("heading", { name: "VERA is unavailable" }),
+    ).toBeVisible();
+    await expect(description).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Try now" }).click();
+    await expect(page.getByLabel("Target project")).toHaveValue(project.id);
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("  Updated outline  ");
+    await expect(card.getByRole("alert")).toContainText("didn’t confirm");
+    expect(attempts).toHaveLength(1);
+    await card.getByRole("button", { name: "Try again" }).click();
+    await expect(card.getByRole("status")).toHaveText("Saved");
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toBe(attempts[0]);
+    const projects = await json<
+      { id: string; description: string; version: number }[]
+    >(await api(context, accessListPath));
+    expect(projects.find(({ id }) => id === project.id)).toMatchObject({
+      description: "Updated outline",
+      version: project.version + 1,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("735 reopening the description reads a save completed after switching projects", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const finishSave = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [first, other] = await Promise.all(
+      ["Original outline", "Other outline"].map(async (description) =>
+        json<{ id: string }>(
+          await api(context, accessListPath, "POST", {
+            name: `Description ${crypto.randomUUID()}`,
+            description,
+          }),
+        ),
+      ),
+    );
+    const path = `**${accessListPath}/${first!.id}/description`;
+    await page.route(path, async (route) => {
+      await finishSave.promise;
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ response });
+    });
+    await page.goto("/");
+    await openProjectInUi(page, first!.id);
+    await openDescriptionInGear(page);
+    const card = page.locator('#tl-settings [data-sub="desc"]');
+    const description = card.getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await description.fill("Updated outline");
+    const started = page.waitForRequest(path);
+    await card.getByRole("button", { name: "Save description" }).click();
+    await started;
+    await page.locator("#tl-settings [data-set-close]").click();
+
+    await openProjectInUi(page, other!.id);
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Other outline");
+    const completed = page.waitForResponse(path);
+    finishSave.release();
+    expect((await completed).status()).toBe(200);
+    await expect(description).toHaveValue("Other outline");
+    await expect(card.getByRole("status")).toHaveCount(0);
+    await page.locator("#tl-settings [data-set-close]").click();
+
+    await openProjectInUi(page, first!.id);
+    await openDescriptionInGear(page);
+    await expect(description).toHaveValue("Updated outline");
+  } finally {
+    finishSave.release();
+    await context.close();
+  }
+});
+
 test("286 a Producer renames the project in Research, and the page and list follow", async ({
   browser,
 }) => {
@@ -8091,6 +8378,56 @@ test("810 a different person signing in never gets the last person's project", a
       .not.toContain("reload-place");
   } finally {
     await context.close();
+  }
+});
+
+test("810 signing in on someone else's ended page opens the new person's own list", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Ended here ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const address = `/p/${project.id}/research`;
+    await expect.poll(() => new URL(page.url()).pathname).toBe(address);
+
+    // Their sign-in ended, and someone else signs in from that page. Sign-in
+    // brings the browser back to the address the page had.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/projects/${project.id}`))
+        asked.push(request.url());
+    });
+    await page.goto(address);
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(asked).toEqual([]);
+
+    // A link someone was sent still says that they have no access.
+    const linked = await signIn(guest, "reload810other");
+    await linked.goto(address);
+    await expect(
+      linked.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(linked.locator("html")).not.toContainText(name);
+  } finally {
+    await context.close();
+    await guest.close();
   }
 });
 
@@ -8434,7 +8771,12 @@ for (const viewport of [
         body: await strip.screenshot(),
         contentType: "image/png",
       });
+      const dismissed = bob.waitForResponse((response) =>
+        response.url().endsWith("/api/planned-downtime/dismissal"),
+      );
       await bob.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await expect(strip).toHaveCount(0);
+      expect((await dismissed).ok()).toBe(true);
       await bob.reload();
       await expect(
         bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
@@ -8462,6 +8804,118 @@ for (const viewport of [
     }
   });
 }
+
+test("306 Home and the header say Authoring is gated, mark what is new to each person, and refuse a repeated name", async ({
+  browser,
+}) => {
+  const [a, b] = await Promise.all(
+    [0, 1].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  try {
+    const alice = await signIn(a!, "shell306owner");
+    const bob = await signIn(b!, "shell306editor");
+    const name = "Shell " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(a!, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const invitation = await json<{ id: string; version: number }>(
+      await api(
+        a!,
+        `/cloud-api/api/projects/${project.id}/members/by-email`,
+        "POST",
+        {
+          email: "shell306editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+    expect(
+      (
+        await api(
+          b!,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).ok(),
+    ).toBe(true);
+    // Alice adds something. It is new to Bob, never to Alice.
+    expect(
+      (
+        await api(a!, `/cloud-api/api/projects/${project.id}/sources`, "POST", {
+          kind: "offline",
+          bibliography: { title: confirmed274("Interview") },
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(201);
+    const row = (page: Page) => page.locator(`[data-prow="${project.id}"]`);
+    for (const page of [alice, bob]) {
+      await page.reload();
+      await expect(row(page)).toContainText("Opens in Research");
+      await expect(row(page).locator("[data-a-na]")).toHaveText(
+        "Not available yet",
+      );
+    }
+    await expect(row(bob).locator("[data-rnew]")).toContainText(
+      "New since you last opened it",
+    );
+    await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
+
+    const opened = bob.waitForResponse((response) =>
+      response.url().endsWith(`/api/projects/${project.id}/opened`),
+    );
+    await row(bob).locator("[data-popen]").click();
+    expect((await opened).status()).toBe(204);
+    await bob.locator('[data-mode="authoring"]').hover();
+    await expect(bob.getByRole("tooltip")).toHaveText("Not available yet");
+    await bob.locator("[data-vera-home]").click();
+    await expect(row(bob)).toBeVisible();
+    await expect(row(bob).locator("[data-rnew]")).toHaveCount(0);
+
+    // Losing only these requests costs the markers, never the page.
+    await b!.route(
+      /\/cloud-api\/api\/(?:home|projects\/[^/]+\/opened)$/u,
+      (r) => r.abort(),
+    );
+    const lost = bob.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/api/home"),
+    );
+    await bob.reload();
+    await lost;
+    await expect(row(bob)).toContainText("Opens in Research");
+    const unreported = bob.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/opened"),
+    );
+    await row(bob).locator("[data-popen]").click();
+    await unreported;
+    await expect(bob.locator("[data-toptitle]")).toHaveText(name);
+    await b!.unroute(/\/cloud-api\/api\/(?:home|projects\/[^/]+\/opened)$/u);
+    await bob.locator("[data-vera-home]").click();
+    await expect(row(bob)).toBeVisible();
+
+    // A name of someone else's project is free; one's own is not.
+    const create = async (page: Page) => {
+      await page.locator("[data-newp-btn]").click();
+      await page.locator("[data-np-name]").fill(name.toUpperCase());
+      await page.locator("[data-np-create]").click();
+    };
+    await create(alice);
+    await expect(
+      alice.getByRole("alert").getByText(/You already have a project called/),
+    ).toBeVisible();
+    await create(bob);
+    await expect(bob.locator("[data-toptitle]")).toHaveText(name.toUpperCase());
+  } finally {
+    await a!.close();
+    await b!.close();
+  }
+});
 
 test.describe("Research #276 live arrivals", () => {
   test.describe.configure({ timeout: 120_000 });
@@ -9316,6 +9770,72 @@ test("611 Home loading, definite list failure, real retry and offline session pr
     await expect(home).toHaveCount(0);
     await expect(page.getByText(name, { exact: true })).toHaveCount(0);
     await expect(page.locator("[data-mcell]")).toHaveCount(0);
+  } finally {
+    hold.release();
+  }
+});
+
+test("797 New project pressed while Home is loading opens once the list is there", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.continue();
+    });
+    await page.reload();
+    await requested.promise;
+    await page.locator("[data-newp-btn]").focus();
+    await page.keyboard.press("Enter");
+    hold.release();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect(dialog.getByLabel("Name")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-newp-btn]")).toBeFocused();
+  } finally {
+    hold.release();
+  }
+});
+
+test("797 New project pressed while Home is loading is forgotten if the list fails", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.fulfill({
+        status: 500,
+        json: { error: { code: "internal_error" } },
+      });
+    });
+    await page.reload();
+    await requested.promise;
+    await page.locator("[data-newp-btn]").click();
+    hold.release();
+    const home = page.getByRole("main", { name: "Your projects" });
+    const retry = home.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await page.unroute("**" + accessListPath);
+    await retry.click();
+    // The search and list, or the empty screen, are back; no window opens.
+    await expect(retry).toHaveCount(0);
+    await expect(
+      home.locator("[data-prow], [data-home-empty]").first(),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.locator("[data-newp-btn]").click();
+    await expect(
+      page.getByRole("dialog", { name: "New project" }),
+    ).toBeVisible();
   } finally {
     hold.release();
   }

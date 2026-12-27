@@ -1,17 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type ComponentProps,
+} from "react";
 
 import {
-  CloudProviderAccessRequestSchema,
   CloudProviderDescriptorSchema,
-  CloudProviderLaunchGrantSchema,
-  CloudProviderPreferenceSchema,
+  CloudProviderSelectionPreferenceSchema,
+  ProjectPaidServicesSchema,
   LocalModelCandidateSchema,
   LocalModelSourceSchema,
   LocalModelVersionSchema,
   SignedLocalModelCatalogReleaseSchema,
-  type CloudProviderAccessRequest,
   type CloudProviderDescriptor,
-  type CloudProviderPreference,
+  type CloudProviderSelectionPreference,
+  type CloudTranslationConsent,
+  type PaidServiceDecision,
+  type ProjectPaidServices,
+  type ProjectProviderConsent,
   type LocalModelCandidate,
   type LocalModelSource,
   type LocalModelVersion,
@@ -69,75 +80,44 @@ export function createLanguageServiceClient(request: Request) {
         (payload) => CloudProviderDescriptorSchema.array().parse(payload),
         signal,
       ),
-    listAccountAccess: (signal?: AbortSignal) =>
-      read(
-        "/api/account/cloud-provider-access",
-        (payload) => CloudProviderAccessRequestSchema.array().parse(payload),
-        signal,
-      ),
     listProviderPreferences: (signal?: AbortSignal) =>
       read(
-        "/api/account/cloud-provider-preferences",
-        (payload) => CloudProviderPreferenceSchema.array().parse(payload),
+        "/api/account/cloud-provider-selection-preferences",
+        (payload) =>
+          CloudProviderSelectionPreferenceSchema.array().parse(payload),
+        signal,
+      ),
+    readProjectPaidServices: (projectId: string, signal?: AbortSignal) =>
+      read(
+        `/api/projects/${encodeURIComponent(projectId)}/paid-services`,
+        (payload) => ProjectPaidServicesSchema.parse(payload),
         signal,
       ),
     updateTranslationProviderPreference: (
-      access: CloudProviderAccessRequest,
-      current?: CloudProviderPreference,
+      provider: CloudProviderDescriptor,
+      current?: CloudProviderSelectionPreference,
     ) =>
       command(
-        "/api/account/cloud-provider-preferences/translation",
+        "/api/account/cloud-provider-selection-preferences/translation",
         {
-          providerId: access.providerId,
-          accessRequestId: access.id,
+          providerId: provider.id,
           expectedVersion: current?.version ?? 0,
           idempotencyKey: crypto.randomUUID(),
         },
-        (payload) => CloudProviderPreferenceSchema.parse(payload),
+        (payload) => CloudProviderSelectionPreferenceSchema.parse(payload),
         "PUT",
       ),
-    clearTranslationProviderPreference: (current: CloudProviderPreference) =>
+    clearTranslationProviderPreference: (
+      current: CloudProviderSelectionPreference,
+    ) =>
       command(
-        "/api/account/cloud-provider-preferences/translation",
+        "/api/account/cloud-provider-selection-preferences/translation",
         {
           expectedVersion: current.version,
           idempotencyKey: crypto.randomUUID(),
         },
         () => undefined,
         "DELETE",
-      ),
-    requestAccess: (provider: CloudProviderDescriptor) =>
-      command(
-        "/api/account/cloud-provider-requests",
-        {
-          providerId: provider.id,
-          service: provider.service,
-          disclosureVersion: provider.disclosure.version,
-          consentAccepted: true,
-          idempotencyKey: crypto.randomUUID(),
-        },
-        (payload) => CloudProviderAccessRequestSchema.parse(payload),
-      ),
-    withdrawAccess: (access: CloudProviderAccessRequest) =>
-      command(
-        `/api/account/cloud-provider-access/${encodeURIComponent(access.id)}/withdraw`,
-        {
-          expectedVersion: access.version,
-          idempotencyKey: crypto.randomUUID(),
-        },
-        (payload) => CloudProviderAccessRequestSchema.parse(payload),
-      ),
-    issueLaunchGrant: (access: CloudProviderAccessRequest) =>
-      command(
-        "/api/account/cloud-provider-launch-grants",
-        {
-          providerId: access.providerId,
-          service: access.service,
-          accessRequestId: access.id,
-          expectedAccessVersion: access.version,
-          idempotencyKey: crypto.randomUUID(),
-        },
-        (payload) => CloudProviderLaunchGrantSchema.parse(payload),
       ),
     listAdminProviders: (signal?: AbortSignal) =>
       read(
@@ -293,18 +273,233 @@ export function transcriptionProviderOptions(
   );
 }
 
-export function approvedTranscriptionProviderOptions(
+export function directProviderOptions(
   providers: readonly CloudProviderDescriptor[],
-  access: readonly CloudProviderAccessRequest[],
+  service: "transcription" | "translation",
+  decision: PaidServiceDecision | undefined,
 ): readonly CloudProviderDescriptor[] {
-  return transcriptionProviderOptions(providers).filter((provider) =>
-    access.some(
-      (entry) =>
-        entry.providerId === provider.id &&
-        entry.service === "transcription" &&
-        entry.state === "approved",
-    ),
+  return decision === "allowed"
+    ? providers.filter(
+        (provider) =>
+          provider.service === service && provider.state === "enabled",
+      )
+    : [];
+}
+
+export const localTranscriptionPolicy: TranscriptionExecutionPolicy = {
+  schemaVersion: 1,
+  execution: "local",
+  fallback: "local",
+};
+
+type ProjectLanguageRead = {
+  providers: readonly CloudProviderDescriptor[];
+  project: ProjectPaidServices;
+  preferredTranslationProviderId?: string | undefined;
+};
+
+type SelectedProvider = {
+  provider: CloudProviderDescriptor;
+  policyVersion: number;
+};
+type ProjectLanguageSelection = {
+  scope: object;
+  transcription?: SelectedProvider | undefined;
+  translation?: SelectedProvider | undefined;
+};
+
+/** Current project decisions and disclosure versions determine whether an
+ * existing explicit choice is still usable. Preferences never become consent. */
+export function currentProjectProvider(
+  read: ProjectLanguageRead | undefined,
+  selected: SelectedProvider | undefined,
+  service: "transcription" | "translation",
+): CloudProviderDescriptor | undefined {
+  if (!read || !selected) return undefined;
+  const entry = read.project.services.find(
+    (entry) => entry.service === service,
   );
+  if (entry?.version !== selected.policyVersion) return undefined;
+  return directProviderOptions(read.providers, service, entry?.forYou).find(
+    (provider) =>
+      provider.id === selected.provider.id &&
+      provider.disclosure.version === selected.provider.disclosure.version,
+  );
+}
+
+type ProjectLanguageResult = {
+  identity: object;
+  read?: ProjectLanguageRead;
+  status: string;
+};
+
+/** One failed background check must not undo an accepted choice and its
+ * reviewed estimate. Start checks the project's current settings again. */
+export function afterFailedLanguageRead(
+  prior: ProjectLanguageResult | undefined,
+  identity: object,
+  status: string,
+): ProjectLanguageResult {
+  return prior?.identity === identity && prior.read
+    ? prior
+    : { identity, status };
+}
+
+export function useProjectLanguageServices(
+  client: LanguageServiceClient,
+  projectId: string | undefined,
+  identity: object,
+  refresh: number,
+) {
+  const [result, setResult] = useState<ProjectLanguageResult>();
+  const [selection, setSelection] = useState<ProjectLanguageSelection>();
+  useEffect(() => {
+    if (!projectId) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const load = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        const [project, providers, preferences] = await Promise.all([
+          client.readProjectPaidServices(projectId, controller.signal),
+          client.listEnabledProviders(controller.signal),
+          client.listProviderPreferences(controller.signal).catch(() => []),
+        ]);
+        if (controller.signal.aborted) return;
+        const read = {
+          project,
+          providers,
+          preferredTranslationProviderId: preferences.find(
+            (entry) => entry.service === "translation",
+          )?.providerId,
+        };
+        setResult({
+          identity,
+          read,
+          status: "Paid choices follow this project's settings.",
+        });
+        setSelection((prior) =>
+          prior?.scope === identity
+            ? {
+                scope: identity,
+                transcription: currentProjectProvider(
+                  read,
+                  prior.transcription,
+                  "transcription",
+                )
+                  ? prior.transcription
+                  : undefined,
+                translation: currentProjectProvider(
+                  read,
+                  prior.translation,
+                  "translation",
+                )
+                  ? prior.translation
+                  : undefined,
+              }
+            : undefined,
+        );
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const status = errorMessage(
+          error,
+          "Project language services are unavailable.",
+        );
+        setResult((prior) => afterFailedLanguageRead(prior, identity, status));
+      } finally {
+        inFlight = false;
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 5_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [client, projectId, identity, refresh]);
+  const read =
+    result?.identity === identity && projectId ? result.read : undefined;
+  const scoped = selection?.scope === identity ? selection : undefined;
+  const transcription = currentProjectProvider(
+    read,
+    scoped?.transcription,
+    "transcription",
+  );
+  const translation = currentProjectProvider(
+    read,
+    scoped?.translation,
+    "translation",
+  );
+  const transcriptionId = transcription?.id;
+  const transcriptionDisclosure = transcription?.disclosure.version;
+  const translationId = translation?.id;
+  const translationDisclosure = translation?.disclosure.version;
+  const transcriptionExecutionPolicy = useMemo<TranscriptionExecutionPolicy>(
+    () =>
+      transcriptionId
+        ? {
+            schemaVersion: 1,
+            execution: "cloud",
+            providerId: transcriptionId,
+            fallback: "local",
+          }
+        : localTranscriptionPolicy,
+    [transcriptionId],
+  );
+  const transcriptionConsent = useMemo<ProjectProviderConsent | undefined>(
+    () =>
+      transcriptionId && transcriptionDisclosure
+        ? {
+            providerId: transcriptionId,
+            service: "transcription",
+            disclosureVersion: transcriptionDisclosure,
+            consentAccepted: true,
+          }
+        : undefined,
+    [transcriptionId, transcriptionDisclosure],
+  );
+  const translationConsent = useMemo<CloudTranslationConsent | undefined>(
+    () =>
+      translationId && translationDisclosure
+        ? {
+            provider: translationId,
+            disclosureVersion: translationDisclosure,
+            transcriptTextTransferAccepted: true,
+          }
+        : undefined,
+    [translationId, translationDisclosure],
+  );
+  function choose(
+    service: "transcription" | "translation",
+    provider?: CloudProviderDescriptor,
+  ) {
+    const version = read?.project.services.find(
+      (entry) => entry.service === service,
+    )?.version;
+    const selected =
+      provider && version !== undefined
+        ? { provider, policyVersion: version }
+        : undefined;
+    setSelection((prior) => ({
+      ...(prior?.scope === identity ? prior : undefined),
+      scope: identity,
+      [service]: currentProjectProvider(read, selected, service)
+        ? selected
+        : undefined,
+    }));
+  }
+  return {
+    read,
+    status:
+      result?.identity === identity
+        ? result.status
+        : "Loading project language services…",
+    transcriptionExecutionPolicy,
+    transcriptionConsent,
+    translationConsent,
+    choose,
+  };
 }
 
 type AccountLanguageServicesPanelProps = {
@@ -315,10 +510,6 @@ type AccountLanguageServicesPanelProps = {
   message: string;
   onPreferredLanguageChange(language: string): void;
   onSavePreference(): void;
-  onCloudTranslationProviderChange(
-    provider?: CloudProviderDescriptor,
-    access?: CloudProviderAccessRequest,
-  ): void;
 };
 
 export function AccountLanguageServicesPanel({
@@ -329,52 +520,58 @@ export function AccountLanguageServicesPanel({
   message,
   onPreferredLanguageChange,
   onSavePreference,
-  onCloudTranslationProviderChange,
 }: AccountLanguageServicesPanelProps) {
   const [providers, setProviders] = useState<
     readonly CloudProviderDescriptor[]
   >([]);
-  const [access, setAccess] = useState<readonly CloudProviderAccessRequest[]>(
-    [],
-  );
   const [providerPreferences, setProviderPreferences] = useState<
-    readonly CloudProviderPreference[]
+    readonly CloudProviderSelectionPreference[]
   >([]);
   const [status, setStatus] = useState("Connect to inspect language services.");
   const [busyId, setBusyId] = useState<string>();
+  const [loadedClient, setLoadedClient] = useState<LanguageServiceClient>();
   const options = useMemo(
     () => translationLanguageOptions(providers),
     [providers],
   );
 
-  const refresh = useCallback(async () => {
-    if (!signedIn) {
-      setProviders([]);
-      setAccess([]);
-      return;
-    }
-    setStatus("Loading language services…");
-    try {
-      const [nextProviders, nextAccess, nextPreferences] = await Promise.all([
-        client.listEnabledProviders(),
-        client.listAccountAccess(),
-        client.listProviderPreferences(),
-      ]);
-      setProviders(nextProviders);
-      setAccess(nextAccess);
-      setProviderPreferences(nextPreferences);
-      setStatus(
-        nextProviders.length
-          ? "Provider disclosures are current."
-          : "No cloud language providers are enabled for this account.",
-      );
-    } catch (error) {
-      setStatus(errorMessage(error, "Language services are unavailable."));
-    }
-  }, [client, signedIn]);
+  const refresh = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!signedIn) {
+        setProviders([]);
+        setProviderPreferences([]);
+        return;
+      }
+      setStatus("Loading language services…");
+      try {
+        const [nextProviders, nextPreferences] = await Promise.all([
+          client.listEnabledProviders(signal),
+          client.listProviderPreferences(signal),
+        ]);
+        if (signal?.aborted) return;
+        setProviders(nextProviders);
+        setProviderPreferences(nextPreferences);
+        setLoadedClient(client);
+        setStatus(
+          nextProviders.length
+            ? "Provider disclosures are current."
+            : "No cloud language providers are enabled.",
+        );
+      } catch (error) {
+        if (signal?.aborted) return;
+        setProviders([]);
+        setProviderPreferences([]);
+        setLoadedClient(undefined);
+        setStatus(errorMessage(error, "Language services are unavailable."));
+      }
+    },
+    [client, signedIn],
+  );
 
   useEffect(() => {
-    void refresh();
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    return () => controller.abort();
   }, [refresh]);
 
   async function run(id: string, action: () => Promise<unknown>) {
@@ -383,7 +580,9 @@ export function AccountLanguageServicesPanel({
       await action();
       await refresh();
     } catch (error) {
-      setStatus(errorMessage(error, "Provider access could not be updated."));
+      setStatus(
+        errorMessage(error, "Provider preference could not be updated."),
+      );
     } finally {
       setBusyId(undefined);
     }
@@ -395,8 +594,9 @@ export function AccountLanguageServicesPanel({
   const translationPreference = providerPreferences.find(
     (preference) => preference.service === "translation",
   );
-  const approvedTranslationAccess = access.filter(
-    (entry) => entry.service === "translation" && entry.state === "approved",
+  const translationProviders = providers.filter(
+    (provider) =>
+      provider.service === "translation" && provider.state === "enabled",
   );
   return (
     <section className="account-settings" aria-label="Language services">
@@ -438,601 +638,190 @@ export function AccountLanguageServicesPanel({
       <select
         id="cloud-translation-provider-preference"
         value={translationPreference?.providerId ?? ""}
-        disabled={disabled || approvedTranslationAccess.length === 0}
+        disabled={
+          disabled ||
+          loadedClient !== client ||
+          Boolean(busyId) ||
+          (!translationPreference && !translationProviders.length)
+        }
         onChange={(event) => {
           if (!event.target.value && translationPreference) {
-            void run("translation-local", async () => {
-              await client.clearTranslationProviderPreference(
-                translationPreference,
-              );
-              onCloudTranslationProviderChange();
-            });
+            void run("translation-local", () =>
+              client.clearTranslationProviderPreference(translationPreference),
+            );
             return;
           }
-          const selected = approvedTranslationAccess.find(
-            (entry) => entry.providerId === event.target.value,
+          const provider = translationProviders.find(
+            (candidate) => candidate.id === event.target.value,
           );
-          if (selected) {
-            const provider = providers.find(
-              (candidate) => candidate.id === selected.providerId,
+          if (provider)
+            void run(provider.id, () =>
+              client.updateTranslationProviderPreference(
+                provider,
+                translationPreference,
+              ),
             );
-            if (provider)
-              void run(selected.providerId, async () => {
-                await client.updateTranslationProviderPreference(
-                  selected,
-                  translationPreference,
-                );
-                await client.issueLaunchGrant(selected);
-                onCloudTranslationProviderChange(provider, selected);
-              });
-          }
         }}
       >
         <option value="">Local Argos (default)</option>
-        {approvedTranslationAccess.map((entry) => {
-          const provider = providers.find(
-            (candidate) => candidate.id === entry.providerId,
-          );
-          return (
-            <option key={entry.id} value={entry.providerId}>
-              {provider?.displayName ?? entry.providerId}
+        {translationPreference &&
+          !translationProviders.some(
+            (provider) => provider.id === translationPreference.providerId,
+          ) && (
+            <option value={translationPreference.providerId} disabled>
+              {translationPreference.providerId} — saved, unavailable
             </option>
-          );
-        })}
+          )}
+        {translationProviders.map((provider) => (
+          <option key={provider.id} value={provider.id}>
+            {provider.displayName}
+          </option>
+        ))}
       </select>
-      {providers.map((provider) => {
-        const request = access.find(
-          (entry) =>
-            entry.providerId === provider.id &&
-            entry.service === provider.service,
-        );
-        const canWithdraw =
-          request?.state === "requested" || request?.state === "approved";
-        return (
-          <article key={provider.id} className="provider-card">
-            <strong>{provider.displayName}</strong>
-            <span>{provider.service}</span>
-            <p>{provider.disclosure.summary}</p>
-            <small>
-              Disclosure v{provider.disclosure.version} ·{" "}
-              {provider.disclosure.dataCategories.join(", ")}
-              {request
-                ? ` · access ${request.state}`
-                : " · access not requested"}
-            </small>
-            <div className="action-row">
-              {canWithdraw && request ? (
-                <button
-                  type="button"
-                  disabled={busyId === provider.id}
-                  onClick={() =>
-                    void run(provider.id, () => client.withdrawAccess(request))
-                  }
-                >
-                  Withdraw access
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!signedIn || busyId === provider.id}
-                  onClick={() =>
-                    void run(provider.id, () => client.requestAccess(provider))
-                  }
-                >
-                  Request access
-                </button>
-              )}
-            </div>
-          </article>
-        );
-      })}
+      <p>
+        Saved preferences do not authorize paid work. Choose and consent to a
+        provider in a project, review its estimate, then explicitly start.
+      </p>
     </section>
   );
 }
 
-type PlatformLanguageServicesPanelProps = {
-  client: LanguageServiceClient;
-  signedIn: boolean;
-};
+// Few people administer the platform, so its panel loads apart from startup.
+const PlatformPanel = lazy(() =>
+  import("./platform-language-services-panel.tsx").then(
+    ({ PlatformLanguageServicesPanel }) => ({
+      default: PlatformLanguageServicesPanel,
+    }),
+    () => ({ default: PlatformPanelDidNotLoad }),
+  ),
+);
 
-export function PlatformLanguageServicesPanel({
-  client,
-  signedIn,
-}: PlatformLanguageServicesPanelProps) {
-  const [providers, setProviders] = useState<readonly AdminProvider[]>([]);
-  const [sources, setSources] = useState<readonly LocalModelSource[]>([]);
-  const [candidates, setCandidates] = useState<readonly LocalModelCandidate[]>(
-    [],
-  );
-  const [catalog, setCatalog] = useState<SignedLocalModelCatalogRelease>();
-  const [versions, setVersions] = useState<readonly LocalModelVersion[]>([]);
-  const [status, setStatus] = useState(
-    "Platform administration requires authorization.",
-  );
-  const [busyId, setBusyId] = useState<string>();
-  const [overrideReasons, setOverrideReasons] = useState<
-    Record<string, string>
-  >({});
-  const [configurationDrafts, setConfigurationDrafts] = useState<
-    Record<
-      string,
-      { region: string; protectedCredentialReference: string; reason: string }
-    >
-  >({});
-
-  const refresh = useCallback(async () => {
-    if (!signedIn) return;
-    setStatus("Loading platform language services…");
-    try {
-      const [
-        nextProviders,
-        nextSources,
-        nextCandidates,
-        nextVersions,
-        nextCatalog,
-      ] = await Promise.all([
-        client.listAdminProviders(),
-        client.listModelSources(),
-        client.listModelCandidates(),
-        client.listModelVersions(),
-        client.getModelCatalog(),
-      ]);
-      setProviders(nextProviders);
-      setSources(nextSources);
-      setCandidates(nextCandidates);
-      setVersions(nextVersions);
-      setCatalog(nextCatalog);
-      setStatus("Platform language-service records are current.");
-    } catch (error) {
-      setStatus(
-        errorMessage(error, "Platform language administration is unavailable."),
-      );
-    }
-  }, [client, signedIn]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  async function run(id: string, action: () => Promise<unknown>) {
-    setBusyId(id);
-    try {
-      await action();
-      await refresh();
-    } catch (error) {
-      setStatus(errorMessage(error, "Platform command failed."));
-    } finally {
-      setBusyId(undefined);
-    }
-  }
-
+export function PlatformPanelDidNotLoad() {
   return (
-    <section
-      className="account-settings"
-      aria-label="Platform language administration"
-    >
-      <details>
-        <summary>Platform language administration</summary>
-        <p className="form-message" role="status">
-          {status}
-        </p>
-        {providers.map((provider) => (
-          <article key={provider.descriptor.id} className="provider-card">
-            <strong>{provider.descriptor.displayName}</strong>
-            <span>{provider.descriptor.service}</span>
-            <p>
-              {provider.descriptor.state} ·{" "}
-              {provider.recommended ? "recommended" : "not recommended"} ·{" "}
-              {provider.serverConfiguration
-                ? `configuration healthy (v${provider.serverConfiguration.version})`
-                : "configuration missing"}
-            </p>
-            <small>
-              Adapter v{provider.descriptor.adapterContractVersion} · capability{" "}
-              {provider.descriptor.capabilityRevision}
-            </small>
-            <div className="action-row">
-              {(["enabled", "draining", "disabled", "suspended"] as const).map(
-                (state) => (
-                  <button
-                    key={state}
-                    type="button"
-                    disabled={
-                      busyId === provider.descriptor.id ||
-                      provider.descriptor.state === state
-                    }
-                    onClick={() =>
-                      void run(provider.descriptor.id, () =>
-                        client.updateProviderState(
-                          provider,
-                          state,
-                          provider.recommended,
-                        ),
-                      )
-                    }
-                  >
-                    {state}
-                  </button>
-                ),
-              )}
-              <button
-                type="button"
-                disabled={busyId === provider.descriptor.id}
-                onClick={() =>
-                  void run(provider.descriptor.id, () =>
-                    client.updateProviderState(
-                      provider,
-                      provider.descriptor.state,
-                      !provider.recommended,
-                    ),
-                  )
-                }
-              >
-                {provider.recommended ? "Remove recommendation" : "Recommend"}
-              </button>
-            </div>
-            <div className="loader-row">
-              <input
-                aria-label={`Region for ${provider.descriptor.id}`}
-                value={
-                  configurationDrafts[provider.descriptor.id]?.region ?? ""
-                }
-                onChange={(event) =>
-                  setConfigurationDrafts((current) => ({
-                    ...current,
-                    [provider.descriptor.id]: {
-                      region: event.target.value,
-                      protectedCredentialReference:
-                        current[provider.descriptor.id]
-                          ?.protectedCredentialReference ?? "",
-                      reason: current[provider.descriptor.id]?.reason ?? "",
-                    },
-                  }))
-                }
-                placeholder="Region"
-              />
-              <input
-                aria-label={`Protected credential reference for ${provider.descriptor.id}`}
-                value={
-                  configurationDrafts[provider.descriptor.id]
-                    ?.protectedCredentialReference ?? ""
-                }
-                onChange={(event) =>
-                  setConfigurationDrafts((current) => ({
-                    ...current,
-                    [provider.descriptor.id]: {
-                      region: current[provider.descriptor.id]?.region ?? "",
-                      protectedCredentialReference: event.target.value,
-                      reason: current[provider.descriptor.id]?.reason ?? "",
-                    },
-                  }))
-                }
-                placeholder="Protected credential reference"
-              />
-              <input
-                aria-label={`Configuration reason for ${provider.descriptor.id}`}
-                value={
-                  configurationDrafts[provider.descriptor.id]?.reason ?? ""
-                }
-                onChange={(event) =>
-                  setConfigurationDrafts((current) => ({
-                    ...current,
-                    [provider.descriptor.id]: {
-                      region: current[provider.descriptor.id]?.region ?? "",
-                      protectedCredentialReference:
-                        current[provider.descriptor.id]
-                          ?.protectedCredentialReference ?? "",
-                      reason: event.target.value,
-                    },
-                  }))
-                }
-                placeholder="Configuration audit reason"
-              />
-              <button
-                type="button"
-                disabled={
-                  busyId === provider.descriptor.id ||
-                  !(
-                    configurationDrafts[provider.descriptor.id]?.reason ?? ""
-                  ).trim() ||
-                  !(
-                    (
-                      configurationDrafts[provider.descriptor.id]?.region ?? ""
-                    ).trim() ||
-                    (
-                      configurationDrafts[provider.descriptor.id]
-                        ?.protectedCredentialReference ?? ""
-                    ).trim()
-                  )
-                }
-                onClick={() =>
-                  void run(provider.descriptor.id, () =>
-                    client.updateProviderConfiguration(
-                      provider,
-                      configurationDrafts[provider.descriptor.id] ?? {
-                        region: "",
-                        protectedCredentialReference: "",
-                        reason: "",
-                      },
-                    ),
-                  )
-                }
-              >
-                Save configuration
-              </button>
-            </div>
-          </article>
-        ))}
-        <h3>Argos sources</h3>
-        {sources.map((source) => (
-          <article key={source.id} className="provider-card">
-            <strong>{source.id}</strong>
-            <span>{source.state}</span>
-            <p>
-              {source.adapter} · refresh every {source.refreshIntervalHours}h
-            </p>
-            <button
-              type="button"
-              disabled={busyId === source.id || source.state !== "enabled"}
-              onClick={() =>
-                void run(source.id, () => client.refreshSource(source))
-              }
-            >
-              Refresh
-            </button>
-            <button
-              type="button"
-              disabled={busyId === source.id || source.state === "enabled"}
-              onClick={() =>
-                void run(source.id, () =>
-                  client.updateSourceState(source, "enabled"),
-                )
-              }
-            >
-              Enable source
-            </button>
-            <button
-              type="button"
-              disabled={busyId === source.id || source.state === "disabled"}
-              onClick={() =>
-                void run(source.id, () =>
-                  client.updateSourceState(source, "disabled"),
-                )
-              }
-            >
-              Disable source
-            </button>
-          </article>
-        ))}
-        <h3>Argos candidates</h3>
-        {candidates.map((candidate) => (
-          <article key={candidate.id} className="provider-card">
-            <strong>
-              {candidate.sourceLanguage} → {candidate.targetLanguage}
-            </strong>
-            <span>{candidate.state}</span>
-            <p>
-              {candidate.runtimeFamily} {candidate.runtimeVersion} · package{" "}
-              {candidate.packageVersion}
-            </p>
-            <button
-              type="button"
-              disabled={
-                busyId === candidate.id || candidate.state !== "discovered"
-              }
-              onClick={() =>
-                void run(candidate.id, () =>
-                  client.evaluateCandidate(candidate),
-                )
-              }
-            >
-              Evaluate
-            </button>
-          </article>
-        ))}
-        <h3>Approved Argos versions</h3>
-        {versions.map((version) => (
-          <article key={version.id} className="provider-card">
-            <strong>
-              {version.sourceLanguage} → {version.targetLanguage}
-            </strong>
-            <span>{version.availability.state}</span>
-            <p>
-              {version.runtimeFamily} ·{" "}
-              {version.artifactByteSize.toLocaleString()} bytes
-            </p>
-            <div className="loader-row">
-              <input
-                aria-label={`Override reason for ${version.id}`}
-                value={overrideReasons[version.id] ?? ""}
-                onChange={(event) =>
-                  setOverrideReasons((current) => ({
-                    ...current,
-                    [version.id]: event.target.value,
-                  }))
-                }
-                placeholder="Override reason"
-              />
-              <button
-                type="button"
-                disabled={busyId === version.id}
-                onClick={() =>
-                  void run(version.id, () =>
-                    client.updateModelAvailability(
-                      version,
-                      "enabled",
-                      "Administrator enabled this evaluated local model.",
-                    ),
-                  )
-                }
-              >
-                Enable
-              </button>
-              <button
-                type="button"
-                disabled={
-                  busyId === version.id ||
-                  !(overrideReasons[version.id] ?? "").trim()
-                }
-                onClick={() =>
-                  void run(version.id, () =>
-                    client.updateModelAvailability(
-                      version,
-                      "enabled_by_override",
-                      "Administrator accepted the recommendation warning for this local model.",
-                      overrideReasons[version.id],
-                    ),
-                  )
-                }
-              >
-                Enable override
-              </button>
-              <button
-                type="button"
-                disabled={busyId === version.id}
-                onClick={() =>
-                  void run(version.id, () =>
-                    client.updateModelAvailability(
-                      version,
-                      "disabled",
-                      "Administrator disabled this local model.",
-                    ),
-                  )
-                }
-              >
-                Disable
-              </button>
-              <button
-                type="button"
-                disabled={busyId === version.id}
-                onClick={() =>
-                  void run(version.id, () =>
-                    client.updateModelAvailability(
-                      version,
-                      "revoked",
-                      "Administrator revoked this local model.",
-                    ),
-                  )
-                }
-              >
-                Revoke
-              </button>
-            </div>
-          </article>
-        ))}
-      </details>
-    </section>
+    <p className="form-message" role="status">
+      Platform language administration didn’t load. Reload VERA to try again.
+    </p>
+  );
+}
+
+export function PlatformLanguageServicesPanel(
+  props: ComponentProps<typeof PlatformPanel>,
+) {
+  return (
+    <Suspense fallback={null}>
+      <PlatformPanel {...props} />
+    </Suspense>
   );
 }
 
 export function BatchTranscriptionProviderPanel({
-  client,
-  signedIn,
-  value,
-  onChange,
+  choices,
 }: {
-  client: LanguageServiceClient;
-  signedIn: boolean;
-  value: TranscriptionExecutionPolicy;
-  onChange(value: TranscriptionExecutionPolicy): void;
+  choices: ReturnType<typeof useProjectLanguageServices>;
 }) {
-  const [providers, setProviders] = useState<
-    readonly CloudProviderDescriptor[]
-  >([]);
-  const [access, setAccess] = useState<readonly CloudProviderAccessRequest[]>(
-    [],
-  );
-  const [status, setStatus] = useState(
-    "Local Whisper is the current batch default.",
-  );
-  useEffect(() => {
-    if (!signedIn) {
-      setProviders([]);
-      setAccess([]);
-      return;
-    }
-    void Promise.all([
-      client.listEnabledProviders(),
-      client.listAccountAccess(),
-    ])
-      .then(([nextProviders, nextAccess]) => {
-        setProviders(nextProviders);
-        setAccess(nextAccess);
-        setStatus(
-          "Cloud choices require separate approved access for that provider.",
-        );
-      })
-      .catch((error) =>
-        setStatus(
-          errorMessage(error, "Cloud provider availability is unavailable."),
-        ),
-      );
-  }, [client, signedIn]);
-  const cloudProviders = approvedTranscriptionProviderOptions(
+  const id = useId();
+  const {
+    read,
+    status,
+    transcriptionExecutionPolicy,
+    translationConsent,
+    choose,
+  } = choices;
+  const providers = read?.providers ?? [];
+  const decision = (service: "translation" | "transcription") =>
+    read?.project.services.find((entry) => entry.service === service)?.forYou;
+  const speech = directProviderOptions(
     providers,
-    access,
+    "transcription",
+    decision("transcription"),
   );
-  const selectCloudProvider = async (provider: CloudProviderDescriptor) => {
-    const approved = access.find(
-      (entry) =>
-        entry.providerId === provider.id &&
-        entry.service === "transcription" &&
-        entry.state === "approved",
-    );
-    if (!approved) return;
-    try {
-      await client.issueLaunchGrant(approved);
-      onChange({
-        schemaVersion: 1,
-        execution: "cloud",
-        providerId: provider.id,
-        fallback: "local",
-      });
-      setStatus(`${provider.displayName} is authorized for this batch.`);
-    } catch (error) {
-      setStatus(errorMessage(error, "A launch grant could not be issued."));
+  const translation = directProviderOptions(
+    providers,
+    "translation",
+    decision("translation"),
+  );
+  function explanation(service: "translation" | "transcription") {
+    switch (decision(service)) {
+      case "approval_required":
+        return "A Producer must approve paid work for this service.";
+      case "off":
+        return "Paid work is off for this service in this project.";
+      case "not_for_viewers":
+        return "Paid work is unavailable to viewers.";
+      case "not_set_up":
+        return "No paid provider is set up for this service.";
+      case "allowed":
+        return "Choose a provider to accept its disclosure. Review the estimate before starting.";
+      default:
+        return status;
     }
-  };
+  }
   return (
-    <fieldset className="cloud-translation-consent">
-      <legend>Transcription provider</legend>
-      <label>
-        <input
-          type="radio"
-          name="batch-transcription-provider"
-          checked={value.execution === "local"}
-          onChange={() =>
-            onChange({
-              schemaVersion: 1,
-              execution: "local",
-              fallback: "local",
-            })
-          }
-        />{" "}
-        Local Whisper (default)
-      </label>
-      {cloudProviders.map((provider) => (
-        <label key={provider.id}>
+    <>
+      <fieldset className="cloud-translation-consent">
+        <legend>Transcription provider</legend>
+        <label>
           <input
             type="radio"
-            name="batch-transcription-provider"
-            checked={
-              value.execution === "cloud" && value.providerId === provider.id
-            }
-            onChange={() => void selectCloudProvider(provider)}
-          />
-          <span>
-            {provider.displayName} — {provider.disclosure.summary} Consent:{" "}
-            {provider.disclosure.dataCategories.join(", ")}.
-          </span>
+            name={`${id}-transcription`}
+            checked={transcriptionExecutionPolicy.execution === "local"}
+            onChange={() => choose("transcription")}
+          />{" "}
+          Local Whisper (default)
         </label>
-      ))}
-      <small>
-        {cloudProviders.length
-          ? "Your selection is saved with this batch. Cloud failure may fall back only to local Whisper."
-          : status}
-      </small>
-    </fieldset>
+        {speech.map((provider) => (
+          <label key={provider.id}>
+            <input
+              type="radio"
+              name={`${id}-transcription`}
+              checked={
+                transcriptionExecutionPolicy.execution === "cloud" &&
+                transcriptionExecutionPolicy.providerId === provider.id
+              }
+              onChange={() => choose("transcription", provider)}
+            />
+            <span>
+              {provider.displayName} — I accept disclosure v
+              {provider.disclosure.version}: {provider.disclosure.summary} (
+              {provider.disclosure.dataCategories.join(", ")}).
+            </span>
+          </label>
+        ))}
+        <small>{explanation("transcription")}</small>
+      </fieldset>
+      <fieldset className="cloud-translation-consent">
+        <legend>Translation provider</legend>
+        <label>
+          <input
+            type="radio"
+            name={`${id}-translation`}
+            checked={!translationConsent}
+            onChange={() => choose("translation")}
+          />{" "}
+          Local Argos (default)
+        </label>
+        {translation.map((provider) => (
+          <label key={provider.id}>
+            <input
+              type="radio"
+              name={`${id}-translation`}
+              checked={translationConsent?.provider === provider.id}
+              onChange={() => choose("translation", provider)}
+            />
+            <span>
+              {provider.displayName}
+              {read?.preferredTranslationProviderId === provider.id
+                ? " (saved preference)"
+                : ""}{" "}
+              — I accept disclosure v{provider.disclosure.version}:{" "}
+              {provider.disclosure.summary} (
+              {provider.disclosure.dataCategories.join(", ")}).
+            </span>
+          </label>
+        ))}
+        <small>{explanation("translation")}</small>
+      </fieldset>
+    </>
   );
 }
 

@@ -210,6 +210,8 @@ export type PaidStartClaim = {
   requestId: string;
   expectedVersion: number;
   estimateMicros: number;
+  disclosureVersion?: number;
+  consentAccepted?: true;
   /** Looked up now, never taken from the person starting. */
   durationMs: number | undefined;
 };
@@ -554,6 +556,14 @@ export class PaidServiceRequestStore {
     if (row.state === "started" && row.batch_id)
       return { batchId: String(row.batch_id) };
     this.requireOpen(row, "approved", claim.expectedVersion, now);
+    if (
+      claim.consentAccepted !== true ||
+      claim.disclosureVersion !== Number(row.disclosure_version)
+    )
+      throw new PaidServiceRequestError(
+        "paid_estimate_changed",
+        "Review and accept the provider disclosure before starting.",
+      );
     const role = await this.requireRequester(row);
     await this.requireAskable(projectId, role, row.service as RequestService);
     await this.requireSource(projectId, String(row.source_id));
@@ -631,6 +641,17 @@ export class PaidServiceRequestStore {
                 providerId: String(row.provider_id),
                 fallback: row.fallback as "local" | "none",
               },
+              ...(claim.consentAccepted === true &&
+              claim.disclosureVersion !== undefined
+                ? {
+                    transcriptionConsent: {
+                      providerId: String(row.provider_id),
+                      service: "transcription" as const,
+                      disclosureVersion: claim.disclosureVersion,
+                      consentAccepted: true as const,
+                    },
+                  }
+                : {}),
             }
           : {
               translationConsent: {

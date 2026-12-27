@@ -3,10 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { loadConfig } from "@research-video/config";
-import {
-  durationSeconds,
-  LanguageServiceControlPlane,
-} from "@research-video/catalog/language-services";
+import { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import { createPostgresCloudDatabase } from "@research-video/db-cloud";
 import {
   openLocalDatabase,
@@ -30,9 +27,9 @@ import { SqliteLocalArgosModelStore } from "@research-video/providers/local-argo
 import { checkAwsTranslationLanguagePair } from "@research-video/providers/translation-aws";
 import { CloudManagedArgosTranslationProvider } from "@research-video/providers/translation-argos-cloud-managed";
 
+import { createCloudSpeechToTextResolver } from "./cloud-speech.ts";
 import {
   HttpTranscriptPublicationClient,
-  PaidServiceDeniedError,
   createTranscriptPipelineExecutor,
 } from "./pipeline.ts";
 import {
@@ -159,15 +156,16 @@ if (!config.workerAuthorization) {
                 },
         })
       : undefined;
+  const transcribeOperations = cloudOperationDatabase
+    ? new DatabaseAwsTranscribeOperationStore(cloudOperationDatabase)
+    : undefined;
   const transcriptionProviders = new LanguageServiceRegistry(
-    cloudOperationDatabase && config.transcriptBucket
+    transcribeOperations && config.transcriptBucket
       ? [
           createAwsTranscribeProviderAdapterFactory({
             region: config.awsRegion,
             storageBucket: config.transcriptBucket,
-            operationStore: new DatabaseAwsTranscribeOperationStore(
-              cloudOperationDatabase,
-            ),
+            operationStore: transcribeOperations,
           }),
         ]
       : [],
@@ -204,80 +202,17 @@ if (!config.workerAuthorization) {
       ...(speechToText ? { speechToText } : {}),
       speechTranslation,
       ...(alignment ? { alignment } : {}),
-      resolveCloudSpeechToText: async (providerId, context) => {
-        if (
-          !cloudOperationDatabase ||
-          !languageServiceOperations ||
-          !context.grantId
-        )
-          throw new PaidServiceDeniedError();
-        const operation = {
-          operationId: context.operationId,
-          jobId: context.operationId,
-          projectId: context.projectId,
-          providerId,
-          service: "transcription" as const,
-          grantId: context.grantId,
-          attempt: context.attempt,
-          policySnapshot: context.policy,
-          inputMode: "direct_upload" as const,
-        };
-        const state = await cloudOperationDatabase.query<{
-          region?: string;
-          protected_credential_reference?: string;
-          duration_ms?: string | number | null;
-        }>(
-          `SELECT configuration.region,
-                  configuration.protected_credential_reference,
-                  item.duration_ms
-           FROM language_service_providers provider
-           LEFT JOIN language_service_provider_server_configurations configuration
-             ON configuration.provider_id = provider.id
-           JOIN cloud_provider_launch_grants launch_grant
-             ON launch_grant.provider_id = provider.id
-            AND launch_grant.service = provider.service
-           JOIN jobs job ON job.id = $3 AND job.project_id = $4 AND job.kind = 'transcription'
-           JOIN transcription_batches batch
-             ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
-            AND batch.transcription_grant_id = launch_grant.id AND batch.created_by = launch_grant.account_id
-           LEFT JOIN transcription_batch_items item
-             ON item.job_id = job.id AND item.batch_id = batch.id
-           WHERE provider.id = $1 AND provider.service = 'transcription'
-             AND launch_grant.id = $2
-             `,
-          [providerId, context.grantId, context.operationId, context.projectId],
-        );
-        if (!state.rows[0]) throw new PaidServiceDeniedError();
-        const startOperation = {
-          ...operation,
-          // Prefer the duration measured from the downloaded audio; the
-          // batch item's duration is only known for some sources.
-          estimatedQuantity:
-            context.audioSeconds ??
-            durationSeconds(Number(state.rows[0].duration_ms)),
-          quantityMeasured: context.audioSeconds !== undefined,
-        };
-        await languageServiceOperations.checkProviderOperation(startOperation);
-        let adapter;
-        try {
-          adapter = transcriptionProviders.resolveTranscription(providerId, {
-            region: state.rows[0]?.region ?? config.awsRegion,
-            ...(state.rows[0]?.protected_credential_reference
-              ? {
-                  protectedCredentialReference:
-                    state.rows[0].protected_credential_reference,
-                }
-              : {}),
-          });
-        } catch {
-          return undefined;
-        }
-        if (adapter && context.start)
-          await languageServiceOperations.beginProviderOperation(
-            startOperation,
-          );
-        return adapter;
-      },
+      resolveCloudSpeechToText: createCloudSpeechToTextResolver({
+        database: cloudOperationDatabase,
+        operations: languageServiceOperations,
+        defaultRegion: config.awsRegion,
+        resolveProvider: (providerId, configuration) =>
+          transcriptionProviders.resolveTranscription(
+            providerId,
+            configuration,
+          ),
+        savedResult: async (jobId) => transcribeOperations?.savedResult(jobId),
+      }),
       finishCloudSpeechToText: async (outcome) =>
         languageServiceOperations!.finishProviderOperation({
           ...outcome,

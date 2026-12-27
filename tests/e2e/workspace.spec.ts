@@ -3663,6 +3663,72 @@ test("desktop typed offline add saves its quote and opens the rebuilt source wor
   expect(writes).toEqual(["source", "quote"]);
 });
 
+test("735 desktop General keeps the project open when refreshing its description fails", async ({
+  page,
+}) => {
+  const [initial] = desktopProjectRows([liveProject]);
+  const project = { ...initial, description: "Last saved outline" };
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Synthetic source in the open project",
+  );
+  let offline = false;
+  let refreshFailed = false;
+  let current = project;
+  await installDesktopWorkspaceBridge(page, {
+    request(request) {
+      if (request.path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:desktop-description",
+          handle: "desktop_description",
+          displayName: "Desktop Description Fixture",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (request.path === "/api/projects") {
+        if (offline) {
+          refreshFailed = true;
+          return desktopFixtureReply(503, {});
+        }
+        return desktopFixtureReply(200, [current]);
+      }
+      return (
+        desktopCatalogRead(request, liveProject, [source]) ??
+        desktopFixtureReply(404, {})
+      );
+    },
+  });
+
+  const sourceRow = page.getByText("Synthetic source in the open project", {
+    exact: true,
+  });
+  await expect(sourceRow).toBeVisible();
+  const gear = page.locator("[data-gear]");
+  const settings = page.locator("#tl-settings");
+  const general = settings.locator('[data-set-nav="general"]');
+  const description = settings.getByLabel("Description", { exact: true });
+  offline = true;
+  await gear.click();
+  await general.click();
+  await expect.poll(() => refreshFailed).toBe(true);
+  await expect(description).toHaveValue(project.description);
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  await expect(sourceRow).toBeVisible();
+
+  offline = false;
+  current = { ...project, description: "New saved outline", version: 2 };
+  await gear.click();
+  await general.click();
+  await expect(description).toHaveValue(current.description);
+});
+
 test("desktop late YouTube detail cannot navigate after the selected project changes", async ({
   page,
 }) => {

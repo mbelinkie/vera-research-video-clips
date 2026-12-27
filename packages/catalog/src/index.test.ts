@@ -1,4 +1,5 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import { allowFixturePaidTranslation } from "../../../tests/fixtures/paid-translation.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -26,6 +27,7 @@ import {
   type NormalizedTranscript,
   type ReviseClipRangeRequest,
   type TranscriptManifest,
+  LoggedExportAccessEndedCode,
 } from "@research-video/contracts";
 import {
   canonicalJson,
@@ -91,6 +93,22 @@ async function authorityCatalog(now: () => Date = () => new Date()) {
     catalog: new SharedProjectCatalog(database, store, now),
   };
 }
+
+it("durably and idempotently revokes only the named browser session digest", async () => {
+  const { database, store, catalog } = await authorityCatalog();
+  const first = digest(Buffer.from("first browser"));
+  const other = digest(Buffer.from("other browser"));
+  expect(await catalog.isBrowserSessionRevoked(first)).toBe(false);
+  await catalog.revokeBrowserSession(first);
+  await catalog.revokeBrowserSession(first);
+  const restarted = new SharedProjectCatalog(database, store);
+  expect(await restarted.isBrowserSessionRevoked(first)).toBe(true);
+  expect(await restarted.isBrowserSessionRevoked(other)).toBe(false);
+  expect(
+    (await database.query("SELECT * FROM browser_session_revocations")).rows,
+  ).toEqual([{ session_key_digest: first }]);
+  await expect(catalog.revokeBrowserSession("not-a-digest")).rejects.toThrow();
+});
 
 function authorityActor(name: string): AuthenticatedActor {
   return {
@@ -1428,6 +1446,130 @@ describe("unified membership transitions", () => {
       f.catalog.renameProject(people.administrator, f.project.id, request),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
+  it("735 checks the live project role and state for description commands", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Producer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const denied = [await f.register("Outsider")];
+    for (const role of ["editor", "researcher", "viewer"] as const) {
+      const actor = await f.register(role);
+      await inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        actor.userId,
+        role,
+      );
+      denied.push(actor);
+    }
+    const before = await f.catalog.getProject(f.owner, f.project.id);
+    const request = {
+      description: "New description",
+      expectedVersion: before.version,
+      idempotencyKey: "description-permissions",
+    };
+    const save = (actor: AuthenticatedActor, input = request) =>
+      f.catalog.updateProjectDescription(actor, f.project.id, input);
+    for (const actor of denied) {
+      await expect(save(actor)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(await f.catalog.getProject(f.owner, f.project.id)).toEqual(before);
+    const saved = await save(producer);
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "viewer",
+      await f.version(producer.userId),
+    );
+    await expect(save(producer)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+
+    const current = await f.catalog.getProject(f.owner, f.project.id);
+    const archived = await f.catalog.changeProjectState(
+      f.owner,
+      f.project.id,
+      "archive",
+      {
+        expectedVersion: current.version,
+        idempotencyKey: "archive-description",
+      },
+    );
+    await expect(
+      save(f.owner, {
+        ...request,
+        expectedVersion: archived.version,
+        description: "",
+      }),
+    ).rejects.toMatchObject({
+      code: "project_archived",
+      statusCode: 409,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual({
+      ...archived,
+      // Never in a saved receipt (#980): read fresh every time.
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+      archivedByDisplayName: "Owner",
+      archivedAt: archived.updatedAt,
+    });
+    expect(archived.description).toBe(saved.description);
+  });
+
+  it.each(["rename", "description"] as const)(
+    "735 detects concurrent changes to the shared project version (%s)",
+    async (otherChange) => {
+      const f = await membershipFixture();
+      const request = {
+        description: "Description A",
+        expectedVersion: f.project.version,
+        idempotencyKey: "description-a",
+      };
+      const save = () =>
+        f.catalog.updateProjectDescription(f.owner, f.project.id, request);
+      const compete = () =>
+        otherChange === "rename"
+          ? f.catalog.renameProject(f.owner, f.project.id, {
+              name: "Renamed",
+              expectedVersion: f.project.version,
+              idempotencyKey: "rename-b",
+            })
+          : f.catalog.updateProjectDescription(f.owner, f.project.id, {
+              ...request,
+              description: "Description B",
+              idempotencyKey: "description-b",
+            });
+      const outcomes = await Promise.allSettled([save(), compete()]);
+      const successes = outcomes.filter(
+        (result) => result.status === "fulfilled",
+      );
+      const failures = outcomes.filter(
+        (result) => result.status === "rejected",
+      );
+      expect(successes).toHaveLength(1);
+      expect(failures).toMatchObject([
+        {
+          reason: { statusCode: 409, message: "The project version is stale." },
+        },
+      ]);
+      const current = await f.catalog.getProjectSummary(f.owner, f.project.id);
+      expect(current).toEqual({
+        ...successes[0]!.value,
+        // Never in a saved receipt (#980): read fresh every time.
+        releaseRevision: 0,
+        ownerDisplayName: "Owner",
+      });
+      expect(current.version).toBe(f.project.version + 1);
+    },
+  );
+
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");
@@ -6946,6 +7088,78 @@ describe("project governance lifecycle", () => {
   });
 });
 
+describe("project clips CSV", () => {
+  it("#972 exports all 501 authorized clips in recent-list order without lifting the screen cap", async () => {
+    const { catalog, database } = await authorityCatalog();
+    const owner = authorityActor("csv-owner");
+    const outsider = authorityActor("csv-outsider");
+    await catalog.registerUser(owner, "CSV Owner");
+    await catalog.registerUser(outsider, "CSV Outsider");
+    const project = await catalog.createProject(owner, { name: "CSV project" });
+    const other = await catalog.createProject(outsider, {
+      name: "Other project",
+    });
+    const original = await catalog.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("csv-original", { body: "A comment" }),
+    );
+    const unrelated = await catalog.createClipCandidate(
+      outsider,
+      other.id,
+      clipCandidateFixtureInput("csv-unrelated"),
+    );
+    await database.query(
+      `UPDATE clip_candidates SET created_at = '2026-08-21T12:00:00.000001Z'
+       WHERE id = $1`,
+      [original.id],
+    );
+    await database.query(
+      `INSERT INTO clip_candidates
+       SELECT (jsonb_populate_record(NULL::clip_candidates,
+         to_jsonb(c) || jsonb_build_object(
+           'id', ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+           'idempotency_key', 'csv-generated-' || i,
+           'created_at', '2026-08-21T12:00:00.000001Z'::timestamptz +
+             (CASE WHEN i <= 3 THEN 0 ELSE 1 END) * interval '1 microsecond'
+         ))).*
+       FROM clip_candidates c CROSS JOIN generate_series(1, 500) i
+       WHERE c.id = $1`,
+      [original.id],
+    );
+    const generated = Array.from(
+      { length: 500 },
+      (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const expected = generated
+      .slice(3)
+      .concat([...generated.slice(0, 3), original.id].sort());
+
+    const csv = await catalog.exportClipCandidatesCsv(owner, project.id);
+    const [header, ...rows] = csv.trimEnd().split("\r\n");
+    expect(header).toContain('"project_id","project_name","clip_id"');
+    expect(rows).toHaveLength(501);
+    expect(rows.map((row) => row.split(",")[2])).toEqual(
+      expected.map((id) => `"${id}"`),
+    );
+    expect(csv).not.toContain(unrelated.id);
+    expect(rows.find((row) => row.includes(original.id))).toContain(
+      '"Context","1",',
+    );
+    expect(csv.endsWith("\r\n")).toBe(true);
+
+    const recent = await catalog.listClipCandidates(owner, project.id);
+    expect(recent.map((clip) => clip.id)).toEqual(expected.slice(0, 500));
+    await expect(
+      catalog.exportClipCandidatesCsv(outsider, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const empty = await catalog.createProject(owner, { name: "Empty project" });
+    expect(await catalog.exportClipCandidatesCsv(owner, empty.id)).toBe(
+      header + "\r\n",
+    );
+  });
+});
+
 describe("clip comment authority and atomic first comment", () => {
   it("preserves historical author and mention snapshots across a profile rename and handle reuse", async () => {
     const { catalog } = await authorityCatalog();
@@ -9668,6 +9882,99 @@ describe("project-video language decisions", () => {
         finalizeCommand,
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
+    // A demotion before reservation must not even change the import version.
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const importSnapshot = () =>
+      database.query(
+        "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        [grant.importId],
+      );
+    const beforeReservation = (await importSnapshot()).rows;
+    const reservationAuthorizationRace = racingCatalog(database, store, {
+      beforeWriteTransaction: async () => {
+        await database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+      },
+    });
+    await expect(
+      reservationAuthorizationRace.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        grant.importId,
+        finalizeCommand,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await importSnapshot()).rows).toEqual(beforeReservation);
+    // Revoke an initially authorized editor after candidate upload begins.
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const putCandidate = store.put.bind(store);
+    const candidateUpload = vi
+      .spyOn(store, "put")
+      .mockImplementationOnce(async (input) => {
+        const result = await putCandidate(input);
+        await database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+        return result;
+      });
+    await expect(
+      catalog.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        grant.importId,
+        finalizeCommand,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(candidateUpload).toHaveBeenCalled();
+    candidateUpload.mockRestore();
+    expect(
+      await store.list(
+        `projects/${project.id}/videos/${item.catalogVideoId}/manual-imports/${grant.importId}/candidate`,
+      ),
+    ).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT state FROM manual_timed_transcript_imports WHERE id = $1",
+          [grant.importId],
+        )
+      ).rows,
+    ).toEqual([{ state: "staged" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM manual_timed_transcript_candidates WHERE import_id = $1",
+          [grant.importId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT state FROM transcription_batch_items WHERE id = $1",
+          [item.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "needs_language_confirmation" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM transcript_versions WHERE project_id = $1",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ id: previousTranscriptId }]);
     const [finalized, concurrent] = await Promise.all([
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -9819,6 +10126,25 @@ describe("project-video language decisions", () => {
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
     expect(review).not.toHaveProperty("objectKey");
+    // An archived project stays readable (#286), for the same people only.
+    const move = async (command: "archive" | "restore") =>
+      catalog.changeProjectState(actor, project.id, command, {
+        expectedVersion: (await catalog.getProject(actor, project.id)).version,
+        idempotencyKey: randomUUID(),
+      });
+    await move("archive");
+    const reviewAs = (who: typeof actor) =>
+      catalog.reviewManualTimedTranscriptCandidate(
+        who,
+        project.id,
+        item.catalogVideoId!,
+        winner.candidate!.candidateId,
+        { offset: 0, limit: 3 },
+      );
+    expect(await reviewAs(actor)).toEqual(review);
+    for (const who of [viewer, outsider])
+      await expect(reviewAs(who)).rejects.toMatchObject({ statusCode: 403 });
+    await move("restore");
 
     const corruptedStore: TranscriptObjectStore = {
       put: (input) => store.put(input),
@@ -9868,6 +10194,47 @@ describe("project-video language decisions", () => {
         { ...activationBase, idempotencyKey: "corrupt-activation" },
       ),
     ).rejects.toMatchObject({ statusCode: 422 });
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const readCandidate = store.getBounded.bind(store);
+    const activationRead = vi
+      .spyOn(store, "getBounded")
+      .mockImplementationOnce(async (key, versionId, maxBytes) => {
+        const result = await readCandidate(key, versionId, maxBytes);
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+        return result;
+      });
+    await expect(
+      catalog.activateManualTimedTranscriptCandidate(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        { ...activationBase, idempotencyKey: "revoked-activation" },
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(activationRead).toHaveBeenCalled();
+    activationRead.mockRestore();
+    expect(
+      (
+        await database.query(
+          "SELECT active_transcript_version_id FROM project_videos WHERE project_id = $1 AND video_id = $2",
+          [project.id, item.catalogVideoId],
+        )
+      ).rows,
+    ).toEqual(before.rows);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM manual_timed_transcript_activations WHERE candidate_id = $1",
+          [review.candidateId],
+        )
+      ).rows,
+    ).toEqual([]);
     const concurrentActivationCatalog = new SharedProjectCatalog(
       database,
       store,
@@ -10133,17 +10500,18 @@ describe("project-video language decisions", () => {
          WHERE pv.project_id = $1 AND pv.video_id = $2`,
         [project.id, item.catalogVideoId!],
       );
+      const pendingCommand = {
+        ...command,
+        idempotencyKey,
+        languageDecisionId: decisionSnapshot.rows[0]!.id,
+        expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
+        expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
+      };
       const pendingGrant = await catalog.createManualTimedTranscriptImport(
         actor,
         project.id,
         item.catalogVideoId!,
-        {
-          ...command,
-          idempotencyKey,
-          languageDecisionId: decisionSnapshot.rows[0]!.id,
-          expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
-          expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
-        },
+        pendingCommand,
       );
       const pendingOriginal = pendingGrant.targets.find(
         (target) => target.role === "original",
@@ -10165,6 +10533,7 @@ describe("project-video language decisions", () => {
       });
       return {
         grant: pendingGrant,
+        command: pendingCommand,
         originalTarget: pendingOriginal,
         englishTarget: pendingEnglish,
         storedOriginal: pendingStoredOriginal,
@@ -10408,6 +10777,39 @@ describe("project-video language decisions", () => {
         resumed.grant.importId,
       ],
     );
+    // A stale reservation must not be taken over by a removed editor.
+    await database.query(
+      "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'editor')",
+      [project.id, viewer.userId],
+    );
+    const resumeSnapshot = () =>
+      database.query(
+        "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        [resumed.grant.importId],
+      );
+    const beforeTakeover = (await resumeSnapshot()).rows;
+    const takeoverRace = racingCatalog(database, store, {
+      afterQuery: {
+        sqlFragment:
+          "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        run: async () => {
+          await database.query(
+            "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+            [project.id, viewer.userId],
+          );
+        },
+      },
+    });
+    await expect(
+      takeoverRace.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        resumed.grant.importId,
+        resumed.finalize,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await resumeSnapshot()).rows).toEqual(beforeTakeover);
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -10433,6 +10835,17 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
       ],
     );
+    const replayCreate = () =>
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        expiring.command,
+      );
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -10441,7 +10854,10 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
         expiring.finalize,
       ),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     expect(
       (
         await database.query<{ state: string }>(
@@ -10462,6 +10878,35 @@ describe("project-video language decisions", () => {
         expiring.storedEnglish.versionId,
       ),
     ).toBeUndefined();
+
+    // Both a clock-expired staged grant and a persisted expired grant must
+    // provide the same terminal signal. A new key creates a different grant.
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
+    const retryCommand = {
+      ...expiring.command,
+      idempotencyKey: "timed-import-expiring-fresh",
+    };
+    const freshGrant = await catalog.createManualTimedTranscriptImport(
+      actor,
+      project.id,
+      item.catalogVideoId!,
+      retryCommand,
+    );
+    expect(freshGrant.importId).not.toBe(expiring.grant.importId);
+    expect(freshGrant.targets.map((target) => target.objectKey)).not.toEqual(
+      expiring.grant.targets.map((target) => target.objectKey),
+    );
+    await expect(
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        retryCommand,
+      ),
+    ).resolves.toMatchObject({ importId: freshGrant.importId });
 
     const expiringFinalization = await preparePendingImport(
       "timed-import-expiring-finalization",
@@ -12054,6 +12499,7 @@ describe("claimed cloud translation source", () => {
         basis: "user_confirmation",
       },
     );
+    await allowFixturePaidTranslation(database, catalog, actor, project.id);
     const consent = {
       provider: "amazon-translate" as const,
       disclosureVersion: 1 as const,
@@ -12067,6 +12513,7 @@ describe("claimed cloud translation source", () => {
     const created = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
       name: "Consented batch",
+      acceptedEstimateMicros: 1_000_000,
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
@@ -12086,6 +12533,7 @@ describe("claimed cloud translation source", () => {
           canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
           title: "Romanian fixture",
           sourceLanguage: "ro",
+          durationMs: 1_000,
         },
       ],
     });
@@ -14881,6 +15329,105 @@ describe("logged export delivery", () => {
       ).result.requestId,
     ).toBe(fixture.accepted.request.id);
   });
+
+  it.each(["the project is deleted", "the person is removed"] as const)(
+    "tells only the worker holding an accepted export that its access ended when %s (#1020)",
+    async (how) => {
+      const fixture = await createAcceptedLoggedExportResultFixture();
+      const { catalog, owner, accepted } = fixture;
+      const { projectId } = accepted.request;
+      const held = {
+        workerId: accepted.workerId,
+        workerEpoch: accepted.workerEpoch,
+        deliveryId: accepted.deliveryId,
+        generation: accepted.generation,
+        reservationToken: accepted.reservationToken,
+      };
+      const started = await catalog.startLoggedExportExecution(owner, held);
+      if (started.status !== "started") throw new Error("Expected a start.");
+      const { executionId, attempt, leaseToken } = started.execution;
+
+      if (how === "the project is deleted")
+        await catalog.changeProjectState(owner, projectId!, "delete", {
+          expectedVersion: (await catalog.getProject(owner, projectId!))
+            .version,
+          idempotencyKey: randomUUID(),
+        });
+      else
+        await fixture.database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [projectId, owner.userId],
+        );
+
+      const identity = {
+        schemaVersion: 1 as const,
+        requestId: accepted.request.id,
+        jobId: accepted.request.jobId,
+        projectId: projectId!,
+        clipId: accepted.request.clipId!,
+      };
+      const cleanup = {
+        lifecycle: "deleted" as const,
+        deletedAt: "2026-08-20T12:00:00.000Z",
+      };
+      const calls = (as: typeof owner, token = held.reservationToken) => {
+        const command = { ...held, reservationToken: token };
+        return [
+          catalog.startLoggedExportExecution(as, command),
+          catalog.heartbeatLoggedExportExecution(as, {
+            ...command,
+            executionId,
+            attempt,
+            leaseToken,
+          }),
+          catalog.reconcileLoggedExportSuccess(as, {
+            ...command,
+            result: fixture.result,
+          }),
+          catalog.reconcileLoggedExportFailure(as, {
+            ...command,
+            result: {
+              ...identity,
+              attempt: 1,
+              error: { code: "renderer_failed", message: "Renderer failed." },
+              sourceCleanup: cleanup,
+            },
+          }),
+          catalog.reconcileLoggedExportCanceled(as, {
+            ...command,
+            executionId,
+            leaseToken,
+            result: {
+              ...identity,
+              reason: "execution_lease_lost",
+              attempt: 1,
+              executionId,
+              executionAttempt: 1,
+              sourceCleanup: cleanup,
+            },
+          }),
+        ];
+      };
+      const codes = async (attempts: Array<Promise<unknown>>) =>
+        (await Promise.allSettled(attempts)).map((outcome) =>
+          outcome.status === "rejected"
+            ? (outcome.reason as { code?: string }).code
+            : "accepted",
+        );
+      const stranger = fixtureActor("export-access-stranger");
+      await catalog.registerUser(stranger, "Stranger");
+
+      expect(await codes(calls(owner))).toEqual(
+        Array(5).fill(LoggedExportAccessEndedCode),
+      );
+      // A wrong token or another person learns nothing about the project.
+      for (const other of [
+        await codes(calls(owner, randomUUID())),
+        await codes(calls(stranger)),
+      ])
+        expect(other).not.toContain(LoggedExportAccessEndedCode);
+    },
+  );
 
   it("rejects a revoked pinned worker without changing the accepted export", async () => {
     const fixture = await createAcceptedLoggedExportResultFixture();
@@ -20015,6 +20562,7 @@ describe("clip range revisions", () => {
     const calls = [
       () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
       () => reader.listClipCandidates(f.owner, f.project.id),
+      () => reader.exportClipCandidatesCsv(f.owner, f.project.id),
       () =>
         reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
       () =>
@@ -20693,5 +21241,138 @@ describe("clip range revision transcript evidence", () => {
     const saved = await f.revise(input, editor);
     expect(saved.languageEvidence).toEqual(input.languageEvidence);
     expect(saved.selection).toMatchObject({ trackId: french.track.id });
+  });
+});
+
+describe("#980 project release", () => {
+  it("keeps marks separate from project versions and suppresses stale video metadata and receipts", async () => {
+    let now = new Date("2026-12-01T12:00:00Z");
+    const { catalog, database } = await authorityCatalog(() => now);
+    const owner = authorityActor("release-owner");
+    const producer = authorityActor("release-producer");
+    const reader = authorityActor("release-reader");
+    for (const [actor, name] of [
+      [owner, "Owner"],
+      [producer, "Producer"],
+      [reader, "Reader"],
+    ] as const)
+      await catalog.registerUser(actor, name);
+    const project = await catalog.createProject(owner, {
+      name: "Release fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      reader.userId,
+      "viewer",
+    );
+    const before = await catalog.getProjectSummary(owner, project.id);
+    const video = {
+      videoId: "M7lc1UVf-VE",
+      title: "Synthetic release title",
+      publishedAt: "2026-11-01T00:00:00.000Z",
+      metadataFetchedAt: now.toISOString(),
+    };
+    const mark = {
+      command: "mark",
+      expectedRevision: 0,
+      idempotencyKey: "mark",
+      videoId: video.videoId,
+    } as const;
+    expect(before).toMatchObject({
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+    await expect(
+      catalog.changeProjectRelease(reader, project.id, mark, video),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, mark),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const receipt = await catalog.changeProjectRelease(
+      producer,
+      project.id,
+      mark,
+      video,
+    );
+    expect(
+      await catalog.changeProjectRelease(producer, project.id, mark),
+    ).toEqual(receipt);
+    const released = await catalog.getProjectSummary(reader, project.id);
+    expect(released).toMatchObject({
+      version: before.version,
+      updatedAt: before.updatedAt,
+      releaseRevision: 1,
+      release: {
+        markId: receipt.markId,
+        markedBy: producer.userId,
+        markedAt: now.toISOString(),
+        video,
+      },
+    });
+    const rename = await catalog.renameProject(owner, project.id, {
+      name: "Renamed",
+      expectedVersion: before.version,
+      idempotencyKey: "rename-after-release",
+    });
+    expect(rename).not.toHaveProperty("release");
+    const records = await database.query(
+      "SELECT result_json FROM project_governance_commands WHERE project_id=$1",
+      [project.id],
+    );
+    expect(JSON.stringify(records.rows)).not.toContain(video.title);
+    expect(JSON.stringify(records.rows)).not.toContain(video.videoId);
+    expect(JSON.stringify(records.rows)).not.toContain(video.publishedAt);
+    now = new Date("2026-12-31T11:59:59.999Z");
+    expect((await catalog.listProjects(reader))[0]?.release?.video).toEqual(
+      video,
+    );
+    now = new Date("2026-12-31T12:00:00Z");
+    expect((await catalog.listProjects(reader))[0]?.release).not.toHaveProperty(
+      "video",
+    );
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release?.markedAt,
+    ).toBe(released.release?.markedAt);
+    const undo = {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: "undo",
+    } as const;
+    await catalog.changeProjectRelease(producer, project.id, undo);
+    expect(await catalog.getProjectSummary(reader, project.id)).toMatchObject({
+      releaseRevision: 2,
+    });
+    const putBack = {
+      command: "put-back",
+      expectedRevision: 2,
+      idempotencyKey: "put-back",
+      undoKey: "undo",
+    } as const;
+    await expect(
+      catalog.changeProjectRelease(owner, project.id, putBack),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await catalog.changeProjectRelease(producer, project.id, putBack);
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release,
+    ).toMatchObject({
+      markedAt: released.release?.markedAt,
+      markId: receipt.markId,
+      revision: 3,
+    });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, {
+        ...undo,
+        idempotencyKey: "stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 });

@@ -38,7 +38,7 @@ const source = {
   projectId,
   kind: "offline",
   bibliography: {},
-  details: { subtype: "book" },
+  details: { subtype: "book", entry: "typed", notes: "Why it matters" },
   version: 1,
 };
 const item = {
@@ -474,11 +474,14 @@ describe("Add source controller", () => {
       `/api/projects/${projectId}/sources`,
       `/api/projects/${projectId}/items`,
     ]);
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toMatchObject({
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
       kind: "offline",
       idempotencyKey: "source-intent-1",
-      details: { subtype: "book", notes: "Why it matters" },
-      bibliography: { authors: { value: ["Book author"] } },
+      details: { subtype: "book", entry: "typed", notes: "Why it matters" },
+      bibliography: {
+        title: { value: "A real book", state: "confirmed" },
+        authors: { value: ["Book author"], state: "confirmed" },
+      },
     });
     expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toMatchObject({
       kind: "quote",
@@ -497,6 +500,11 @@ describe("Add source controller", () => {
     });
     expect(request.mock.calls[2]?.[0]).toBe(`/api/projects/${projectId}/items`);
     expect(input.onSource).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({
+      ...JSON.parse(String(request.mock.calls[1]?.[1]?.body)),
+      idempotencyKey: "quote-intent-2",
+    });
   });
 
   it("refuses writes without permission or after cancellation; validates both bodies before any POST", async () => {
@@ -562,6 +570,26 @@ describe("Add source controller", () => {
     );
     expect(input.onSource).toHaveBeenCalledExactlyOnceWith(sourceId);
     expect(request).toHaveBeenCalledTimes(2);
+    const original = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+    expect(original.details).toEqual({
+      subtype: "book",
+      entry: "typed",
+      notes: "Why it matters",
+    });
+    const attemptedQuote = JSON.parse(String(request.mock.calls[1]?.[1]?.body));
+    request.mockResolvedValueOnce(Response.json(item));
+    await expect(
+      saveAddTyped({ ...input, existingSourceId: sourceId }),
+    ).resolves.toMatchObject({ id: itemId, sourceId });
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      `/api/projects/${projectId}/sources`,
+      `/api/projects/${projectId}/items`,
+      `/api/projects/${projectId}/items`,
+    ]);
+    expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual(
+      attemptedQuote,
+    );
+    expect(input.onSource).toHaveBeenCalledTimes(1);
   });
 });
 

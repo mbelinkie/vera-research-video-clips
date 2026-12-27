@@ -100,6 +100,41 @@ async function insertActor(
   return { userId, externalSubject: `fixture:${name}` };
 }
 
+/** Account-wide requests and grants are history: nothing creates them any more,
+ * but rows from before project authority are still read and decided. */
+async function insertAccessRequest(
+  database: PGlite,
+  account: AuthenticatedActor,
+) {
+  const id = randomUUID();
+  await database.query(
+    `INSERT INTO cloud_provider_access_requests
+       (id, provider_id, service, account_id, disclosure_version,
+        consent_accepted_at, state)
+     VALUES ($1, 'fixture-translate', 'translation', $2, 1,
+             '2026-08-26T15:00:00Z', 'requested')`,
+    [id, account.userId],
+  );
+  return { id };
+}
+
+async function insertAccountGrant(
+  database: PGlite,
+  account: AuthenticatedActor,
+  accessRequestId: string,
+) {
+  const id = randomUUID();
+  await database.query(
+    `INSERT INTO cloud_provider_launch_grants
+       (id, provider_id, service, access_request_id, account_id,
+        grant_reference_sha256, issued_at, expires_at)
+     VALUES ($1, 'fixture-translate', 'translation', $2, $3, $4,
+             '2026-08-26T15:00:00Z', '2026-08-26T15:15:00Z')`,
+    [id, accessRequestId, account.userId, "a".repeat(64)],
+  );
+  return { id };
+}
+
 describe("language-service control plane", () => {
   it("discovers deployed adapters as draft and never enables one implicitly", async () => {
     const { catalog } = await fixture();
@@ -123,64 +158,101 @@ describe("language-service control plane", () => {
     );
   });
 
-  it("keeps consent, approval, and launch grants provider-specific", async () => {
+  it("prepares explicit project consent without issuing grants or spending", async () => {
     const { admin, catalog, database, user } = await fixture();
+    const projectId = randomUUID();
+    await database.query(
+      "INSERT INTO projects (id,name,created_by) VALUES ($1,'Fixture',$2)",
+      [projectId, user.userId],
+    );
+    await database.query(
+      "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'owner')",
+      [projectId, user.userId],
+    );
     await catalog.synchronizeDeployedProviders([
       descriptor("fixture-translate"),
-      descriptor("second-translate"),
+      descriptor("fixture-transcribe", "transcription"),
+      descriptor("draft-translate"),
     ]);
-    for (const [index, providerId] of [
-      "fixture-translate",
-      "second-translate",
-    ].entries()) {
+    for (const providerId of ["fixture-translate", "fixture-transcribe"]) {
       await catalog.updateProviderState(admin, providerId, {
         state: "enabled",
         expectedVersion: 1,
-        idempotencyKey: `enable-${index}`,
+        idempotencyKey: `enable-${providerId}`,
       });
     }
-
-    const access = await catalog.requestProviderAccess(user, {
-      providerId: "fixture-translate",
-      service: "translation",
-      disclosureVersion: 1,
-      consentAccepted: true,
-      idempotencyKey: "request-fixture",
-    });
-    const approved = await catalog.decideProviderAccess(admin, access.id, {
-      action: "approve",
-      expectedVersion: 1,
-      idempotencyKey: "approve-fixture",
-    });
-    await expect(
-      catalog.issueLaunchGrant(user, {
-        providerId: "second-translate",
-        service: "translation",
-        accessRequestId: approved.id,
-        expectedAccessVersion: approved.version,
-        idempotencyKey: "wrong-provider",
-      }),
-    ).rejects.toThrow("provider-specific");
-
-    const grant = await catalog.issueLaunchGrant(user, {
-      providerId: "fixture-translate",
-      service: "translation",
-      accessRequestId: approved.id,
-      expectedAccessVersion: approved.version,
-      idempotencyKey: "right-provider",
-    });
-    expect(grant.grantReference).toMatch(/^lsg_[A-Za-z0-9_-]+$/u);
-    const stored = await database.query<{
-      grant_reference_sha256: string;
-    }>("SELECT grant_reference_sha256 FROM cloud_provider_launch_grants");
-    expect(stored.rows[0]?.grant_reference_sha256).toHaveLength(64);
-    expect(stored.rows[0]?.grant_reference_sha256).not.toContain(
-      grant.grantReference,
-    );
+    for (const service of ["translation", "transcription"] as const) {
+      const consent = {
+        providerId:
+          service === "translation"
+            ? "fixture-translate"
+            : "fixture-transcribe",
+        service,
+        disclosureVersion: 1,
+        consentAccepted: true as const,
+      };
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, consent),
+      ).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "approval_required",
+      });
+      await database.query(
+        "INSERT INTO project_paid_service_policies(project_id,service,policy,version) VALUES ($1,$2,'producers',1)",
+        [projectId, service],
+      );
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, consent),
+      ).resolves.toEqual({
+        projectId,
+        accountId: user.userId,
+        providerId: consent.providerId,
+        service,
+        disclosureVersion: 1,
+        consentAcceptedAt: "2026-08-26T15:00:00.000Z",
+      });
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, {
+          ...consent,
+          disclosureVersion: 2,
+        }),
+      ).rejects.toThrow("disclosure has changed");
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, {
+          ...consent,
+          providerId: "draft-translate",
+        }),
+      ).rejects.toThrow("not enabled");
+      await expect(
+        catalog.prepareProjectProviderConsent(admin, projectId, consent),
+      ).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "not_for_viewers",
+      });
+      await database.query(
+        "UPDATE project_paid_service_policies SET policy='off' WHERE project_id=$1 AND service=$2",
+        [projectId, service],
+      );
+      await expect(
+        catalog.prepareProjectProviderConsent(user, projectId, consent),
+      ).rejects.toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "off",
+      });
+    }
+    for (const table of [
+      "cloud_provider_access_requests",
+      "cloud_provider_launch_grants",
+      "cloud_provider_operations",
+    ]) {
+      expect((await database.query(`SELECT id FROM ${table}`)).rows).toEqual(
+        [],
+      );
+    }
   });
 
   it("stores an account preference only for its exact approved provider and clears it optimistically", async () => {
-    const { admin, catalog, user } = await fixture();
+    const { admin, catalog, database, user } = await fixture();
     await catalog.synchronizeDeployedProviders([
       descriptor("fixture-translate"),
       descriptor("second-translate"),
@@ -195,13 +267,7 @@ describe("language-service control plane", () => {
         idempotencyKey: `enable-preference-${index}`,
       });
     }
-    const requested = await catalog.requestProviderAccess(user, {
-      providerId: "fixture-translate",
-      service: "translation",
-      disclosureVersion: 1,
-      consentAccepted: true,
-      idempotencyKey: "request-preference",
-    });
+    const requested = await insertAccessRequest(database, user);
     const approved = await catalog.decideProviderAccess(admin, requested.id, {
       action: "approve",
       expectedVersion: 1,
@@ -280,25 +346,13 @@ describe("language-service control plane", () => {
       expectedVersion: 1,
       idempotencyKey: "enable-operation-provider",
     });
-    const access = await catalog.requestProviderAccess(user, {
-      providerId: "fixture-translate",
-      service: "translation",
-      disclosureVersion: 1,
-      consentAccepted: true,
-      idempotencyKey: "request-operation-provider",
-    });
+    const access = await insertAccessRequest(database, user);
     const approved = await catalog.decideProviderAccess(admin, access.id, {
       action: "approve",
       expectedVersion: 1,
       idempotencyKey: "approve-operation-provider",
     });
-    const grant = await catalog.issueLaunchGrant(user, {
-      providerId: "fixture-translate",
-      service: "translation",
-      accessRequestId: approved.id,
-      expectedAccessVersion: approved.version,
-      idempotencyKey: "grant-operation-provider",
-    });
+    const grant = await insertAccountGrant(database, user, approved.id);
     const jobId = randomUUID();
     const batchId = randomUUID();
     const operationId = deterministicProviderOperationId(
@@ -837,43 +891,5 @@ describe("language-service control plane", () => {
     await expect(
       catalog.getLocalModelArtifactSource(enabled.release.id, versionId),
     ).rejects.toThrow("current signed catalog");
-  });
-
-  it("blocks new grants as soon as a provider is suspended", async () => {
-    const { admin, catalog, user } = await fixture();
-    await catalog.synchronizeDeployedProviders([
-      descriptor("fixture-translate"),
-    ]);
-    await catalog.updateProviderState(admin, "fixture-translate", {
-      state: "enabled",
-      expectedVersion: 1,
-      idempotencyKey: "enable",
-    });
-    const access = await catalog.requestProviderAccess(user, {
-      providerId: "fixture-translate",
-      service: "translation",
-      disclosureVersion: 1,
-      consentAccepted: true,
-      idempotencyKey: "request",
-    });
-    await catalog.decideProviderAccess(admin, access.id, {
-      action: "approve",
-      expectedVersion: 1,
-      idempotencyKey: "approve",
-    });
-    await catalog.updateProviderState(admin, "fixture-translate", {
-      state: "suspended",
-      expectedVersion: 2,
-      idempotencyKey: "suspend",
-    });
-    await expect(
-      catalog.issueLaunchGrant(user, {
-        providerId: "fixture-translate",
-        service: "translation",
-        accessRequestId: access.id,
-        expectedAccessVersion: 2,
-        idempotencyKey: "grant-after-suspend",
-      }),
-    ).rejects.toBeInstanceOf(LanguageServiceConflictError);
   });
 });

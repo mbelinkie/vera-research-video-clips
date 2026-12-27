@@ -65,6 +65,18 @@ export async function startVideoHost(browser) {
   }
 }
 
+/** An isolated host where the Producer releases the queued transcript. */
+export async function startPendingVideoHost() {
+  const app = await startAppHost("transcript-pending");
+  return {
+    ...app,
+    async releaseTranscript(context) {
+      const asOwner = await api(context, app);
+      await asOwner("POST", "/fixture/release-transcript");
+    },
+  };
+}
+
 // Serialized into the page. A player that keeps real time and paints nothing:
 // YouTube itself is never contacted. `window.recheckPlayer` lets a check read
 // where it is, or move it near an Out instead of waiting.

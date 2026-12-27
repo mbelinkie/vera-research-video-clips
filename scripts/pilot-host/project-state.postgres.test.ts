@@ -312,7 +312,11 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       revoked_project_member_versions: "access",
       project_governance_audit_events: "the record of the change itself",
       project_governance_commands: "the receipt of the change itself",
+      project_releases:
+        "catalog release metadata can expire while archived; separate closed-project guard",
       library_member_seen: "what a person has seen",
+      project_member_shell_state:
+        "what a person has seen and their own last mode",
       source_discussion_reads: "what a person has seen",
       clip_comment_notices: "what a person has seen",
       project_video_activity_receipts: "what a person has seen",
@@ -396,6 +400,76 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
         .filter((e) => /archived|restored/u.test(e))
         .toSorted(),
     ).toEqual(["project_archived", "project_restored"]);
+  });
+
+  it("refuses a request sent by hand from anyone who may not make it, and says what a member's page may show", async () => {
+    const id = await create("By hand");
+    const state = async (
+      who: AuthenticatedActor,
+      command: string,
+      body: object = {},
+    ) => {
+      const { rows } = await admin.query<{ version: number }>(
+        "SELECT version FROM projects WHERE id=$1",
+        [id],
+      );
+      return app.inject({
+        method: "POST",
+        url: `/api/projects/${id}/state/${command}`,
+        headers: { "x-person": who.userId },
+        payload: {
+          expectedVersion: rows[0]!.version,
+          idempotencyKey: randomUUID(),
+          ...body,
+        },
+      });
+    };
+    const own = async (who: AuthenticatedActor) =>
+      app.inject({
+        method: "GET",
+        url: `/api/projects/${id}/my-membership`,
+        headers: { "x-person": who.userId },
+      });
+    const { version } = await catalog.getProject(owner, id);
+    for (const [who, role] of [
+      [owner, "owner"],
+      [producer, "administrator"],
+      [editor, "editor"],
+      [viewer, "viewer"],
+    ] as const)
+      expect((await own(who)).json()).toMatchObject({
+        membership: { projectId: id, userId: who.userId, role },
+        project: { id, name: "By hand", version, state: "active" },
+      });
+    // Active: nobody below Producer archives, and nobody but the owner deletes.
+    for (const who of [editor, viewer])
+      for (const command of ["archive", "delete"])
+        expect((await state(who, command)).statusCode, command).toBe(403);
+    expect((await state(producer, "delete")).statusCode).toBe(403);
+    expect((await own(owner)).json()).toMatchObject({
+      project: { version, state: "active" },
+    });
+    // Archived: the same, for bringing it back too.
+    expect((await state(producer, "archive")).statusCode).toBe(200);
+    for (const who of [editor, viewer]) {
+      for (const command of ["restore", "delete"])
+        expect((await state(who, command)).statusCode, command).toBe(403);
+      expect((await own(who)).json()).toMatchObject({
+        project: { name: "By hand", version: version + 1, state: "archived" },
+      });
+    }
+    expect((await state(producer, "delete")).statusCode).toBe(403);
+    // An old page's version changes nothing.
+    expect(
+      (await state(owner, "delete", { expectedVersion: version })).statusCode,
+    ).toBe(409);
+    expect((await state(producer, "restore")).statusCode).toBe(200);
+    expect((await state(owner, "delete")).statusCode).toBe(200);
+    for (const who of [owner, producer, editor, viewer]) {
+      const answer = await own(who);
+      expect(answer.statusCode).toBe(403);
+      expect(answer.body).not.toContain("By hand");
+    }
   });
 
   it("refuses every kind of change while archived, through the API and under it", async () => {
@@ -490,9 +564,21 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       await expect(admin.query(sql, [id]), sql).rejects.toMatchObject(guarded);
     // What a person has seen is theirs, not a change to the project.
     await catalog.library.markLibrarySeen(owner, id);
+    await catalog.recordOwnObservedShellMode(owner, id, {
+      mode: "research",
+      revision: "4",
+      admissionEpoch: (await catalog.getOwnMembership(owner, id))
+        .admissionEpoch,
+    });
+    expect(await catalog.getOwnProjectShellState(owner, id)).toMatchObject({
+      lastMode: "research",
+      researchSeenRevision: "4",
+    });
     const after = await rowsOf(id);
     delete before.library_member_seen;
     delete after.library_member_seen;
+    delete before.project_member_shell_state;
+    delete after.project_member_shell_state;
     expect(after).toEqual(before);
     await change(producer, id, "restore");
     await clip(id, "After");
@@ -898,7 +984,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
   it.each(["archive", "delete"] as const)(
     "fails a write whose next statement comes after the %s, whole",
     async (command) => {
-      const id = await create("Mid-write", false);
+      const id = await create("Mid-write " + randomUUID(), false);
       const mine = await clip(id, "Before");
       await connection(async (db) => {
         await db.query("BEGIN");
@@ -926,7 +1012,7 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
   it.each(["archive", "delete"] as const)(
     "waits for an edit that holds its member, then the %s wins the next one",
     async (command) => {
-      const id = await create("Held member", false);
+      const id = await create("Held member " + randomUUID(), false);
       const mine = await clip(id, "Before");
       let done: Promise<ProjectSummary> | undefined;
       await connection(async (db) => {
@@ -980,6 +1066,35 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
       });
     });
     expect(await catalog.getProject(owner, id)).toEqual(before);
+  });
+
+  // The page asks again after an unclear answer. Until the first request has ended,
+  // nobody can say that nothing happened (#286).
+  it("does not call a repeated request a conflict while the first is still running", async () => {
+    const id = await create("Asked twice");
+    const key = { idempotencyKey: randomUUID(), expectedVersion: 0 };
+    key.expectedVersion = (
+      await admin.query<{ version: number }>(
+        "SELECT version FROM projects WHERE id=$1",
+        [id],
+      )
+    ).rows[0]!.version;
+    // The first request holds the project, as while it waits for its permit.
+    const first = await admin.connect();
+    try {
+      await first.query("BEGIN");
+      await first.query("SELECT 1 FROM projects WHERE id=$1 FOR UPDATE", [id]);
+      await expect(change(owner, id, "delete", key)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "project_busy",
+      });
+    } finally {
+      await first.query("ROLLBACK");
+      first.release();
+    }
+    const done = await change(owner, id, "delete", key);
+    expect(done.state).toBe("closed");
+    expect(await change(owner, id, "delete", key)).toEqual(done);
   });
 
   it("closes once against a join, a removal and a rename at the same moment", async () => {
@@ -1073,5 +1188,52 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
     expect(begun).toEqual([
       rows.map((m) => ({ kind: "member-remove", project: id, ...m })),
     ]);
+  });
+
+  it("306 gives a name to one of several simultaneous creates or renames by its creator", async () => {
+    const [ann, ben] = [await person("ann"), await person("ben")];
+    const other = await catalog.createProject(ann, { name: "Other" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      ann,
+      other.id,
+      ben.userId,
+      "administrator",
+    );
+    for (let round = 0; round < 5; round++) {
+      const name = `Race ${round}`;
+      const { version } = await catalog.getProjectSummary(ann, other.id);
+      const results = await Promise.allSettled([
+        ...[name, name.toUpperCase(), ` ${name} `].map((spelling) =>
+          catalog.createProject(ann, { name: spelling }),
+        ),
+        // Another Producer renames a project that Ann created.
+        catalog.renameProject(ben, other.id, {
+          name,
+          expectedVersion: version,
+          idempotencyKey: randomUUID(),
+        }),
+      ]);
+      const lost = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason as unknown] : [],
+      );
+      expect(lost).toHaveLength(3);
+      for (const reason of lost)
+        expect(reason).toMatchObject({
+          statusCode: 409,
+          code: "project_name_taken",
+        });
+      const { rows } = await admin.query<{ projects: number; owners: number }>(
+        `SELECT count(DISTINCT p.id)::int AS projects, count(m.user_id)::int AS owners
+         FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.role='owner'
+         WHERE p.created_by=$1 AND lower(p.name)=lower($2)`,
+        [ann.userId, name],
+      );
+      expect(rows[0]).toEqual({ projects: 1, owners: 1 });
+    }
+    // Someone else's names never get in the way.
+    await expect(
+      catalog.createProject(ben, { name: "Race 0" }),
+    ).resolves.toMatchObject({ name: "Race 0" });
   });
 });

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   keepReloadPlace,
   parseReloadPlace,
+  placeInTab,
   reloadedPlace,
 } from "./reload-place.ts";
 
@@ -30,6 +31,13 @@ describe("reload place", () => {
     expect(reloadedPlace()).toEqual(place);
     browser("navigate", JSON.stringify(place));
     expect(reloadedPlace()).toBeUndefined();
+  });
+
+  it("still tells whose project this tab had open, however it was reached", () => {
+    browser("navigate", JSON.stringify(place));
+    expect(placeInTab()).toEqual(place);
+    keepReloadPlace(undefined);
+    expect(placeInTab()).toBeUndefined();
   });
 
   it("forgets the place when there is none to keep", () => {

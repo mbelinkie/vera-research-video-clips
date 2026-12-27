@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LibraryImportProvenanceSchema } from "./library-import.ts";
 import { LocalFileDetailsSchema } from "./local-file-identity.ts";
 
 const IdSchema = z.uuid();
@@ -228,6 +229,8 @@ const SourceDetailsByKind = {
   offline: z.strictObject({
     subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
+    /** Explicit entry method for a newly typed source; absent is unknown. */
+    entry: z.literal("typed").optional(),
   }),
   image: z.strictObject({
     ...LicenceFields,
@@ -650,6 +653,7 @@ export const DeleteQuoteRequestSchema = z.strictObject({
 });
 
 const ItemReadFields = {
+  importProvenance: LibraryImportProvenanceSchema.optional(),
   ...ItemFields,
   notes: NotesSchema,
   topics: TopicsSchema,

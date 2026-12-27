@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
+import {
+  deterministicProviderOperationId,
+  LanguageServiceControlPlane,
+} from "./language-services.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
-import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
+import {
+  asCloudDatabase,
+  runCloudMigrations,
+  type CloudDatabase,
+} from "@research-video/db-cloud";
 import {
   BatchOptionsSchema,
   type CloudProviderDescriptor,
@@ -577,5 +585,258 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
         await admin.end();
       }
     });
+
+    it("settles a canceled transcription once, whoever reports it first (#1023)", async () => {
+      await withTwoServers(async ({ db, servers, at, jobFor }) => {
+        for (let round = 0; round < 10; round++) {
+          at("2026-12-10T12:00:00.000Z");
+          const { jobId, operation, usage } = await jobFor("transcription");
+          await servers[0]!.beginProviderOperation(operation);
+          await db.query("UPDATE jobs SET state='canceled' WHERE id=$1", [
+            jobId,
+          ]);
+          at("2026-12-10T12:06:00.000Z");
+          await Promise.all([
+            servers[0]!.settleAbandonedOperations(),
+            servers[1]!.finishProviderOperation({
+              operationId: jobId,
+              attempt: 1,
+              state: "canceled",
+              cleanup: "completed",
+              billed: true,
+              quantity: 100,
+            }),
+            servers[1]!.settleAbandonedOperations(),
+          ]);
+          expect(await usage()).toEqual([100]);
+        }
+        const { rows } = await db.query<{ state: string }>(
+          "SELECT DISTINCT state FROM cloud_provider_operations",
+        );
+        expect(rows).toEqual([{ state: "canceled" }]);
+      });
+    }, 60_000);
+
+    it("leaves a call alone that showed it is alive while being settled (#1021)", async () => {
+      await withTwoServers(async ({ db, servers, at, jobFor }) => {
+        at("2026-12-10T12:00:00.000Z");
+        const { operation, usage } = await jobFor("translation");
+        await servers[1]!.beginProviderOperation(operation);
+        at("2026-12-10T12:06:00.000Z");
+        let settling: Promise<void> | undefined;
+        await db.transaction(async () => {
+          await db.query("SELECT id FROM projects WHERE id=$1 FOR UPDATE", [
+            operation.projectId,
+          ]);
+          settling = servers[1]!.settleAbandonedOperations();
+          // It has chosen the operation once it waits for the project.
+          await expect
+            .poll(async () =>
+              Number(
+                (
+                  await db.query(
+                    "SELECT count(*) AS waiting FROM pg_locks WHERE NOT granted",
+                  )
+                ).rows[0]!.waiting,
+              ),
+            )
+            .toBeGreaterThan(0);
+          await db.query(
+            "UPDATE cloud_provider_operations SET call_expires_at='2026-12-10T12:11:00Z'",
+          );
+        });
+        await settling;
+        expect(await usage()).toEqual([]);
+        await expect(
+          servers[0]!.isProviderCallRunning(operation.operationId),
+        ).resolves.toBe(true);
+      });
+    }, 60_000);
+
+    it("gives a translation to one of two servers and settles it once", async () => {
+      await withTwoServers(async ({ db, servers, at, jobFor }) => {
+        // Ten rounds: one round can pass by luck of timing.
+        for (let round = 0; round < 10; round++) {
+          at("2026-12-10T12:00:00.000Z");
+          const { operation, usage } = await jobFor("translation");
+          const turns = await Promise.all(
+            servers.map((server, index) =>
+              server.beginProviderOperation({
+                ...operation,
+                attempt: index + 1,
+              }),
+            ),
+          );
+          expect(turns.sort()).toEqual(["in_progress", "started"]);
+          // The server making the call stops: no attempt may make another, and
+          // the cost counts once, whoever notices first.
+          at("2026-12-10T12:06:00.000Z");
+          const after = await Promise.allSettled([
+            servers[0]!.settleAbandonedOperations(),
+            servers[1]!.beginProviderOperation({ ...operation, attempt: 3 }),
+            servers[1]!.settleAbandonedOperations(),
+          ]);
+          expect(after.map(({ status }) => status)).toEqual([
+            "fulfilled",
+            "rejected",
+            "fulfilled",
+          ]);
+          expect(await usage()).toEqual([operation.estimatedQuantity]);
+        }
+        expect(
+          (await db.query("SELECT 1 FROM cloud_provider_operations")).rows,
+        ).toHaveLength(10);
+      });
+    }, 60_000);
   },
 );
+
+/** Two servers on separate connections to one new PostgreSQL schema. */
+async function withTwoServers(
+  run: (h: {
+    db: CloudDatabase;
+    servers: LanguageServiceControlPlane[];
+    at: (time: string) => void;
+    jobFor: (service: "translation" | "transcription") => Promise<{
+      jobId: string;
+      operation: Parameters<
+        LanguageServiceControlPlane["beginProviderOperation"]
+      >[0];
+      usage: () => Promise<number[]>;
+    }>;
+  }) => Promise<void>,
+) {
+  const { Pool } = await import("pg");
+  const { createPostgresCloudDatabase } =
+    await import("@research-video/db-cloud");
+  const connectionString = process.env.CLOUD_DATABASE_TEST_URL!;
+  if (
+    !["localhost", "127.0.0.1", "[::1]"].includes(
+      new URL(connectionString).hostname,
+    )
+  )
+    throw new Error("Use a disposable local PostgreSQL test database.");
+  const schema = `paid_calls_${randomUUID().replaceAll("-", "")}`;
+  const admin = new Pool({ connectionString });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const connect = () =>
+    createPostgresCloudDatabase({
+      connectionString,
+      options: `-c search_path=${schema},public`,
+    });
+  const connections = [connect(), connect()];
+  const db = connections[0]!;
+  let clock = new Date();
+  const servers = connections.map(
+    (connection) => new LanguageServiceControlPlane(connection, () => clock),
+  );
+  try {
+    await runCloudMigrations(db);
+    const user = randomUUID();
+    const projectId = randomUUID();
+    await db.query(
+      "INSERT INTO users (id, external_subject, handle, normalized_handle, display_name) VALUES ($1,'fixture:calls','calls','calls','Calls')",
+      [user],
+    );
+    await db.query(
+      "INSERT INTO projects (id, name, created_by) VALUES ($1,'Calls',$2)",
+      [projectId, user],
+    );
+    await db.query(
+      "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'owner')",
+      [projectId, user],
+    );
+    for (const service of ["translation", "transcription"] as const) {
+      await db.query(
+        `INSERT INTO language_service_providers
+           (id,service,display_name,adapter_contract_version,configuration_revision,
+            capability_revision,disclosure,pricing,state)
+         VALUES ($1,$2,'Fixture',1,'v1','v1','{"version":1}',$3,'enabled')`,
+        [
+          `fixture-${service}`,
+          service,
+          JSON.stringify({
+            ...price,
+            unit: service === "translation" ? "characters" : "audio_seconds",
+          }),
+        ],
+      );
+      await db.query(
+        "INSERT INTO project_paid_service_policies (project_id,service,policy,version) VALUES ($1,$2,'producers',1)",
+        [projectId, service],
+      );
+    }
+    await run({
+      db,
+      servers,
+      at: (time) => {
+        clock = new Date(time);
+      },
+      jobFor: async (service) => {
+        const [jobId, batchId, grantId] = [
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+        ];
+        const providerId = `fixture-${service}`;
+        await db.query(
+          `INSERT INTO cloud_provider_launch_grants
+             (id,account_id,provider_id,service,project_id,project_disclosure_version,
+              grant_reference_sha256,project_consent_accepted_at,issued_at,expires_at)
+           VALUES ($1,$2,$3,$4,$5,1,$6,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z',
+                   '2027-01-01T00:00:00Z')`,
+          [grantId, user, providerId, service, projectId, "a".repeat(64)],
+        );
+        await db.query(
+          `INSERT INTO transcription_batches
+             (id,project_id,name,execution_location,created_by,${service}_grant_id)
+           VALUES ($1,$2,'Calls','local',$3,$4)`,
+          [batchId, projectId, user, grantId],
+        );
+        await db.query(
+          `INSERT INTO jobs (id,project_id,kind,state,idempotency_key,attempt,payload,updated_at)
+           VALUES ($1,$2,'transcription','processing',$3,1,$4,$5)`,
+          [
+            jobId,
+            projectId,
+            `calls:${jobId}`,
+            JSON.stringify({ batchId }),
+            clock.toISOString(),
+          ],
+        );
+        const operationId =
+          service === "transcription"
+            ? jobId
+            : deterministicProviderOperationId(jobId, service, providerId);
+        return {
+          jobId,
+          operation: {
+            operationId,
+            jobId,
+            projectId,
+            providerId,
+            service,
+            grantId,
+            attempt: 1,
+            policySnapshot: {},
+            inputMode:
+              service === "translation" ? "text_segments" : "direct_upload",
+            estimatedQuantity: 100,
+            quantityMeasured: true,
+          },
+          usage: async () =>
+            (
+              await db.query(
+                "SELECT quantity FROM cloud_provider_usage WHERE operation_id=$1",
+                [operationId],
+              )
+            ).rows.map((row) => Number(row.quantity)),
+        };
+      },
+    });
+  } finally {
+    await Promise.all(connections.map((connection) => connection.close()));
+    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+    await admin.end();
+  }
+}

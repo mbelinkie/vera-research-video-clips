@@ -451,6 +451,26 @@ describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
           (await db.query("SELECT * FROM pilot_transcription_admission_events"))
             .rows,
         ).toHaveLength(2);
+        if (limitKey === "personOutstanding") {
+          // Work that waits in an archived project cannot run, so it does not
+          // use up the person's places elsewhere (#286).
+          const { rows } = await db.query<{ project_id: string }>(
+            "SELECT project_id FROM pilot_transcription_admissions WHERE submitter_id=$1",
+            [guest.userId],
+          );
+          const busy = rows[0]!.project_id;
+          const free = busy === p1.id ? p2.id : p1.id;
+          await expect(
+            submit(a, guest, free, "QuotaRace04"),
+          ).rejects.toMatchObject({ statusCode: 429 });
+          await a.changeProjectState(owner, busy, "archive", {
+            expectedVersion: (await a.getProject(owner, busy)).version,
+            idempotencyKey: randomUUID(),
+          });
+          await expect(
+            submit(a, guest, free, "QuotaRace04"),
+          ).resolves.toBeDefined();
+        }
       } finally {
         await db.close();
         await db2.close();

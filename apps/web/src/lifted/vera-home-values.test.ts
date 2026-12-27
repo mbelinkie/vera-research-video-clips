@@ -132,3 +132,77 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
   ).toBe("+1");
   expect(veraHomeValues(input({ rosters })).rows[0]!.writers).toEqual([]);
 });
+
+test("980 retains the release marker and menu slot without changing open order", () => {
+  const release = {
+    markId: "m",
+    revision: 1,
+    markedBy: "owner",
+    markedAt: "2026-12-25T09:00:00Z",
+  };
+  const menu = vi.fn(() => "row menu");
+  const values = veraHomeValues(
+    input({
+      projects: [
+        { ...projects[0]!, release, releaseRevision: 1 },
+        projects[1]!,
+      ],
+      renderMenu: menu,
+    }),
+  );
+  expect(values.rows.map((r) => r.id)).toEqual(["view", "own"]);
+  expect(values.rows[0]).toMatchObject({
+    released: true,
+    releaseLabel: "Released December 25, 2026",
+    menu: "row menu",
+  });
+  expect(values.rows[1]?.released).toBe(false);
+  expect(menu).toHaveBeenCalledTimes(2);
+});
+
+test("306 opens each row in the person's own last mode, shows what is new, and closes Authoring to a gated person", () => {
+  const own = (authoringGated: boolean) => ({
+    authoringGated,
+    ownProjectNames: [],
+    projects: [
+      {
+        projectId: "own",
+        lastMode: "authoring" as const,
+        opensIn: authoringGated
+          ? ("research" as const)
+          : ("authoring" as const),
+        researchUpdated: true,
+        authoringUpdated: null,
+      },
+    ],
+  });
+  const rows = (gated: boolean) =>
+    veraHomeValues(input({ own: own(gated) })).rows;
+  // This one is new to the person, and the other has nothing to tell.
+  const [other, free] = rows(false);
+  expect(free).toMatchObject({
+    href: "/p/own/authoring",
+    opensLabel: "Opens in Authoring",
+    aria: "Open Alpha in Authoring. Research: new since you last opened it. Authoring: Coming later.",
+    rNew: true,
+    rSeen: false,
+    aNA: false,
+  });
+  expect(other).toMatchObject({
+    href: "/p/view/research",
+    opensLabel: "Opens in Research",
+    rNew: false,
+    rSeen: true,
+  });
+  for (const row of rows(true))
+    expect(row).toMatchObject({
+      href: `/p/${row.id}/research`,
+      opensLabel: "Opens in Research",
+      aria: expect.stringMatching(
+        / in Research\..*Authoring: Not available yet\.$/u,
+      ),
+      aNA: true,
+      aNew: false,
+      aSeen: false,
+    });
+});

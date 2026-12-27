@@ -3,6 +3,7 @@ import { MaxPdfBytes } from "@research-video/contracts";
 import {
   firstPdfLine,
   pdfFixture,
+  scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
 import { inspectPdfPage, pdfProcessor } from "./pdf-documents.ts";
 
@@ -12,6 +13,36 @@ it("reads the real multi-page fixture without changing the original bytes", asyn
   expect(await pdfProcessor.validate(bytes)).toBe(3);
   expect(bytes).toEqual(original);
 });
+it.each([
+  { label: "direct", options: {}, page: 1 },
+  { label: "later page", options: { leadingBlank: true }, page: 2 },
+  {
+    label: "nested form",
+    options: { leadingBlank: true, nestedForm: true },
+    page: 2,
+  },
+  {
+    label: "inherited resources",
+    options: { inheritedResources: true },
+    page: 1,
+  },
+])(
+  "refuses a 600 dpi letter scan ($label) at import and names page $page",
+  async ({ options, page }) => {
+    const bytes = scannedPdfFixture(600, options);
+    expect(bytes.byteLength).toBeLessThan(MaxPdfBytes);
+    await expect(pdfProcessor.validate(bytes)).rejects.toMatchObject({
+      code: "invalid_pdf",
+      statusCode: 422,
+      message: expect.stringMatching(new RegExp(`page ${page}.*image`, "i")),
+    });
+  },
+);
+
+it("accepts a 300 dpi letter scan within the image limit", async () => {
+  expect(await pdfProcessor.validate(scannedPdfFixture(300))).toBe(1);
+});
+
 it("rejects malformed and oversized input", async () => {
   await expect(
     pdfProcessor.validate(Buffer.from("%PDF-1.7\ninvalid")),

@@ -814,9 +814,16 @@ describe("project Library API", () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0069_");
     const owner = await register("historical-creator");
-    const project = await owner.read("POST", "/api/projects", {
-      name: "Historical creators",
-    });
+    // Seeded: today's create needs a project state, which came later (0108).
+    const project = { id: randomUUID() };
+    await database.query(
+      "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Historical creators',$2,'shared','invitation_only')",
+      [project.id, owner.id],
+    );
+    await database.query(
+      "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'owner')",
+      [project.id, owner.id],
+    );
     const base = `/api/projects/${project.id}`;
     const historical = randomUUID();
     const article = randomUUID();
@@ -1066,6 +1073,113 @@ describe("project Library API", () => {
         addedBy: owner.id,
       }).success,
     ).toBe(false);
+  }, 120_000);
+
+  it("persists typed entry through create, replay, detail, list, changes and versioned details edits", async () => {
+    const { register } = await createMigratedFixture();
+    const actor = await register("Typed creator");
+    const project = await actor.read("POST", "/api/projects", {
+      name: "Typed evidence",
+    });
+    const base = `/api/projects/${project.id}/sources`;
+    const body = {
+      kind: "offline",
+      idempotencyKey: randomUUID(),
+      bibliography: { title: confirmed("Printed article") },
+      details: { subtype: "print_article", entry: "typed" },
+    };
+    const saved = LibrarySourceSchema.parse(
+      await actor.read("POST", base, body),
+    );
+    expect(saved.details).toEqual(body.details);
+    expect(saved.addedBy).toBe(actor.id);
+    const path = `${base}/${saved.id}`;
+    const get = async () =>
+      LibrarySourceSchema.parse(await actor.read("GET", path));
+    const assertReads = async (expected: typeof saved) => {
+      expect(await get()).toMatchObject(expected);
+      expect(await actor.read("GET", base)).toEqual(
+        expect.arrayContaining([expect.objectContaining(expected)]),
+      );
+      expect(await actor.read("GET", base + "?known=")).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: expected.id,
+            row: expect.objectContaining(expected),
+          }),
+        ]),
+      );
+      expect(await actor.read("POST", base, body)).toMatchObject(expected);
+    };
+    await assertReads(saved);
+    const edit = async (version: number, details: Record<string, unknown>) =>
+      LibrarySourceSchema.parse(
+        await actor.read("PATCH", path, {
+          expectedVersion: version,
+          details,
+        }),
+      );
+    const changed = await edit(saved.version, {
+      subtype: "print_article",
+      notes: "Corrected note",
+    });
+    expect(changed.details).toEqual({
+      subtype: "print_article",
+      notes: "Corrected note",
+      entry: "typed",
+    });
+    expect(changed.version).toBe(saved.version + 1);
+    expect(changed.addedBy).toBe(actor.id);
+    await assertReads(changed);
+    const emptied = await edit(changed.version, {});
+    expect(emptied.details).toEqual({ entry: "typed" });
+    const explicit = await edit(emptied.version, body.details);
+    expect(explicit.details).toEqual(body.details);
+    expect(explicit.version).toBe(emptied.version + 1);
+    const stale = await actor.request("PATCH", path, {
+      expectedVersion: saved.version,
+      details: {},
+    });
+    expect(stale.statusCode).toBe(409);
+    await assertReads(explicit);
+  }, 120_000);
+
+  it("keeps unmarked offline sources unmarked and refuses retroactive typed entry", async () => {
+    const { register } = await createMigratedFixture();
+    const actor = await register("Offline creator");
+    const project = await actor.read("POST", "/api/projects", {
+      name: "Offline evidence",
+    });
+    const base = `/api/projects/${project.id}/sources`;
+    const body = {
+      kind: "offline",
+      idempotencyKey: randomUUID(),
+      bibliography: { title: confirmed("Existing article") },
+      details: { subtype: "print_article" },
+    };
+    const saved = LibrarySourceSchema.parse(
+      await actor.read("POST", base, body),
+    );
+    expect(saved.details).toEqual(body.details);
+    expect(saved.addedBy).toBe(actor.id);
+    const path = `${base}/${saved.id}`;
+    const updated = LibrarySourceSchema.parse(
+      await actor.read("PATCH", path, {
+        expectedVersion: saved.version,
+        details: { subtype: "print_article", notes: "Edited" },
+      }),
+    );
+    expect(updated.details).toEqual({
+      subtype: "print_article",
+      notes: "Edited",
+    });
+    const rejected = await actor.request("PATCH", path, {
+      expectedVersion: updated.version,
+      details: { ...updated.details, entry: "typed" },
+    });
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(await actor.read("GET", path)).toMatchObject(updated);
+    expect(await actor.read("POST", base, body)).toMatchObject(updated);
   }, 120_000);
 
   it("dates a video added through project ingest by the catalog clock", async () => {

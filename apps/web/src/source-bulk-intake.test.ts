@@ -343,6 +343,82 @@ describe("canonical bulk intake", () => {
       expect(request).not.toHaveBeenCalled();
     },
   );
+  it("sends the reviewed transcription consent and estimate, never starts without a shown price", async () => {
+    const paidOptions = BatchOptionsSchema.parse({
+      ...options,
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: "fixture-transcribe",
+        fallback: "local",
+      },
+      transcriptionConsent: {
+        providerId: "fixture-transcribe",
+        service: "transcription",
+        disclosureVersion: 1,
+        consentAccepted: true,
+      },
+    });
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValue(Response.json(receipt));
+    const paidReview: BatchPreflightResponse = {
+      ...reviewed,
+      options: paidOptions,
+      paidEstimate: { currency: "USD", fits: true, estimateMicros: 1234 },
+    };
+    await createBulkSources(
+      request,
+      projectId,
+      "Research batch",
+      inputs,
+      paidOptions,
+      paidReview,
+      signal(),
+    );
+    expect(JSON.parse(request.mock.calls[0]![1]?.body as string)).toMatchObject(
+      {
+        transcriptionConsent: paidOptions.transcriptionConsent,
+        acceptedEstimateMicros: 1234,
+      },
+    );
+    request.mockClear();
+    for (const estimate of [
+      null,
+      { currency: "USD", fits: true, estimateMicros: null },
+    ] as const) {
+      await expect(
+        createBulkSources(
+          request,
+          projectId,
+          "Research batch",
+          inputs,
+          paidOptions,
+          { ...paidReview, paidEstimate: estimate },
+          signal(),
+        ),
+      ).rejects.toThrow();
+    }
+    await expect(
+      createBulkSources(
+        request,
+        projectId,
+        "Research batch",
+        inputs,
+        {
+          ...paidOptions,
+          transcriptionConsent: {
+            ...paidOptions.transcriptionConsent!,
+            disclosureVersion: 2,
+          },
+        },
+        paidReview,
+        signal(),
+      ),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("refuses stale input, options or denied budget before dispatching create", async () => {
     const request = vi.fn<ResearchRequest>();
     for (const [candidateInputs, candidateOptions, result] of [

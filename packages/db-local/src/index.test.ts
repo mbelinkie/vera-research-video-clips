@@ -207,6 +207,8 @@ describe("local migrations", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(runLocalMigrations(database)).toEqual([]);
     expect(
@@ -600,6 +602,8 @@ describe("local migrations", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(
       database
@@ -660,6 +664,8 @@ describe("local migrations", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(
       database
@@ -977,6 +983,8 @@ describe("local migrations", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(
       database
@@ -1170,6 +1178,8 @@ describe("local migrations", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(
       database.prepare("SELECT * FROM export_final_artifacts").all(),
@@ -1319,6 +1329,8 @@ describe("local migrations", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(
       database
@@ -2711,6 +2723,8 @@ describe("logged export delivery import", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     const after = new LocalExportQueue(database).get(before.id);
     expect(after).toEqual(before);
@@ -2797,6 +2811,8 @@ describe("logged export delivery import", () => {
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
       "0039_local_file_locations",
+      "0040_imported_transcript_publication",
+      "0041_logged_export_report_refusal",
     ]);
     expect(
       new LocalExportQueue(database).getAcceptedLoggedDelivery(

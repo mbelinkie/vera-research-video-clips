@@ -96,6 +96,7 @@ export function createOfflineSourceRequest(
     },
     details: {
       subtype: draft.subtype,
+      entry: "typed",
       ...(optionalVerbatim(draft.notes) !== undefined
         ? { notes: draft.notes }
         : {}),

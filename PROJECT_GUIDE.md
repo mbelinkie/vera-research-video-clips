@@ -1004,8 +1004,8 @@ authority.
 - FFmpeg/FFprobe for media inspection and export.
 - A configurable media acquisition adapter and provider-neutral transcription
   and translation registries. Local Whisper and Argos are defaults; registered
-  cloud adapters are separately disclosed, approved, granted, configured, and
-  metered by opaque provider ID.
+  cloud adapters are separately disclosed, configured, and metered by opaque
+  provider ID; paid use follows the current project policy and explicit Start.
 - `yt-dlp` for opt-in authorized audio acquisition and `whisper.cpp` for the
   first local multilingual speech-recognition implementation. Amazon Transcribe
   is the first optional cloud transcription adapter; it receives locally
@@ -1018,9 +1018,11 @@ authority.
   SHA-256, archive containment, and runtime compatibility before atomic local
   activation. Adding a compatible enabled pack does not require an app rebuild.
 - Amazon Translate as the first optional cloud translation adapter. Users
-  receive no vendor credentials; provider-specific consent and platform
-  approval never transfer to another adapter. Cloud failure may retry only the
-  corresponding local provider and cannot silently hop to another cloud vendor.
+  receive no vendor credentials; provider-specific consent and project-issued
+  authority never transfer to another adapter. A saved account provider
+  preference is not consent or permission to spend. Cloud failure may retry
+  only the corresponding local provider and cannot silently hop to another
+  cloud vendor.
 - Paid work starts only from an estimate the person was shown and an explicit
   Start. Under "Approval required" one approval covers one source, service and
   provider up to a maximum, once, until the month ends (UTC). `readSpending`
@@ -1028,6 +1030,18 @@ authority.
   is no stored total to repair. A failure releases an operation's hold only when
   the provider reports it, or nothing is left running there; other failures stay
   open for Retry failed. Only Producers receive spent, held or remaining.
+- The authority to run paid work lasts as long as its batch, however long the
+  job waits. The project setting, provider disclosure and monthly limit are
+  checked again right before the paid step. A new Start after an unpaid end gets
+  its own job and takes Retry away from the old one; it joins the old job
+  instead while that one may still be charged. A saved transcript that an
+  unfinished job paid for is reused, never bought again. When the free
+  translator replaces a paid one, the item says so (#963).
+- A paid translation is one provider call per operation, ever. A second attempt
+  waits for it and uses the result stored with its settlement. Work cut off with
+  an unknown outcome is settled as spent, never as free and never bought again
+  without a new Start (#1021, #1022). A canceled job's open operation is settled
+  by the server when its worker does not report within five minutes (#1023).
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
@@ -1814,6 +1828,12 @@ start/lease/heartbeat state, cancel intent, cooperative local abort and child
 process termination, verified scratch cleanup, and immutable canceled-result
 reconciliation mutually exclusive with success and failure.
 
+A computer sets an accepted export aside only when the server answers
+`logged_export_access_ended`: its project was deleted or the person left it. The
+finished files stay and the reason is recorded apart from the terminal outcome.
+Every other failure is retried on that export's own schedule while others run
+(#1020).
+
 M5-21 completed 2026-08-21. Accepted logged work now starts only after the
 cloud creates or exactly replays one durable execution identity bound to its
 accepted delivery generation, pinned worker epoch, positive attempt, opaque
@@ -2338,6 +2358,10 @@ migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
 `projects.name` is the project's one name in Research and in Authoring; only the
 catalog's rename command changes it (`docs/design/286-one-project.md`).
+A person's own projects each have a different name, ignoring case; closed ones no
+longer count, and duplicates from before that rule stay. Last-used mode, what a
+person has seen in each mode, and a dismissed downtime notice belong to that one
+person and are never project content (#306).
 A project is active, archived or closed. Any Producer archives and restores:
 archived is read-only in both modes. Only the owner deletes, which closes it for
 good and erases nothing. A trigger enforces this on every table that hangs off a

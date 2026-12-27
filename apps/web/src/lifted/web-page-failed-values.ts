@@ -34,17 +34,37 @@ export type FailedValuesData = {
   onViewInLibrary?(quote: WebPageQuote): void;
 };
 
+/** Only a saved, absolute web address is eligible for browser navigation. */
+export function safeFailedArticleUrl(
+  value: string | undefined,
+): string | undefined {
+  if (!value?.trim()) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** There is no same-source article extraction retry endpoint in the mounted workflow.
  * The import route reuses a source without replacing its extraction. */
 export function failedArticleControlReason(
   control: "retry" | "original" | "library" | "edit",
   canWrite: boolean,
   hasLibrary: boolean,
+  originalUrl?: string,
+  desktop = false,
 ): string | undefined {
   if (control === "retry")
     return "No same-source extraction retry is available. Type a quote instead.";
-  if (control === "original")
-    return "Opening the original is not wired in this view.";
+  if (control === "original") {
+    if (!originalUrl) return "No web address was saved for this source.";
+    if (desktop) return "Open the original from the web app.";
+    return undefined;
+  }
   if (control === "library" && !hasLibrary)
     return "Library navigation is unavailable for this quote.";
   if (control === "edit" && !canWrite)
@@ -84,6 +104,8 @@ export function webPageFailedValues(
           ? " Nothing was logged from it."
           : ""),
       failed,
+      showActions: failed || data.canWrite,
+      showRetryNote: failed && data.canWrite,
       canType: data.canWrite,
       typeLabel: "Type a quote instead",
       hasMoments: false,

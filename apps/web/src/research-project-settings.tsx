@@ -37,23 +37,26 @@ import {
 } from "./lifted/vera-project-settings-values.ts";
 import { LiftedVeraProjectMembers } from "./lifted/vera-project-members.generated.tsx";
 import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
   projectName: string;
+  projectDescription?: string | undefined;
   selfUserId: string;
   openToJoin: boolean;
   projectVersion?: number | undefined;
+  /** Nobody changes an archived project, so each person sees a Viewer's panel. */
+  archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
+  onDescriptionOpen?: (() => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
     onUnavailable?: ((reason?: UnavailableReason) => void) | undefined;
   };
 }>;
-
-export const SETTINGS_DRAFT = "header:settings";
 
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
@@ -75,7 +78,10 @@ export function ResearchProjectSettings(
       );
   }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<{
+    message: string;
+    roleUserId?: string;
+  }>();
 
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [status, setStatus] = useState<string>();
@@ -111,9 +117,13 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
-    const roster = ProjectMemberRosterEntrySchema.array().parse(
-      await request(controller, "/members"),
-    );
+    const roster = ProjectMemberRosterEntrySchema.array()
+      .parse(await request(controller, "/members"))
+      .map((member) =>
+        props.archived && member.userId === props.selfUserId
+          ? { ...member, role: "viewer" as const }
+          : member,
+      );
     const me = roster.find((m) => m.userId === props.selfUserId);
     const pending =
       me?.role === "owner" || me?.role === "administrator"
@@ -134,12 +144,13 @@ export function ResearchProjectSettings(
       if (!active(controller)) return false;
       setMembers([]);
       setInvitations([]);
-      setFailure(
-        (error instanceof Error
-          ? error.message
-          : "Membership request failed.") +
+      setFailure({
+        message:
+          (error instanceof Error
+            ? error.message
+            : "Membership request failed.") +
           " Close and reopen Project settings to retry.",
-      );
+      });
       return false;
     }
   }
@@ -210,14 +221,19 @@ export function ResearchProjectSettings(
               command.kind === "role"
                 ? members?.find((member) => member.userId === command.userId)
                 : undefined;
+            const roleConflict = staleRoleMessage(
+              error,
+              props.projectId,
+              command,
+              target?.displayName || "This member",
+            );
             setFailure(
-              staleRoleMessage(
-                error,
-                props.projectId,
-                command,
-                target?.displayName || "This member",
-              ) ??
-                "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+              roleConflict && command.kind === "role"
+                ? { message: roleConflict, roleUserId: command.userId }
+                : {
+                    message:
+                      "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+                  },
             );
           }
           latest.current.onChanged?.();
@@ -226,7 +242,7 @@ export function ResearchProjectSettings(
         const message =
           error instanceof Error ? error.message : "Membership request failed.";
         if (command.kind === "invite") setInviteError(message);
-        else setFailure(message);
+        else setFailure({ message });
       }
     } finally {
       if (active(controller)) {
@@ -273,7 +289,8 @@ export function ResearchProjectSettings(
     invitations,
     busy,
     status,
-    failure,
+    failure: failure?.message,
+    failureRoleUserId: failure?.roleUserId,
     inviteError,
     onCommand: (command) => void perform(command),
     ui,

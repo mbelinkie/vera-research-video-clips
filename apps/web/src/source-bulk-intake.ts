@@ -1,3 +1,4 @@
+import { reviewPaidStart } from "./paid-estimate.tsx";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   BatchOptionsSchema,
@@ -223,7 +224,11 @@ export async function createBulkSources(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  if (reviewed.projectId !== projectId || reviewed.paidEstimate?.fits === false)
+  const paidStart = reviewPaidStart(
+    reviewed,
+    options.transcriptionExecutionPolicy,
+  );
+  if (reviewed.projectId !== projectId || !paidStart.canStart)
     throw new ResearchScopeError(
       "Run an eligible preflight for this project first.",
     );
@@ -234,9 +239,7 @@ export async function createBulkSources(
     inputs,
     ...options,
     ...(reviewed.reviewId ? { reviewId: reviewed.reviewId } : {}),
-    ...(reviewed.paidEstimate?.estimateMicros == null
-      ? {}
-      : { acceptedEstimateMicros: reviewed.paidEstimate.estimateMicros }),
+    ...paidStart.start,
   });
   const response = await readResearch(
     request,
