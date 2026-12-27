@@ -1018,7 +1018,7 @@ describe("generated transcript normalization", () => {
 });
 
 describe("acoustic alignment normalization", () => {
-  it("preserves token identity and order, fingerprints timings, and clears stale estimates", async () => {
+  it("preserves token identity and order, fingerprints timings, and keeps a missed word's caption start", async () => {
     const source = await normalizeWebVttCaption({
       contents: await readFile(autoWordTimedFixture),
       videoId: "M7lc1UVf-VE",
@@ -1072,21 +1072,18 @@ describe("acoustic alignment normalization", () => {
     ).toEqual(
       source.tokens.map(({ id, text, ordinal }) => ({ id, text, ordinal })),
     );
-    expect(aligned.tokens.slice(0, 4)).toMatchObject([
-      { alignmentStatus: "unaligned" },
-      {
-        startMs: 11_840,
-        endMs: 12_020,
-        alignmentStatus: "acoustic",
-      },
-      { alignmentStatus: "unaligned" },
-      { alignmentStatus: "unaligned" },
+    // Missed words, returned or not, are exactly the captions' own: a
+    // reported start, a derived end, and no claim to be measured.
+    const { endTiming: _endTiming, ...heard } = source.tokens[1]!;
+    expect(aligned.tokens).toEqual([
+      source.tokens[0],
+      { ...heard, endMs: 12_020, alignmentStatus: "acoustic" },
+      ...source.tokens.slice(2),
     ]);
-    expect(
-      aligned.tokens.every(
-        (token) => !("endTiming" in token) && !("timingConfidence" in token),
-      ),
-    ).toBe(true);
+    expect(source.tokens[2]).toMatchObject({
+      startMs: 12_030,
+      endTiming: "derived",
+    });
 
     const changed = await applyAcousticAlignment(source, {
       ...alignment,
@@ -1103,6 +1100,105 @@ describe("acoustic alignment normalization", () => {
     expect(changed.track.alignment?.fingerprint).not.toBe(
       aligned.track.alignment?.fingerprint,
     );
+  });
+
+  it("marks a missed word unaligned when its captions gave it no start", async () => {
+    const source = normalizeTranscriptFixture(wordFixture);
+    const { startMs: _s, endMs: _e, ...untimed } = source.tokens[0]!;
+    // A time that is not a caption's own start is an estimate, and is dropped.
+    const stale = { ...source.tokens[1]!, timingConfidence: 0.4 };
+    const aligned = await applyAcousticAlignment(
+      { ...source, tokens: [untimed, stale, ...source.tokens.slice(2)] },
+      { artifactId: "recognition-fixture", tokens: [] },
+    );
+    for (const token of aligned.tokens) {
+      expect(token.alignmentStatus).toBe("unaligned");
+      expect(token).not.toHaveProperty("startMs");
+      expect(token).not.toHaveProperty("timingConfidence");
+    }
+  });
+
+  it("never gives a kept caption start the standing of a measured word", async () => {
+    const source = await normalizeWebVttCaption({
+      contents: await readFile(autoWordTimedFixture),
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      source: "youtube-auto",
+      provider: "yt-dlp",
+    });
+    // "Look" is missed; "closely now please" is measured.
+    const aligned = await applyAcousticAlignment(source, {
+      artifactId: "recognition-fixture",
+      tokens: source.tokens.slice(1, 4).map((token) => ({
+        tokenId: token.id,
+        status: "acoustic" as const,
+        startMs: token.startMs! + 10,
+        endMs: token.endMs!,
+      })),
+    });
+    expect(aligned.tokens[0]!.startMs).toBe(11_500);
+    const segment = aligned.segments[0]!;
+    const range = {
+      transcript: aligned,
+      sourceStartMs: 11_600,
+      sourceEndMs: 12_500,
+      exportStartMs: 11_600,
+      exportEndMs: 12_500,
+    };
+    expect(derivePlayerRangeTranscriptAttachment(range)).toMatchObject({
+      text: "closely now",
+      transcriptStartMs: 11_850,
+      timingPrecision: "word",
+    });
+    expect(
+      derivePlayerRangeTranscriptAttachment({
+        ...range,
+        sourceStartMs: 13_200,
+        sourceEndMs: 14_000,
+        exportStartMs: 13_200,
+        exportEndMs: 14_000,
+      }),
+    ).toMatchObject({ text: "Résumé & José", timingPrecision: "cue" });
+    const select = (first: number, last: number) =>
+      deriveTranscriptSelection({
+        transcript: aligned,
+        anchor: { segmentId: segment.id, tokenId: aligned.tokens[first]!.id },
+        focus: { segmentId: segment.id, tokenId: aligned.tokens[last]!.id },
+      });
+    expect(select(0, 2)).toMatchObject({
+      transcriptStartMs: segment.startMs,
+      transcriptEndMs: segment.endMs,
+      timingPrecision: "cue",
+    });
+    expect(select(1, 2)).toMatchObject({
+      transcriptStartMs: 11_850,
+      timingPrecision: "word",
+    });
+    expect(
+      timedTranscriptTokens(aligned.tokens).map((token) => token.text),
+    ).toEqual(["closely", "now", "please"]);
+    const { artifact } = await scanProjectKeywords({
+      projectId: "00000000-0000-4000-8000-000000000001",
+      projectVideoId: "00000000-0000-4000-8000-000000000002",
+      transcriptVersionId: "00000000-0000-4000-8000-000000000003",
+      keywordSetVersion: 1,
+      tracks: [aligned],
+      aliases: ["look closely", "closely now"].map((phrase, i) => ({
+        keywordId: `00000000-0000-4000-8000-00000000010${i}`,
+        aliasId: `00000000-0000-4000-8000-00000000020${i}`,
+        language: "en",
+        phrase,
+      })),
+    });
+    expect(
+      artifact.occurrences.map(({ startMs, timingPrecision }) => ({
+        startMs,
+        timingPrecision,
+      })),
+    ).toEqual([
+      { startMs: segment.startMs, timingPrecision: "cue" },
+      { startMs: 11_850, timingPrecision: "word" },
+    ]);
   });
 
   it("rejects unexpected IDs and invalid acoustic bounds", async () => {

@@ -111,8 +111,10 @@ export function assertCanonicalBaseline(
       const user = expected.users.get(a.user);
       // Someone who joined after the projection and has since been changed.
       const newcomer = "project" in a && !expected.members.has(pair(a));
-      if (!user && !newcomer) {
-        if ("project" in a || a.priorDisabled) throw refuse();
+      // Someone who signed up since has no account in the projection either,
+      // however often their membership has changed (#944).
+      if (!user && !("project" in a)) {
+        if (a.priorDisabled) throw refuse();
         if (a.kind === "user-disable" && receipt.generation !== null)
           expected.users.set(a.user, {
             user: a.user,
@@ -152,6 +154,9 @@ export function assertCanonicalBaseline(
             version: receipt.generation,
           });
         } else {
+          // Handed over since it was made, so no untouched member row shows
+          // that this project is new (#944).
+          if (newcomer) joined.add(a.project);
           expected.members.set(key, {
             ...prior,
             role: a.nextRole,

@@ -120,6 +120,7 @@ import {
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
   AuthoringClipCatalogQuerySchema,
+  AuthoringLibraryClipQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -816,11 +817,13 @@ export function createCloudApi(
   app.post("/api/session/register", async (request) => {
     const body = RegisterUserRequestSchema.parse(request.body);
     if (browserAuth) return browserAuth.register(request, body.displayName);
-    return catalog.registerUser(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const user = await catalog.registerUser(
+      actor,
       body.displayName,
       body.handle,
     );
+    return { ...user, canStartProjects: await catalog.canStartProjects(actor) };
   });
 
   const languageServices = dependencies.languageServices;
@@ -1470,10 +1473,21 @@ export function createCloudApi(
     },
   );
 
+  // The authenticated actor always keeps the real canonical subject on the
+  // server. The historical profile wire field is not an authentication proof;
+  // do not expose a standalone Discord snowflake to the browser.
+  const publicSessionProfile = (
+    user: Awaited<ReturnType<typeof catalog.getCurrentUser>>,
+  ) =>
+    user.externalSubject.startsWith("discord:")
+      ? { ...user, externalSubject: `account:${user.id}` }
+      : user;
+
   app.get("/api/session/profile", async (request) => {
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
-      ...(await catalog.getCurrentUser(actor)),
+      ...publicSessionProfile(await catalog.getCurrentUser(actor)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1491,7 +1505,10 @@ export function createCloudApi(
       throw parsed.error;
     }
     return SessionProfileSchema.parse({
-      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      ...publicSessionProfile(
+        await catalog.updateSessionProfile(actor, parsed.data),
+      ),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1928,10 +1945,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/invitations", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const { names, inviteeNames } = ProjectInvitationListQuerySchema.parse(
+      request.query,
+    );
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
-      ...askedForNames(request.query),
+      ...(inviteeNames
+        ? ([names === "1", true] as const)
+        : askedForNames(request.query)),
     );
   });
 
@@ -3426,6 +3448,22 @@ export function createCloudApi(
     },
   );
 
+  app.get(
+    "/api/authoring/projects/:projectId/library-clips/:clipId",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.getAuthoringLibraryClip(
+        await authenticate(request),
+        projectId,
+        clipId,
+        AuthoringLibraryClipQuerySchema.parse(request.query),
+      );
+    },
+  );
+
   app.get("/api/authoring/projects/:projectId/clips", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.listClipLibrary(
@@ -3770,7 +3808,9 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const options = await resolveBatchOptions(actor, projectId, body);
+        const { directAdd, ...batchBody } = body;
+        if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const options = await resolveBatchOptions(actor, projectId, batchBody);
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
@@ -3800,6 +3840,18 @@ export function createCloudApi(
             preflight.paidEstimate.estimateMicros,
             body.acceptedEstimateMicros,
           );
+        if (
+          directAdd &&
+          preflight.items.length === 1 &&
+          preflight.items[0]?.status === "metadata-failed"
+        ) {
+          // This specific refusal precedes any catalog admission, so a
+          // direct Link caller can safely retry after metadata recovers.
+          throw Object.assign(new Error("Video details are unavailable."), {
+            statusCode: 422,
+            code: "direct_youtube_metadata_unavailable",
+          });
+        }
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,
