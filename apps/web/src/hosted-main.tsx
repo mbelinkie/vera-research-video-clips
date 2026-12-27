@@ -428,6 +428,8 @@ function App() {
   ) {
     if (
       !accountScope.current(generation) ||
+      (target &&
+        (target.projectId !== nextProjectId || target.sourceId !== sourceId)) ||
       (browserMode &&
         !explicitFixture &&
         currentSettingsProject.current !== nextProjectId)

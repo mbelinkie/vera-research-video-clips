@@ -188,7 +188,10 @@ export function ResearchProject({
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
   const sourceTarget =
-    openTarget?.kind === "local_clip" ? undefined : openTarget;
+    openTarget?.kind === "local_clip" || openTarget?.kind === "pdf_page"
+      ? undefined
+      : openTarget;
+  const pdfTarget = openTarget?.kind === "pdf_page" ? openTarget : undefined;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
@@ -1443,6 +1446,7 @@ export function ResearchProject({
                 source={source}
                 canWrite={canWrite}
                 refresh={refresh}
+                openTarget={pdfTarget}
                 recentQuote={
                   recentQuote?.projectId === projectId &&
                   recentQuote.sourceId === source.id
@@ -1462,7 +1466,7 @@ export function ResearchProject({
                     tab !== "sources" ||
                     item.projectId !== projectId ||
                     item.sourceId !== source.id ||
-                    item.kind !== "quote"
+                    (item.kind !== "quote" && item.kind !== "still")
                   )
                     return;
                   setLibraryTarget({ request, item });

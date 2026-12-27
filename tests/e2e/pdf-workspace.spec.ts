@@ -804,6 +804,29 @@ async function pdfWorkspaceScenario(
       await expect(
         library.locator('section[aria-label="Library item detail"]'),
       ).toContainText("Committee chair");
+      const passage = library.getByRole("region", {
+        name: "PDF passage picture",
+      });
+      await expect(
+        passage.getByRole("img", { name: "Saved picture of PDF page 2" }),
+      ).toBeVisible();
+      await expect(passage.locator(".pdf-highlight")).not.toHaveCount(0);
+      const larger = passage.getByRole("button", { name: "View larger" });
+      await larger.click();
+      const dialog = page.getByRole("dialog", {
+        name: "Saved PDF page picture",
+      });
+      await expect(dialog.getByRole("img")).toBeVisible();
+      await expect(dialog.locator(".pdf-highlight")).not.toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(larger).toBeFocused();
+      await library
+        .getByRole("button", { name: "Open source at p. 2" })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 2" }),
+      ).toBeVisible();
       return;
     }
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
@@ -1186,6 +1209,47 @@ async function pdfWorkspaceScenario(
         workspace.getByRole("group", { name: "PDF page 1" }),
       ).toBeVisible();
       expect(await sources()).toHaveLength(2);
+      await workspace.getByRole("button", { name: "Box a still" }).click();
+      const overlay = workspace.getByRole("group", {
+        name: "Draw a PDF still box",
+      });
+      await expect(overlay).toBeFocused();
+      await overlay.press("Enter");
+      await overlay.press("ArrowRight");
+      await overlay.press("Shift+ArrowDown");
+      await expect(
+        workspace.getByRole("img", { name: "Selected still preview" }),
+      ).toBeVisible();
+      await overlay.press("Enter");
+      await workspace
+        .getByLabel("Caption", { exact: true })
+        .fill("A scan crop");
+      await workspace
+        .getByLabel("Credit", { exact: true })
+        .fill("Fixture archive");
+      await workspace.getByRole("button", { name: "Save still" }).click();
+      await expect(workspace.getByText("Still saved.")).toBeVisible();
+      await workspace.getByRole("button", { name: "Box a still" }).click();
+      await overlay.click({ position: { x: 20, y: 20 } });
+      await overlay.click({ position: { x: 80, y: 80 } });
+      await expect(
+        workspace.getByRole("img", { name: "Selected still preview" }),
+      ).toBeVisible();
+      await overlay.press("Escape");
+      await expect(overlay).toHaveCount(0);
+      await workspace.getByRole("button", { name: "Type a quote" }).click();
+      await workspace
+        .getByLabel("Quote", { exact: true })
+        .fill("Words typed from the scan.");
+      await workspace
+        .getByRole("button", { name: "Log quote", exact: true })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      await expect(
+        workspace.locator(".pdf-saved-page .pdf-highlight"),
+      ).toHaveCount(0);
       return;
     }
     if (followup) {

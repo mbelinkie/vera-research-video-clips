@@ -33,7 +33,7 @@ import {
 } from "@research-video/contracts";
 import { maxPdfImagePixels } from "@research-video/contracts/pdf-picture-sizing";
 import { isDesktopRuntime } from "./api-client.ts";
-import { PdfHighlights } from "./pdf-highlights.tsx";
+import { PdfPicture, usePdfPagePicture } from "./pdf-page-picture.tsx";
 import {
   PdfReaderControls,
   PdfPageStrip,
@@ -47,6 +47,9 @@ import { keywordPhrasesFor } from "./project-keyword-phrases.ts";
 import { useProjectKeywordRead } from "./video-transcript-records.ts";
 import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
 import type { PdfMatch } from "./pdf-search-index.ts";
+import { PdfBoxOverlay, PdfCaptureForm } from "./pdf-box-tools.tsx";
+import { readExactPdfTarget, type PdfSourceTarget } from "./source-route.ts";
+import type { PdfBox } from "./pdf-box-model.ts";
 import { PdfPage } from "./pdf-page.tsx";
 import {
   copyPdfCitation,
@@ -166,6 +169,7 @@ export function PdfWorkspace({
   refresh,
   recentQuote,
   onRemoved,
+  openTarget,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
@@ -174,8 +178,9 @@ export function PdfWorkspace({
   recentQuote: Quote | undefined;
   onLogged(): void;
   onRemoved?(): void;
+  openTarget?: PdfSourceTarget | undefined;
   onEdit(quote: Quote): void;
-  onLibrary(quote: Quote): void;
+  onLibrary(item: Quote | Extract<LibraryItem, { kind: "still" }>): void;
 }) {
   const { projectId, id: sourceId } = source;
   const base = `${projectPath(projectId)}/pdfs/${sourceId}`;
@@ -309,6 +314,26 @@ export function PdfWorkspace({
   }>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
+  const [capture, setCapture] = useState<{
+    mode: "box" | "typed";
+    page: number;
+    digest: string;
+    scope: string;
+  }>();
+  const [box, setBox] = useState<PdfBox>();
+  const [cropPreview, setCropPreview] = useState<string>();
+  const [captureBusy, setCaptureBusy] = useState(false);
+  const captureButton = useRef<HTMLButtonElement>(null);
+  const capturePanel = useRef<HTMLDivElement>(null);
+  const [savedStill, setSavedStill] =
+    useState<Extract<LibraryItem, { kind: "still" }>>();
+  function cancelCapture() {
+    setCapture(undefined);
+    setBox(undefined);
+    setCropPreview(undefined);
+    setCaptureBusy(false);
+    requestAnimationFrame(() => captureButton.current?.focus());
+  }
 
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<"find" | "keyword">("find");
@@ -358,6 +383,7 @@ export function PdfWorkspace({
 
   useEffect(() => {
     if (
+      !openTarget &&
       recentQuote?.sourceId === sourceId &&
       recentQuote.projectId === projectId
     ) {
@@ -365,7 +391,7 @@ export function PdfWorkspace({
       setJump(undefined);
       setSaved(recentQuote);
     }
-  }, [recentQuote, projectId, sourceId, clearTransientSelection]);
+  }, [recentQuote, projectId, sourceId, clearTransientSelection, openTarget]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -504,6 +530,93 @@ export function PdfWorkspace({
     saved?.content.highlight?.page ?? saved?.content.pdfTypedPage?.page;
   const pdf = mayOpen ? view?.pdf : undefined;
   const sha256 = view?.sha256;
+  const activeCapture =
+    canWrite &&
+    capture &&
+    capture.digest === sha256 &&
+    capture.scope === pdfKey &&
+    preparation?.pages[capture.page - 1]?.state?.startsWith("ready-")
+      ? capture
+      : undefined;
+  useEffect(() => {
+    if (capture && !activeCapture) {
+      setCapture(undefined);
+      setBox(undefined);
+      setCropPreview(undefined);
+      setCaptureBusy(false);
+    }
+  }, [capture, activeCapture]);
+  useEffect(() => {
+    setCropPreview(undefined);
+    if (!activeCapture || activeCapture.mode !== "box" || !box) return;
+    const canvas = readerWindow.current?.querySelector<HTMLCanvasElement>(
+      `[data-pdf-page="${activeCapture.page}"] canvas`,
+    );
+    if (!canvas?.width || !canvas.height) return;
+    const sx = box.x * canvas.width,
+      sy = box.y * canvas.height;
+    const sw = box.width * canvas.width,
+      sh = box.height * canvas.height;
+    const preview = document.createElement("canvas");
+    const scale = Math.min(1, 320 / Math.max(sw, sh));
+    preview.width = Math.max(1, Math.round(sw * scale));
+    preview.height = Math.max(1, Math.round(sh * scale));
+    preview
+      .getContext("2d")
+      ?.drawImage(canvas, sx, sy, sw, sh, 0, 0, preview.width, preview.height);
+    setCropPreview(preview.toDataURL("image/png"));
+  }, [activeCapture, box]);
+
+  const handledTarget = useRef<string | undefined>(undefined);
+  const [targetError, setTargetError] = useState("");
+  useEffect(() => {
+    if (
+      !openTarget ||
+      !sha256 ||
+      !pdf ||
+      handledTarget.current === openTarget.intentId
+    )
+      return;
+    const controller = new AbortController();
+    setTargetError("");
+    void readExactPdfTarget(
+      request,
+      openTarget,
+      source,
+      sha256,
+      controller.signal,
+    )
+      .then((item) => {
+        if (controller.signal.aborted) return;
+        handledTarget.current = openTarget.intentId;
+        clearTransientSelection();
+        setJump(undefined);
+        setDraft(undefined);
+        setCapture(undefined);
+        setBox(undefined);
+        setCaptureBusy(false);
+        setPage(openTarget.page);
+        setVisible([]);
+        setSaved(item.kind === "quote" ? item : undefined);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          handledTarget.current = openTarget.intentId;
+          setTargetError(
+            researchError(error, "Could not open the saved PDF page."),
+          );
+        }
+      });
+    return () => controller.abort();
+  }, [
+    openTarget,
+    sha256,
+    pdf,
+    request,
+    source,
+    setPage,
+    clearTransientSelection,
+  ]);
   const pending =
     canWrite && draft?.digest === sha256 && draft?.scope === pdfKey
       ? draft.selection
@@ -550,6 +663,32 @@ export function PdfWorkspace({
     pdf && previewPage && previewPage <= pdf.numPages
       ? previewPage
       : (visible[0] ?? page);
+  const scanPage =
+    preparation?.pages[controlPage - 1]?.state === "ready-no-text";
+  const preparedPage = preparation?.pages[controlPage - 1]?.state;
+  function beginCapture(mode: "box" | "typed") {
+    if (
+      !canWrite ||
+      !sha256 ||
+      pending ||
+      activeCapture ||
+      !(preparedPage === "ready-text" || preparedPage === "ready-no-text") ||
+      (mode === "typed" && !scanPage)
+    )
+      return;
+    clearTransientSelection();
+    setJump(undefined);
+    setSaved(undefined);
+    setSavedStill(undefined);
+    setPage(controlPage);
+    setVisible([]);
+    setBox(undefined);
+    setCapture({ mode, page: controlPage, digest: sha256, scope: pdfKey });
+  }
+  useEffect(() => {
+    if (activeCapture?.mode === "typed")
+      capturePanel.current?.querySelector("textarea")?.focus();
+  }, [activeCapture]);
   useLayoutEffect(() => {
     const reader = readerWindow.current;
     const carry = scrollCarry.current;
@@ -681,7 +820,7 @@ export function PdfWorkspace({
       position: number,
     ) => {
       const match = list[position];
-      if (!match || pending) return;
+      if (!match || pending || activeCapture) return;
       setSearchMode(mode);
       clearTransientSelection();
       setSaved(undefined);
@@ -696,7 +835,7 @@ export function PdfWorkspace({
         state: "moving",
       });
     },
-    [pending, setPage, clearTransientSelection],
+    [pending, activeCapture, setPage, clearTransientSelection],
   );
   useEffect(() => {
     if (!findMatches?.length || pending) return;
@@ -767,7 +906,9 @@ export function PdfWorkspace({
   }, [registry, canWrite, pdfKey, sha256, pending]);
 
   const selection = pdfQuoteRailSelection({
-    readable: Boolean(pdf && !view?.error && (!saved || pending)),
+    readable: Boolean(
+      pdf && !view?.error && !activeCapture && (!saved || pending),
+    ),
     canWrite,
     pending,
     selected,
@@ -922,7 +1063,7 @@ export function PdfWorkspace({
   }, [confirmation, confirmationScope, canWrite]);
   useEffect(() => {
     const reader = readerWindow.current;
-    if (!reader || pending) return;
+    if (!reader || pending || activeCapture) return;
     const doc = reader.ownerDocument;
     const editable = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
@@ -966,7 +1107,7 @@ export function PdfWorkspace({
   if (quotes.refused) return <p role="alert">{quotes.error}</p>;
 
   function openPage(next: number) {
-    if (pending || !pdf) return;
+    if (pending || activeCapture || !pdf) return;
     setJump(undefined);
     readerWindow.current?.scrollTo({ top: 0, left: 0 });
     setPage(Math.max(1, Math.min(pdf.numPages, next)));
@@ -1030,6 +1171,7 @@ export function PdfWorkspace({
           event.target.matches("input, textarea, [contenteditable=true]")
         )
           return;
+        if (activeCapture) return;
         if (event.key.toLowerCase() === "q" && canWrite && selection) {
           const form =
             workspace.current?.querySelector<HTMLFormElement>(".pdf-rail-form");
@@ -1042,6 +1184,7 @@ export function PdfWorkspace({
         }
       }}
     >
+      {targetError && <p role="alert">{targetError}</p>}
       {view?.error && (
         <p role="alert">
           {view.error}{" "}
@@ -1103,7 +1246,7 @@ export function PdfWorkspace({
                   ? fit[controlPage]?.zoom
                   : undefined
               }
-              blocked={Boolean(pending)}
+              blocked={Boolean(pending || activeCapture)}
               query={query}
               findCount={findMatches?.length}
               findPosition={currentFind ? currentFind.position + 1 : 0}
@@ -1119,7 +1262,7 @@ export function PdfWorkspace({
               }
               onPage={openPage}
               onZoom={(next) => {
-                if (pending) return;
+                if (pending || activeCapture) return;
                 setJump(undefined);
                 // A logged quote's picture can be of another page: stay on it.
                 setPage(controlPage);
@@ -1135,7 +1278,7 @@ export function PdfWorkspace({
                 setQuery(next);
               }}
               onFind={(step) => {
-                if (pending || !findMatches?.length) return;
+                if (pending || activeCapture || !findMatches?.length) return;
                 const previous =
                   currentJump?.mode === "find"
                     ? currentJump.position
@@ -1167,10 +1310,10 @@ export function PdfWorkspace({
                     ? currentKeyword.position + 1
                     : 0
               }
-              blocked={Boolean(pending)}
+              blocked={Boolean(pending || activeCapture)}
               onKeyword={(label) => {
                 const list = keywords?.get(label);
-                if (pending || !list?.length) return;
+                if (pending || activeCapture || !list?.length) return;
                 const previous =
                   currentJump?.mode === "keyword" && currentJump.label === label
                     ? currentJump.position
@@ -1185,6 +1328,43 @@ export function PdfWorkspace({
                 );
               }}
             />
+            <div className="pdf-reader-tools">
+              {canWrite && (
+                <>
+                  <button
+                    ref={captureButton}
+                    type="button"
+                    disabled={Boolean(
+                      pending ||
+                      activeCapture ||
+                      !sha256 ||
+                      !preparedPage?.startsWith("ready-"),
+                    )}
+                    onClick={() => beginCapture("box")}
+                  >
+                    Box a still
+                  </button>
+                  {scanPage && (
+                    <button
+                      type="button"
+                      disabled={Boolean(pending || activeCapture)}
+                      onClick={() => beginCapture("typed")}
+                    >
+                      Type a quote
+                    </button>
+                  )}
+                </>
+              )}
+              {scanPage && (
+                <span
+                  tabIndex={0}
+                  title="Not available yet"
+                  aria-description="Not available yet"
+                >
+                  Recognize text (not available yet)
+                </span>
+              )}
+            </div>
             {query.trim() &&
               index &&
               (index.noTextPages.length > 0 ||
@@ -1214,7 +1394,6 @@ export function PdfWorkspace({
           <SavedPdfPage
             key={saved.id}
             request={request}
-            path={`${base}/pages/${previewPage}/picture`}
             quote={saved}
             pdf={pdf}
             onFitZoom={reportFit}
@@ -1238,6 +1417,7 @@ export function PdfWorkspace({
                   if (
                     !down ||
                     pending ||
+                    activeCapture ||
                     confirmation ||
                     moving ||
                     page + 1 >= pdf.numPages
@@ -1280,7 +1460,8 @@ export function PdfWorkspace({
                   } else if (
                     event.shiftKey &&
                     event.key.startsWith("Arrow") &&
-                    !pending
+                    !pending &&
+                    !activeCapture
                   ) {
                     const sheets = Array.from(
                       event.currentTarget.querySelectorAll<HTMLElement>(
@@ -1349,7 +1530,36 @@ export function PdfWorkspace({
                       onLocated={locateJump}
                       onNavigate={(step) => openPage(number + step)}
                       onFitZoom={reportFit}
-                      navigationBlocked={Boolean(pending)}
+                      navigationBlocked={Boolean(pending || activeCapture)}
+                      boxTool={
+                        activeCapture?.mode === "box" &&
+                        activeCapture.page === number ? (
+                          captureBusy ? (
+                            box && (
+                              <span
+                                className="pdf-box-outline"
+                                style={{
+                                  left: `${box.x * 100}%`,
+                                  top: `${box.y * 100}%`,
+                                  width: `${box.width * 100}%`,
+                                  height: `${box.height * 100}%`,
+                                }}
+                              />
+                            )
+                          ) : (
+                            <PdfBoxOverlay
+                              box={box}
+                              onBox={setBox}
+                              onConfirm={() =>
+                                capturePanel.current
+                                  ?.querySelector("input")
+                                  ?.focus()
+                              }
+                              onCancel={cancelCapture}
+                            />
+                          )
+                        ) : undefined
+                      }
                       highlight={
                         !lastPage &&
                         (pending ?? selected)?.highlight.page === number
@@ -1399,7 +1609,7 @@ export function PdfWorkspace({
                   ]),
                 )}
                 visible={visible.length ? visible : [page]}
-                blocked={Boolean(pending)}
+                blocked={Boolean(pending || activeCapture)}
                 onPage={openPage}
               />
             </div>
@@ -1408,7 +1618,39 @@ export function PdfWorkspace({
       </div>
       {!view?.refused && (
         <aside className="pdf-quote-rail" aria-label="PDF quote rail">
-          {pdf && !view?.error && (
+          {activeCapture && sha256 && (
+            <div className="pdf-rail-quote" ref={capturePanel}>
+              <PdfCaptureForm
+                key={JSON.stringify(activeCapture)}
+                mode={activeCapture.mode}
+                request={request}
+                source={source}
+                digest={sha256}
+                page={activeCapture.page}
+                box={box}
+                preview={cropPreview}
+                onBusy={setCaptureBusy}
+                onCancel={cancelCapture}
+                onSaved={(item) => {
+                  if (item.kind === "quote") {
+                    setSaved(item);
+                    setQuotePage(0);
+                  } else if (item.kind === "still") setSavedStill(item);
+                  cancelCapture();
+                  onLogged();
+                }}
+              />
+            </div>
+          )}
+          {savedStill && !activeCapture && (
+            <p role="status" className="pdf-rail-quote">
+              Still saved.{" "}
+              <button type="button" onClick={() => onLibrary(savedStill)}>
+                View in Library
+              </button>
+            </p>
+          )}
+          {pdf && !view?.error && !activeCapture && (
             <section className="pdf-rail-quote" aria-label="Quote">
               {!(canWrite && sha256) && (
                 <div className="pdf-rail-heading">
@@ -1569,7 +1811,7 @@ export function PdfWorkspace({
               {saved && (
                 <button
                   type="button"
-                  disabled={Boolean(pending)}
+                  disabled={Boolean(pending || activeCapture)}
                   onClick={() => onLibrary(saved)}
                 >
                   View in Library
@@ -1604,7 +1846,7 @@ export function PdfWorkspace({
                     <li key={item.id}>
                       <button
                         type="button"
-                        disabled={Boolean(pending)}
+                        disabled={Boolean(pending || activeCapture)}
                         aria-pressed={saved?.id === item.id}
                         onClick={() => {
                           setJump(undefined);
@@ -1658,45 +1900,19 @@ export function PdfWorkspace({
 
 function SavedPdfPage({
   request,
-  path,
   quote,
   pdf,
   onFitZoom,
 }: {
   request: ResearchRequest;
-  path: string;
   quote: Quote;
   pdf: PDFDocumentProxy | undefined;
   onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
 }) {
   const image = useRef<HTMLImageElement>(null);
-  const [url, setUrl] = useState<string>();
-  const [error, setError] = useState<string>();
-  useEffect(() => {
-    const controller = new AbortController();
-    let objectUrl: string | undefined;
-    void readAsset(request, path, "image/png", controller.signal)
-      .then((response) => response.blob())
-      .then((blob) => {
-        if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch((caught: unknown) => {
-        if (!controller.signal.aborted)
-          setError(
-            researchError(caught, "The saved page could not be displayed."),
-          );
-      });
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [path, request]);
+  const { url, missing, page } = usePdfPagePicture(request, quote);
   useLayoutEffect(() => {
     const element = image.current;
-    const page =
-      quote.content.highlight?.page ?? quote.content.pdfTypedPage?.page;
     if (!element || !pdf || !page) return;
     const measure = () => {
       if (element.naturalWidth && element.naturalHeight && element.clientWidth)
@@ -1718,24 +1934,9 @@ function SavedPdfPage({
       observer.disconnect();
       element.removeEventListener("load", measure);
     };
-  }, [
-    url,
-    pdf,
-    quote.content.highlight?.page,
-    quote.content.pdfTypedPage?.page,
-    onFitZoom,
-  ]);
-  if (error) return <p role="alert">{error}</p>;
+  }, [url, pdf, page, onFitZoom]);
+  if (missing)
+    return <p role="alert">The saved page could not be displayed.</p>;
   if (!url) return <VeraLoading>Loading the saved page…</VeraLoading>;
-
-  return (
-    <div className="pdf-page pdf-saved-page">
-      <img
-        ref={image}
-        src={url}
-        alt={`Saved picture of PDF page ${quote.content.highlight?.page ?? quote.content.pdfTypedPage?.page}`}
-      />
-      <PdfHighlights highlight={quote.content.highlight} />
-    </div>
-  );
+  return <PdfPicture quote={quote} url={url} imageRef={image} />;
 }

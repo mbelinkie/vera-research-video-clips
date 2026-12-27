@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AnnotationMode,
   OPS,
@@ -46,6 +52,7 @@ export function PdfPage({
   onFitZoom,
   navigationBlocked,
   embedded = false,
+  boxTool,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
@@ -61,6 +68,7 @@ export function PdfPage({
   onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
   navigationBlocked: boolean;
   embedded?: boolean;
+  boxTool?: ReactNode;
   highlight: Highlight | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
@@ -619,6 +627,7 @@ export function PdfPage({
           />
           <div className="pdf-search-marks" ref={flash} aria-hidden="true" />
           <PdfHighlights highlight={highlight} />
+          {current && boxTool}
         </div>
       </div>
     </>

@@ -76,7 +76,12 @@ import {
   readLibraryClipSourceTarget,
   readLocalClipTarget,
 } from "./library-clip-metadata.ts";
-import type { SourceOpenTarget } from "./source-route.ts";
+import {
+  pdfQuotePage,
+  readPdfSourceTarget,
+  type SourceOpenTarget,
+} from "./source-route.ts";
+import { LibraryPdfPicture } from "./pdf-page-picture.tsx";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -2571,6 +2576,34 @@ function LibraryDetail({
   ]);
   async function openSource() {
     if (
+      source?.kind === "pdf" &&
+      (pdfQuotePage(item) || item.kind === "still")
+    ) {
+      if (openAttempt.current) return;
+      const controller = new AbortController();
+      openAttempt.current = controller;
+      setOpenNotice("Checking the saved PDF page…");
+      try {
+        const target = await readPdfSourceTarget(
+          request,
+          item,
+          source,
+          crypto.randomUUID(),
+          controller.signal,
+        );
+        if (!controller.signal.aborted && openAttempt.current === controller)
+          onOpenSource(target);
+      } catch (error) {
+        if (!controller.signal.aborted && openAttempt.current === controller)
+          setOpenNotice(
+            researchError(error, "Unable to open the saved PDF page."),
+          );
+      } finally {
+        if (openAttempt.current === controller) openAttempt.current = undefined;
+      }
+      return;
+    }
+    if (
       !clipTargets ||
       item.kind !== "clip" ||
       (source &&
@@ -2631,7 +2664,7 @@ function LibraryDetail({
   const picture = useResearchImage(request, picturePath);
   const quotePicture = useResearchImage(
     request,
-    item.kind === "quote" && source
+    item.kind === "quote" && source && source.kind !== "pdf"
       ? `${projectPath(projectId)}/library-reference-pictures/quote/${item.id}/display`
       : undefined,
     item.version,
@@ -2981,6 +3014,12 @@ function LibraryDetail({
               onOriginalError={original.refresh}
               originalChecks={original.checks}
             />
+          ) : item.kind === "quote" && source?.kind === "pdf" ? (
+            <LibraryPdfPicture
+              key={`${item.id}:${item.version}`}
+              request={request}
+              quote={item}
+            />
           ) : (
             item.kind === "page" && (
               <LiftedLibraryPagePreview
@@ -3050,6 +3089,9 @@ function LibraryDetail({
         media={
           <>
             {copyError && <p role="alert">{copyError}</p>}
+            {item.kind !== "clip" && openNotice && (
+              <p role="status">{openNotice}</p>
+            )}
             {quotePicture?.url && (
               <div className="typed-quotes-picture">
                 <img src={quotePicture.url} alt="Quote photo" />
