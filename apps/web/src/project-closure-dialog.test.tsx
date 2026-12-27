@@ -8,6 +8,9 @@ const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
 const at = "2026-12-24T00:00:00.000Z";
 const name = "Exact  Name";
 const access = (projectName = name, version = 3) => ({
+  kind: "member",
+  userId,
+  effectiveRole: "owner",
   membership: {
     projectId: id,
     userId,

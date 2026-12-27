@@ -8,7 +8,7 @@
 import { useEffect, useRef } from "react";
 import { z } from "zod";
 import {
-  OwnProjectAccessSchema,
+  ResearchProjectAccessSchema,
   ProjectSummarySchema,
   type ProjectRole,
   type ProjectStateCommand,
@@ -70,16 +70,16 @@ export async function readProjectNow(
   projectId: string,
   init?: RequestInit,
 ): Promise<ProjectNow> {
-  const { membership, project } = OwnProjectAccessSchema.parse(
-    await ask("/my-membership", init),
+  const { effectiveRole, project } = ResearchProjectAccessSchema.parse(
+    await ask("/research-access", init),
   );
-  if (project.id !== projectId || membership.projectId !== projectId)
+  if (project.id !== projectId)
     throw new Error("The answer was about another project.");
   return {
     name: project.name,
     version: project.version,
     state: project.state,
-    role: membership.role,
+    role: effectiveRole,
   };
 }
 

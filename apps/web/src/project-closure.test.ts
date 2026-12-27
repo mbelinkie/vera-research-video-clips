@@ -3,6 +3,7 @@ import {
   accessDenied,
   archivedIn,
   changeProjectState,
+  readProjectNow,
   takeHandedOver,
   withArchived,
 } from "./project-closure.ts";
@@ -30,6 +31,9 @@ const summary = (state?: "archived" | "closed", projectId = id) => ({
   ...(state && { state }),
 });
 const access = (state: "active" | "archived", role = "owner") => ({
+  kind: "member",
+  userId,
+  effectiveRole: role,
   membership: {
     projectId: id,
     userId,
@@ -40,6 +44,35 @@ const access = (state: "active" | "archived", role = "owner") => ({
     admissionEpoch: 1,
   },
   project: { id, name: "Synthetic", version: 4, state },
+});
+it("973 reads project state without inventing a membership for the Administrator", async () => {
+  const ordinary = access("active", "viewer");
+  const administrator = {
+    ...ordinary,
+    kind: "vera-administrator",
+    effectiveRole: "owner",
+    membership: null,
+  };
+  const ask = vi.fn(async () => administrator);
+  expect(await readProjectNow(ask, id)).toEqual({
+    name: "Synthetic",
+    version: 4,
+    state: "active",
+    role: "owner",
+  });
+  expect(ask).toHaveBeenCalledWith("/research-access", undefined);
+  expect(await readProjectNow(async () => ordinary, id)).toMatchObject({
+    role: "viewer",
+  });
+  await expect(
+    readProjectNow(async () => administrator, userId),
+  ).rejects.toThrow();
+  await expect(
+    readProjectNow(async () => ({ ...ordinary, membership: null }), id),
+  ).rejects.toThrow();
+  await expect(
+    readProjectNow(async () => ({ ...ordinary, effectiveRole: "owner" }), id),
+  ).rejects.toThrow();
 });
 const refusal = (status: number, code = "x") =>
   Object.assign(new Error("No"), { status, code });
