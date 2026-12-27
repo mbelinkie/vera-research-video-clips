@@ -644,24 +644,71 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
 
 test("#286 Project settings say so when their code can’t load, and open after a reload", async () => {
   const id = await create("Settings that load late");
-  const page = await openProject("owner", id);
-  const code = "**/*research-project-settings*";
-  await page.route(code, (route) => route.abort());
-  await page.locator("[data-gear]").click();
-  const notice = page.getByRole("alertdialog", { name: "Project settings" });
-  await expect(notice).toContainText(
-    "Project settings didn’t load. Reload the page, then open them again.",
-  );
-  await expect(notice.getByRole("button", { name: "Close" })).toBeFocused();
-  await keep(page, "settings-not-loaded");
-  await page.keyboard.press("Escape");
-  await expect(notice).toHaveCount(0);
-  await expect(page.locator("[data-gear]")).toBeFocused();
-  await page.unroute(code);
-  await page.reload();
-  await expect(page.getByLabel("Target project")).toHaveValue(id);
-  await openGeneral(page);
-  await page.close();
+  for (const size of sizes) {
+    const page = await openProject("owner", id, size);
+    const code = "**/*research-project-settings*";
+    await page.route(code, (route) => route.abort());
+    const gear = page.locator("[data-gear]");
+    await gear.click();
+    const notice = page.getByRole("alertdialog", { name: "Project settings" });
+    const message = notice.locator("#settings-did-not-load");
+    const close = notice.getByRole("button", { name: "Close" });
+    await expect(message).toHaveText(
+      "Project settings didn’t load. Reload the page, then open them again.",
+    );
+    await expect(message).toBeVisible();
+    await expect(close).toBeFocused();
+
+    // The failure is a small archive-style window, not the full settings frame.
+    const bounds = (await notice.boundingBox())!;
+    const button = (await close.boundingBox())!;
+    expect(bounds.width).toBeLessThanOrEqual(461);
+    expect(bounds.height).toBeLessThan(220);
+    expect(
+      Math.abs(bounds.x + bounds.width / 2 - size.width / 2),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(bounds.y + bounds.height / 2 - size.height / 2),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(bounds.x + bounds.width - button.x - button.width - 17),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(bounds.y + bounds.height - button.y - button.height - 17),
+    ).toBeLessThanOrEqual(2);
+    await expect(close).toHaveCSS("height", "34px");
+    await expect(message).toHaveCSS("font-size", "13px");
+    await expect(message).toHaveCSS("line-height", "19.5px");
+    expect(
+      await message.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth + 1 &&
+          el.scrollHeight <= el.clientHeight + 1,
+      ),
+    ).toBe(true);
+    await expect(notice).toHaveClass("ps-dialog");
+    await expect(close).toHaveClass("ps-btn");
+    await expect(
+      notice.locator(".ps-closure-body, .ps-closure-actions"),
+    ).toHaveCount(0);
+    await keep(page, "settings-not-loaded");
+
+    await page.keyboard.press("Tab");
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(close).toBeFocused();
+    // Exercise both dismissal paths without depending on the failed import
+    // being fetchable a second time in the same document.
+    if (size.width === sizes[0].width) await page.keyboard.press("Escape");
+    else await close.click();
+    await expect(notice).toHaveCount(0);
+    await expect(gear).toBeFocused();
+    await page.unroute(code);
+    await page.reload();
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    await openGeneral(page);
+    await page.close();
+  }
 });
 
 test("#955 Archived says so when its code can’t load, and opens after a reload", async () => {
@@ -1018,7 +1065,29 @@ test("#980 archived owner can delete without bringing the project back", async (
   const row = page.locator(`[data-archived="${id}"]`);
   await expect(row).toContainText("Archived by Mira Chen");
   await expect(row).toContainText("Bring back");
-  await openClosure(page, id, "delete");
+  // Put the row below the viewport even when this test runs by itself. Make
+  // the scroll into view and the keyboard opening happen in the same task.
+  await page.addStyleTag({ content: ".archived-body { margin-top: 100vh; }" });
+  const trigger = menuTrigger(page, id);
+  const before = await trigger.evaluate((button: HTMLButtonElement) => {
+    const before = button.getBoundingClientRect().top;
+    button.focus({ preventScroll: true });
+    button.addEventListener("keydown", () => button.scrollIntoView(), {
+      once: true,
+    });
+    return before;
+  });
+  await page.keyboard.press("Enter");
+  const after = await trigger.evaluate(async (button) => {
+    // Scroll events run before animation-frame callbacks.
+    await new Promise(requestAnimationFrame);
+    return button.getBoundingClientRect().top;
+  });
+  expect(after).toBeLessThan(before);
+  await expect(
+    page.getByRole("menuitem", { name: "Delete project…" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(dialog(page)).toContainText("Deleted for everyone");
   await expect(dialog(page)).not.toContainText("The video on YouTube");
   await page.locator("[data-closure-name]").fill(name + " ");

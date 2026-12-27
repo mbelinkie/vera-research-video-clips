@@ -78,6 +78,11 @@ function App() {
   // Kept across projects and screens: only a read that succeeds clears it.
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSources, setKeywordSources] = useState<{
+    scope: object;
+    id: string;
+    label: string;
+  }>();
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
@@ -622,6 +627,40 @@ function App() {
   } = languageChoices;
   const currentSourceScope = useRef(sourceScope);
   currentSourceScope.current = sourceScope;
+  const refreshSettingsProjects = () => {
+    if (currentSourceScope.current === sourceScope)
+      setProjectsRefresh((value) => value + 1);
+  };
+  async function refreshDescriptionSummary(project: ProjectSummary) {
+    const active = () => currentSourceScope.current === sourceScope;
+    if (!active()) return;
+    try {
+      const response = await apiFetch(
+        "cloud",
+        "/api/projects",
+        {},
+        authorization,
+      );
+      if (!response.ok || !active()) return;
+      const summaries = ProjectSummarySchema.array().parse(
+        await response.json(),
+      );
+      const summary = summaries.find((row) => row.id === project.id);
+      if (!summary || summary.currentUserRole !== project.currentUserRole)
+        return;
+      setProjects((current) =>
+        active()
+          ? current.map((row) =>
+              row.id === summary.id && row.version <= summary.version
+                ? summary
+                : row,
+            )
+          : current,
+      );
+    } catch {
+      // Keep the open project and last known summary if this read fails.
+    }
+  }
   const activeResearchSource =
     researchSource?.projectId === projectId &&
     researchSource.scope === sourceScope
@@ -735,15 +774,31 @@ function App() {
         settings={{
           projectId: activeProject.id,
           projectName: activeProject.name,
+          projectDescription: activeProject.description,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
-          onChanged: () => {
-            if (currentSourceScope.current === sourceScope)
-              setProjectsRefresh((value) => value + 1);
+          archived: activeProject.state === "archived",
+          onOpenKeywordSources: (keyword) => {
+            if (currentSourceScope.current !== sourceScope) return;
+            clearNotification();
+            setResearchSource(undefined);
+            setKeywordSources({
+              scope: sourceScope,
+              id: keyword.id,
+              label: keyword.label,
+            });
+            setDestination("videos");
           },
+          onKeywordsChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setReadAgain((value) => value + 1);
+          },
+          onChanged: refreshSettingsProjects,
+          onDescriptionOpen: () =>
+            void refreshDescriptionSummary(activeProject),
         }}
         tab={
           destination === "videos"
@@ -765,6 +820,7 @@ function App() {
         onTab={(tab) => {
           if (currentSourceScope.current !== sourceScope) return;
           clearNotification();
+          setKeywordSources(undefined);
           setResearchSource(undefined);
           setDestination(tab === "sources" ? "videos" : "clips");
         }}
@@ -786,6 +842,7 @@ function App() {
       onDestinationChange={(next) => {
         clearNotification();
         setResearchSource(undefined);
+        setKeywordSources(undefined);
         setDestination(next);
       }}
       sourceOpen={
@@ -811,6 +868,12 @@ function App() {
                 onCounts={reportCounts}
                 onSync={setProjectSync}
                 readAgain={readAgain}
+                keywordSources={
+                  keywordSources?.scope === sourceScope
+                    ? keywordSources
+                    : undefined
+                }
+                onClearKeywordSources={() => setKeywordSources(undefined)}
                 auth={{ authorization }}
                 browserSession={false}
                 desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
