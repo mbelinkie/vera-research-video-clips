@@ -3,7 +3,7 @@ import {
   type SearchBudget,
 } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
-import { registerPdfRoutes } from "./pdf-import.ts";
+import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
@@ -126,6 +126,7 @@ import {
   PublishDerivedTranslationRequestSchema,
   ProjectVideoWorklistQuerySchema,
   UpdateProjectLocalProcessingRequestSchema,
+  UpdateProjectRightsBasisRequestSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   SuggestProjectKeywordRequestSchema,
   CreateProjectKeywordRequestSchema,
@@ -770,7 +771,8 @@ export function createCloudApi(
       },
     });
 
-  registerChromeConnection(app, dependencies);
+  const pdfImporter = createPdfImporter(dependencies);
+  registerChromeConnection(app, dependencies, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies);
   registerPageRoutes(app, dependencies);
 
@@ -2318,6 +2320,23 @@ export function createCloudApi(
     );
   });
 
+  app.get("/api/projects/:projectId/rights-basis", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectRightsBasis(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
+  app.put("/api/projects/:projectId/rights-basis", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectRightsBasis(
+      await authenticate(request),
+      projectId,
+      UpdateProjectRightsBasisRequestSchema.parse(request.body),
+    );
+  });
+
   app.get("/api/projects/:projectId/local-processing", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.getProjectLocalProcessingStatus(
@@ -2757,7 +2776,7 @@ export function createCloudApi(
     registerLocalFilePublication(localFiles, dependencies);
   });
   app.register(async (pdfRoutes) => {
-    registerPdfRoutes(pdfRoutes, dependencies);
+    registerPdfRoutes(pdfRoutes, dependencies, pdfImporter);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
@@ -3591,6 +3610,11 @@ export function createCloudApi(
       const actor = await authenticate(request);
       const body = BatchPreflightRequestSchema.parse(request.body);
       const options = await resolveBatchOptions(actor, projectId, body);
+      await catalog.requireRightsBasisForBatchOptions(
+        actor,
+        projectId,
+        options,
+      );
       await requireBatchProviderConsent(actor, projectId, options);
       const collected = new Map<string, VideoMetadata>();
       const preflight = await preflightTranscriptionBatch(
@@ -3663,6 +3687,11 @@ export function createCloudApi(
           if (replay) return reply.status(201).send(replay);
         }
         const options = await resolveBatchOptions(actor, projectId, body);
+        await catalog.requireRightsBasisForBatchOptions(
+          actor,
+          projectId,
+          options,
+        );
         await requireBatchProviderConsent(actor, projectId, options);
         const preflight = await preflightTranscriptionBatch(
           catalog,

@@ -977,18 +977,15 @@ export function ResearchCatalog({
     });
   };
 
-  // A Viewer's + Add source is off. The lifted button has no slot for that, so
-  // it is marked here, and says why on hover and on focus.
+  // The lifted button has no disabled slot. Mark it here and explain the
+  // Viewer restriction on hover and focus.
   useLayoutEffect(() => {
     const button = viewRef.current?.querySelector('[data-f="addsrc"]');
-    if (viewer) {
-      button?.setAttribute("aria-disabled", "true");
-      button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
-    } else {
-      button?.removeAttribute("aria-disabled");
-      button?.removeAttribute("aria-description");
-    }
-  }, [viewer, sources]);
+    if (!canWrite) button?.setAttribute("aria-disabled", "true");
+    else button?.removeAttribute("aria-disabled");
+    if (viewer) button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
+    else button?.removeAttribute("aria-description");
+  }, [canWrite, viewer, sources]);
   const [addHover, setAddHover] = useState<{ right: number; top: number }>();
   const [addFocus, setAddFocus] = useState<{ right: number; top: number }>();
   const addTip = addHover ?? addFocus;
@@ -1905,7 +1902,7 @@ export function ResearchCatalog({
                     setUndoSource(undefined);
                   },
                   onAdd: () => {
-                    if (!viewer) setAddOpen(true);
+                    if (canWrite) setAddOpen(true);
                   },
                   onUndo: () => {
                     if (undoSource) void toggleHidden(undoSource, true);

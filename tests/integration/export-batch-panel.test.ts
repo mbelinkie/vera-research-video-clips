@@ -15,6 +15,7 @@ import {
   previewBatch,
   previewsAtOnce,
 } from "../../apps/web/src/export-batch-previews.ts";
+import { confirmRightsBasis } from "../fixtures/rights-basis.ts";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 
 /**
@@ -173,6 +174,9 @@ it("refuses a 25-clip batch without source confirmation and accepts it with conf
   });
   expect(saved.json()).toEqual({ batches: [] });
 
+  // The same 25 items with that confirmation, under the same limits, once a
+  // Producer has also confirmed the project's rights basis.
+  await confirmRightsBasis(catalog, actor, projectId);
   const response = await app.inject({
     method: "POST",
     url,
