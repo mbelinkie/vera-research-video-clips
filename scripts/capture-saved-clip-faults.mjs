@@ -57,17 +57,26 @@ async function run(desktop, width, height) {
     await target.scrollIntoViewIfNeeded();
     assert.ok(
       await target.evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-          box.x + box.width / 2,
-          box.y + box.height / 2,
+        // The explanation can wrap beside the button. Check each rendered
+        // line instead of sampling the empty space in their combined bounds.
+        const boxes = Array.from(node.getClientRects()).filter(
+          ({ width, height }) => width && height,
         );
         return (
-          box.left >= 0 &&
-          box.top >= 0 &&
-          box.right <= innerWidth &&
-          box.bottom <= innerHeight &&
-          (node.contains(hit) || hit?.contains(node))
+          boxes.length > 0 &&
+          boxes.every((box) => {
+            const hit = document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            );
+            return (
+              box.left >= 0 &&
+              box.top >= 0 &&
+              box.right <= innerWidth &&
+              box.bottom <= innerHeight &&
+              (node.contains(hit) || hit?.contains(node))
+            );
+          })
         );
       }),
       "it is cut off or covered",

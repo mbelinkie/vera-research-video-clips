@@ -1,5 +1,52 @@
 # Video source and logging a clip: whole-screen recheck (#794)
 
+## December 27 recheck
+
+The app was built from `0b811c2779d0d5e5c897c1d85beb7db487ed6c40` with
+synthetic catalog data. The transcript matrix used headless Chromium
+151.0.7922.34. The saved-clip recheck used 159.0.8154.112. The builder reviewed the full-window captures, including the scrolled positions needed to
+read the saved-range explanation and use the narrow transcript.
+
+Opened a video with queued captions and no active transcript version. Each
+window showed **Transcript pending** and its explanation. After the Producer
+released the fixture transcript, the open workspace found one match for
+“instruments” and played from 22.6 seconds. The URL and document time origin
+stayed the same. All five sizes passed in each lane.
+
+| Renderer and role | 1280×800 | 1024×768 | 1600×900 | 760×768 | 760×768 at 125% | Full-window captures                        |
+| ----------------- | -------- | -------- | -------- | ------- | --------------- | ------------------------------------------- |
+| Web Producer      | PASS     | PASS     | PASS     | PASS    | PASS            | [Windows](794/pending-web-producer.jpg)     |
+| Web Viewer        | PASS     | PASS     | PASS     | PASS    | PASS            | [Windows](794/pending-web-viewer.jpg)       |
+| Desktop Producer  | PASS     | PASS     | PASS     | PASS    | PASS            | [Windows](794/pending-desktop-producer.jpg) |
+| Desktop Viewer    | PASS     | PASS     | PASS     | PASS    | PASS            | [Windows](794/pending-desktop-viewer.jpg)   |
+
+The pending message wrapped beside the player at 760×768 with 125% zoom.
+The search controls were visible after release, and scrolling brought the
+matched word into view for playback. The Web Producer comparison also passed
+for **Transcript loading** and **Transcript unavailable** at 1280×800.
+
+| Previously failing row                    | Renderer, role and window                                                      | Action, expectation and observed result                                                                                                                                                                                                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #825 Open source restores saved range     | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. Open source from Library restored the YouTube selection and both bounds, 0:14.0–0:17.0. Opening the local clip restored 20–26 seconds in the form. [Windows](794/saved-range.jpg)                                                                                      |
+| #826 View in Library after logging        | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. After Log clip the button was visible and opened the exact saved item. [Windows](794/view-in-library.jpg)                                                                                                                                                              |
+| #827 Clip extends past the shared preview | Web and Desktop Producer, 1280×800 and 1024×768                                | PASS. The 20–26 second clip saved, and the source and Library explained why Play saved range was disabled with the 15-second preview. At Desktop 1024×768 the reason wraps. The capture checks each rendered line for clipping and coverage. [Windows](794/past-preview.jpg) |
+| Why this? Escape after save               | Web Producer, Editor and Researcher, and Desktop Producer and Editor, 1280×800 | PASS. Saved the note, pressed Escape, checked that the popover closed and focus returned to Why this?, then reloaded and saw the saved note. [Web Researcher](794/web-researcher-why.png), [Desktop Editor](794/desktop-editor-why.png)                                      |
+
+```sh
+npm run build:web
+node scripts/capture-video-recheck.mjs states --all
+node scripts/capture-video-recheck.mjs video- --all
+node scripts/capture-saved-clip-faults.mjs
+```
+
+The transcript CI step attaches its failure pictures and report. Local output
+is under `out/video-recheck` and `out/saved-clip-faults`. The existing #267
+handoff covers the old panels still visible below the current workspace.
+Real YouTube, native Electron, the packaged Mac app and independent visual
+acceptance remain open.
+
+## Original recheck
+
 **Result:** a clip can be logged from a YouTube video and from a local video, on
 the Web and on the Desktop page. After a reload Library has it with its exact
 range. Four faults were fixed here, each with a test that failed first. Three
@@ -123,7 +170,6 @@ visual acceptance remain open.
 - Real YouTube playback. In the Desktop stand-in, seek keys pressed faster than
   the player answered lost steps. Real YouTube also answers with a delay, so
   hold down an arrow key on Desktop once to check.
-- The Researcher role, and an Editor on Desktop.
 - Control behavior at sizes other than 1280×800, beyond the pictures, the wheel
   and the covered-control check.
 - Independent visual acceptance.

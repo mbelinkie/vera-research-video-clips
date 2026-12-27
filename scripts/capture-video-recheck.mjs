@@ -4,8 +4,7 @@
 // machine and YouTube is a stand-in player.
 //   npm run build:web
 //   node scripts/capture-video-recheck.mjs [group name filter] [--all]
-// Pictures and report.json go to out/video-recheck. A failed row with
-// no ticket exits 1. The pictures are evidence for a person to look at, not an
+// Pictures and report.json go to out/video-recheck. A failed row exits 1. The pictures are evidence for a person to look at, not an
 // automatic pass.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -199,7 +198,9 @@ const SAVED = /plant early, plant on the west/i;
 for (const [desktop, role] of [
   [false, "producer"],
   [false, "editor"],
+  [false, "researcher"],
   [true, "producer"],
+  [true, "editor"],
 ])
   group(
     `video-${desktop ? "desktop" : "web"}-${role}`,
@@ -271,8 +272,10 @@ for (const [desktop, role] of [
         await visible(why.getByText("Opens the roofs story"));
         await page.keyboard.press("Escape");
         await gone(whyPop);
+        await focused(why);
         await again();
         await visible(why.getByText("Opens the roofs story"));
+        await snap("why-after-reload");
       });
       await check(
         "Search, Next, Previous, Enter, no match, Escape",
@@ -321,13 +324,24 @@ for (const [desktop, role] of [
           .click();
         await p.scrub.focus();
         await page.keyboard.press("Home");
-        assert.match(await p.at(), /^0:00\.0/);
+        await until(
+          p.at,
+          (text) => /^0:00\.0/.test(text),
+          "Home seeks to start",
+        );
         await page.keyboard.press("ArrowRight");
-        assert.match(await p.at(), /^0:05\.0/);
+        await until(
+          p.at,
+          (text) => /^0:05\.0/.test(text),
+          "ArrowRight seeks to 5 seconds",
+        );
         const box = await p.scrub.boundingBox();
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        const middle = await p.at();
-        assert.match(middle, /^7:/);
+        const middle = await until(
+          p.at,
+          (text) => /^7:/.test(text),
+          "the pointer seeks to the middle",
+        );
         await p.rail.getByRole("button", { name: "Play", exact: true }).click();
         await until(p.at, (text) => text !== middle, "the time runs");
         await p.rail
@@ -727,59 +741,95 @@ group("states", {}, async ({ page, app, check, snap }) => {
   });
 });
 
-group("states-pending", {}, async ({ page, context, app, check, snap }) => {
-  await check("Transcript pending resolves in the open source", async () => {
-    const asOwner = await api(context, app);
-    const { items } = await asOwner(
-      "GET",
-      `/projects/${app.sampleProject}/worklist?view=all&limit=50`,
-    );
-    const work = items.find(
-      ({ video }) => video.youtubeVideoId === "Rf7pT2vNc8E",
-    );
-    assert.equal(work?.processing.state, "queued");
-    assert.equal(work.activeTranscriptVersionId, undefined);
+for (const desktop of [false, true])
+  for (const role of ["producer", "viewer"])
+    for (const [profile, size] of Object.entries(profiles))
+      group(
+        `states-pending-${desktop ? "desktop" : "web"}-${role}-${profile}`,
+        { desktop, role, profile },
+        async ({ page, app, check, snap }) => {
+          await page.setViewportSize(size);
+          await check(
+            "Transcript pending resolves in the open source",
+            profile,
+            async () => {
+              const { items } = await app.asOwner(
+                "GET",
+                `/projects/${app.sampleProject}/worklist?view=all&limit=50`,
+              );
+              const work = items.find(
+                ({ video }) => video.youtubeVideoId === "Rf7pT2vNc8E",
+              );
+              assert.equal(work?.processing.state, "queued");
+              assert.equal(work.activeTranscriptVersionId, undefined);
 
-    await openSources(page, app);
-    await page.getByRole("button", { name: /^Cooling cities/ }).click();
-    const status = page.getByRole("status", { name: "Transcript" });
-    await visible(status.getByText("Transcript pending", { exact: true }));
-    await visible(
-      status.getByText(
-        "Captions are being prepared. They will appear here when ready.",
-        { exact: true },
-      ),
-    );
-    const p = parts(page);
-    assert.equal(await p.search.count(), 0);
-    await snap("queued");
+              await openSources(page, app, desktop);
+              await page.evaluate((large) => {
+                document.documentElement.style.zoom = large ? "1.25" : "";
+              }, size.largeText);
+              await page
+                .getByRole("button", { name: /^Cooling cities/ })
+                .click();
+              const status = page.getByRole("status", { name: "Transcript" });
+              await visible(
+                status.getByText("Transcript pending", { exact: true }),
+              );
+              await visible(
+                status.getByText(
+                  "Captions are being prepared. They will appear here when ready.",
+                  { exact: true },
+                ),
+              );
+              const p = parts(page);
+              assert.equal(await p.search.count(), 0);
+              await page.evaluate(() => scrollTo(0, 0));
+              await snap("queued");
+              const overflow = await page.evaluate(
+                () => document.documentElement.scrollWidth - innerWidth,
+              );
+              assert.ok(
+                overflow <= 2,
+                `the page is ${overflow}px wider than the window`,
+              );
 
-    const url = page.url();
-    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
-    await app.releaseTranscript(context);
-    await videoReady(page);
-    await gone(status);
-    await p.search.fill("instruments");
-    await visible(page.getByText("1 of 1", { exact: true }));
-    const box = await p.word("instruments");
-    await page.mouse.click(box.x + 8, box.y + box.height / 2);
-    const seek = await until(
-      () =>
-        inPlayer(page, () =>
-          window.recheckCalls.findLast(
-            (call) => typeof call === "number" && call >= 22 && call < 23,
-          ),
-        ),
-      (seconds) => seconds !== undefined,
-      "the player seeks to the transcript word",
-    );
-    await visible(p.rail.getByRole("button", { name: "Pause", exact: true }));
-    assert.equal(page.url(), url);
-    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
-    await snap("search-and-seek");
-    return `Queued with no active version. After release, instruments matched and played from ${seek}s without a reload.`;
-  });
-});
+              const url = page.url();
+              const timeOrigin = await page.evaluate(
+                () => performance.timeOrigin,
+              );
+              await app.releaseTranscript();
+              await videoReady(page);
+              await gone(status);
+              await p.search.fill("instruments");
+              await visible(page.getByText("1 of 1", { exact: true }));
+              await page.evaluate(() => scrollTo(0, 0));
+              await snap("ready");
+              const box = await p.word("instruments");
+              await page.mouse.click(box.x + 8, box.y + box.height / 2);
+              const seek = await until(
+                () =>
+                  inPlayer(page, () =>
+                    window.recheckCalls.findLast(
+                      (call) =>
+                        typeof call === "number" && call >= 22 && call < 23,
+                    ),
+                  ),
+                (seconds) => seconds !== undefined,
+                "the player seeks to the transcript word",
+              );
+              await visible(
+                p.rail.getByRole("button", { name: "Pause", exact: true }),
+              );
+              assert.equal(page.url(), url);
+              assert.equal(
+                await page.evaluate(() => performance.timeOrigin),
+                timeOrigin,
+              );
+              await snap("search-and-seek");
+              return `Queued with no active version. After release, instruments matched and played from ${seek}s without a reload.`;
+            },
+          );
+        },
+      );
 
 // ------------------------------------------------------- the local video
 
@@ -931,81 +981,129 @@ const shared = groups.some(
 )
   ? startVideoHost(browser)
   : undefined;
+async function runGroup({ name, options, run }, app) {
+  const { context, page } = await openAppPage(browser, app, options);
+  page.setDefaultTimeout(8_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const snap = async (label) => {
+    await settle(page);
+    await page.screenshot({
+      path: `${out}/${name.startsWith("look") ? "" : `${name}-`}${label}.png`,
+    });
+  };
+  const check = async (label, size, act = size) => {
+    const row = {
+      group: name,
+      row: label,
+      size: act === size ? (options.profile ?? "1280x800") : size,
+    };
+    try {
+      row.observed = (await act()) ?? "as expected";
+      row.result = "PASS";
+    } catch (error) {
+      row.observed = String(error?.message ?? error).slice(0, 500);
+      row.result = "FAIL";
+      const image = `FAILED-${name}-${rows.length}.png`;
+      try {
+        await page.screenshot({ path: `${out}/${image}`, timeout: 5_000 });
+        row.image = image;
+      } catch (captureError) {
+        row.captureError = String(captureError.message).slice(0, 500);
+      }
+    }
+    rows.push(row);
+  };
+  try {
+    await run({ page, app, context, check, snap });
+    await check("No page errors", () => assert.deepEqual(errors, []));
+  } catch (error) {
+    await check("The group could start", () => Promise.reject(error));
+  } finally {
+    await context.close();
+  }
+}
+
+const pendingGroups = groups.filter(({ options }) => options.profile);
+const otherGroups = groups.filter(({ options }) => !options.profile);
 await Promise.all(
   Array.from({ length: 4 }, async () => {
-    for (let next = groups.shift(); next; next = groups.shift()) {
-      const { name, options, run } = next;
-      // A group that writes to the catalog gets its own host.
-      const saves = /^(video|local)/.test(name);
-      const pending = name === "states-pending";
-      const app = await (pending
-        ? startPendingVideoHost()
-        : saves
-          ? startVideoHost(browser)
-          : shared);
-      const { context, page } = await openAppPage(browser, app, options);
-      page.setDefaultTimeout(8_000);
-      const errors = [];
-      page.on("pageerror", (error) => errors.push(error.message));
-      const snap = async (label) => {
-        await settle(page);
-        await page.screenshot({
-          path: `${out}/${name.startsWith("look") ? "" : `${name}-`}${label}.png`,
-        });
-      };
-      const check = async (label, size, act = size) => {
-        const row = {
-          group: name,
-          row: label,
-          size: act === size ? "1280x800" : size,
-        };
-        try {
-          row.observed = (await act()) ?? "as expected";
-          row.result = "PASS";
-        } catch (error) {
-          row.observed = String(error?.message ?? error).slice(0, 500);
-          row.result = "FAIL";
-          await page.screenshot({
-            path: `${out}/FAILED-${name}-${rows.length}.png`,
-          });
-        }
-        rows.push(row);
-      };
+    for (let next = otherGroups.shift(); next; next = otherGroups.shift()) {
+      const writes = /^(video|local)/.test(next.name);
+      const app = await (writes
+        ? startVideoHost(
+            browser,
+            next.options.role === "researcher" ? ["researcher"] : undefined,
+          )
+        : shared);
       try {
-        await run({ page, app, context, check, snap });
-        await check("No page errors", () => assert.deepEqual(errors, []));
-      } catch (error) {
-        await check("The group could start", () => Promise.reject(error));
+        await runGroup(next, app);
+      } finally {
+        if (writes) await app.stop();
       }
-      await context.close();
-      if (saves || pending) await app.stop();
     }
   }),
 );
+
+// All four windows at a size open the same queued transcript. Release only
+// after every window has reached the pending check or recorded a failure.
+for (const profile of Object.keys(profiles)) {
+  const cases = pendingGroups.filter(
+    (test) => test.options.profile === profile,
+  );
+  if (!cases.length) continue;
+  const host = await startPendingVideoHost(
+    browser,
+    cases.some((test) => test.options.role === "viewer")
+      ? "viewer"
+      : "producer",
+  );
+  const ready = new Set();
+  const { promise: allReady, resolve } = Promise.withResolvers();
+  const arrived = (test) => {
+    ready.add(test);
+    if (ready.size === cases.length) resolve();
+  };
+  let release;
+  try {
+    await Promise.all(
+      cases.map(async (test) => {
+        const app = {
+          ...host,
+          releaseTranscript() {
+            arrived(test);
+            return (release ??= allReady.then(() => host.releaseTranscript()));
+          },
+        };
+        try {
+          await runGroup(test, app);
+        } catch (error) {
+          rows.push({
+            group: test.name,
+            row: "The group could start",
+            size: profile,
+            result: "FAIL",
+            observed: String(error.message).slice(0, 500),
+          });
+        } finally {
+          arrived(test);
+        }
+      }),
+    );
+  } finally {
+    await host.stop();
+  }
+}
 await (await shared)?.stop();
 await browser.close();
 await writeFile(
   `${out}/report.json`,
   `${JSON.stringify({ sha: sha.trim(), uncommitted: dirty, rows }, null, 2)}\n`,
 );
-// A row that fails for a reason with a ticket. Take it out when that lands.
-const OWNED = {
-  "Why this?: edit, save, reload": "#795",
-};
 for (const { result, group: name, row, size, observed } of rows)
   if (result === "FAIL" || process.argv.includes("--all"))
-    console.log(
-      result,
-      OWNED[row] && result === "FAIL" ? OWNED[row] : "",
-      name,
-      "|",
-      row,
-      size,
-      "|",
-      observed,
-    );
+    console.log(result, name, "|", row, size, "|", observed);
 console.log(
   `${rows.filter(({ result }) => result === "PASS").length} of ${rows.length} passed`,
 );
-if (rows.some(({ result, row }) => result === "FAIL" && !OWNED[row]))
-  process.exitCode = 1;
+if (rows.some(({ result }) => result === "FAIL")) process.exitCode = 1;
