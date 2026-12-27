@@ -47,7 +47,7 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
-import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
@@ -119,6 +119,12 @@ const AudioWorkspace = lazy(() =>
 const PdfWorkspace = lazy(() =>
   import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
     default: PdfWorkspace,
+  })),
+);
+
+const WebPageWorkspace = lazy(() =>
+  import("./web-page-workspace.tsx").then(({ WebPageWorkspace }) => ({
+    default: WebPageWorkspace,
   })),
 );
 
@@ -1211,76 +1217,83 @@ export function ResearchProject({
               </section>
             )}
           {source?.kind === "web_page" && (
-            <WebPageWorkspace
-              key={source.id}
-              request={request}
-              source={source}
-              startOnPicture={openOnPicture === source.id}
-              userId={userId}
-              canWrite={canWrite}
-              refresh={refresh}
-              onSourceChange={sourceChanged}
-              pendingReason={pendingReasonFor(
-                pendingWhy,
-                request,
-                projectId,
-                source.id,
-              )}
-              onReasonResolved={() =>
-                setPendingWhy((current) =>
-                  resolvePendingReason(current, request, projectId, source.id),
-                )
-              }
-              onBackToSources={onCloseSource}
-              onLogged={bump}
-              onCaptureCrop={chooseCaptureCrop}
-              onViewInLibrary={(item) => {
-                if (
-                  tab !== "sources" ||
-                  item.projectId !== projectId ||
-                  item.sourceId !== source.id ||
-                  item.kind !== "quote"
-                )
-                  return;
-                setLibraryTarget({ request, item });
-                onOpenLibrary();
-              }}
-              onManualQuote={(quote) => {
-                if (
-                  !canWrite ||
-                  (quote &&
-                    (quote.projectId !== projectId ||
-                      quote.sourceId !== source.id))
-                )
-                  return;
-                openManualQuote({
-                  sourceId: source.id,
-                  ...(quote ? { quote } : {}),
-                });
-              }}
-              recentQuote={
-                recentQuote?.projectId === projectId &&
-                recentQuote.sourceId === source.id
-                  ? recentQuote
-                  : undefined
-              }
-              records={sourceRecords}
-              comments={(onOpen) => (
-                <div className="research-toolbar">
-                  <SourceDiscussion
-                    key={JSON.stringify([projectId, source.id, userId])}
-                    canWrite={canWrite}
-                    request={request}
-                    projectId={projectId}
-                    sourceId={source.id}
-                    refresh={refresh}
-                    onChanged={bump}
-                    onOpen={onOpen}
-                  />
-                  {textSizeControl}
-                </div>
-              )}
-            />
+            <Suspense fallback={<VeraLoading>Opening source…</VeraLoading>}>
+              <WebPageWorkspace
+                key={source.id}
+                request={request}
+                source={source}
+                startOnPicture={openOnPicture === source.id}
+                userId={userId}
+                canWrite={canWrite}
+                refresh={refresh}
+                onSourceChange={sourceChanged}
+                pendingReason={pendingReasonFor(
+                  pendingWhy,
+                  request,
+                  projectId,
+                  source.id,
+                )}
+                onReasonResolved={() =>
+                  setPendingWhy((current) =>
+                    resolvePendingReason(
+                      current,
+                      request,
+                      projectId,
+                      source.id,
+                    ),
+                  )
+                }
+                onBackToSources={onCloseSource}
+                onLogged={bump}
+                onCaptureCrop={chooseCaptureCrop}
+                onViewInLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== source.id ||
+                    item.kind !== "quote"
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
+                onManualQuote={(quote) => {
+                  if (
+                    !canWrite ||
+                    (quote &&
+                      (quote.projectId !== projectId ||
+                        quote.sourceId !== source.id))
+                  )
+                    return;
+                  openManualQuote({
+                    sourceId: source.id,
+                    ...(quote ? { quote } : {}),
+                  });
+                }}
+                recentQuote={
+                  recentQuote?.projectId === projectId &&
+                  recentQuote.sourceId === source.id
+                    ? recentQuote
+                    : undefined
+                }
+                records={sourceRecords}
+                comments={(onOpen) => (
+                  <div className="research-toolbar">
+                    <SourceDiscussion
+                      key={JSON.stringify([projectId, source.id, userId])}
+                      canWrite={canWrite}
+                      request={request}
+                      projectId={projectId}
+                      sourceId={source.id}
+                      refresh={refresh}
+                      onChanged={bump}
+                      onOpen={onOpen}
+                    />
+                    {textSizeControl}
+                  </div>
+                )}
+              />
+            </Suspense>
           )}
           {videoSourceId && (
             <>

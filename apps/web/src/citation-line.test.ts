@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { LibrarySourceSchema } from "@research-video/contracts";
-import { citationLine } from "./web-page-workspace.tsx";
+import { citationLine } from "./citation-editor.tsx";
 
 const confirmed = <T>(value: T) => ({ value, state: "confirmed" as const });
 const source = (
