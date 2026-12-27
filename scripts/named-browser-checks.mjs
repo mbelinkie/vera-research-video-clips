@@ -42,7 +42,7 @@ export const namedChecks = Object.freeze([
   descriptor({
     id: "session-expiry",
     config: auth,
-    grep: "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure|967 failed sign-out",
+    grep: "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
     expected: expected(authProject, authFile, [
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses different account",
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
@@ -54,6 +54,12 @@ export const namedChecks = Object.freeze([
       "967 failed sign-out (server error) restores the capture draft only after fresh project admission",
       "967 failed sign-out never restores a draft after confirmed sign-out",
       "967 failed sign-out never restores a draft after different account",
+      "#1072 Sources reopens read-only after an Editor becomes a Viewer during a sign-in outage",
+      "#1072 retry an unconfirmed image save with same image",
+      "#1072 retry an unconfirmed image save with different bytes",
+      "#1072 retry an unconfirmed image save with different person",
+      "#1072 retry an unconfirmed image save with different project",
+      "#1072 retry an unconfirmed image save with discarded draft",
     ]),
   }),
   descriptor({

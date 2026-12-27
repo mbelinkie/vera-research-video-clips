@@ -9,3 +9,8 @@ related: log-clip, log-quote
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+If your session ends while a picture is saving, sign back in to the same
+account. In the reopened form, select the same picture and choose **Add file**
+again with the same details. If the first upload finished, VERA opens the still
+already saved in the Library.

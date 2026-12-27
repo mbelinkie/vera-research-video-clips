@@ -28,6 +28,7 @@
   color: #f4e1b9;
 }
 .help-tip {
+  display: none;
   position: absolute;
   top: calc(100% + 8px);
   left: 50%;
@@ -44,6 +45,10 @@
     sans-serif;
   box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
   pointer-events: none;
+}
+
+.help-button:is(:hover, :focus-visible) + .help-tip {
+  display: block;
 }
 
 .help-empty {
