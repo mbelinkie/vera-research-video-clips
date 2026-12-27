@@ -942,7 +942,7 @@
     let limit = viewHeight();
     // A box low in the window, or over some words, hides what the next screen
     // can show. End this one above it.
-    if (first && !covered && !state.panel) {
+    if (first && !covered && !state.panel && pageHeight() > viewHeight()) {
       for (const box of fixed)
         for (const { top } of visibleParts(box))
           if (top > innerHeight * 0.4) limit = Math.min(limit, top - 2);
@@ -954,6 +954,7 @@
       limit: Math.floor(limit),
       pictures,
       moving: movingBoxes(),
+      fixed: first ? fixed.flatMap((box) => visibleParts(box)) : [],
       ...read,
       // An overlay that scrolls with the page still hides what is under it.
       buried: read.under > 20 && read.under > read.words.length,

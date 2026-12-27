@@ -201,12 +201,14 @@ async function base64(blob) {
  * @param page `call(name, input)` runs a step of page-agent.js in the page.
  * @param photograph resolves to an ImageBitmap of the window. It throws
  *   `LongPageStopped("switched")` when the page is no longer in front.
+ * @param onTimeLimit tells the save window that the deadline left a partial page.
  */
 export async function captureLongPage({
   page,
   photograph,
   quote = false,
   onProgress = () => {},
+  onTimeLimit = () => {},
 }) {
   const deadline = Date.now() + TIMES.whole;
   const call = (name, input, ms = TIMES.page) =>
@@ -352,6 +354,8 @@ export async function captureLongPage({
       const skip = [
         ...boxesOnPage(read.moving, top, scale),
         ...boxesOnPage(previous.read.moving, previous.top, scale),
+        // Fixed furniture is visible on the first screen but hidden below it.
+        ...boxesOnPage(previous.read.fixed, previous.top, scale),
       ];
       const compare = (offset) =>
         compareRows(previous.image, image, {
@@ -414,7 +418,11 @@ export async function captureLongPage({
   let target = 0;
   let stopped;
   for (;;) {
-    if (Date.now() > deadline) break;
+    if (Date.now() > deadline) {
+      if (!kept.length) throw new LongPageStopped("slow");
+      stopped = "timeout";
+      break;
+    }
     const first = kept.length === 0;
     let taken;
     try {
@@ -540,6 +548,7 @@ export async function captureLongPage({
     warn("page_longer_than_capture", rows / scale);
   if (quoteBottom !== null && quoteBottom > rows / scale + 1)
     warn("quote_below_capture");
+  if (stopped === "timeout") onTimeLimit();
 
   return {
     version: 1,

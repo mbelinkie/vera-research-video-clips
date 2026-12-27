@@ -34,6 +34,23 @@ test("a tall fixed sidebar leaves a sparse page complete", async ({ lab }) => {
   await expect(page.locator("#side")).toHaveCSS("opacity", "1");
 });
 
+test("control: comparing the fixed sidebar across screens loses it on a retry", async () => {
+  await withFaults(
+    [
+      [
+        "src/long-page.mjs",
+        "        ...boxesOnPage(previous.read.fixed, previous.top, scale),\n",
+        "",
+      ],
+    ],
+    async (broken) => {
+      const page = await broken.open("sparse-sidebar");
+      const saved = accepted(await broken.capture(page));
+      expect((await joined(saved)).at(30, 100)[0]).toBeGreaterThan(220);
+    },
+  );
+});
+
 test("a bottom bar belongs in the picture when the page fits on one screen", async ({
   lab,
 }) => {
@@ -46,6 +63,29 @@ test("a bottom bar belongs in the picture when the page fits on one screen", asy
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
   expect(raster.at(500, raster.height - 10)[0]).toBeLessThan(40);
   expect(raster.at(500, raster.height - 10)[2]).toBeGreaterThan(190);
+});
+
+test("control: trimming the first screen cuts off a one-screen bottom bar", async () => {
+  await withFaults(
+    [
+      [
+        "page-agent.js",
+        "first && !covered && !state.panel && pageHeight() > viewHeight()",
+        "first && !covered && !state.panel",
+      ],
+    ],
+    async (broken) => {
+      const page = await broken.open("short-bottombar");
+      const saved = accepted(await broken.capture(page));
+      expect(codes(saved)).toEqual(["page_longer_than_capture"]);
+      expect(saved.raster.height).toBeLessThan(
+        await page.evaluate(
+          () => document.querySelector("#bar")!.getBoundingClientRect().top,
+        ),
+      );
+      expect(textOf(saved)).not.toContain("Cookies");
+    },
+  );
 });
 
 /** Saved to the end, with nothing to warn about. */

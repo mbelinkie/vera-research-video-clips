@@ -90,6 +90,21 @@ describe("a step that never answers", () => {
     await vi.advanceTimersByTimeAsync(TIMES.photo! + 1000);
     expect(await outcome).toBe("slow");
   });
+
+  it("keeps only the quick picture when the whole-capture deadline passes before the first screen", async () => {
+    const photograph = vi.fn(never);
+    const outcome = captureLongPage({
+      page: {
+        call: async (name) => {
+          if (name === "wake") vi.setSystemTime(Date.now() + TIMES.whole! + 1);
+          return start;
+        },
+      },
+      photograph,
+    });
+    await expect(outcome).rejects.toMatchObject({ reason: "slow" });
+    expect(photograph).not.toHaveBeenCalled();
+  });
 });
 
 describe("the save window", () => {
