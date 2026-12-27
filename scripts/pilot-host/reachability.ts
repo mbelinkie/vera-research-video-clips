@@ -8,7 +8,7 @@ export type ReachabilitySample = {
   operatorDatabaseHealthy: boolean;
   tunnelRunning: boolean;
   tunnelReady: boolean;
-  publicProtectedResponse: boolean;
+  publicSessionResponse: boolean;
 };
 export function positiveReachability(s: ReachabilitySample): boolean {
   return (
@@ -18,7 +18,7 @@ export function positiveReachability(s: ReachabilitySample): boolean {
     s.operatorDatabaseHealthy &&
     s.tunnelRunning &&
     s.tunnelReady &&
-    s.publicProtectedResponse
+    s.publicSessionResponse
   );
 }
 export function keepAwakeWanted(input: {
@@ -36,7 +36,7 @@ export function keepAwakeWanted(input: {
 }
 export type ProbeFetch = typeof fetch;
 /**
- * True only when the friends-only pilot API (not a development server) is
+ * True only when the VERA pilot API (not a development server) is
  * the one answering on this Mac: its loopback operator port is up and reports
  * the expected public origin.
  */
@@ -71,17 +71,17 @@ export async function pilotApiIsOrigin(
 export async function probeJson(
   url: string,
   fetcher: ProbeFetch = fetch,
-  headers?: Record<string, string>,
+  requireUncached = false,
   signal?: AbortSignal,
 ): Promise<unknown> {
   try {
     const response = await fetcher(url, {
       headers: {
-        ...headers,
         "Cache-Control": "no-cache",
         Accept: "application/json",
       },
       redirect: "error",
+      credentials: "omit",
       cache: "no-store",
       signal: signal
         ? AbortSignal.any([signal, AbortSignal.timeout(4000)])
@@ -89,13 +89,21 @@ export async function probeJson(
     });
     if (
       !response.ok ||
+      response.redirected ||
+      (requireUncached && response.status !== 200) ||
       !response.headers.get("content-type")?.includes("application/json")
     )
       return undefined;
     if (
-      headers &&
-      (!response.headers.get("cache-control")?.includes("no-store") ||
-        (response.headers.get("cf-cache-status") ?? "").toLowerCase() === "hit")
+      requireUncached &&
+      (!response.headers
+        .get("cache-control")
+        ?.split(",")
+        .some((v) => v.trim().toLowerCase() === "no-store") ||
+        !["", "dynamic", "bypass"].includes(
+          (response.headers.get("cf-cache-status") ?? "").toLowerCase(),
+        ) ||
+        (response.headers.has("age") && response.headers.get("age") !== "0"))
     )
       return undefined;
     return await response.json();
@@ -125,29 +133,39 @@ export async function databaseHealthy(
   )) as { service?: string; status?: string } | undefined;
   return result?.service === "cloud-api-operator" && result.status === "ok";
 }
-export async function protectedResponse(
+export async function publicSessionResponse(
   origin: string | undefined,
-  auth: { id: string; secret: string } | undefined,
   fetcher: ProbeFetch = fetch,
   signal?: AbortSignal,
 ) {
-  if (!origin || !auth) return false;
+  if (!origin) return false;
   try {
     const url = new URL(origin);
     if (url.protocol !== "https:" || url.origin !== origin) return false;
     const body = (await probeJson(
       origin + "/cloud-api/api/session",
       fetcher,
-      {
-        "CF-Access-Client-Id": auth.id,
-        "CF-Access-Client-Secret": auth.secret,
-      },
+      true,
       signal,
     )) as { authenticated?: unknown; registered?: unknown } | undefined;
     return body?.authenticated === false && body.registered === false;
   } catch {
     return false;
   }
+}
+/** A newly requested tunnel may take a few seconds to connect. Never treat
+ * local readiness or an Access redirect as the observed public response. */
+export async function awaitPublicSession(
+  observe: () => Promise<boolean>,
+  delay: () => Promise<void> = () =>
+    new Promise((resolve) => setTimeout(resolve, 2_000)),
+  attempts = 6,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (await observe()) return true;
+    if (attempt + 1 < attempts) await delay();
+  }
+  return false;
 }
 export function latestBackupOutcome(s: {
   lastSuccess?: { at: string };

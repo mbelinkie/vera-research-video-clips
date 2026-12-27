@@ -82,12 +82,13 @@ import { KeepAwake, powerSource } from "./keep-awake.ts";
 import { LogRedactor, redactText, secretsIn } from "./log-redaction.ts";
 import { Monitor, recordReachability } from "./monitor.ts";
 import {
+  awaitPublicSession,
   databaseHealthy,
   HEARTBEAT_PERIOD_MS,
   keepAwakeWanted,
   pilotApiIsOrigin,
   positiveReachability,
-  protectedResponse,
+  publicSessionResponse,
   tunnelReady,
 } from "./reachability.ts";
 import {
@@ -656,18 +657,13 @@ async function runTunnel(): Promise<number> {
             const [
               exactOrigin,
               operatorDatabaseHealthy,
-              publicProtectedResponse,
+              publicSessionResponseOk,
             ] =
               allowed && ready && pid
                 ? await Promise.all([
                     isOrigin(),
                     databaseHealthy(settings.operatorPort),
-                    protectedResponse(
-                      settings.publicOrigin,
-                      settings.monitor?.access,
-                      fetch,
-                      signal,
-                    ),
+                    publicSessionResponse(settings.publicOrigin, fetch, signal),
                   ])
                 : [false, false, false];
             const positive =
@@ -678,10 +674,12 @@ async function runTunnel(): Promise<number> {
                 operatorDatabaseHealthy,
                 tunnelRunning: Boolean(pid),
                 tunnelReady: ready && (await tunnelReady(settings.metricsPort)),
-                publicProtectedResponse,
+                publicSessionResponse: publicSessionResponseOk,
               });
             if (!signal.aborted) {
               await recordReachability(settings.home, {
+                mode: "vera",
+                origin: config.browserPublicOrigin!,
                 at: new Date().toISOString(),
                 positive,
                 assertion: assertion.active,
@@ -707,6 +705,8 @@ async function runTunnel(): Promise<number> {
         assertion.stop();
         signal.removeEventListener("abort", release);
         await recordReachability(settings.home, {
+          mode: "vera",
+          origin: config.browserPublicOrigin!,
           at: new Date().toISOString(),
           positive: false,
           assertion: false,
@@ -1319,7 +1319,7 @@ const RESTORE_EFFECTS =
 const warnUnknownAccounts = (ids: readonly string[]) => {
   if (ids.length)
     process.stderr.write(
-      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then block the others in Cloudflare Access or Cognito.\n`,
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then disable the others in Cognito and reconcile VERA admission.\n`,
     );
 };
 
@@ -1807,7 +1807,9 @@ export async function main(argv: string[]): Promise<number> {
       }
       await withAccessLock(settings.home, async () => {
         let changed = false;
+        let connectRejected = false;
         try {
+          if (command === "connect") await writeTunnelConfig(env, settings);
           await changeAccess(
             settings.home,
             isShared(loaded) ? sharedLaunchd : accessLaunchd,
@@ -1822,13 +1824,35 @@ export async function main(argv: string[]): Promise<number> {
               await enableAccessJob(accessLaunchd, "worker");
             else await disableAccessJob(accessLaunchd, "worker");
           }
+          if (command === "connect") {
+            const observed = await awaitPublicSession(
+              async () =>
+                (await tunnelReady(settings.metricsPort)) &&
+                (await exactOrigin(env)) &&
+                (await databaseHealthy(settings.operatorPort)) &&
+                (await publicSessionResponse(settings.publicOrigin)),
+            ).catch(() => false);
+            if (!observed) {
+              connectRejected = true;
+              await changeAccess(
+                settings.home,
+                isShared(loaded) ? sharedLaunchd : accessLaunchd,
+                "disconnect",
+              );
+              throw new Error(
+                "Public VERA session check did not pass; outside access has been paused. Check the tunnel and cache configuration before explicitly reopening.",
+              );
+            }
+          }
           changed = true;
         } finally {
           const intent = await readAccessIntent(settings.home);
           const action =
             command === "connect" && changed && intent.intent.tunnel
               ? "resume"
-              : (command === "disconnect" || command === "stop") &&
+              : (command === "disconnect" ||
+                    command === "stop" ||
+                    connectRejected) &&
                   !intent.intent.tunnel
                 ? "pause"
                 : undefined;
@@ -1848,7 +1872,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         {
           connect:
-            "Tunnel requested: check status for observed reachability.\n",
+            "Fresh anonymous VERA session response observed; check status for ongoing reachability. Individual sign-in is not verified.\n",
           disconnect:
             "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
           start:

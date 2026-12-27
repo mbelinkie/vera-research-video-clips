@@ -977,8 +977,6 @@ describe("status report", () => {
       const configured = {
         ...env,
         PILOT_MONITOR_REACHABILITY_ID: "11111111-1111-4111-8111-111111111111",
-        PILOT_MONITOR_ACCESS_CLIENT_ID: "synthetic-client",
-        PILOT_MONITOR_ACCESS_CLIENT_SECRET: "synthetic-secret",
         PILOT_MONITOR_MANAGEMENT_KEY: "synthetic-key",
       };
       const collect = (settings: Record<string, string>, ready = true) =>
@@ -996,6 +994,8 @@ describe("status report", () => {
           .split("\n")
           .find((l) => l.startsWith("Friends can reach it right now:"))!;
       await recordReachability(root, {
+        mode: "vera",
+        origin: publicOrigin,
         at: now.toISOString(),
         positive: false,
         assertion: true,
@@ -1007,16 +1007,18 @@ describe("status report", () => {
         publicProof: false,
       });
       expect(formatStatus(failed)).toContain(
-        "Warning: Tunnel connected but protected public reachability is unverified.",
+        "Warning: Tunnel connected but anonymous VERA public reachability is unverified.",
       );
       expect(line(failed)).toContain("UNVERIFIED");
-      expect(line(failed)).toContain("configured protected public check");
+      expect(line(failed)).toContain("anonymous VERA public check");
       expect(line(failed)).not.toContain("no external public probe configured");
       expect(line(failed)).not.toContain(
-        "recent protected public probe passed",
+        "recent anonymous VERA public probe passed",
       );
 
       await recordReachability(root, {
+        mode: "vera",
+        origin: publicOrigin,
         at: now.toISOString(),
         positive: true,
         assertion: true,
@@ -1028,19 +1030,21 @@ describe("status report", () => {
         publicProof: true,
       });
       expect(line(passed)).toContain(
-        "recent protected public probe passed (not a friend sign-in)",
+        "recent anonymous VERA public probe passed (not a friend sign-in)",
       );
       expect(passed.warnings).not.toContain(
-        "Tunnel connected but protected public reachability is unverified.",
+        "Tunnel connected but anonymous VERA public reachability is unverified.",
       );
 
       const absent = await collect(env);
       expect(absent.reachableByFriends).toBe(true);
       expect(absent.monitor).toMatchObject({
         configuration: "not-configured",
-        publicProof: false,
+        publicProof: true,
       });
-      expect(line(absent)).toContain("no external public probe configured");
+      expect(line(absent)).toContain(
+        "recent anonymous VERA public probe passed",
+      );
 
       const invalid = await collect({
         ...env,
@@ -1057,7 +1061,7 @@ describe("status report", () => {
         "no external public probe configured",
       );
       expect(line(invalid)).not.toContain(
-        "recent protected public probe passed",
+        "recent anonymous VERA public probe passed",
       );
 
       const offline = await collect(configured, false);

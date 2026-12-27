@@ -37,6 +37,11 @@ import {
 } from "./people-providers.ts";
 import { FilePeopleJournal } from "./people-journal.ts";
 
+import {
+  pilotApiIsOrigin,
+  publicSessionResponse,
+} from "../pilot-host/reachability.ts";
+import { validateTunnelSettings } from "../pilot-host/tunnel.ts";
 import { keyId, readKeyFile } from "../pilot-host/backup-crypto.ts";
 import {
   assertFriendFacing,
@@ -105,6 +110,7 @@ const POSTGRES_APP_BIN =
 
 export type ControlsState = {
   confirmations: Partial<Record<ConfirmationId, string>>;
+  publicBoundaryOrigin?: string;
   edge?: Snapshot["edge"];
   acceptance: AcceptanceRecord;
   archived: AcceptanceRecord[];
@@ -135,49 +141,34 @@ const inside = (parent: string, child: string) =>
 // ---------------------------------------------------------------------------
 // Edge probes (public, unauthenticated, on demand)
 
-type FetchLike = (
-  url: string,
-  init: { redirect: "manual"; signal: AbortSignal },
-) => Promise<{ status: number; headers: { get(name: string): string | null } }>;
+type FetchLike = typeof fetch;
 
 export async function probeEdge(
-  options: { origin: string; cognitoDomain?: string; clientId?: string },
-  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+  options: {
+    origin: string;
+    cognitoDomain?: string;
+    clientId?: string;
+    remoteOpen?: boolean;
+  },
+  fetchImpl: FetchLike = fetch,
   now = new Date(),
 ): Promise<Snapshot["edge"]> {
   const get = (url: string) =>
-    fetchImpl(url, { redirect: "manual", signal: AbortSignal.timeout(6_000) });
+    fetchImpl(url, {
+      redirect: "manual",
+      credentials: "omit",
+      signal: AbortSignal.timeout(6_000),
+    });
   const host = new URL(options.origin).host;
-  let access: EdgeResult = "unknown";
-  let accessDetail: string;
-  try {
-    const response = await get(`${options.origin}/`);
-    const location = response.headers.get("location") ?? "";
-    let locationHost = "";
-    try {
-      locationHost = new URL(location, options.origin).hostname;
-    } catch {
-      /* not a URL */
-    }
-    if (
-      response.status >= 300 &&
-      response.status < 400 &&
-      locationHost.endsWith(".cloudflareaccess.com")
-    ) {
-      access = "ok";
-      accessDetail = `${host} sends visitors to Cloudflare Access first.`;
-    } else if (response.status >= 200 && response.status < 300) {
-      access = "problem";
-      accessDetail = `${host} opened without Cloudflare Access. Pause access, then add a self-hosted Access application for exactly ${host}.`;
-    } else if (response.status === 530 || response.status === 1033) {
-      access = "problem";
-      accessDetail = `Cloudflare can't find a tunnel for ${host}. Check the tunnel route.`;
-    } else {
-      access = "problem";
-      accessDetail = `${host} answered ${response.status} instead of Cloudflare Access's sign-in.`;
-    }
-  } catch {
-    accessDetail = `Couldn't reach ${host}. Check the address and this Mac's internet connection.`;
+  let publicSession: EdgeResult = "unknown";
+  let publicSessionDetail =
+    "Outside access is paused; public response is unverified.";
+  if (options.remoteOpen) {
+    const observed = await publicSessionResponse(options.origin, fetchImpl);
+    publicSession = observed ? "ok" : "problem";
+    publicSessionDetail = observed
+      ? `${host} returned a fresh anonymous VERA session response.`
+      : `${host} did not return a fresh anonymous VERA session response. Check tunnel and cache settings; pause access if the boundary is wrong.`;
   }
 
   let signIn: EdgeResult = "unknown";
@@ -239,8 +230,10 @@ export async function probeEdge(
   }
   return {
     checkedAt: now.toISOString(),
-    access,
-    accessDetail,
+    mode: "vera",
+    origin: options.origin,
+    publicSession,
+    publicSessionDetail,
     signIn,
     signInDetail,
     signOut,
@@ -276,9 +269,8 @@ COGNITO_ISSUER=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_CHANGEME
 COGNITO_DOMAIN=https://CHANGE_ME.auth.us-east-1.amazoncognito.com
 COGNITO_CLIENT_ID=CHANGE_ME
 COGNITO_CLIENT_SECRET=CHANGE_ME
-# Cloudflare Access application and tunnel
-CF_ACCESS_TEAM_DOMAIN=https://CHANGE_ME.cloudflareaccess.com
-CF_ACCESS_AUD=CHANGE_ME
+# VERA public browser authentication; outbound Cloudflare tunnel
+PILOT_PUBLIC_AUTH_MODE=vera
 PILOT_TUNNEL_ID=CHANGE_ME
 PILOT_TUNNEL_CREDENTIALS=${join(homedir(), ".cloudflared", "CHANGE_ME.json")}
 PILOT_CLOUDFLARED=/usr/local/bin/cloudflared
@@ -334,8 +326,10 @@ const PROVIDER_PATHS = new Set([
   "cognitoClientSecret",
   "cloudflareAccessTeamDomain",
   "cloudflareAccessAud",
+  "pilotPublicAuthMode",
 ]);
-const PROVIDER_KEYS = /^(BROWSER_|COGNITO_|CF_ACCESS_|PILOT_TUNNEL_)/u;
+const PROVIDER_KEYS =
+  /^(BROWSER_|COGNITO_|CF_ACCESS_|PILOT_PUBLIC_AUTH_MODE|PILOT_TUNNEL_)/u;
 const AUTO_FILLED = new Set(["runtimeMode", "localSigningSecret"]);
 
 /**
@@ -360,7 +354,11 @@ export function classifySettingsProblems(
   for (const issue of issues ?? (raw ? [{ message: raw }] : [])) {
     const path = String(issue.path?.[0] ?? "");
     const message = scrub(String(issue.message ?? "invalid setting"));
-    if (PROVIDER_PATHS.has(path)) provider.push(message);
+    if (
+      PROVIDER_PATHS.has(path) ||
+      message.startsWith("Invalid tunnel settings:")
+    )
+      provider.push(message);
     else if (AUTO_FILLED.has(path))
       local.push(`${message} (VERA fills this in when you press Check again)`);
     else local.push(message);
@@ -599,9 +597,18 @@ export class LiveProvider implements Provider {
     const saved = await readState<ControlsState>(this.stateFile);
     return {
       confirmations: saved?.confirmations ?? {},
+      ...(saved?.publicBoundaryOrigin
+        ? { publicBoundaryOrigin: saved.publicBoundaryOrigin }
+        : {}),
       ...(saved?.edge ? { edge: saved.edge } : {}),
-      acceptance: saved?.acceptance ?? newRecord(),
-      archived: saved?.archived ?? [],
+      acceptance:
+        saved?.acceptance?.boundary === "vera" ? saved.acceptance : newRecord(),
+      archived: [
+        ...(saved?.archived ?? []),
+        ...(saved?.acceptance && saved.acceptance.boundary !== "vera"
+          ? [saved.acceptance]
+          : []),
+      ],
     };
   }
 
@@ -676,8 +683,16 @@ export class LiveProvider implements Provider {
     if (env && !problem) {
       let failure: unknown;
       try {
-        assertFriendFacing(this.envFor(env));
-        hostSettings(this.envFor(env));
+        const config = assertFriendFacing(this.envFor(env));
+        const host = hostSettings(this.envFor(env));
+        validateTunnelSettings({
+          tunnelId: env.PILOT_TUNNEL_ID ?? "",
+          credentialsFile: env.PILOT_TUNNEL_CREDENTIALS ?? "",
+          hostname: new URL(config.browserPublicOrigin!).hostname,
+          originPort: config.cloudApiPort,
+          operatorPort: config.operatorPort,
+          metricsPort: host.metricsPort,
+        });
       } catch (error) {
         failure = error;
       }
@@ -741,6 +756,15 @@ export class LiveProvider implements Provider {
     const status = settings
       ? await collectStatus(settings, now).catch(() => undefined)
       : undefined;
+    const exactPilot = Boolean(
+      settings?.publicOrigin &&
+      status?.api.running &&
+      (await pilotApiIsOrigin(
+        settings.operatorPort,
+        settings.publicOrigin,
+        settings.publicPort,
+      )),
+    );
     const updateLockProblem = status?.problems.find(
       (problem) =>
         problem === PILOT_UPDATE_LOCK_PROBLEM ||
@@ -768,6 +792,9 @@ export class LiveProvider implements Provider {
       lastFailure?: { at: string; message?: string };
     };
     const lastDrill = (status?.drill ?? {}) as typeof lastBackup;
+    const confirmations = { ...state.confirmations };
+    if (!validOrigin || state.publicBoundaryOrigin !== validOrigin)
+      delete confirmations["public-vera-boundary"];
     return {
       mode: "live",
       checkedAt: now.toISOString(),
@@ -782,14 +809,14 @@ export class LiveProvider implements Provider {
           ? { publicOrigin: validOrigin }
           : {}),
         ...(env?.COGNITO_DOMAIN ? { cognitoDomain: env.COGNITO_DOMAIN } : {}),
-        ...(env?.CF_ACCESS_TEAM_DOMAIN
-          ? { accessTeamDomain: env.CF_ACCESS_TEAM_DOMAIN }
-          : {}),
         providerProblems,
         tunnelConfigured: Boolean(
           env?.PILOT_TUNNEL_ID &&
           !env.PILOT_TUNNEL_ID.includes("CHANGE_ME") &&
           env.PILOT_TUNNEL_CREDENTIALS &&
+          (await exists(env.PILOT_TUNNEL_CREDENTIALS)) &&
+          providerProblems.length === 0 &&
+          !problem &&
           cloudflared,
         ),
         drillRoleConfigured: configuredUrl(env?.PILOT_DRILL_PG_URL),
@@ -818,6 +845,7 @@ export class LiveProvider implements Provider {
       backupKey,
       service: {
         apiRunning: Boolean(status?.api.running),
+        exactPilot,
         ...(status?.api.running ? { apiSince: status.api.since } : {}),
         databaseReachable: Boolean(status?.database.reachable),
         remoteLoaded: Boolean(status?.tunnel.loaded),
@@ -896,10 +924,16 @@ export class LiveProvider implements Provider {
           : {}),
       },
       edge:
-        state.edge && validOrigin
-          ? state.edge
-          : { access: "unknown", signIn: "unknown", signOut: "unknown" },
-      confirmations: state.confirmations,
+        state.edge?.mode === "vera" && state.edge.origin === validOrigin
+          ? {
+              ...state.edge,
+              publicSession: status?.monitor.publicProof ? "ok" : "unknown",
+              publicSessionDetail: status?.monitor.publicProof
+                ? "Fresh public VERA response observed."
+                : "Public response unverified.",
+            }
+          : { publicSession: "unknown", signIn: "unknown", signOut: "unknown" },
+      confirmations,
     };
   }
 
@@ -996,6 +1030,8 @@ export class LiveProvider implements Provider {
         ) {
           const edge = await probeEdge({
             origin,
+            remoteOpen:
+              (await this.snapshot()).service.expectedRemote === "open",
             ...(env.COGNITO_DOMAIN
               ? { cognitoDomain: env.COGNITO_DOMAIN }
               : {}),
@@ -1156,7 +1192,7 @@ export class LiveProvider implements Provider {
         const id = String(input.id ?? "") as ConfirmationId;
         const allowed: ConfirmationId[] = [
           "domain-approved",
-          "access-invite-list",
+          "public-vera-boundary",
           "cognito-admin-only",
           "cache-bypass",
           "backup-key-saved",
@@ -1167,6 +1203,17 @@ export class LiveProvider implements Provider {
         const confirmations = { ...state.confirmations };
         if (action === "confirm") confirmations[id] = new Date().toISOString();
         else delete confirmations[id];
+        if (id === "public-vera-boundary") {
+          if (action === "confirm") {
+            const origin = (await this.snapshot()).settings.publicOrigin;
+            if (!origin)
+              return {
+                ok: false,
+                message: "Choose the exact public address first.",
+              };
+            state.publicBoundaryOrigin = origin;
+          } else delete state.publicBoundaryOrigin;
+        }
         await this.save({ ...state, confirmations });
         return {
           ok: true,

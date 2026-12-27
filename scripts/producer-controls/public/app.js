@@ -120,7 +120,7 @@ function schedule() {
 const EXPOSURE = {
   "open-access": {
     title: "Open access for testing?",
-    text: "Invited testers can connect while this Mac is awake and online. You can pause access at any time from this panel.",
+    text: "Anyone can reach the public sign-in page while this Mac is awake and online. Only approved VERA accounts and project members can access protected data. You can pause access at any time from this panel.",
     yes: "Open access",
   },
   "stop-research": {
