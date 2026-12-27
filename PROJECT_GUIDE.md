@@ -1828,6 +1828,12 @@ start/lease/heartbeat state, cancel intent, cooperative local abort and child
 process termination, verified scratch cleanup, and immutable canceled-result
 reconciliation mutually exclusive with success and failure.
 
+A computer sets an accepted export aside only when the server answers
+`logged_export_access_ended`: its project was deleted or the person left it. The
+finished files stay and the reason is recorded apart from the terminal outcome.
+Every other failure is retried on that export's own schedule while others run
+(#1020).
+
 M5-21 completed 2026-08-21. Accepted logged work now starts only after the
 cloud creates or exactly replays one durable execution identity bound to its
 accepted delivery generation, pinned worker epoch, positive attempt, opaque
@@ -2352,6 +2358,10 @@ migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
 `projects.name` is the project's one name in Research and in Authoring; only the
 catalog's rename command changes it (`docs/design/286-one-project.md`).
+A person's own projects each have a different name, ignoring case; closed ones no
+longer count, and duplicates from before that rule stay. Last-used mode, what a
+person has seen in each mode, and a dismissed downtime notice belong to that one
+person and are never project content (#306).
 A project is active, archived or closed. Any Producer archives and restores:
 archived is read-only in both modes. Only the owner deletes, which closes it for
 good and erases nothing. A trigger enforces this on every table that hangs off a

@@ -28,7 +28,13 @@ const suite = "packages/catalog/src/index.test.ts";
 const pagination = "#972 exports all 501";
 const snapshot =
   "runs every query behind a clip's range and evidence read inside one read-only repeatable-read transaction";
-const base = "04181f7243938d5f40e12a558595478bbfbd3e98";
+// The CSV method as it was before #972, copied unchanged from
+// packages/catalog/src/index.ts at 04181f7243938d5f40e12a558595478bbfbd3e98.
+// Kept as a file because CI's checkout has one commit and no older history.
+const before972 = readFileSync(
+  "scripts/fixtures/clips-csv-before-972.txt",
+  "utf8",
+);
 const start = original.indexOf("  async exportClipCandidatesCsv(");
 const end = original.indexOf("  async exportClipCommentsCsv(", start);
 if (start < 0 || end <= start) throw new Error("Missing CSV method");
@@ -89,11 +95,11 @@ function check(label, source, name, shouldPass, expectedFailure) {
 }
 
 try {
-  // Same new regression on the exact old production source, not a test that
+  // Same new regression on the exact old production method, not a test that
   // did not exist on main and would otherwise be silently skipped there.
   check(
     "pinned baseline loses row 501",
-    git("show", base + ":" + file),
+    original.slice(0, start) + before972 + original.slice(end),
     pagination,
     false,
     /500/,

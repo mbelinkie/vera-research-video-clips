@@ -3,7 +3,9 @@ import { AuthenticationError } from "@research-video/auth";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import {
   LocalFileNativeSelectionPath,
+  PlannedDowntimeDismissalSchema,
   type AuthenticatedActor,
+  type PlannedDowntimeProjection,
   type User,
 } from "@research-video/contracts";
 import { z } from "zod";
@@ -47,11 +49,15 @@ export interface FrontDoorSessions {
   /** The Mac-only listener, which a tunnel can never reach. */
   readonly macOnly: boolean;
   find(request: FastifyRequest): Promise<FrontDoorSession | undefined>;
-  /** From memory alone, for page files that hold nobody's data and for signing
-   * out. It must never grant access. */
-  known(
-    request: FastifyRequest,
-  ): Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> | undefined;
+  /** From memory alone, for page files that hold nobody's data, for signing out,
+   * and for whose request this is before anything is checked (#890). It must
+   * never grant access. */
+  known(request: FastifyRequest):
+    | (Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> & {
+        /** The account, as `AuthenticatedActor.externalSubject` names it. */
+        subject: string;
+      })
+    | undefined;
   onEnd(listener: (key: string) => void): void;
   /** Ends this browser's session and clears its cookies. */
   signOut(
@@ -62,7 +68,12 @@ export interface FrontDoorSessions {
 
 export interface BrowserAuth {
   frontDoor: FrontDoorSessions;
-  routes(app: FastifyInstance, downtime?: PlannedDowntime): void;
+  routes(
+    app: FastifyInstance,
+    downtime?: PlannedDowntime,
+    /** Whether Authoring is closed to whoever asks (#306). */
+    authoringGated?: (request: FastifyRequest) => boolean,
+  ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -211,6 +222,18 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     if (!user) throw AuthRejected();
     return { userId: user.id, externalSubject: session.subject };
   };
+  /** The notice, with whether this person has dismissed this very notice. */
+  const noticeFor = async (
+    downtime: PlannedDowntime,
+    actor: AuthenticatedActor,
+  ): Promise<PlannedDowntimeProjection> => {
+    const projection = await downtime.project(actor);
+    const revision = projection.notice?.revision;
+    return revision &&
+      (await options.catalog.hasOwnDowntimeDismissal(actor, revision))
+      ? { ...projection, dismissedRevision: revision }
+      : projection;
+  };
   const signOut = async (request: FastifyRequest, reply: FastifyReply) => {
     const id = cookieId(request);
     // Record the fence before invalidating memory or clearing the cookie.
@@ -315,7 +338,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime) {
+    routes(app, downtime, authoringGated) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
         if (
@@ -467,9 +490,12 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           registered: Boolean(user),
           user: user ? { id: user.id, displayName: user.displayName } : null,
           csrfToken: session.csrf,
+          ...(user && authoringGated
+            ? { authoringGated: authoringGated(request) }
+            : {}),
           ...(user && downtime
             ? {
-                plannedDowntime: await downtime.project({
+                plannedDowntime: await noticeFor(downtime, {
                   userId: user.id,
                   externalSubject: session.subject,
                 }),
@@ -484,6 +510,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         app.delete("/api/planned-downtime", async (request) =>
           downtime.remove(await noticeActor(request)),
         );
+        app.post("/api/planned-downtime/dismissal", async (request) => {
+          const actor = await noticeActor(request);
+          const { revision } = PlannedDowntimeDismissalSchema.parse(
+            request.body,
+          );
+          // A late click on a strip that was replaced dismisses nothing.
+          const { notice } = await downtime.project(actor);
+          if (notice?.revision === revision)
+            await options.catalog.dismissOwnDowntimeNotice(actor, revision);
+          return noticeFor(downtime, actor);
+        });
       }
       app.post("/auth/logout", signOut);
     },
