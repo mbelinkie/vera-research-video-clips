@@ -193,3 +193,34 @@ it("isolates the capture gateway from the managed browser credential", () => {
     403,
   );
 });
+
+it.each([
+  "/extension/v1/connection-info",
+  "/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/capture-source",
+  "/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/capture-topics",
+])("admits only the independent extension POST for %s", (path) => {
+  const headers = {
+    origin: "chrome-extension://" + "a".repeat(32),
+    "sec-fetch-site": "cross-site",
+  };
+  const options = { path, method: "POST", headers };
+  expect(request(options).nextCalled).toBe(true);
+  for (const override of [
+    { origin: "https://other.example" },
+    { host: "other.example" },
+    { cookie: "session=private" },
+    { authorization: "forbidden" },
+  ])
+    expect(
+      request({ ...options, headers: { ...headers, ...override } }).status,
+    ).toBe(403);
+  expect(request({ ...options, method: "GET" }).status).toBe(403);
+  expect(request({ ...options, path: path + "/extra" }).status).toBe(403);
+  expect(
+    request({ ...options, path: path.replace(/[^/]+$/u, "unregistered") })
+      .status,
+  ).toBe(403);
+  expect(
+    request({ ...options, path: path.replace(/[^/]+$/u, "../api") }).status,
+  ).toBe(403);
+});
