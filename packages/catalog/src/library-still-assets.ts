@@ -143,21 +143,23 @@ export async function insertStillAssets(
   }
 }
 
-export async function readStillManifest(
+async function readStillBinding(
   db: Session,
   projectId: string,
   itemId: string,
-): Promise<StillAssetManifest> {
+) {
   const { rows } = await db.query<
     StillAsset & {
       role: StillAssetRole;
       key: string;
       provenance: unknown;
+      published_project_id: string | null;
+      published_owner_id: string | null;
     }
   >(
     `SELECT a.role, a.object_key AS key, a.object_version_id AS "versionId",
       a.sha256, a.byte_size AS "byteCount", a.mime_type AS "mimeType",
-      a.width, a.height, a.provenance
+      a.width, a.height, a.provenance, a.published_project_id, a.published_owner_id
      FROM library_still_assets a
      JOIN library_items i ON i.project_id=a.project_id AND i.id=a.item_id
      WHERE a.project_id=$1 AND a.item_id=$2 AND i.kind='still'`,
@@ -166,18 +168,46 @@ export async function readStillManifest(
   if (!rows.length)
     throw new CatalogNotFoundError("This still has no kept copy.");
   const assets = Object.fromEntries(
-    rows.map(({ key, role, provenance: _, ...asset }) => {
-      if (key !== stillKey(projectId, itemId, role, asset.sha256))
-        throw new StillBytesUnavailable();
-      return [role, asset];
-    }),
+    rows.map(
+      ({
+        key,
+        role,
+        provenance: _,
+        published_project_id,
+        published_owner_id,
+        ...asset
+      }) => {
+        if (
+          key !==
+          stillKey(
+            published_project_id ?? projectId,
+            published_owner_id ?? itemId,
+            role,
+            asset.sha256,
+          )
+        )
+          throw new StillBytesUnavailable();
+        return [role, asset];
+      },
+    ),
   );
   const manifest = StillAssetManifestSchema.safeParse({
     assets,
     provenance: rows.find((row) => row.role === "original")?.provenance,
   });
   if (!manifest.success) throw new StillBytesUnavailable();
-  return manifest.data;
+  return {
+    manifest: manifest.data,
+    keys: new Map(rows.map((row) => [row.role, row.key])),
+  };
+}
+
+export async function readStillManifest(
+  db: Session,
+  projectId: string,
+  itemId: string,
+): Promise<StillAssetManifest> {
+  return (await readStillBinding(db, projectId, itemId)).manifest;
 }
 
 export async function readStillObject(
@@ -187,12 +217,10 @@ export async function readStillObject(
   itemId: string,
   role: StillAssetRole,
 ) {
-  const manifest = await readStillManifest(db, projectId, itemId);
+  const { manifest, keys } = await readStillBinding(db, projectId, itemId);
+  const key = keys.get(role);
+  if (!key) throw new StillBytesUnavailable();
   const asset = manifest.assets[role];
-  const object = await verifiedStillObject(
-    store,
-    stillKey(projectId, itemId, role, asset.sha256),
-    asset,
-  );
+  const object = await verifiedStillObject(store, key, asset);
   return { ...object, provenance: manifest.provenance };
 }

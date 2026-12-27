@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { loginCookieName } from "../../apps/cloud-api/src/browser-auth/sessions.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
+import type { UsageControl } from "../../apps/cloud-api/src/usage-control.ts";
 import {
   authoringCheckout,
   canRehearse,
@@ -37,8 +39,9 @@ export const canRunStack = canRehearse && authoringCheckout !== undefined;
 export type SignedIn = { cookie: string; csrf: string; userId: string };
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
-/** `web` is a built Research app; without one only the services are served. */
-export async function startStack(web?: string) {
+/** `web` is a built Research app; without one only the services are served.
+ * `usage` replaces the ordinary usage limits, to compare with none. */
+export async function startStack(web?: string, usage?: UsageControl) {
   const checkout = authoringCheckout;
   if (!checkout || !canRehearse)
     throw new Error(
@@ -137,6 +140,7 @@ export async function startStack(web?: string) {
         throughTunnel: false,
         sessions: auth.frontDoor,
       },
+      ...(usage && { usage }),
     });
     if (web) await registerWebApp(app, web);
     await app.listen({ host: "127.0.0.1", port });
@@ -151,9 +155,11 @@ export async function startStack(web?: string) {
     async function signIn(who: Person): Promise<SignedIn> {
       next.who = who;
       const begun = await fetch(origin + "/auth/login", { redirect: "manual" });
-      const done = await fetch(begun.headers.get("location")!, {
+      const callback = begun.headers.get("location")!;
+      const state = new URL(callback).searchParams.get("state")!;
+      const done = await fetch(callback, {
         redirect: "manual",
-        headers: { cookie: cookieOf(begun, "__Host-vera_login")! },
+        headers: { cookie: cookieOf(begun, loginCookieName(state))! },
       });
       const cookie = cookieOf(done, "__Host-vera_session")!;
       const session = (await (
@@ -215,21 +221,23 @@ export async function startStack(web?: string) {
       "editor",
     );
     // First open of a script belongs to #286; this is the fixture's own.
-    await scripts.createScript(projectId, owner.userId, {
-      researchProjectId: projectId,
-      revisionId: randomUUID(),
-      ownerKind: "quote",
-      ownerId: randomUUID(),
-      original: { sha256: "a".repeat(64), byteCount: 1 },
-    });
+    const createScript = (project: string, who: SignedIn) =>
+      scripts.createScript(project, who.userId, {
+        researchProjectId: project,
+        revisionId: randomUUID(),
+        ownerKind: "quote",
+        ownerId: randomUUID(),
+        original: { sha256: "a".repeat(64), byteCount: 1 },
+      });
+    await createScript(projectId, owner);
 
     const collaboration = await load("project-collaboration/src/index.ts");
     const { WebSocket: Socket } = createRequire(
       join(checkout, "packages/project-collaboration/package.json"),
     )("ws");
     /** The product's own live-editing client, through the front door. */
-    async function edit(who: SignedIn) {
-      const base = `/authoring/projects/${projectId}`;
+    async function edit(who: SignedIn, project = projectId) {
+      const base = `/authoring/projects/${project}`;
       const access = await expectOk(await call(who, "GET", base + "/access"));
       const { ticket } = await expectOk(
         await call(who, "POST", base + "/collaboration-ticket", {
@@ -272,6 +280,20 @@ export async function startStack(web?: string) {
         closedWith: () => code,
         close: () => socket.close(),
         unsynced: () => Boolean(client.hasUnsyncedChanges),
+        /** Adds `count` pieces of footage to the end of the script. */
+        async addFootage(count: number) {
+          const { researchOccurrence } = await load(
+            "contracts/test/issue-367-fixture.ts",
+          );
+          client.change((value: { document: NarrationDocument }) => {
+            for (let n = 0; n < count; n++)
+              value.document.activeDraft.blocks.push({
+                ...researchOccurrence(900_000 + 2 * n),
+                orderKey: `z${String(n).padStart(4, "0")}`,
+              });
+          });
+          await client.whenSynced();
+        },
         type(text: string) {
           client.change((value: { document: NarrationDocument }) => {
             narration(value.document).text += text;
@@ -292,6 +314,14 @@ export async function startStack(web?: string) {
       call,
       edit,
       stop,
+      /** A project of this person's own, with a script, that nobody else is in. */
+      async addProject(who: SignedIn) {
+        const { id } = await expectOk(
+          await call(who, "POST", "/api/projects", { name: "Elsewhere" }),
+        );
+        await createScript(String(id), who);
+        return String(id);
+      },
       async savedText(who: SignedIn) {
         const saved = await expectOk(
           await call(who, "GET", `/authoring/projects/${projectId}/document`),

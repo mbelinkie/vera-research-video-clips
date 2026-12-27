@@ -814,9 +814,16 @@ describe("project Library API", () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0069_");
     const owner = await register("historical-creator");
-    const project = await owner.read("POST", "/api/projects", {
-      name: "Historical creators",
-    });
+    // Seeded: today's create needs a project state, which came later (0108).
+    const project = { id: randomUUID() };
+    await database.query(
+      "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Historical creators',$2,'shared','invitation_only')",
+      [project.id, owner.id],
+    );
+    await database.query(
+      "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'owner')",
+      [project.id, owner.id],
+    );
     const base = `/api/projects/${project.id}`;
     const historical = randomUUID();
     const article = randomUUID();

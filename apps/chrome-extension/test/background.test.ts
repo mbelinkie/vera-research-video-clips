@@ -316,7 +316,96 @@ describe("capture worker", () => {
     expect(draft.top).toMatchObject({ width: 2, height: 3 });
     expect(draft.passage).toMatchObject({ width: 2, height: 3 });
     expect(draft.articleText).toBe("Article text only");
+    expect(await readDraft(fixture, start, 100, "reloaded-document")).toEqual(
+      draft,
+    );
   }, 10_000);
+
+  it.each(["save", "cancel", "close", "expiry"])(
+    "retains a still only in the confirmation tab until %s",
+    async (end) => {
+      const fixture = createFixture();
+      await loadWorker(fixture.chrome);
+      const start = await runtimeMessage(
+        fixture,
+        { type: "vera.capture.start", kind: "still" },
+        { url: fixture.chrome.runtime.getURL("popup.html") },
+      );
+      expect(start.ok).toBe(true);
+      const draft = await readDraft(fixture, start, 100);
+      expect(draft.kind).toBe("still");
+      expect(await readDraft(fixture, start, 101, "another-tab")).toBeNull();
+      expect(await readDraft(fixture, start, 100, "reloaded")).toEqual(draft);
+      const url = fixture.chrome.windows.create.mock.calls[0][0].url;
+      const read = { type: "vera.capture.read", requestId: start.requestId };
+      expect(
+        await runtimeMessage(fixture, read, {
+          ...confirmationSender(url, 100, "reloaded"),
+          frameId: 1,
+        }),
+      ).toBeNull();
+      expect(
+        await runtimeMessage(
+          fixture,
+          read,
+          confirmationSender(url + "bad", 100, "reloaded"),
+        ),
+      ).toBeNull();
+      const message = {
+        type: "vera.capture.discard",
+        requestId: start.requestId,
+      };
+      expect(
+        await runtimeMessage(
+          fixture,
+          message,
+          confirmationSender(url, 101, "reloaded"),
+        ),
+      ).toBe(false);
+      expect(
+        await runtimeMessage(
+          fixture,
+          message,
+          confirmationSender(url, 100, "doc-1"),
+        ),
+      ).toBe(false);
+      expect(
+        await runtimeMessage(fixture, message, {
+          ...confirmationSender(url, 100, "reloaded"),
+          frameId: 1,
+        }),
+      ).toBe(false);
+      expect(
+        await runtimeMessage(
+          fixture,
+          message,
+          confirmationSender(url + "bad", 100, "reloaded"),
+        ),
+      ).toBe(false);
+      expect(
+        await runtimeMessage(
+          fixture,
+          { type: "vera.capture.keepalive", requestId: start.requestId },
+          confirmationSender(url, 100, "reloaded"),
+        ),
+      ).toBe(true);
+      if (end === "expiry") {
+        vi.useFakeTimers();
+        vi.setSystemTime(Date.now() + 120_001);
+      } else if (end === "close") {
+        fixture.chrome.tabs.onRemoved.dispatch(100);
+      } else {
+        expect(
+          await runtimeMessage(
+            fixture,
+            message,
+            confirmationSender(url, 100, "reloaded"),
+          ),
+        ).toBe(true);
+      }
+      expect(await readDraft(fixture, start, 100, "reloaded")).toBeNull();
+    },
+  );
 
   it("omits an unreachable page top but saves the passage and restores", async () => {
     const fixture = createFixture({

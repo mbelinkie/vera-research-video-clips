@@ -258,6 +258,14 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               exact: true,
             });
             await expect(group.locator("[data-mem-row]")).toHaveCount(6);
+            // Only a panel narrower than r7's 920px lets role and Withdraw wrap.
+            if (pending)
+              await expect(
+                panel
+                  .locator("div:has(> [data-mem-withdraw])")
+                  .filter({ visible: true })
+                  .first(),
+              ).toHaveCSS("flex-wrap", narrow ? "wrap" : "nowrap");
             const pane = panel.locator('[data-scroll="1"]');
             const footer = panel.locator("[data-otj]");
             const before = await pane.evaluate((el) => ({

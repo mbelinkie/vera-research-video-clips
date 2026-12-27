@@ -10,6 +10,7 @@ import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
+export * from "./library-import.js";
 export * from "./pdf.js";
 export * from "./page-capture.js";
 export * from "./saved-page.js";
@@ -912,11 +913,12 @@ export const RegisterUserRequestSchema = z.strictObject({
 
 /** One rule for a project's name, whether it is being created or renamed. */
 export const ProjectNameSchema = z.string().trim().min(1).max(160);
+const ProjectDescriptionSchema = z.string().trim().max(2_000);
 
 export const CreateProjectRequestSchema = z
   .object({
     name: ProjectNameSchema,
-    description: z.string().trim().max(2_000).default(""),
+    description: ProjectDescriptionSchema.default(""),
     kind: ProjectKindSchema.default("shared"),
     visibility: ProjectVisibilitySchema.optional(),
   })
@@ -1020,16 +1022,125 @@ export const ProjectSchema = z
   .object(ProjectShape)
   .superRefine(validateProjectKindVisibility);
 
+/** Catalog-owned release metadata, never accepted from the browser. */
+export const ReleaseVideoIdSchema = z.string().regex(/^[A-Za-z0-9_-]{11}$/u);
+export const ReleaseVideoSchema = z
+  .object({
+    videoId: ReleaseVideoIdSchema,
+    title: z.string().trim().min(1).max(1000),
+    publishedAt: UtcTimestampSchema,
+    metadataFetchedAt: UtcTimestampSchema,
+  })
+  .strict();
+export const ProjectReleaseSchema = z
+  .object({
+    markId: IdSchema,
+    revision: z.number().int().positive(),
+    markedBy: IdSchema,
+    markedAt: UtcTimestampSchema,
+    video: ReleaseVideoSchema.optional(),
+  })
+  .strict();
+const releaseCommandBase = z.object({
+  expectedRevision: z.number().int().nonnegative().max(2147483647),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+export const ProjectReleaseCommandSchema = z.discriminatedUnion("command", [
+  releaseCommandBase
+    .extend({
+      command: z.literal("mark"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("change-video"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase.extend({ command: z.literal("undo") }).strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("put-back"),
+      undoKey: releaseCommandBase.shape.idempotencyKey,
+    })
+    .strict(),
+]);
+export const ProjectReleaseReceiptSchema = z
+  .object({
+    projectId: IdSchema,
+    revision: z.number().int().positive(),
+    markId: IdSchema.optional(),
+  })
+  .strict();
+export type ReleaseVideo = z.infer<typeof ReleaseVideoSchema>;
+export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
+export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
+export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
     /** Present only when the project is not active. "closed" appears only in
      * the receipt of its deletion: nobody can read a deleted project. */
     state: z.enum(["archived", "closed"]).optional(),
+    releaseRevision: z.number().int().nonnegative().optional(),
+    release: ProjectReleaseSchema.optional(),
+    ownerDisplayName: UserSchema.shape.displayName.optional(),
+    archivedByDisplayName: UserSchema.shape.displayName.optional(),
+    archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);
+
+/** A decimal string preserves ordered PostgreSQL bigint watermarks exactly. */
+export const ShellActivityRevisionSchema = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,18})$/)
+  .refine(
+    (value) =>
+      value.length < 19 ||
+      (value.length === 19 && value <= "9223372036854775807"),
+  );
+export const ShellModeSchema = z.enum(["research", "authoring"]);
+export const OwnProjectShellStateSchema = z.strictObject({
+  lastMode: ShellModeSchema.nullable(),
+  researchSeenRevision: ShellActivityRevisionSchema.nullable(),
+  authoringSeenRevision: ShellActivityRevisionSchema.nullable(),
+});
+/** Internal verified mode-load receipt; HTTP must establish that the
+ * watermark came from the actually observed, committed content. */
+export const ObservedShellModeSchema = z.strictObject({
+  mode: ShellModeSchema,
+  admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  revision: ShellActivityRevisionSchema.nullable(),
+});
+/** The person's own home (#306). Null means the mode reports nothing yet. */
+export const OwnHomeStateSchema = z.strictObject({
+  authoringGated: z.boolean(),
+  /** What the creator's next project can't be called. Advisory: the server decides. */
+  ownProjectNames: z.array(z.string()),
+  projects: z.array(
+    z.strictObject({
+      projectId: IdSchema,
+      lastMode: ShellModeSchema.nullable(),
+      opensIn: ShellModeSchema,
+      researchUpdated: z.boolean(),
+      authoringUpdated: z.boolean().nullable(),
+    }),
+  ),
+});
+/** Research says it was opened; the front door says so for Authoring. */
+export const ProjectOpenedRequestSchema = z.strictObject({
+  mode: z.literal("research"),
+  admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
+});
+export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
+export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
+export type ShellMode = z.infer<typeof ShellModeSchema>;
+export type OwnProjectShellState = z.infer<typeof OwnProjectShellStateSchema>;
+export type ObservedShellMode = z.infer<typeof ObservedShellModeSchema>;
 
 export const ProjectMemberSchema = z.object({
   projectId: IdSchema,
@@ -1213,6 +1324,12 @@ export const RenameProjectRequestSchema = z
   })
   .strict();
 
+export const UpdateProjectDescriptionRequestSchema = z.strictObject({
+  description: ProjectDescriptionSchema,
+  expectedVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
 /** #286: archive, restore and delete all carry the same request. */
 export const ChangeProjectStateRequestSchema = z
   .object({
@@ -1245,6 +1362,10 @@ export const ProjectGovernanceEventSchema = z
       "project_archived",
       "project_restored",
       "project_closed",
+      "project_released",
+      "project_release_video_changed",
+      "project_release_undone",
+      "project_release_restored",
     ]),
     actorId: IdSchema,
     targetUserId: IdSchema.optional(),
@@ -5620,14 +5741,39 @@ export const AddEnglishSubtitlesRequestSchema = z.strictObject({
     .max(20 * 1024 * 1024),
 });
 
-export const ActiveTranscriptBundleSchema = z.object({
-  transcriptVersionId: IdSchema,
-  manifest: TranscriptManifestSchema,
-  manifestObject: FinalizedObjectSchema.extend({
-    type: z.literal("manifest"),
-  }),
-  downloads: z.array(TranscriptDownloadTargetSchema).min(2),
-});
+export const ActiveTranscriptBundleSchema = z
+  .object({
+    transcriptVersionId: IdSchema,
+    // Only a target-owned imported catalog version carries publication identity.
+    // The immutable manifest still names the original publication.
+    publication: z
+      .object({
+        projectId: IdSchema,
+        transcriptVersionId: IdSchema,
+        catalogProjectId: IdSchema,
+      })
+      .strict()
+      .optional(),
+    manifest: TranscriptManifestSchema,
+    manifestObject: FinalizedObjectSchema.extend({
+      type: z.literal("manifest"),
+    }),
+    downloads: z.array(TranscriptDownloadTargetSchema).min(2),
+  })
+  .superRefine((bundle, context) => {
+    if (
+      bundle.publication &&
+      (bundle.publication.projectId !== bundle.manifest.projectId ||
+        bundle.publication.transcriptVersionId !== bundle.manifest.id ||
+        bundle.publication.transcriptVersionId === bundle.transcriptVersionId)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Imported transcript publication identity does not match its manifest.",
+      });
+    }
+  });
 
 export const ProjectKeywordScanInputSnapshotSchema = z
   .object({
@@ -5644,8 +5790,11 @@ export const ProjectKeywordScanInputSnapshotSchema = z
       snapshot.job.attempt !== snapshot.attempt ||
       snapshot.transcript.transcriptVersionId !==
         snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.id !== snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.projectId !== snapshot.job.projectId ||
+      snapshot.transcript.manifest.id !==
+        (snapshot.transcript.publication?.transcriptVersionId ??
+          snapshot.job.transcriptVersionId) ||
+      (snapshot.transcript.publication?.catalogProjectId ??
+        snapshot.transcript.manifest.projectId) !== snapshot.job.projectId ||
       snapshot.transcript.manifest.catalogVideoId !==
         snapshot.job.projectVideoId
     ) {
@@ -7477,6 +7626,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** Stable for retries of one explicit batch submission. */
+    submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
   });
@@ -9958,6 +10109,9 @@ export const LoggedExportCanceledSchema = z
     }
   });
 
+/** The refusal code for an export whose project this person can no longer reach. */
+export const LoggedExportAccessEndedCode = "logged_export_access_ended";
+
 export const ProcessAcceptedLoggedExportRequestSchema = z
   .object({
     requestId: IdSchema,
@@ -10160,9 +10314,20 @@ export const WorkerUploadTranscriptArtifactRequestSchema = z
   })
   .strict();
 
+/** Why the free translator made this English although paid translation was
+ * chosen. */
+export const PaidTranslationMissedSchema = z.enum([
+  "monthly_limit_reached",
+  "paid_estimate_unavailable",
+  "paid_terms_changed",
+  "paid_approval_used",
+  "paid_translation_failed",
+]);
+
 export const WorkerFinalizeTranscriptRequestSchema =
   FinalizeTranscriptRequestSchema.extend({
     attempt: z.number().int().positive(),
+    paidTranslationMissed: PaidTranslationMissedSchema.optional(),
   });
 
 export const WorkerTranslateTranscriptRequestSchema = z
@@ -10341,6 +10506,9 @@ export type ChangeProjectStateRequest = z.infer<
 >;
 export type ProjectStateCommand = z.infer<typeof ProjectStateCommandSchema>;
 export type RenameProjectRequest = z.infer<typeof RenameProjectRequestSchema>;
+export type UpdateProjectDescriptionRequest = z.infer<
+  typeof UpdateProjectDescriptionRequestSchema
+>;
 export type ProjectGovernanceEvent = z.infer<
   typeof ProjectGovernanceEventSchema
 >;
@@ -11362,6 +11530,7 @@ export type WorkerCreateTranscriptUploadRequest = z.infer<
 export type WorkerUploadTranscriptArtifactRequest = z.infer<
   typeof WorkerUploadTranscriptArtifactRequestSchema
 >;
+export type PaidTranslationMissed = z.infer<typeof PaidTranslationMissedSchema>;
 export type WorkerFinalizeTranscriptRequest = z.infer<
   typeof WorkerFinalizeTranscriptRequestSchema
 >;

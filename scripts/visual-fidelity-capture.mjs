@@ -331,6 +331,8 @@ async function runStep(page, step, side, viewport) {
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
   else if (step.action === "select") await locator.selectOption(step.value);
+  else if (step.action === "wait")
+    await locator.waitFor({ state: "visible", timeout: 30_000 });
   return "done";
 }
 

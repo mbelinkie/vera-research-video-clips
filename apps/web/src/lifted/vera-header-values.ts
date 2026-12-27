@@ -92,7 +92,10 @@ const prevent = (event?: { preventDefault?: () => void }) =>
 export function headerControlReason(
   control: "authoring" | "view" | "gear" | "home",
   mounted: boolean,
+  /** The account's rollout gate (#306), with the approved design's words. */
+  authoringGated = false,
 ): string | undefined {
+  if (control === "authoring" && authoringGated) return "Not available yet";
   if (control === "authoring" || control === "view") return "Coming later";
   if (mounted) return undefined;
   return control === "gear"

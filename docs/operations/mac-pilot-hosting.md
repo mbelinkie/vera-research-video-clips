@@ -392,8 +392,12 @@ that journal, both releases and the named backup until recovery finishes.
   changes, stored bytes and work running at once. A project gets more than a
   person, so one member cannot use up a shared project, and only people who can
   write to a project count against it. Refusals answer 429, save nothing and say
-  when to retry. They cover Research's own changes and problem reports. Saving and
-  typing in Authoring do not count: Authoring has its own limits. All numbers are in `apps/cloud-api/src/usage-limits.ts`.
+  when to retry. One person has one allowance for Research and Authoring, over
+  all their browsers. In Authoring reads need a running place too; when a person
+  has none left, their next requests wait, up to 100, before any is refused.
+  Live typing is never refused: past 20 edits a second it is slowed. How much
+  Authoring stores as saved script versions is not counted yet.
+  All numbers are in `apps/cloud-api/src/usage-limits.ts`.
   Counters are in memory and restart with the API. They limit how fast storage
   grows, not its lifetime total; the disk guard stays the final stop.
 
@@ -567,13 +571,14 @@ provider transition deduplication is not an exactly-once phone guarantee.
 
 ### Planned downtime notice (TL1104 r2)
 
-Set optional `PILOT_NOTICE_ADMIN_SUBJECT` to the **full verified Cognito
-external subject** of the registered host administrator, not an email, raw
-UUID or project role. With it unset nobody may publish/remove the notice.
-The administrator's Account action opens Planned downtime notice. Enter
-the message and a future ISO timestamp with explicit offset or Z; the
-viewer sees a gold strip below the header. Dismissal is per browser
-session, user and revision; editing creates a new revision. Remove or
+Only the VERA Administrator, the account in `PILOT_PEOPLE_PRODUCER_SUBJECT`,
+may publish or remove the notice. With it unset nobody may. An earlier
+`PILOT_NOTICE_ADMIN_SUBJECT` setting is no longer read and can be deleted
+from `pilot.env`. The Administrator's Account action opens Planned downtime
+notice. Enter the message and a future ISO timestamp with explicit offset or
+Z; every signed-in person sees a gold strip below the header until they
+dismiss it. A dismissal belongs to the person and the revision, so it holds on
+every device; editing creates a new revision that everyone sees again. Remove or
 expiry hides it for everyone. The private durable
 `state/planned-downtime.json` survives release changes and normal reboot,
 but is not restored from old project backups. This is informational:

@@ -3,7 +3,9 @@ import { AuthenticationError } from "@research-video/auth";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import {
   LocalFileNativeSelectionPath,
+  PlannedDowntimeDismissalSchema,
   type AuthenticatedActor,
+  type PlannedDowntimeProjection,
   type User,
 } from "@research-video/contracts";
 import { z } from "zod";
@@ -16,13 +18,15 @@ import {
   type LoginAttemptStore,
 } from "./flow.ts";
 import {
-  LOGIN_COOKIE,
+  loginCookieName,
+  loginCookieNames,
   SESSION_COOKIE,
   MemorySessionStore,
   SIGNED_IN_MS,
   clearCookie,
   cookieHeader,
   readCookie,
+  surplusLoginCookies,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
@@ -47,11 +51,15 @@ export interface FrontDoorSessions {
   /** The Mac-only listener, which a tunnel can never reach. */
   readonly macOnly: boolean;
   find(request: FastifyRequest): Promise<FrontDoorSession | undefined>;
-  /** From memory alone, for page files that hold nobody's data and for signing
-   * out. It must never grant access. */
-  known(
-    request: FastifyRequest,
-  ): Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> | undefined;
+  /** From memory alone, for page files that hold nobody's data, for signing out,
+   * and for whose request this is before anything is checked (#890). It must
+   * never grant access. */
+  known(request: FastifyRequest):
+    | (Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> & {
+        /** The account, as `AuthenticatedActor.externalSubject` names it. */
+        subject: string;
+      })
+    | undefined;
   onEnd(listener: (key: string) => void): void;
   /** Ends this browser's session and clears its cookies. */
   signOut(
@@ -62,7 +70,12 @@ export interface FrontDoorSessions {
 
 export interface BrowserAuth {
   frontDoor: FrontDoorSessions;
-  routes(app: FastifyInstance, downtime?: PlannedDowntime): void;
+  routes(
+    app: FastifyInstance,
+    downtime?: PlannedDowntime,
+    /** Whether Authoring is closed to whoever asks (#306). */
+    authoringGated?: (request: FastifyRequest) => boolean,
+  ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -89,6 +102,14 @@ const forbidden = () =>
     statusCode: 403,
     code: "forbidden",
   });
+const revocationUnavailable = () =>
+  Object.assign(
+    new Error("VERA could not check your sign-in. Try again in a moment."),
+    {
+      statusCode: 503,
+      code: "signin_unavailable",
+    },
+  );
 const invalidCallback = () =>
   Object.assign(
     new Error("Sign-in could not be completed. Please try again."),
@@ -161,8 +182,18 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
     admittedId(cookieId(request), touch);
-  const admittedId = (id: string | undefined, touch: boolean) =>
-    sessions.get(id, touch, async (session) => {
+  const admittedId = (id: string | undefined, touch: boolean) => {
+    if (!id) return Promise.resolve(undefined);
+    const keyDigest = digestSecret(id);
+    return sessions.get(id, touch, async (session) => {
+      // A loaded vault entry is only a candidate for admission. Even a fresh
+      // cached access token cannot override an explicit durable logout.
+      try {
+        if (await options.catalog.isBrowserSessionRevoked(keyDigest))
+          return false;
+      } catch {
+        throw revocationUnavailable();
+      }
       const admission = await options.catalog.subjectAdmission(session.subject);
       if (
         session.revoked ||
@@ -177,6 +208,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       }
       return true;
     });
+  };
   const resolveSession = async (request: FastifyRequest) => {
     const session = await admittedSession(request);
     if (!session) throw AuthRejected();
@@ -192,11 +224,33 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     if (!user) throw AuthRejected();
     return { userId: user.id, externalSubject: session.subject };
   };
+  /** The notice, with whether this person has dismissed this very notice. */
+  const noticeFor = async (
+    downtime: PlannedDowntime,
+    actor: AuthenticatedActor,
+  ): Promise<PlannedDowntimeProjection> => {
+    const projection = await downtime.project(actor);
+    const revision = projection.notice?.revision;
+    return revision &&
+      (await options.catalog.hasOwnDowntimeDismissal(actor, revision))
+      ? { ...projection, dismissedRevision: revision }
+      : projection;
+  };
   const signOut = async (request: FastifyRequest, reply: FastifyReply) => {
-    await sessions.invalidate(cookieId(request));
+    const id = cookieId(request);
+    // Record the fence before invalidating memory or clearing the cookie.
+    // If the catalog fails, retain the session and CSRF for a safe retry.
+    if (id) {
+      try {
+        await options.catalog.revokeBrowserSession(digestSecret(id));
+      } catch {
+        throw revocationUnavailable();
+      }
+    }
+    await sessions.invalidate(id);
     reply.header("set-cookie", [
       clearCookie(SESSION_COOKIE),
-      clearCookie(LOGIN_COOKIE),
+      ...loginCookieNames(request.headers.cookie).map(clearCookie),
     ]);
     return { logoutUrl: options.provider.logoutUrl() };
   };
@@ -286,7 +340,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime) {
+    routes(app, downtime, authoringGated) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
         if (
@@ -321,10 +375,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const admissionClock = await options.catalog.pilotAdmissionClock();
         const login = beginLogin(now(), query.returnTo);
         await attempts.put({ ...login.pending, admissionClock });
-        reply.header(
-          "set-cookie",
-          cookieHeader(LOGIN_COOKIE, login.browserBinding, 300),
-        );
+        reply.header("set-cookie", [
+          cookieHeader(loginCookieName(login.state), login.browserBinding, 300),
+          ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+        ]);
         return reply.code(303).redirect(
           options.provider.authorizeUrl({
             state: login.state,
@@ -334,8 +388,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
       });
       app.get("/auth/callback", async (request, reply) => {
-        // Clear transaction binding on *every* callback result, including failures.
-        reply.header("set-cookie", clearCookie(LOGIN_COOKIE));
+        // Only a well-formed state identifies a binding to clear. Even a
+        // malformed code or failed exchange must not clear another flow.
+        const stateSchema = z.string().regex(/^[\w-]{43}$/u);
+        const state = z.object({ state: stateSchema }).safeParse(request.query);
+        if (state.success)
+          reply.header(
+            "set-cookie",
+            clearCookie(loginCookieName(state.data.state)),
+          );
         const refuse = () => {
           // This fixed presentation hint grants no authority. Preserve the JSON
           // contract for API clients; never reflect code, state or returnTo.
@@ -350,7 +411,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const query = z
           .object({
             code: z.string().min(1).max(4096),
-            state: z.string().regex(/^[\w-]{43}$/u),
+            state: stateSchema,
           })
           .safeParse(request.query);
         if (!query.success) return refuse();
@@ -360,7 +421,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           !matchesCallback(
             pending,
             query.data.state,
-            readCookie(request.headers.cookie, LOGIN_COOKIE),
+            readCookie(
+              request.headers.cookie,
+              loginCookieName(query.data.state),
+            ),
             now(),
           )
         )
@@ -412,14 +476,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             throw error;
           }
           await sessions.flush();
-          reply.header("set-cookie", [
-            clearCookie(LOGIN_COOKIE),
+          reply.header(
+            "set-cookie",
             cookieHeader(
               SESSION_COOKIE,
               id,
               Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
             ),
-          ]);
+          );
           return reply.code(303).redirect(pending.returnTo);
         } catch {
           return refuse();
@@ -446,9 +510,12 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 }),
               }
             : {}),
+          ...(user && authoringGated
+            ? { authoringGated: authoringGated(request) }
+            : {}),
           ...(user && downtime
             ? {
-                plannedDowntime: await downtime.project({
+                plannedDowntime: await noticeFor(downtime, {
                   userId: user.id,
                   externalSubject: session.subject,
                 }),
@@ -463,6 +530,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         app.delete("/api/planned-downtime", async (request) =>
           downtime.remove(await noticeActor(request)),
         );
+        app.post("/api/planned-downtime/dismissal", async (request) => {
+          const actor = await noticeActor(request);
+          const { revision } = PlannedDowntimeDismissalSchema.parse(
+            request.body,
+          );
+          // A late click on a strip that was replaced dismisses nothing.
+          const { notice } = await downtime.project(actor);
+          if (notice?.revision === revision)
+            await options.catalog.dismissOwnDowntimeNotice(actor, revision);
+          return noticeFor(downtime, actor);
+        });
       }
       app.post("/auth/logout", signOut);
     },

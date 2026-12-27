@@ -160,3 +160,23 @@ export async function savePlannedDowntime(
     throw new Error("Unable to update planned downtime. Try again.");
   return (await response.json()) as PlannedDowntimeProjection;
 }
+
+/** This person has seen this notice. It stays up for everyone else (#306). */
+export async function dismissPlannedDowntime(
+  revision: string,
+  auth: Parameters<typeof cloudFetch>[2],
+): Promise<PlannedDowntimeProjection> {
+  const response = await cloudFetch(
+    "/cloud-api/api/planned-downtime/dismissal",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision }),
+      // Someone may dismiss it and reload or leave at once.
+      keepalive: true,
+    },
+    auth,
+  );
+  if (!response.ok) throw new Error("Unable to dismiss the notice.");
+  return (await response.json()) as PlannedDowntimeProjection;
+}

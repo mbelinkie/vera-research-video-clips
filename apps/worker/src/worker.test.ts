@@ -259,35 +259,47 @@ describe("claiming transcription worker", () => {
     [
       "paid_service_not_allowed",
       "This project does not allow this paid service for your role.",
+      true,
     ],
     [
       "monthly_limit_reached",
       "This project's monthly limit for paid services is reached. Use the free local route instead.",
+      true,
     ],
     [
       "paid_estimate_unavailable",
       "The paid service estimate is unavailable. Use the free local route instead.",
+      true,
     ],
     [
       "paid_estimate_rose",
       "The estimate is now above the approved maximum. Ask a Producer again.",
+      false,
     ],
     [
       "paid_approval_used",
       "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
+      false,
     ],
     [
       "cloud_transcription_failed",
       "The paid transcription service could not transcribe this source. Use the free local route instead.",
+      false,
+    ],
+    [
+      "paid_terms_changed",
+      "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
+      false,
     ],
   ] as const)(
-    "records %s as a safe nonretryable failure",
-    async (code, message) => {
+    // Retry is offered only where the project itself can lift the refusal.
+    "records %s safely, and only a refusal the project can lift is retryable",
+    async (code, message, retryable) => {
       const api = controlPlane();
       const worker = new ClaimingTranscriptionWorker(api, async () => {
         throw Object.assign(new Error("private fixture detail"), {
           code,
-          retryable: true,
+          retryable: !retryable,
           details: { remainingMicros: 123, private: "secret" },
         });
       });
@@ -296,7 +308,7 @@ describe("claiming transcription worker", () => {
         attempt: 1,
         code,
         message,
-        retryable: false,
+        retryable,
       });
     },
   );

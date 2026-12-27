@@ -818,24 +818,29 @@ chromeApi().commands.onCommand.addListener((command) => {
   );
 });
 
-function confirmationRecord(id, sender) {
+function confirmationRecord(id, sender, reload = false) {
   const record = pendingKey(id) ? pending.get(id) : undefined;
   const tabId = sender?.tab?.id;
   if (
     !record ||
-    Date.now() > record.expiresAt ||
+    Date.now() >= record.expiresAt ||
     sender?.frameId !== 0 ||
     tabId === undefined ||
     (record.confirmTabId !== null && tabId !== record.confirmTabId) ||
     sender.url !== record.expectedUrl
   )
     return undefined;
-  if (record.documentId && sender.documentId !== record.documentId)
+  // A reload replaces the document, not the confirmation tab. Keep the
+  // stricter document binding for YouTube's deferred source sampling.
+  const reloaded = reload && record.payload.kind !== "youtube";
+  if (record.documentId && sender.documentId !== record.documentId && !reloaded)
     return undefined;
   if (record.confirmTabId === null) record.confirmTabId = tabId;
-  if (record.documentId === null && typeof sender.documentId === "string")
+  if (
+    (record.documentId === null || reloaded) &&
+    typeof sender.documentId === "string"
+  )
     record.documentId = sender.documentId;
-  if (record.sampleContext) void persistYouTubeRecord(record);
   return record;
 }
 
@@ -857,6 +862,7 @@ async function sampleYouTube(requestIdValue, sender) {
   const record = confirmationRecord(requestIdValue, sender);
   if (!record || record.payload.kind !== "youtube" || !record.sampleContext)
     return { ok: false, error: YOUTUBE_TIME_UNAVAILABLE };
+  void persistYouTubeRecord(record);
   if (record.sampleResult) return record.sampleResult;
   if (!record.documentId || !record.sampleContext.documentId)
     return { ok: false, error: YOUTUBE_TIME_UNAVAILABLE };
@@ -949,20 +955,34 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     void sampleYouTube(message.requestId, sender).then(sendResponse);
     return true;
   }
+  if (message.type === "vera.capture.keepalive") {
+    sendResponse(Boolean(confirmationRecord(message.requestId, sender)));
+    return false;
+  }
+  if (message.type === "vera.capture.discard") {
+    void (async () => {
+      const id = message.requestId;
+      await restoreYouTubeRecord(id);
+      const record = confirmationRecord(id, sender);
+      if (!record) return sendResponse(false);
+      clearTimeout(record.timer);
+      pending.delete(id);
+      if (record.sampleContext) await forgetYouTubeRecord(id);
+      sendResponse(true);
+    })();
+    return true;
+  }
   if (message.type !== "vera.capture.read") return undefined;
 
   const id = message.requestId;
   void (async () => {
     await restoreYouTubeRecord(id);
-    const record = confirmationRecord(id, sender);
+    const record = confirmationRecord(id, sender, true);
     if (!record) {
       sendResponse(null);
       return;
     }
-    if (record.payload.kind !== "youtube") {
-      pending.delete(id);
-      clearTimeout(record.timer);
-    }
+    if (record.sampleContext) void persistYouTubeRecord(record);
     sendResponse(record.payload);
   })();
   return true;

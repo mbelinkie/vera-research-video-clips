@@ -170,7 +170,7 @@ it("enforces a live account permission across project roles, with the configured
     await database.exec(
       await readFile(
         new URL(
-          "../../db-cloud/migrations/0110_project_creation_permission.sql",
+          "../../db-cloud/migrations/0119_project_creation_permission.sql",
           import.meta.url,
         ),
         "utf8",

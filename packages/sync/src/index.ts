@@ -199,7 +199,7 @@ export class VerifiedTranscriptCache {
            AND sync_state = 'verified'`,
       )
       .get(
-        bundle.manifest.projectId,
+        bundle.publication?.catalogProjectId ?? bundle.manifest.projectId,
         bundle.manifest.catalogVideoId,
         bundle.transcriptVersionId,
       ) as { cache_path: string; manifest_sha256: string } | undefined;
@@ -215,7 +215,7 @@ export class VerifiedTranscriptCache {
            WHERE project_id = ? AND video_id = ? AND transcript_version_id = ?`,
         )
         .run(
-          bundle.manifest.projectId,
+          bundle.publication?.catalogProjectId ?? bundle.manifest.projectId,
           bundle.manifest.catalogVideoId,
           bundle.transcriptVersionId,
         );
@@ -231,7 +231,7 @@ export class VerifiedTranscriptCache {
     );
     const parent = join(
       this.rootDirectory,
-      manifest.projectId,
+      bundle.publication?.catalogProjectId ?? manifest.projectId,
       manifest.catalogVideoId,
     );
     const destination = join(parent, bundle.transcriptVersionId);
@@ -284,21 +284,25 @@ export class VerifiedTranscriptCache {
         .prepare(
           `INSERT INTO verified_transcript_cache
              (project_id, video_id, transcript_version_id, manifest_sha256,
-              cache_path, sync_state, server_version, verified_at)
-           VALUES (?, ?, ?, ?, ?, 'verified', 1, ?)
+              cache_path, sync_state, server_version, verified_at, published_project_id, published_version_id)
+           VALUES (?, ?, ?, ?, ?, 'verified', 1, ?, ?, ?)
            ON CONFLICT (project_id, video_id, transcript_version_id) DO UPDATE SET
              manifest_sha256 = excluded.manifest_sha256,
              cache_path = excluded.cache_path,
              sync_state = 'verified',
-             verified_at = excluded.verified_at`,
+             verified_at = excluded.verified_at,
+             published_project_id = excluded.published_project_id,
+             published_version_id = excluded.published_version_id`,
         )
         .run(
-          manifest.projectId,
+          bundle.publication?.catalogProjectId ?? manifest.projectId,
           manifest.catalogVideoId,
           bundle.transcriptVersionId,
           manifestObject.sha256,
           destination,
           this.now().toISOString(),
+          bundle.publication?.projectId ?? null,
+          bundle.publication?.transcriptVersionId ?? null,
         );
       return destination;
     } catch (error) {
@@ -313,7 +317,9 @@ export class VerifiedTranscriptCache {
   }): void {
     if (!input.authorizationScopeSha256) return;
     this.authorizations.authorize({
-      projectId: input.resolution.bundle.manifest.projectId,
+      projectId:
+        input.resolution.bundle.publication?.catalogProjectId ??
+        input.resolution.bundle.manifest.projectId,
       catalogVideoId: input.resolution.bundle.manifest.catalogVideoId,
       transcriptVersionId: input.resolution.bundle.transcriptVersionId,
       authorizationScopeSha256: input.authorizationScopeSha256,
@@ -328,7 +334,7 @@ export class VerifiedTranscriptCache {
     const row = this.database
       .prepare(
         `SELECT cache.cache_path, cache.manifest_sha256,
-                cache.transcript_version_id
+                cache.transcript_version_id, cache.published_project_id, cache.published_version_id
          FROM verified_transcript_cache cache
          JOIN verified_transcript_cache_authorizations authorization
            ON authorization.project_id = cache.project_id
@@ -349,6 +355,8 @@ export class VerifiedTranscriptCache {
           cache_path: string;
           manifest_sha256: string;
           transcript_version_id: string;
+          published_project_id: string | null;
+          published_version_id: string | null;
         }
       | undefined;
     if (!row) throw new OfflineTranscriptUnavailableError();
@@ -366,8 +374,11 @@ export class VerifiedTranscriptCache {
         JSON.parse(manifestBytes.toString("utf8")),
       );
       if (
-        manifest.id !== row.transcript_version_id ||
-        manifest.projectId !== input.projectId ||
+        (row.published_project_id == null) !==
+          (row.published_version_id == null) ||
+        manifest.id !==
+          (row.published_version_id ?? row.transcript_version_id) ||
+        manifest.projectId !== (row.published_project_id ?? input.projectId) ||
         manifest.catalogVideoId !== input.catalogVideoId
       ) {
         throw new LocalCacheIntegrityError("Cached manifest identity changed.");
@@ -393,7 +404,19 @@ export class VerifiedTranscriptCache {
         }
       }
       return {
-        bundle: { transcriptVersionId: manifest.id, manifest },
+        bundle: {
+          transcriptVersionId: row.transcript_version_id,
+          manifest,
+          ...(row.published_project_id && row.published_version_id
+            ? {
+                publication: {
+                  projectId: row.published_project_id,
+                  transcriptVersionId: row.published_version_id,
+                  catalogProjectId: input.projectId,
+                },
+              }
+            : {}),
+        },
         cachePath,
       };
     } catch (error) {
@@ -484,7 +507,12 @@ export class VerifiedTranscriptCache {
 
   private assertBundleBinding(bundle: ActiveTranscriptBundle): void {
     const { manifest, manifestObject, downloads } = bundle;
-    if (bundle.transcriptVersionId !== manifest.id) {
+    if (
+      (bundle.publication?.transcriptVersionId ??
+        bundle.transcriptVersionId) !== manifest.id ||
+      (bundle.publication?.projectId ?? manifest.projectId) !==
+        manifest.projectId
+    ) {
       throw new LocalCacheIntegrityError(
         "Active transcript version does not match its manifest.",
       );
@@ -553,7 +581,7 @@ export type TranscriptResolution = {
  */
 export type ResolvedTranscriptBundle = Pick<
   ActiveTranscriptBundle,
-  "transcriptVersionId" | "manifest"
+  "transcriptVersionId" | "manifest" | "publication"
 > &
   Partial<Pick<ActiveTranscriptBundle, "manifestObject" | "downloads">>;
 
@@ -581,6 +609,15 @@ export class SharedFirstTranscriptResolver {
         projectId,
         catalogVideoId,
       );
+      if (
+        (bundle.publication?.catalogProjectId ?? bundle.manifest.projectId) !==
+          projectId ||
+        bundle.manifest.catalogVideoId !== catalogVideoId
+      ) {
+        throw new LocalCacheIntegrityError(
+          "Active transcript does not match the requested catalog identity.",
+        );
+      }
       const existing = this.cache.findVerified(bundle);
       if (existing) {
         return {
@@ -815,7 +852,9 @@ export class CachedTranscriptDocumentReader {
     transcript: NormalizedTranscript,
   ): void {
     this.index.replace({
-      projectId: resolution.bundle.manifest.projectId,
+      projectId:
+        resolution.bundle.publication?.catalogProjectId ??
+        resolution.bundle.manifest.projectId,
       catalogVideoId: resolution.bundle.manifest.catalogVideoId,
       transcriptVersionId: resolution.bundle.transcriptVersionId,
       transcript,
@@ -877,9 +916,13 @@ export function readVerifiedLoggedClipTracks(input: {
     );
   }
   if (
-    manifest.id !== bundle.transcriptVersionId ||
+    manifest.id !==
+      (bundle.publication?.transcriptVersionId ?? bundle.transcriptVersionId) ||
+    manifest.projectId !==
+      (bundle.publication?.projectId ?? manifest.projectId) ||
     !isDeepStrictEqual(manifest, bundle.manifest) ||
-    manifest.projectId !== clip.projectId ||
+    (bundle.publication?.catalogProjectId ?? manifest.projectId) !==
+      clip.projectId ||
     manifest.catalogVideoId !== clip.catalogVideoId ||
     manifest.videoId !== clip.video.youtubeVideoId ||
     (clip.video.sourceLanguage !== undefined &&
@@ -960,7 +1003,7 @@ export function readVerifiedLoggedClipTracks(input: {
   return {
     english,
     ...(original ? { original } : {}),
-    transcriptVersionId: manifest.id,
+    transcriptVersionId: bundle.transcriptVersionId,
   };
 }
 
