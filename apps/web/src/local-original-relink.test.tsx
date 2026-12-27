@@ -7,6 +7,7 @@ import {
   localFilePath,
   useLocalOriginal,
 } from "./local-file-player.tsx";
+import { deferredResponse } from "./test-support/render-panel.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,7 +32,7 @@ it.each(["available", "relink_required"] as const)(
     vi.stubGlobal("document", document);
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
-    const freshCheck = Promise.withResolvers<Response>();
+    const freshCheck = deferredResponse();
     const request = vi
       .fn<() => Promise<Response>>()
       .mockImplementationOnce(async () =>
