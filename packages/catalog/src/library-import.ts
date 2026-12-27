@@ -20,12 +20,17 @@ import {
   copySourceEvidence,
   preparePdfQuoteCopy,
   copyItemEvidence,
+  type CaptureCopyBudget,
 } from "./library-import-evidence.ts";
 import { readLibraryItemRow } from "./library-queries.ts";
 import {
   CatalogIdempotencyConflictError,
   CatalogInvalidRequestError,
 } from "./index.ts";
+
+// A batch can copy up to 500 selected items, plus this many historical
+// capture receipts and their asset rows across all selected sources and items.
+const maxCaptureRowsPerImport = 500;
 
 type Session = Pick<SqlDatabase, "query">;
 type Row = Record<string, unknown>;
@@ -86,6 +91,7 @@ async function attachSource(
   now: string,
   legacy: boolean,
   scanKeywords: KeywordScan,
+  captures: CaptureCopyBudget,
 ): Promise<string> {
   const source = (
     await tx.query<Row>(
@@ -198,7 +204,15 @@ async function attachSource(
       [target, targetId, video ?? null, now, actorId, origin, sourceId],
     );
     if (inserted.rows.length)
-      await copySourceEvidence(tx, origin, sourceId, target, targetId, actorId);
+      await copySourceEvidence(
+        tx,
+        origin,
+        sourceId,
+        target,
+        targetId,
+        actorId,
+        captures,
+      );
   }
   if (video) {
     if (targetId !== video)
@@ -318,6 +332,7 @@ async function copyRecord(
   actor: AuthenticatedActor,
   now: string,
   readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
+  captures: CaptureCopyBudget,
 ) {
   const original = (await readLibraryItemRow(tx, origin, item.id)).item;
   if (item.legacy) {
@@ -398,6 +413,7 @@ async function copyRecord(
       targetId,
       actor.userId,
       now,
+      captures,
     );
   }
   await addTopics(tx, item.legacy, target, targetId, original.topics, now);
@@ -413,6 +429,7 @@ export async function importLibraryRecords(
   authorizeLocked: (projectId: string) => Promise<void>,
   readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
   scanKeywords: KeywordScan,
+  chargeWrites?: (records: number) => void,
 ): Promise<LibraryImportReceipt> {
   const request = LibraryImportRequestSchema.parse(input);
   const target = targetProjectId.toLowerCase();
@@ -442,6 +459,11 @@ export async function importLibraryRecords(
       );
     return LibraryImportReceiptSchema.parse(replay.receipt);
   }
+  chargeWrites?.(canonical.items.length);
+  const captures: CaptureCopyBudget = {
+    remaining: maxCaptureRowsPerImport,
+    chargeWrites,
+  };
   const name = (
     await tx.query<{ name: string }>(
       "SELECT name FROM projects WHERE id=$1 FOR SHARE",
@@ -499,6 +521,7 @@ export async function importLibraryRecords(
         now,
         item.legacy,
         scanKeywords,
+        captures,
       );
       attached.set(item.sourceId, sourceId);
     }
@@ -513,6 +536,7 @@ export async function importLibraryRecords(
       actor,
       now,
       readClip,
+      captures,
     );
     await tx.query(
       `INSERT INTO library_import_provenance(project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,imported_by,imported_at,operation_id)

@@ -254,6 +254,7 @@ import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
   localFilesUnavailableInPilot,
@@ -275,6 +276,7 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  libraryImportRoute,
   mediaSlots,
   onWorkEnd,
   trackRequestWork,
@@ -477,7 +479,9 @@ export function createCloudApi(
   trackRequestWork(
     app,
     usage,
-    dependencies?.authoring ? isAuthoringRead : undefined,
+    (request) =>
+      isSavedPageDownload(request) ||
+      (dependencies?.authoring !== undefined && isAuthoringRead(request)),
   );
   // Nor may one person's queue for that lease be everybody's queue (#890).
   if (usage && dependencies?.authoring)
@@ -3017,17 +3021,15 @@ export function createCloudApi(
     );
   });
 
-  app.post(
-    "/api/projects/:projectId/library/imports",
-    async (request, reply) => {
-      const { projectId } = IdParamsSchema.parse(request.params);
-      const actor = await authenticate(request);
-      const input = LibraryImportRequestSchema.parse(request.body);
-      usage?.countBulkWrite(request, input.items.length);
-      reply.header("cache-control", "private, no-store");
-      return catalog.importLibrary(actor, projectId, input);
-    },
-  );
+  app.post(libraryImportRoute, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    const input = LibraryImportRequestSchema.parse(request.body);
+    reply.header("cache-control", "private, no-store");
+    return catalog.importLibrary(actor, projectId, input, (records) =>
+      usage?.chargeLibraryImport(request, records),
+    );
+  });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
