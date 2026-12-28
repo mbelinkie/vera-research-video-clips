@@ -1242,10 +1242,16 @@ const RESEARCH_CHANGES = `(
     JOIN sync_events edit ON edit.project_id=clip.project_id AND edit.entity_id=clip.id
       AND edit.server_version=clip.editorial_version AND edit.event_type='clip_candidate.updated'
     WHERE clip.project_id=p.id GROUP BY 1
-  UNION ALL SELECT (edit.payload->>'editorId')::uuid, max(edit.created_at)
-    FROM sync_events edit WHERE edit.project_id=p.id
-      AND edit.event_type='clip_candidate.range_revised'
-      AND edit.payload->>'editorId' IS NOT NULL GROUP BY 1
+  -- A later manual edit replaces the earlier one; timing does not.
+  UNION ALL SELECT latest.actor, max(latest.created_at)
+    FROM (
+      SELECT DISTINCT ON (edit.entity_id)
+        (edit.payload->>'editorId')::uuid AS actor, edit.created_at
+      FROM sync_events edit WHERE edit.project_id=p.id
+        AND edit.event_type='clip_candidate.range_revised'
+        AND edit.payload->>'editorId' IS NOT NULL
+      ORDER BY edit.entity_id, edit.server_version DESC
+    ) latest GROUP BY 1
   -- Older range events have no editorId. Only a completed timing job on
   -- this video can have tightened a transcript range.
   UNION ALL SELECT range_revised_by, max(range_revised_at)

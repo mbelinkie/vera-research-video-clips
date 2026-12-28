@@ -430,58 +430,76 @@ describe("word timing after captions", () => {
     });
   });
 
-  it("credits a manual clip range saved while word timing is queued", async () => {
-    const f = await fixture();
-    const { project, catalog, worker } = f;
-    const editor = { userId: randomUUID(), externalSubject: "fixture:editor" };
-    await catalog.registerUser(editor, "Editor");
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      worker,
-      project.id,
-      editor.userId,
-      "editor",
-    );
+  it.each(["player", "transcript"] as const)(
+    "credits a manual %s range saved while word timing is queued",
+    async (kind) => {
+      const f = await fixture();
+      const { project, catalog, worker } = f;
+      const editor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:editor",
+      };
+      await catalog.registerUser(editor, "Editor");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        worker,
+        project.id,
+        editor.userId,
+        "editor",
+      );
 
-    await f.publishCaptions();
-    const logged = await catalog.createHostedClipCandidate(
-      worker,
-      project.id,
-      await clipFrom(f, 1),
-    );
-    expect(await f.status()).toMatchObject({ state: "pending" });
-    const revised = await catalog.reviseClipRange(
-      editor,
-      project.id,
-      logged.id,
-      {
-        expectedVersion: logged.version,
-        selection: {
-          selectionType: "player_time_range",
-          origin: "manual_player",
-          speechStatus: "speech",
-          sourceStartMs: 250,
-          sourceEndMs: 1_500,
-          exportStartMs: 250,
-          exportEndMs: 1_500,
+      await f.publishCaptions();
+      const logged = await catalog.createHostedClipCandidate(
+        worker,
+        project.id,
+        await clipFrom(f, 1),
+      );
+      expect(await f.status()).toMatchObject({ state: "pending" });
+      const words = (await clipFrom(f, 0)).clip;
+      f.advance(1_000);
+      const revised = await catalog.reviseClipRange(
+        editor,
+        project.id,
+        logged.id,
+        {
+          expectedVersion: logged.version,
+          ...(kind === "transcript"
+            ? {
+                selection: words.selection,
+                languageEvidence: words.languageEvidence,
+              }
+            : {
+                selection: {
+                  selectionType: "player_time_range",
+                  origin: "manual_player",
+                  speechStatus: "speech",
+                  sourceStartMs: 250,
+                  sourceEndMs: 1_500,
+                  exportStartMs: 250,
+                  exportEndMs: 1_500,
+                },
+              }),
         },
-      },
-    );
-    const home = async () =>
-      (await catalog.getOwnHomeState(worker, true)).projects[0];
-    const change = {
-      researchUpdated: true,
-      researchLastChange: {
-        who: "member",
-        name: "Editor",
-        at: revised.updatedAt,
-      },
-    };
-    expect(await home()).toMatchObject(change);
-    f.advance(60_000);
-    expect(await time(f)).toEqual({ outcome: "published" });
-    expect(await home()).toMatchObject(change);
-  });
+      );
+      const home = async () =>
+        (await catalog.getOwnHomeState(worker, true)).projects[0];
+      const change = {
+        researchUpdated: true,
+        researchLastChange: {
+          who: "member",
+          name: "Editor",
+          at: revised.updatedAt,
+        },
+      };
+      expect(await home()).toMatchObject(change);
+      f.advance(60_000);
+      expect(await time(f)).toEqual({ outcome: "published" });
+      expect(await home()).toMatchObject(change);
+      expect((await clip(f, logged.id)).rangeRevision).toBe(
+        kind === "transcript" ? 3 : 2,
+      );
+    },
+  );
 
   it("leaves alone clips whose range was set, exported or not measured", async () => {
     const f = await fixture();

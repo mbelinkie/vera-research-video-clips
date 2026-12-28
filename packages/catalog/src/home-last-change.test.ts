@@ -342,3 +342,21 @@ it("1103 names the editor of a Library item and of a saved page", async () => {
   expect(await home(alice)).toEqual([true, by("Carol", grouped.at)]);
   expect(await home(bob)).toEqual([true, by("Carol", grouped.at)]);
 });
+
+it("only the latest manual range per clip counts as a Home update", async () => {
+  const { done: clip } = await logClip(alice);
+  await open(alice);
+  const prior = await act(() =>
+    catalog.reviseClipRange(bob, project, clip.id, {
+      expectedVersion: clip.version,
+      selection: { ...range, exportEndMs: 13_000 },
+    }),
+  );
+  const current = await act(() =>
+    catalog.reviseClipRange(alice, project, clip.id, {
+      expectedVersion: prior.done.version,
+      selection: { ...range, exportEndMs: 14_000 },
+    }),
+  );
+  expect(await home(alice)).toEqual([false, { who: "you", at: current.at }]);
+});
