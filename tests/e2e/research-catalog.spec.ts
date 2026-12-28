@@ -10718,9 +10718,15 @@ test("1006 the project's Text size still sets the transcript's words", async ({
   }
 });
 
-test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach", async ({
-  page,
-}) => {
+// DOM snapshots walk the entire transcript for each mouse action and add
+// browser work to the measured frames. Keep the action trace and screenshots.
+const soundPerformanceTest = test.extend({
+  trace: { mode: "retain-on-failure", snapshots: false },
+});
+
+const halfHourSoundTitle =
+  "1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach";
+soundPerformanceTest(halfHourSoundTitle, async ({ page }) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   const recording = generatedAudio(1800);

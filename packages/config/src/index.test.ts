@@ -402,6 +402,30 @@ describe("browser BFF configuration boundary", () => {
       }),
     ).toThrow("browser sign-in");
   });
+  it("configures the private Research listener only on its own opt-in port", () => {
+    const frontDoor = {
+      ...valid,
+      AUTHORING_PORT: "43310",
+      AUTHORING_FRONT_DOOR_SECRET_FILE: "/private/front-door.secret",
+    };
+    expect(loadConfig(frontDoor).authoringResearchPort).toBeUndefined();
+    expect(
+      loadConfig({ ...frontDoor, AUTHORING_RESEARCH_PORT: "43320" })
+        .authoringResearchPort,
+    ).toBe(43_320);
+    expect(() =>
+      loadConfig({ ...valid, AUTHORING_RESEARCH_PORT: "43320" }),
+    ).toThrow("requires AUTHORING_PORT");
+    for (const port of [
+      100,
+      43_310,
+      loadConfig(valid).cloudApiPort,
+      loadConfig(valid).operatorPort,
+    ])
+      expect(() =>
+        loadConfig({ ...frontDoor, AUTHORING_RESEARCH_PORT: String(port) }),
+      ).toThrow();
+  });
   it("requires Cloudflare Access verification for a friend-facing pilot", () => {
     const withoutAccess: Record<string, string> = { ...valid };
     delete withoutAccess.CF_ACCESS_TEAM_DOMAIN;

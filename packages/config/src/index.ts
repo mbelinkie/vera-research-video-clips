@@ -74,6 +74,8 @@ export const AppConfigSchema = z
     cloudApiPort: PortSchema,
     /** #287: Authoring's loopback port. Absent, no Authoring address is served. */
     authoringPort: PortSchema.optional(),
+    /** #2055: Research's separate, opt-in listener for Authoring. */
+    authoringResearchPort: PortSchema.min(1_024).optional(),
     authoringFrontDoorSecretFile: z
       .string()
       .refine((path) => isAbsolute(path) && !path.includes("\0"))
@@ -293,6 +295,24 @@ export const AppConfigSchema = z
         )
       )
         reject("authoringPort", "AUTHORING_PORT must be Authoring's own port");
+    }
+    if (config.authoringResearchPort !== undefined) {
+      if (config.authoringPort === undefined)
+        reject(
+          "authoringResearchPort",
+          "AUTHORING_RESEARCH_PORT requires AUTHORING_PORT",
+        );
+      if (
+        [
+          config.cloudApiPort,
+          config.operatorPort,
+          config.authoringPort,
+        ].includes(config.authoringResearchPort)
+      )
+        reject(
+          "authoringResearchPort",
+          "AUTHORING_RESEARCH_PORT must be a separate port",
+        );
     }
     if (config.operatorPort === config.cloudApiPort)
       reject("operatorPort", "OPERATOR_PORT must differ from CLOUD_API_PORT");
@@ -727,6 +747,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.BROWSER_SESSION_ABSOLUTE_MS ?? BROWSER_SESSION_MAX_MS,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
     authoringPort: env.AUTHORING_PORT,
+    authoringResearchPort: env.AUTHORING_RESEARCH_PORT,
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
     // Anything but the exact word leaves it off.
     authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",
