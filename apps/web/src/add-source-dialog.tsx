@@ -1,3 +1,4 @@
+import "./source-screen-styles.ts";
 import {
   describeOff,
   offReason,
@@ -25,8 +26,6 @@ import {
 } from "react";
 import { isTypedWord, normalizeYouTubeUrl } from "@research-video/providers";
 import {
-  LibraryItemSchema,
-  LibrarySourceSchema,
   type CreateTranscriptionBatchResponse,
   type LibrarySource,
   type SourceSearchCandidate,
@@ -61,6 +60,7 @@ import {
   addImage,
   addPdf,
   addWebPage,
+  needsAnotherPdf,
   copyKind,
   emptyAddDetails,
   fileTitle,
@@ -91,21 +91,17 @@ import {
   type AddTypedKind,
 } from "./lifted/add-source-values.ts";
 import {
-  createOfflineSourceRequest,
-  createTypedQuoteRequest,
+  emptyOfflineDraft,
   emptyTypedQuoteDraft,
   type OfflineSourceDraft,
   type QuoteItem,
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
+import { saveAddTyped } from "./typed-quote-write.ts";
 import { researchError } from "./research-refresh.ts";
 import {
   getResearchSource,
-  jsonWrite,
   projectPath,
-  readResearch,
-  verifySource,
-  verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
 
@@ -190,19 +186,6 @@ export function linkHandoffUrl(action: AddAction, text: string): string {
   }
 }
 
-export function emptyOfflineDraft(): OfflineSourceDraft {
-  return {
-    subtype: "print_article",
-    title: "",
-    authors: "",
-    publication: "",
-    publisher: "",
-    date: "",
-    url: "",
-    notes: "",
-  };
-}
-
 /** The alternate typed intake is an explicit fresh intent. Do not silently
  * discard a draft or the receipt of a source that was already created. */
 export function canOpenQuoteSourceChooser(
@@ -219,69 +202,6 @@ export function canOpenQuoteSourceChooser(
       Array.isArray(value) ? value.length > 0 : value.trim(),
     )
   );
-}
-
-// Validate both bodies before creating a source; retain its verified ID if
-// the quote write fails, and reuse the same idempotency keys on retry.
-export async function saveAddTyped({
-  request,
-  projectId,
-  canWrite,
-  source,
-  quote,
-  sourceKey,
-  quoteKey,
-  existingSourceId,
-  signal,
-  onSource,
-}: {
-  request: ResearchRequest;
-  projectId: string;
-  canWrite: boolean;
-  source: OfflineSourceDraft;
-  quote: TypedQuoteDraft;
-  sourceKey: string;
-  quoteKey: string;
-  existingSourceId?: string;
-  signal: AbortSignal;
-  onSource(id: string): void;
-}) {
-  if (!canWrite || signal.aborted) return;
-  const sourceBody = existingSourceId
-    ? undefined
-    : createOfflineSourceRequest(source, sourceKey);
-  const quoteBody = createTypedQuoteRequest(
-    existingSourceId ?? crypto.randomUUID(),
-    quote,
-    quoteKey,
-  );
-  const base = projectPath(projectId);
-  let id = existingSourceId;
-  if (!id) {
-    const saved = verifySource(
-      await readResearch(request, `${base}/sources`, LibrarySourceSchema, {
-        ...jsonWrite("POST", sourceBody),
-        signal,
-      }),
-      projectId,
-    );
-    if (saved.kind !== "offline")
-      throw new Error("Expected an offline source.");
-    if (signal.aborted) return;
-    id = saved.id;
-    onSource(id);
-  }
-  if (signal.aborted) return;
-  const item = verifyItem(
-    await readResearch(request, `${base}/items`, LibraryItemSchema, {
-      ...jsonWrite("POST", { ...quoteBody, sourceId: id }),
-      signal,
-    }),
-    projectId,
-    id,
-  );
-  if (item.kind !== "quote") throw new Error("Expected a saved quote.");
-  if (!signal.aborted) return item;
 }
 
 export function AddSourceActions({
@@ -1006,6 +926,22 @@ export function AddSourceDialog({
       };
     return addIntent.current!.key;
   }
+  function chooseAnotherPdf() {
+    setKind("pdf");
+    setPdfMode("file");
+    setPdfFile(undefined);
+    setError("");
+    // The button goes with its message. Empty the field too, so the same
+    // file, saved again, still counts as a choice.
+    requestAnimationFrame(() => {
+      const field = root.current?.querySelector<HTMLInputElement>(
+        '[data-f="addpdf-pick"]',
+      );
+      if (!field) return;
+      field.value = "";
+      field.focus();
+    });
+  }
   async function runAdd(
     entry: unknown,
     file: File | undefined,
@@ -1713,6 +1649,72 @@ export function AddSourceDialog({
                     onEnter={enter}
                   />
                 )}
+                {error.startsWith("This is not a PDF.") &&
+                  (kind === "pdf" || kind === "link") && (
+                    <div className="research-add-actions">
+                      {(kind === "link" || pdfMode === "url") && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy || !canWrite}
+                            onClick={() => {
+                              const link =
+                                kind === "link" ? url.trim() : pdfUrl.trim();
+                              void runAdd(
+                                ["web", link],
+                                undefined,
+                                "The page could not be added.",
+                                (write) =>
+                                  addWebPage(
+                                    write,
+                                    link,
+                                    kind === "link" ? why.trim() : "",
+                                    localImport,
+                                  ),
+                              );
+                            }}
+                          >
+                            Add as web page
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setError("");
+                              root.current
+                                ?.querySelector<HTMLElement>(
+                                  kind === "pdf"
+                                    ? '[name="addpdf-link"], [data-f="addpdf-link"]'
+                                    : '[data-f="add-link"]',
+                                )
+                                ?.focus();
+                            }}
+                          >
+                            Edit the link
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={chooseAnotherPdf}
+                      >
+                        Choose a file
+                      </button>
+                    </div>
+                  )}
+                {needsAnotherPdf(error) &&
+                  (kind === "pdf" || kind === "link") && (
+                    <div className="research-add-actions">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={chooseAnotherPdf}
+                      >
+                        Choose another file
+                      </button>
+                    </div>
+                  )}
                 {kind === "file" && copyOpen && (
                   <>
                     <AddCopyFile busy={busy} onFile={chooseCopy} />

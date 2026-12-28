@@ -5,6 +5,8 @@ import {
   pdfFitZoom,
   nextPdfZoom,
   pdfSkippedNote,
+  pdfStripPage,
+  pdfStripMarks,
   visiblePdfKeywords,
   wrapPdfMatch,
 } from "./pdf-reader-controls.tsx";
@@ -313,4 +315,32 @@ it("starts a keyboard selection at the first text in view by position, not by PD
     ]),
   ).toEqual(["caption", 0]);
   expect(start([])).toBeUndefined();
+});
+
+it("maps the full document strip independently of rail pagination and visible render window", () => {
+  expect(pdfStripPage(-0.1, 300)).toBe(1);
+  expect(pdfStripPage(0.5, 300)).toBe(151);
+  expect(pdfStripPage(1, 300)).toBe(300);
+  const marks = pdfStripMarks({
+    total: 300,
+    quotes: [1, 250],
+    matches: [{ page: 250, start: 0, end: 4 }],
+    unavailable: [9],
+    imageOnly: [53],
+    visible: [249, 250],
+  });
+  expect(marks).toHaveLength(300);
+  expect(marks[249]).toEqual({
+    page: 250,
+    quote: true,
+    match: true,
+    unavailable: false,
+    imageOnly: false,
+    visible: true,
+  });
+  expect(marks[8]?.unavailable).toBe(true);
+  expect(marks[52]?.imageOnly).toBe(true);
+  expect(marks.filter((mark) => mark.visible).map((mark) => mark.page)).toEqual(
+    [249, 250],
+  );
 });

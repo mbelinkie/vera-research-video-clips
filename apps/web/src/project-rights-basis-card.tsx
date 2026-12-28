@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ProjectRightsBasisSchema,
   RightsBasisSchema,
@@ -55,7 +55,6 @@ export function ProjectRightsBasisCard({
   const lifetime = useRef<AbortController>(null);
   const operation = useRef(false);
   const card = useRef<HTMLElement>(null);
-  const focusAfterCommit = useRef<string>(null);
   const [current, setCurrent] = useState<ProjectRightsBasis>();
   const [changing, setChanging] = useState(false);
   const [choice, setChoice] = useState<Basis>();
@@ -64,14 +63,18 @@ export function ProjectRightsBasisCard({
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<string>();
+  const wantedFocus = useRef<string | undefined>(undefined);
   const producer = !source.archived && canEditSourceCaptions(role);
 
-  useLayoutEffect(() => {
-    const selector = focusAfterCommit.current;
-    if (selector) {
-      focusAfterCommit.current = null;
-      card.current?.querySelector<HTMLElement>(selector)?.focus();
-    }
+  // Runs after every draw, so focus waits until its target is there and enabled.
+  useEffect(() => {
+    if (!wantedFocus.current) return;
+    const target = card.current?.querySelector<HTMLElement>(
+      wantedFocus.current,
+    );
+    if (!target || target.matches(":disabled")) return;
+    wantedFocus.current = undefined;
+    target.focus();
   });
 
   function active(controller: AbortController) {
@@ -134,6 +137,7 @@ export function ProjectRightsBasisCard({
     const controller = new AbortController();
     lifetime.current = controller;
     operation.current = false;
+    wantedFocus.current = undefined;
     setCurrent(undefined);
     setChanging(false);
     setChoice(undefined);
@@ -266,7 +270,7 @@ export function ProjectRightsBasisCard({
       ? "Try again to check the last save."
       : undefined;
   const focus = (selector: string) => {
-    focusAfterCommit.current = selector;
+    wantedFocus.current = selector;
   };
 
   return (

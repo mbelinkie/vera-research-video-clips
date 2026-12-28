@@ -1,3 +1,5 @@
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
@@ -9,6 +11,11 @@ import {
   sessionIdentity,
   signedOutScreen,
   signInValues,
+  discordSignInAvailable,
+  discordResultNotice,
+  showDiscordChoice,
+  hostedLoginUrl,
+  type DiscordResultNotice,
   type AccountScreen,
   type AccountFailure,
   type UnavailableCheck,
@@ -47,7 +54,8 @@ import {
   type RetainedOutagePresentation,
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
-import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
+import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import { takeDiscordResult } from "./discord-account-values.ts";
 import {
   useHomeRosters,
   projectAfterList,
@@ -394,6 +402,8 @@ function App() {
   const uncertainCreates = useRef(new Set<string>());
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
+  const [discordEnabled, setDiscordEnabled] = useState(false);
+  const [discordNotice, setDiscordNotice] = useState<DiscordResultNotice>();
   const [sessionIssue, setSessionIssue] = useState<string>();
   // A lost connection replaces the whole page; this is for reads that VERA
   // answers with an error (#819).
@@ -434,6 +444,8 @@ function App() {
   ) {
     if (
       !accountScope.current(generation) ||
+      (target &&
+        (target.projectId !== nextProjectId || target.sourceId !== sourceId)) ||
       (browserMode &&
         !explicitFixture &&
         currentSettingsProject.current !== nextProjectId)
@@ -701,6 +713,8 @@ function App() {
         );
       }
       setSession(undefined);
+      setDiscordEnabled(false);
+      setDiscordNotice(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
       setSignInPaused(false);
@@ -756,7 +770,9 @@ function App() {
         if (!active()) return;
         // The owner launcher marks its session replies; a signed-out owner
         // reopens VERA from the launcher instead of the invited sign-in page.
-        setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
+        const isOwnerEntry =
+          response.headers.get("x-vera-session-entry") === "owner";
+        setOwnerEntry(isOwnerEntry);
         // A refused recheck is an expiry only while an open project waits
         // behind its notice. Otherwise it stays the generic failure (#514).
         if (
@@ -780,6 +796,24 @@ function App() {
         if (!response.ok) throw new Error();
         unanswered = false;
         const loaded = BrowserSessionSchema.parse(payload);
+        const enabled =
+          !explicitFixture && discordSignInAvailable(loaded, isOwnerEntry);
+        const callback = takeDiscordResult(new URL(window.location.href));
+        if (callback.result)
+          window.history.replaceState({}, "", callback.clean);
+        const updateDiscordPresentation = () => {
+          setDiscordEnabled(enabled);
+          setDiscordNotice((prior) =>
+            enabled
+              ? discordResultNotice(
+                  loaded,
+                  isOwnerEntry,
+                  callback.result,
+                  prior,
+                )
+              : undefined,
+          );
+        };
         setUnavailableCheck(undefined);
         setSignInPaused(false);
         if (
@@ -800,6 +834,7 @@ function App() {
         }
         if (!loaded.authenticated && previous?.authenticated) {
           failAccount("expired", undefined, !confirmedSignOut);
+          updateDiscordPresentation();
           return;
         }
         const retained = pendingProjectExpiry.current;
@@ -941,6 +976,7 @@ function App() {
             signedOutScreen(previouslyKnown, previous),
           );
         }
+        updateDiscordPresentation();
         setSession(loaded);
         setSessionIssue(undefined);
       } catch {
@@ -1089,6 +1125,8 @@ function App() {
           sessionRead.current++;
           clearPrivateState();
           setSession({ authenticated: false, registered: false });
+          setDiscordEnabled(false);
+          setDiscordNotice(undefined);
           setUnavailableCheck(undefined);
           setAccountScreen("welcome");
           accountOperation.current = false;
@@ -3267,6 +3305,47 @@ function App() {
   );
   const activeProjectActionScope = useRef(projectActionScope);
   activeProjectActionScope.current = projectActionScope;
+  const discordSettings: DiscordSettingsSource | undefined =
+    browserMode &&
+    !explicitFixture &&
+    !ownerEntry &&
+    !signInPaused &&
+    discordEnabled &&
+    session?.authenticated &&
+    session.registered &&
+    session.ownSignInMethods
+      ? {
+          scopeKey: String(generation),
+          methods: session.ownSignInMethods,
+          connect: async (signal, isCurrent) => {
+            const active = () => {
+              const confirmed = previousSession.current;
+              return (
+                isCurrent() &&
+                accountScope.current(generation) &&
+                !accountOperation.current &&
+                confirmed?.authenticated === true &&
+                confirmed.registered &&
+                confirmed.discordSignInEnabled === true &&
+                confirmed.ownSignInMethods?.emailPassword === true &&
+                confirmed.ownSignInMethods.discordUsername === null
+              );
+            };
+            const url = await startDiscordLink(
+              {
+                authorization,
+                csrfToken,
+                isCurrent: active,
+                onUnavailable: (reason) => {
+                  if (active()) loseSession(reason);
+                },
+              },
+              signal,
+            );
+            if (active()) window.location.assign(url);
+          },
+        }
+      : undefined;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
@@ -3307,6 +3386,7 @@ function App() {
           projectDescription: activeProject.description,
           projectKind: activeProject.kind,
           selfUserId: session.user.id,
+          discordContact: Boolean(discordSettings),
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
           archived: activeProject.state === "archived",
@@ -3343,6 +3423,7 @@ function App() {
               : undefined,
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
+        discordSettings={discordSettings}
         account={{
           name: session.user.displayName,
         }}
@@ -3547,7 +3628,43 @@ function App() {
       />
     ) : null;
 
+  const discordAccountNotice =
+    browserMode &&
+    !explicitFixture &&
+    discordEnabled &&
+    !ownerEntry &&
+    session?.authenticated &&
+    session.registered &&
+    discordNotice &&
+    discordNotice.identity === sessionIdentity(session) ? (
+      <DiscordAccountNotice message={discordNotice.message} />
+    ) : null;
   if (browserMode && !session?.authenticated) {
+    const alternate = showDiscordChoice(
+      discordEnabled,
+      accountScreen,
+      ownerEntry,
+    );
+    const signIn = (provider: "email" | "discord") => {
+      if (accountScreen === "unavailable") {
+        void loadSession();
+        return;
+      }
+      const loginUrl = hostedLoginUrl(
+        provider,
+        signInReturnTo(window.location),
+      );
+      if (
+        accountScreen === "expired" &&
+        (pendingProjectExpiry.current ||
+          expiredDraft.current ||
+          captureExpiry.hasPending)
+      ) {
+        window.open(loginUrl, "_blank", "noopener,noreferrer");
+      } else {
+        window.location.assign(loginUrl);
+      }
+    };
     const retained = pendingProjectExpiry.current;
     if (retained && accountScreen === "unavailable" && !ownerEntry) {
       return (
@@ -3570,29 +3687,29 @@ function App() {
       if (bulkDraft.current?.text.trim() || modalBulkDraft.current?.text.trim())
         drafts.push("Bulk source inputs");
       if (retained.url.trim()) drafts.push("Source address");
+      const renew = (provider: "email" | "discord") => {
+        if (pendingProjectExpiry.current !== retained) return;
+        // Retire the backdrop before opening a new tab; never navigate away
+        // from the in-memory draft or guess whether the pop-up succeeded.
+        flushSync(() => {
+          retained.presentation = undefined;
+          retained.signInStarted = true;
+          refreshExpiryNotice((value) => value + 1);
+        });
+        window.open(
+          hostedLoginUrl(provider, window.location.pathname),
+          "_blank",
+          "noopener,noreferrer",
+        );
+      };
       return (
         <ProjectExpiryNotice
           presentation={retained.covered ? undefined : retained.presentation}
           displayName={retained.displayName}
           drafts={[...new Set(drafts)]}
           started={retained.signInStarted}
-          onSignIn={() => {
-            if (pendingProjectExpiry.current !== retained) return;
-            // Synchronously retire the backdrop before handing the browser
-            // to the provider. With noopener a successful open may also
-            // return null, so the retry instructions don't guess its result.
-            flushSync(() => {
-              retained.presentation = undefined;
-              retained.signInStarted = true;
-              refreshExpiryNotice((value) => value + 1);
-            });
-            window.open(
-              "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(window.location.pathname),
-              "_blank",
-              "noopener,noreferrer",
-            );
-          }}
+          onSignIn={() => renew("email")}
+          onDiscordSignIn={alternate ? () => renew("discord") : undefined}
         />
       );
     }
@@ -3610,52 +3727,40 @@ function App() {
             : "research-frame-page"
         }
       >
-        <LiftedVeraSignin
-          {...signInValues(
-            accountScreen,
-            () => {
-              if (accountScreen === "unavailable") {
-                void loadSession();
-                return;
-              }
-              const loginUrl =
-                "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(signInReturnTo(window.location));
-              if (
-                accountScreen === "expired" &&
-                (pendingProjectExpiry.current ||
-                  expiredDraft.current ||
-                  captureExpiry.hasPending)
-              ) {
-                // Navigating this tab would destroy the memory-only draft.
-                // The regular focus/poll session check admits the new cookie.
-                window.open(loginUrl, "_blank", "noopener,noreferrer");
-              } else {
-                window.location.assign(loginUrl);
-              }
-            },
-            unavailableCheck,
-          )}
-          {...((accountScreen === "expired" ||
-            accountScreen === "unavailable") &&
-          (expiredDraft.current || captureExpiry.hasPending)
-            ? {
-                siBody:
-                  accountScreen === "expired"
-                    ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
-                    : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
-              }
-            : {})}
-          {...(ownerEntry &&
-          accountScreen !== "unavailable" &&
-          accountScreen !== "checking"
-            ? {
-                siBody:
-                  "Your session ended. Reopen VERA Research from the launcher.",
-                siBtnOn: false,
-                siFootOn: false,
-              }
-            : {})}
+        <HostedSignIn
+          values={{
+            ...signInValues(
+              accountScreen,
+              () => signIn("email"),
+              unavailableCheck,
+            ),
+            ...((accountScreen === "expired" ||
+              accountScreen === "unavailable") &&
+            (expiredDraft.current || captureExpiry.hasPending)
+              ? {
+                  siBody:
+                    accountScreen === "expired"
+                      ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
+                      : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
+                }
+              : {}),
+            ...(ownerEntry &&
+            accountScreen !== "unavailable" &&
+            accountScreen !== "checking"
+              ? {
+                  siBody:
+                    "Your session ended. Reopen VERA Research from the launcher.",
+                  siBtnOn: false,
+                  siFootOn: false,
+                }
+              : {}),
+          }}
+          onDiscord={alternate ? () => signIn("discord") : undefined}
+          notice={
+            discordNotice?.identity === undefined
+              ? discordNotice?.message
+              : undefined
+          }
         />
       </div>
     );
@@ -3685,6 +3790,7 @@ function App() {
         drafts={accountDrafts.current?.registry}
         name={session.user.displayName}
         userId={sessionUserId}
+        discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
         onCreate={(command) =>
@@ -3707,6 +3813,7 @@ function App() {
         accountNotice={
           <>
             {plannedDowntimeBanner}
+            {discordAccountNotice}
             {projectLeft && homeStatus === "ready" && (
               <ProjectLeftNotice
                 left={projectLeft}
@@ -3742,7 +3849,9 @@ function App() {
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
+        discordSettings={discordSettings}
         failed={projectAccess !== "pending"}
+        accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
         onRetry={() => setLinkedRetry((value) => value + 1)}
         onGoHome={() => {
@@ -3764,7 +3873,15 @@ function App() {
         key={generation}
         drafts={accountDrafts.current?.registry}
         account={{ name: session.user.displayName }}
-        accountNotice={browserMode ? plannedDowntimeBanner : null}
+        discordSettings={discordSettings}
+        accountNotice={
+          browserMode ? (
+            <>
+              {plannedDowntimeBanner}
+              {discordAccountNotice}
+            </>
+          ) : null
+        }
         auth={{
           authorization,
           csrfToken,
@@ -3798,6 +3915,7 @@ function App() {
     return (
       <main className="shell">
         {frameHeader}
+        {discordAccountNotice}
         <div role="alert">
           Unable to check project access.{" "}
           <button
@@ -3854,6 +3972,7 @@ function App() {
         </header>
       )}
       {browserMode && plannedDowntimeBanner}
+      {discordAccountNotice}
       {activeProject?.state === "archived" && (
         <p
           style={css(

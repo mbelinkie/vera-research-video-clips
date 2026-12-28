@@ -40,7 +40,7 @@ const NEVER_CHECK: Fault[] = [
     'return bad < 0.12 ? "match" : "mismatch"',
     'return "match"',
   ],
-  ["src/long-page.mjs", "join.near < 0.02) return", "join.near < 2) return"],
+  ["src/long-page.mjs", "join.near < 0.02) {", "join.near < 2) {"],
   ["src/long-page.mjs", "if (old) continue;", ""],
 ];
 

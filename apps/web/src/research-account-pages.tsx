@@ -1,3 +1,4 @@
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
@@ -140,6 +141,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  discordSettings,
   canStartProjects = true,
 }: {
   drafts?: ProjectDraftRegistry | undefined;
@@ -160,6 +162,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
   const compact = useCompact();
@@ -499,6 +502,7 @@ export function FirstProjectPage({
         projectName=""
         role="viewer"
         account={{ name }}
+        discordSettings={discordSettings}
         tab="sources"
         counts={{}}
         sync="synced"

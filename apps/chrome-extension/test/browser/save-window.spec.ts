@@ -131,6 +131,62 @@ test("saved while the whole page is still on its way", async ({ real }) => {
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
 });
 
+test("the whole-capture deadline keeps the checked picture and reports a partial save", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = 0;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("long"));
+    const window = await press(real, page, "page");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "Part of the page ready",
+      { timeout: 15_000 },
+    );
+    await window.locator("#submit").click();
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page saved",
+    );
+    await expect(window.locator("#whole-page-detail")).not.toContainText(
+      "The rest is too long.",
+    );
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(saved.raster.height).toBe(await page.evaluate(() => innerHeight));
+    const { wrong, missing } = await judge(saved, await wordsOn(page));
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  } finally {
+    await real.close();
+  }
+});
+
+test("a page that reaches the length cap still says the rest is too long", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("long"));
+  const window = await press(real, page, "page");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "Top of the page ready",
+    {
+      timeout: 30_000,
+    },
+  );
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    "The rest is too long.",
+  );
+});
+
 test("a quote's window waits for the whole page, then closes", async ({
   real,
 }) => {
@@ -264,4 +320,93 @@ test("saved again from the same page: the newer save wins, and both say so", asy
   );
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
   expect(await page.evaluate(() => scrollY)).toBe(900);
+});
+
+test("deadline expires with a page call in flight", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      ["src/long-page.mjs", "page: 15_000,", "page: 1_500,"],
+      [
+        "page-agent.js",
+        "async function at({ y, first, wait }) {",
+        "async function at({ y, first, wait }) { if (!first) await new Promise(() => {});",
+      ],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = Date.now() + 100;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("long"));
+    const window = await press(real, page, "page");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "Part of the page ready",
+      { timeout: 15_000 },
+    );
+    await window.locator("#submit").click();
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page saved",
+    );
+    await expect(window.locator("#whole-page-detail")).toBeEmpty();
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(codes(saved)).toEqual(["page_longer_than_capture"]);
+    expect(saved.raster.height).toBe(await page.evaluate(() => innerHeight));
+    const { wrong, missing } = await judge(saved, await wordsOn(page));
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  } finally {
+    await real.close();
+  }
+});
+
+test("deadline still reports the quote below the saved picture", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = 0;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("zoom"));
+    await page.evaluate(() => {
+      const last = [...document.querySelectorAll("[data-w]")].at(-1)!;
+      last.scrollIntoView({ block: "center" });
+      const range = document.createRange();
+      range.selectNodeContents(last);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    });
+    const window = await press(real, page, "quote");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "Part of the page ready",
+      { timeout: 15_000 },
+    );
+    await window.locator("#submit").click();
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page saved",
+    );
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(codes(saved)).toContain("quote_below_capture");
+    await expect(window.locator("#whole-page-detail")).toContainText(
+      "Your quote is further down. It’s in the quick picture.",
+    );
+  } finally {
+    await real.close();
+  }
 });
