@@ -409,6 +409,80 @@ test("a covered page can be tried again after saving, once the box is gone", asy
   expect(codes(accepted({ page: pages[0]!.body as never, ms: 0 }))).toEqual([]);
 });
 
+/** Saves a page a box covers, and stops at "Saved to" with Try again showing. */
+async function savedPart(lab: Lab) {
+  await connect(lab, true);
+  const page = await openPage(lab.context, lab.server.url("zoom"));
+  await page.evaluate(() => {
+    const box = document.createElement("div");
+    box.id = "cover";
+    box.style.cssText = "position:fixed;inset:0;background:#fff;z-index:9";
+    document.body.append(box);
+    document.body.style.overflow = "hidden";
+  });
+  const window = await press(lab, page, "page");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await expect(window.locator("#whole-page-again")).toBeVisible();
+  const uncover = async () => {
+    await page.evaluate(() => {
+      document.querySelector("#cover")!.remove();
+      document.body.style.overflow = "";
+    });
+    await page.bringToFront();
+  };
+  return { page, window, uncover };
+}
+
+const savedPages = (lab: Lab) =>
+  lab.server.sent.filter(({ path }) => path.endsWith("/saved-page"));
+
+test("closing with Chrome's own button after Saved to keeps the part, once", async ({
+  real,
+}) => {
+  const { page, window } = await savedPart(real);
+  expect(savedPages(real)).toHaveLength(0);
+  // Closes the tab as Chrome does. No button in the window is pressed.
+  await window.close();
+  await expect.poll(() => savedPages(real).length).toBe(1);
+  await page.waitForTimeout(1500);
+  expect(savedPages(real)).toHaveLength(1);
+  expect(
+    codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
+  ).toContain("page_covered");
+});
+
+test("a retry that works leaves exactly one picture, the whole page", async ({
+  real,
+}) => {
+  const { page, window, uncover } = await savedPart(real);
+  await uncover();
+  const closed = window.waitForEvent("close", { timeout: 30_000 });
+  await window.locator("#whole-page-again").click();
+  await closed;
+  // Long enough for a part still held to follow the closed window.
+  await page.waitForTimeout(1500);
+  expect(savedPages(real)).toHaveLength(1);
+  expect(
+    codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
+  ).toEqual([]);
+});
+
+test("closing with Chrome's own button during a retry still keeps the part", async ({
+  real,
+}) => {
+  const { window, uncover } = await savedPart(real);
+  await uncover();
+  await window.locator("#whole-page-again").click();
+  await expect(window.locator("#whole-page-stop")).toBeVisible();
+  await window.close();
+  await expect.poll(() => savedPages(real).length).toBe(1);
+  expect(codes(savedPages(real)[0]!.body as never)).toContain("page_covered");
+});
+
 for (const wait of [0, 500, 1000])
   test(`closed ${wait} ms after opening: the reader keeps their place`, async ({
     real,

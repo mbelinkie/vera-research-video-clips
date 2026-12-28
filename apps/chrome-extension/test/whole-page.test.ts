@@ -133,10 +133,11 @@ describe("the save window", () => {
         return elements.get(id);
       },
     };
+    const held = { hold: vi.fn(async () => {}), drop: vi.fn(async () => {}) };
     const whole = new WholePage(
       document,
       { tabId: 1, windowId: 1, navigationKey: "k", quote: false },
-      { send, pause: async () => {} },
+      { send, pause: async () => {}, held },
     );
     whole.result = { warnings: [] };
     const save = {
@@ -148,6 +149,7 @@ describe("the save window", () => {
     return {
       whole,
       save,
+      held,
       says: () => elements.get("whole-page-title").textContent as string,
       again: elements,
     };
@@ -191,8 +193,9 @@ describe("the save window", () => {
 
   it("stays open to say what was left out", async () => {
     const send = vi.fn(async () => ({}));
-    const { whole, save, says, again } = setUp(send);
-    whole.result = { warnings: [{ code: "stopped_early", y: 900 }] };
+    const { whole, save, says, again, held } = setUp(send);
+    const part = { warnings: [{ code: "stopped_early", y: 900 }] };
+    whole.result = part;
     whole.report(WORDS.ready);
     // Before saving, the reader can try for the rest.
     expect(again.get("whole-page-again").hidden).toBe(false);
@@ -204,6 +207,9 @@ describe("the save window", () => {
     // A saved page can't be replaced, so nothing is sent while the rest can
     // still be tried for.
     expect(send).not.toHaveBeenCalled();
+    // It is held for the service worker, in case the window just closes.
+    expect(held.hold.mock.calls).toEqual([[save, part]]);
+    expect(held.drop).not.toHaveBeenCalled();
     expect(again.get("whole-page-again").hidden).toBe(false);
     expect(again.get("whole-page-detail").textContent).toContain(
       "Try again, or choose Close to keep this part.",
@@ -212,6 +218,7 @@ describe("the save window", () => {
     // Closing keeps the part.
     expect(await whole.keepPart()).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(held.drop).toHaveBeenCalledWith(save);
     expect(await whole.keepPart()).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
   });
@@ -229,7 +236,7 @@ describe("the save window", () => {
 
   it("stops on request, keeps the quick picture and closes", async () => {
     const send = vi.fn(async () => ({}));
-    const { whole, save, says } = setUp(send);
+    const { whole, save, says, held } = setUp(send);
     whole.result = undefined;
     const release = vi.fn(async () => {});
     whole.capturing = true;
@@ -242,6 +249,7 @@ describe("the save window", () => {
     expect(release).toHaveBeenCalledOnce();
     expect(says()).toBe("✓ Quick picture saved");
     expect(send).not.toHaveBeenCalled();
+    expect(held.drop).toHaveBeenCalledWith(save);
     expect(close).toHaveBeenCalledOnce();
   });
 });

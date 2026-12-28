@@ -12,6 +12,7 @@ import {
   highlightFromVisibleRects,
   pngDimensions,
 } from "./src/highlight-geometry.mjs";
+import { sendHeldPages } from "./src/held-page.mjs";
 import { stitchTallTop } from "./src/tall-top.mjs";
 
 const pending = new Map();
@@ -1387,7 +1388,16 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+// Whatever a save window was still holding when Chrome or VERA last stopped.
+chromeApi().runtime.onStartup?.addListener(() => {
+  void sendHeldPages().catch(() => {});
+});
+chromeApi().runtime.onInstalled?.addListener(() => {
+  void sendHeldPages().catch(() => {});
+});
+
 chromeApi().tabs.onRemoved?.addListener((tabId) => {
+  void sendHeldPages(tabId).catch(() => {});
   for (const [id, record] of pending) {
     if (record.confirmTabId === tabId) {
       clearTimeout(record.timer);

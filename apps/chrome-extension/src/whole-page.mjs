@@ -1,4 +1,4 @@
-import { gateway } from "../connect.js";
+import { holder, isRefused, sendPage } from "./held-page.mjs";
 import { LongPageStopped, captureLongPage, within } from "./long-page.mjs";
 
 /** Every new word this puts on screen. docs/prototypes/issue-905 shows them. */
@@ -184,9 +184,8 @@ export class WholePage {
   constructor(document, target, tools = {}) {
     this.target = target;
     this.open = tools.open ?? openPage;
-    this.send = tools.send ?? gateway;
-    this.pause =
-      tools.pause ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+    this.sending = { send: tools.send, pause: tools.pause };
+    this.held = tools.held ?? holder();
     const byId = (id) => document.getElementById(id);
     this.section = byId("whole-page");
     this.title = byId("whole-page-title");
@@ -274,7 +273,9 @@ export class WholePage {
       opened?.close();
     }
     if (!this.result || this.stopped || this.closing) return;
-    if (this.report(WORDS.ready) && this.save) await this.upload();
+    if (this.report(WORDS.ready)) {
+      if (this.save) await this.upload();
+    } else if (this.save) void this.held.hold(this.save, this.part);
   }
 
   /** The quick picture is saved: the whole page can be added to it. */
@@ -285,13 +286,17 @@ export class WholePage {
     if (this.capturing) this.say(WORDS.sending, { progress: null });
     if (!this.result) return;
     if (this.report(WORDS.ready)) void this.upload();
-    else this.part = this.result;
+    else {
+      this.part = this.result;
+      void this.held.hold(save, this.part);
+    }
   }
 
   /**
    * A saved whole page can't be replaced. So part of one waits here, with Try
-   * again beside it, and is saved only when the person closes the window.
-   * Answers whether the window can close.
+   * again beside it, and is saved when the person chooses Close. If the window
+   * closes any other way, the service worker saves it. Answers whether the
+   * window can close.
    */
   async keepPart() {
     if (this.closing) return false;
@@ -314,6 +319,7 @@ export class WholePage {
     this.result = undefined;
     this.stop.hidden = true;
     this.say(["✓ Quick picture saved", ""]);
+    void this.held.drop(this.save);
     if (this.opened) await this.opened.release();
     this.finished = true;
     if (this.closers.length) this.closeSoon();
@@ -357,21 +363,14 @@ export class WholePage {
     if (this.uploading || this.stopped) return;
     this.uploading = true;
     this.say(WORDS.sending, { progress: null });
-    const { origin, key, projectId, captureId } = this.save;
-    const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
+    // Replaces any part held before, in case the window closes meanwhile.
+    void this.held.hold(this.save, this.result);
     try {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await this.send(origin, path, this.result, key);
-          break;
-        } catch (error) {
-          // Another page of theirs is still being stored.
-          if (error?.status !== 429 || attempt >= 4) throw error;
-          await this.pause(5_000);
-        }
-      }
+      await sendPage(this.save, this.result, this.sending);
+      void this.held.drop(this.save);
     } catch (error) {
-      const refused = [400, 403, 404, 409, 413, 422].includes(error?.status);
+      const refused = isRefused(error);
+      if (refused) void this.held.drop(this.save);
       this.say(refused ? WORDS.refused : WORDS.unsent, {
         careful: true,
         again: refused ? undefined : () => void this.upload(),

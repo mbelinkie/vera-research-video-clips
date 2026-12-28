@@ -1,3 +1,5 @@
+import type { Holder } from "./held-page.mjs";
+
 export const WORDS: Record<
   | "saving"
   | "sending"
@@ -33,6 +35,7 @@ export class WholePage {
         key: string,
       ) => Promise<unknown>;
       pause?: (ms: number) => Promise<unknown>;
+      held?: Holder;
     },
   );
   result: unknown;
