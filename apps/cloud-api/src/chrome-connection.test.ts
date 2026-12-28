@@ -586,6 +586,37 @@ it("stores source and moment topics independently, merges repeat saves and filte
       })
     ).json().topics,
   ).toEqual(["Added page", "Page topic"]);
+  const viewer = await user("Topic Viewer");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'viewer',1,now(),now())",
+    [owned.id, viewer.id],
+  );
+  const viewerConnection = await connect(viewer.headers);
+  for (const payload of [
+    {
+      ...whole,
+      youtubeDetails: { kind: "author-reason", topics: ["Forbidden"] },
+    },
+    {
+      ...moment,
+      youtubeDetails: { ...moment.youtubeDetails, topics: ["Forbidden"] },
+    },
+    { ...page, topics: ["Forbidden"] },
+  ]) {
+    const denied = await post(base + "/captures", viewerConnection.client, {
+      ...payload,
+      requestId: randomUUID(),
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+  }
+  expect(
+    (
+      await db.query(
+        "SELECT id FROM clip_tags WHERE project_id=$1 AND normalized_name='forbidden'",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([]);
   const quote = await save({
     kind: "quote",
     requestId: randomUUID(),

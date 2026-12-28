@@ -1133,7 +1133,10 @@ it("refuses non-writers and ended connections before PDF download or usage admis
   const admission = vi.spyOn(usage, "admit");
   try {
     const url = "https://example.org/report.pdf";
-    expect((await savePdf(base, viewerHeaders, url)).statusCode).toBe(403);
+    expect(
+      (await savePdf(base, viewerHeaders, url, randomUUID(), ["Forbidden"]))
+        .statusCode,
+    ).toBe(403);
     const disconnected = await cloud.inject({
       method: "POST",
       url: "/extension/v1/disconnect",

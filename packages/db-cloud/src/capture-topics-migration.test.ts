@@ -102,6 +102,19 @@ it("adds topic associations without changing historical sources, moments or Libr
         [project, moment, otherTag],
       ),
     ).rejects.toMatchObject({ code: "23503" });
+    // A valid tag from another project cannot point to this project's parent.
+    await expect(
+      db.query(
+        "INSERT INTO library_source_topics(project_id,source_id,tag_id,used_at) VALUES($1,$2,$3,now())",
+        [other, source, otherTag],
+      ),
+    ).rejects.toMatchObject({ code: "23503" });
+    await expect(
+      db.query(
+        "INSERT INTO youtube_source_moment_topics(project_id,moment_id,tag_id,used_at) VALUES($1,$2,$3,now())",
+        [other, moment, otherTag],
+      ),
+    ).rejects.toMatchObject({ code: "23503" });
   } finally {
     await db.close();
     await rm(dir, { recursive: true, force: true });
