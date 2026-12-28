@@ -10621,9 +10621,9 @@ const soundPerformanceTest = test.extend({
   trace: { mode: "retain-on-failure", snapshots: false },
 });
 
-soundPerformanceTest("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach", async ({
-  page,
-}) => {
+const halfHourSoundTitle =
+  "1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach";
+soundPerformanceTest(halfHourSoundTitle, async ({ page }) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   const recording = generatedAudio(1800);
