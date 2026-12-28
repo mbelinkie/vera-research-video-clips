@@ -60,6 +60,7 @@ async function runConfirmation(
     freshId?: string;
     lastProject?: string;
     topics?: string[];
+    sourceTopics?: string[];
     repairPayload?: Record<string, unknown>;
     accountMatches?: (binding: unknown, verified: unknown) => Promise<boolean>;
     accountBinding?: Record<string, unknown>;
@@ -105,6 +106,14 @@ async function runConfirmation(
           ]
         );
       if (path.endsWith("/capture-topics")) return options.topics ?? [];
+      if (path.endsWith("/capture-source")) {
+        if (options.lookupForProject) return options.lookupForProject(path);
+        return {
+          sourceId: "22222222-2222-4222-8222-222222222222",
+          quoteCount: 0,
+          topics: options.sourceTopics ?? [],
+        };
+      }
       if (path.endsWith("/youtube-source")) {
         if (options.lookupForProject) return options.lookupForProject(path);
         await options.delayReason;
@@ -112,6 +121,7 @@ async function runConfirmation(
           lookupIndex++ > 0 && options.reviewedReason !== undefined;
         return {
           sourceId: "22222222-2222-4222-8222-222222222222",
+          topics: options.sourceTopics ?? [],
           reasonVersion: reviewed ? 2 : options.sourceReason === null ? 0 : 1,
           reason:
             options.sourceReason === null
@@ -1152,3 +1162,113 @@ it.each(["Cancel", "Save"] as const)(
     expect(waits()).toHaveLength(1);
   },
 );
+
+it.each(["author-reason", "moment"] as const)(
+  "prefills video topics and retains them across mode switches (%s)",
+  async (kind) => {
+    const fixture = await runConfirmation({
+      sourceTopics: ["Existing"],
+      topics: ["New"],
+    });
+    await vi.waitFor(() =>
+      expect(JSON.parse(fixture.byId("topics").value)).toEqual(["Existing"]),
+    );
+    fixture
+      .byId("topic-buttons")
+      .children.find((button) => button.textContent === "New")!.onclick!();
+    fixture.byId("time").checked = true;
+    await fixture.byId("time").onchange!();
+    fixture.byId("time").checked = false;
+    fixture.byId("time").onchange!();
+    if (kind === "moment") {
+      fixture.byId("time").checked = true;
+      await fixture.byId("time").onchange!();
+    }
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.captures[0]).toMatchObject({
+      youtubeDetails: { kind, topics: ["Existing", "New"] },
+    });
+  },
+);
+
+it.each(["page", "pdf"] as const)(
+  "prefills and saves source topics for %s",
+  async (kind) => {
+    const fixture = await runConfirmation({
+      draft: {
+        kind,
+        requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+        url: "https://example.test/article",
+        metadata: {},
+        title: "Example",
+      },
+      sourceTopics: ["Existing"],
+      topics: ["New"],
+    });
+    await vi.waitFor(() =>
+      expect(JSON.parse(fixture.byId("topics").value)).toEqual(["Existing"]),
+    );
+    fixture
+      .byId("topic-buttons")
+      .children.find((button) => button.textContent === "New")!.onclick!();
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.captures[0]).toMatchObject({ topics: ["Existing", "New"] });
+  },
+);
+
+it("does not carry late page topics across projects, and restores a project-local choice", async () => {
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "33333333-3333-4333-8333-333333333333";
+  let resolveFirst!: (value: unknown) => void;
+  const pending = new Promise((resolve) => {
+    resolveFirst = resolve;
+  });
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "page",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/article",
+      metadata: {},
+    },
+    projects: [
+      { id: first, name: "First" },
+      { id: second, name: "Second" },
+    ],
+    topics: ["New"],
+    lookupForProject: (path) =>
+      path.includes(first)
+        ? pending
+        : Promise.resolve({ topics: ["Second topic"] }),
+  });
+  const chooseProject = (id: string) => {
+    fixture.byId("project").value = id;
+    fixture.byId("project").onchange!();
+  };
+  chooseProject(first);
+  await vi.waitFor(() =>
+    expect(
+      fixture
+        .byId("topic-buttons")
+        .children.some((button) => button.textContent === "New"),
+    ).toBe(true),
+  );
+  fixture
+    .byId("topic-buttons")
+    .children.find((button) => button.textContent === "New")!.onclick!();
+  chooseProject(second);
+  await vi.waitFor(() =>
+    expect(JSON.parse(fixture.byId("topics").value)).toEqual(["Second topic"]),
+  );
+  resolveFirst({ topics: ["First topic"] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(JSON.parse(fixture.byId("topics").value)).toEqual(["Second topic"]);
+  chooseProject(first);
+  await vi.waitFor(() =>
+    expect(JSON.parse(fixture.byId("topics").value)).toEqual([
+      "New",
+      "First topic",
+    ]),
+  );
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({ topics: ["New", "First topic"] });
+});
