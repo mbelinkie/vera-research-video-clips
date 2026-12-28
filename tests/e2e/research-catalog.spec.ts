@@ -10621,6 +10621,7 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   const recording = generatedAudio(1800);
+  if (process.env.LOGM) page.on("console", (m) => m.text().startsWith("MEMO") && console.log(m.text()));
   await research(page, {
     speech: true,
     async beforeOpen() {
@@ -10748,7 +10749,9 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   const cdp = await page.context().newCDPSession(page);
   if (process.env.THR) await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.THR) });
   if (process.env.TR) await page.context().browser()!.startTracing(page, { path: process.env.TR, categories: ["devtools.timeline","disabled-by-default-devtools.timeline","blink","cc","toplevel","blink.user_timing","disabled-by-default-devtools.timeline.invalidationTracking"] });
+  if (process.env.CPU) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start"); }
   await quick("trim In", () => drag(middle(left), -2));
+  if (process.env.CPU) { const { profile } = await cdp.send("Profiler.stop"); (await import("node:fs")).writeFileSync(process.env.CPU, JSON.stringify(profile)); }
   if (process.env.TR) await page.context().browser()!.stopTracing();
   await expect(from).not.toHaveValue("0:15.0");
   await expect(to).toHaveValue("0:16.4");
