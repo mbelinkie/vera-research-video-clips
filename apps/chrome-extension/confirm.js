@@ -787,7 +787,10 @@ async function load() {
     // A formerly unpaired capture is now bound to the first verified account.
     boundAccount = await captureBinding(verified);
     paired = verified;
-    const list = await captureProjects(paired);
+    const list = await captureProjects(paired, (error) => {
+      paired.offline = true;
+      if (error.status === 401) paired.expired = true;
+    });
     projects.replaceChildren(new Option("Choose a project", ""));
     for (const project of list)
       projects.add(new Option(project.name, project.id));

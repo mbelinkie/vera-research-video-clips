@@ -166,6 +166,20 @@ describe("durable extension saves", () => {
     expect(f.send).not.toHaveBeenCalled();
   });
 
+  it("keeps the original live whole-page refusal distinct from a delayed project refusal", async () => {
+    const f = fixture();
+    f.send.mockRejectedValueOnce({ status: 422 });
+    await expect(
+      f.queue.submitWholePage(original, "p", "stable", { words: [] }),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(await f.queue.list()).toEqual([]);
+    f.send.mockRejectedValueOnce({ status: 404 });
+    expect(
+      await f.queue.submitWholePage(original, "p", "stable", { words: [] }),
+    ).toMatchObject({ queued: true, problem: "project" });
+    expect(await f.queue.list()).toHaveLength(1);
+  });
+
   it("moves a retained whole page together with the parent capture", async () => {
     const f = fixture();
     await f.queue.submit({ ...original, offline: true }, "p", "P", {

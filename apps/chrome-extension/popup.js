@@ -32,9 +32,11 @@ async function refreshSource() {
   const projectId = project.value;
   const connectionAtStart = paired;
   savedSource = undefined;
-  sourceLookupPending = Boolean(projectId && paired && tabState?.url);
+  sourceLookupPending = Boolean(
+    projectId && paired && !paired.offline && tabState?.url,
+  );
   renderActions();
-  if (!projectId || !paired || !tabState?.url) return;
+  if (!projectId || !paired || paired.offline || !tabState?.url) return;
   try {
     const youtube = tabState.kind === "youtube";
     const result = await gateway(
@@ -142,7 +144,11 @@ void (async () => {
       const home = document.querySelector("#open-vera");
       home.href = new URL("/", paired.origin).href;
       home.hidden = false;
-      writable = await captureProjects(paired);
+      writable = await captureProjects(paired, (error) => {
+        paired.offline = true;
+        if (error.status === 401)
+          document.querySelector("#connect-link").hidden = false;
+      });
       if (!writable.length) {
         show("You don't have a project to save to yet");
         const { canStartProjects } = await gateway(

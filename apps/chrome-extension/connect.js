@@ -30,7 +30,15 @@ export async function gateway(origin, path, body, key) {
       ...(key && { "x-vera-capture-key": key }),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90_000),
+    // Read-only admission and source lookups should not hold the capture
+    // window open for a full upload timeout when the server is asleep.
+    signal: AbortSignal.timeout(
+      /(?:^|\/)(?:connection-info|projects|capture-source|capture-topics|youtube-source)$/.test(
+        path,
+      )
+        ? 5_000
+        : 90_000,
+    ),
   }).catch(() => {
     // Chrome's own words ("Failed to fetch") say nothing a person can use.
     throw Object.assign(
@@ -230,7 +238,7 @@ export async function captureConnection(paired) {
   }
 }
 
-export async function captureProjects(paired) {
+export async function captureProjects(paired, onCached = () => {}) {
   const scope = await preferenceScope(paired);
   try {
     if (paired.offline) throw { temporary: true };
@@ -248,6 +256,7 @@ export async function captureProjects(paired) {
     const { captureProjects } =
       await chrome.storage.local.get("captureProjects");
     if (captureProjects?.scope !== scope) throw error;
+    onCached(error);
     return captureProjects.list;
   }
 }

@@ -68,7 +68,13 @@ export async function sendPage(
 ) {
   const { origin, key, projectId, captureId } = paired;
   if (!send && paired.accountId)
-    return saves.submitWholePage(paired, projectId, captureId, page);
+    return saves.submitWholePage(
+      paired,
+      projectId,
+      captureId,
+      page,
+      foreground,
+    );
   send ??= gateway;
   const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
   for (let attempt = 0; ; attempt++) {
@@ -130,6 +136,7 @@ async function sendHeldPage(db, id) {
     await sendPage(
       { ...paired, projectId: held.projectId, captureId: held.captureId },
       held.page,
+      { foreground: false },
     );
     await change(db, (pages) => pages.delete(id));
   } catch {

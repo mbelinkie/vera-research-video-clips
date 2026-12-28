@@ -149,7 +149,10 @@ export function pendingSaves({
             : "review";
       // In the live form, preserve the existing editable conflict and
       // validation handling. A delayed refusal must never discard a save.
-      if (foreground && (problem === "review" || problem === "project")) {
+      if (
+        foreground &&
+        (problem === "review" || (foreground === true && problem === "project"))
+      ) {
         await store.remove(entry.id);
         if (error.status === 404) error.status = 403;
         throw error;
@@ -312,7 +315,13 @@ export function pendingSaves({
     });
   }
 
-  async function submitWholePage(paired, projectId, captureId, page) {
+  async function submitWholePage(
+    paired,
+    projectId,
+    captureId,
+    page,
+    foreground = true,
+  ) {
     if (!paired?.accountId) throw new Error("Connect to the original account.");
     return lock(async () => {
       const id =
@@ -355,7 +364,7 @@ export function pendingSaves({
         paired.offline
       )
         return { queued: true };
-      return deliver(entry, paired);
+      return deliver(entry, paired, foreground ? "whole-page" : false);
     });
   }
 
