@@ -123,16 +123,15 @@ export class PaidServiceStore {
     serviceInput: PaidService,
     input: UpdatePaidServicePolicy,
     now: string,
+    authorizeManager?: () => Promise<ProjectRole>,
   ): Promise<PaidServiceEntry> {
     const service = PaidServiceSchema.parse(serviceInput);
     const { policy, expectedVersion } =
       UpdatePaidServicePolicySchema.parse(input);
     return this.database.transaction(async () => {
-      const role = await lockPaidServiceMembership(
-        this.database,
-        projectId,
-        accountId,
-      );
+      const role = authorizeManager
+        ? await authorizeManager()
+        : await lockPaidServiceMembership(this.database, projectId, accountId);
       requirePermission(role, "manage_project");
       const values = [projectId, service, policy, accountId, now];
       const result =

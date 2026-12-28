@@ -652,6 +652,12 @@ export class ProjectLibrary {
     sourceIds: string[],
   ) {
     await this.authorizeRead(actor, projectId);
+    const member = await readEffectiveProjectRole(
+      this.db,
+      actor,
+      projectId,
+      undefined,
+    );
     const { rows } = await this.db.query<{
       source_id: string;
       total: number;
@@ -669,7 +675,7 @@ export class ProjectLibrary {
     return Object.fromEntries(
       rows.map(({ source_id, total, unread }) => [
         source_id,
-        { total, unread },
+        { total, unread: member ? unread : 0 },
       ]),
     );
   }
@@ -681,6 +687,12 @@ export class ProjectLibrary {
     offset: number,
   ) {
     await this.getSource(actor, projectId, sourceId);
+    const member = await readEffectiveProjectRole(
+      this.db,
+      actor,
+      projectId,
+      undefined,
+    );
     const result = await this.db.query<{
       id: string;
       author_name: string;
@@ -710,7 +722,7 @@ export class ProjectLibrary {
         authorName: row.author_name || "Project member",
         body: row.body,
         createdAt: new Date(row.created_at).toISOString(),
-        unread: row.unread,
+        unread: Boolean(member && row.unread),
       })),
       more: result.rows.length > 50,
       canReply: Boolean(role && role !== "viewer"),
