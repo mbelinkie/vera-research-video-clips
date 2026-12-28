@@ -29,6 +29,9 @@ export type FailedValuesData = {
   canWrite: boolean;
   userId?: string | undefined;
   memberName?(id: string): string;
+  onRetry?(): void;
+  retryBusy?: boolean;
+  retryNote?: string;
   onTypeQuote(): void;
   onEditQuote(quote: WebPageQuote): void;
   onViewInLibrary?(quote: WebPageQuote): void;
@@ -49,17 +52,23 @@ export function safeFailedArticleUrl(
   }
 }
 
-/** There is no same-source article extraction retry endpoint in the mounted workflow.
- * The import route reuses a source without replacing its extraction. */
+/** Reasons for currently unavailable actions. */
 export function failedArticleControlReason(
   control: "retry" | "original" | "library" | "edit",
   canWrite: boolean,
   hasLibrary: boolean,
   originalUrl?: string,
   desktop = false,
+  canRetry = false,
+  retryBusy = false,
 ): string | undefined {
-  if (control === "retry")
-    return "No same-source extraction retry is available. Type a quote instead.";
+  if (control === "retry") {
+    if (!canWrite)
+      return "Read-only — you cannot change sources in this project.";
+    if (retryBusy) return "Reading this page…";
+    if (!canRetry) return "No readable address was saved for this source.";
+    return undefined;
+  }
   if (control === "original") {
     if (!originalUrl) return "No web address was saved for this source.";
     if (desktop) return "Open the original from the web app.";
@@ -140,10 +149,9 @@ export function webPageFailedValues(
         };
       }),
     },
-    // No extraction retry or duplicate prototype editor is implemented.
-    oRetry: undefined,
+    oRetry: data.canWrite && !data.retryBusy ? data.onRetry : undefined,
     oTyped: data.canWrite ? data.onTypeQuote : undefined,
-    oRetryNote: "",
+    oRetryNote: data.retryNote ?? "",
     qeWho: "",
     qeRole: "",
     qeSetWho: undefined,
