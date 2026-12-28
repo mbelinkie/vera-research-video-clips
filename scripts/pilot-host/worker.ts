@@ -42,6 +42,7 @@ import {
   type WordTimingControlPlane,
 } from "../../apps/worker/src/word-timing.ts";
 import { sweepAbandonedTranscriptionScratch } from "../../apps/worker/src/transcription-scratch-sweeper.ts";
+import { pilotApiIsOrigin } from "./reachability.ts";
 import { withPilotWorkerWrite } from "./worker-gate.ts";
 
 type Config = ReturnType<typeof loadConfig>;
@@ -217,7 +218,7 @@ export async function runPilotWorker(
   config: Config,
   subject: string | undefined,
   home: string,
-  ready: (onFetchFailure: (error: unknown) => void) => Promise<boolean>,
+  allowedToClaim: () => Promise<boolean>,
   sharedInfrastructure?: SharedResearchInfrastructure,
 ) {
   const identity = pilotProducerSubject(config, subject);
@@ -247,6 +248,15 @@ export async function runPilotWorker(
       stage: "getting the audio",
       stopped: shutdown.signal.aborted,
     });
+  const ready = async () =>
+    (await allowedToClaim()) &&
+    (await pilotApiIsOrigin(
+      config.operatorPort,
+      config.browserPublicOrigin!,
+      config.cloudApiPort,
+      fetch,
+      reportPollFailure,
+    ));
   let terminal = false;
   try {
     if (pool) await assertStandalonePilotCatalog(pool);
@@ -330,8 +340,7 @@ export async function runPilotWorker(
     const worker = new ClaimingTranscriptionWorker(
       {
         ...adapter,
-        claim: async () =>
-          (await ready(reportPollFailure)) ? adapter.claim() : undefined,
+        claim: async () => ((await ready()) ? adapter.claim() : undefined),
       },
       async (job, context) => {
         await checkPilotTools(config);
@@ -361,8 +370,7 @@ export async function runPilotWorker(
         new ClaimingWordTimingWorker({
           controlPlane: {
             ...timing,
-            claim: async () =>
-              (await ready(reportPollFailure)) ? timing.claim() : undefined,
+            claim: async () => ((await ready()) ? timing.claim() : undefined),
           },
           media,
           alignment: async () => {

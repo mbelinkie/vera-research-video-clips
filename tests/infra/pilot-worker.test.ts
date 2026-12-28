@@ -18,7 +18,6 @@ import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
 import * as maintenance from "../../packages/db-cloud/src/maintenance.ts";
-import { pilotApiIsOrigin } from "../../scripts/pilot-host/reachability.ts";
 import {
   createPilotWordTimingAdapter,
   createPilotWorkerAdapter,
@@ -37,6 +36,7 @@ it.each(["readiness probe", "unexpected poll"] as const)(
     const config = {
       ...loadConfig({}),
       cognitoIssuer: issuer,
+      browserPublicOrigin: "https://research.example.test",
       pilotObjectRoot: root,
       workerPollIntervalMs: 11,
       workerErrorBackoffMs: 23,
@@ -72,20 +72,17 @@ it.each(["readiness probe", "unexpected poll"] as const)(
     const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const delay = vi.spyOn(globalThis, "setTimeout");
     let polls = 0;
-    const fetcher = vi.fn<typeof fetch>().mockRejectedValue(error);
+    const fetcher = vi.spyOn(globalThis, "fetch").mockRejectedValue(error);
     try {
-      await runPilotWorker(config, subject, root, (reportFetchFailure) => {
+      await runPilotWorker(config, subject, root, async () => {
         if (++polls === 3) setImmediate(stopWorker);
         if (source === "unexpected poll") throw error;
-        return pilotApiIsOrigin(
-          43114,
-          "https://research.example.test",
-          43211,
-          fetcher,
-          reportFetchFailure,
-        );
+        return true;
       });
       expect(polls).toBe(3);
+      expect(fetcher).toHaveBeenCalledTimes(
+        source === "readiness probe" ? 3 : 0,
+      );
       expect(claim).not.toHaveBeenCalled();
       const intervals = delay.mock.calls
         .map(([, ms]) => ms)
