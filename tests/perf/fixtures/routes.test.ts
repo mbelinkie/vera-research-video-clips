@@ -82,6 +82,17 @@ describe("offline production fixture route model", () => {
     expect(json(scope + "/clip-tags")).toEqual(["Evidence"]);
   });
 
+  it("serves only the disabled registration capability without allowing registration writes", () => {
+    const capability = "/cloud-api/auth/registration-capability";
+    expect(json(capability)).toEqual({ enabled: false });
+    expect(get(capability + "?unexpected=1").kind).toBe("blocked");
+    expect(get("/cloud-api/api/account-requests").kind).toBe("blocked");
+    for (const path of [capability, "/cloud-api/auth/account-request"])
+      expect(route({ url: origin + path, method: "POST" }).kind).toBe(
+        "blocked",
+      );
+  });
+
   it("paginates the entire project and filters before slicing", () => {
     const page = (q: string) =>
       LibrarySourceSchema.array().parse(json(scope + "/sources?" + q));
