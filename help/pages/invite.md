@@ -4,7 +4,7 @@ summary: PLACEHOLDER. Waiting for the approved text (#841).
 status: placeholder
 kind: page
 order: 6
-screens: settings 1, sources-empty 3
+screens: settings-members 2, sources-empty 3
 related: projects
 ---
 

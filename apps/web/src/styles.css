@@ -2859,7 +2859,9 @@ h1 {
     .research-add-youtube,
     .research-add-youtube *,
     .research-add-actions,
-    .research-add-actions *
+    .research-add-actions *,
+    .help-slot,
+    .help-slot *
   ) {
   all: revert;
 }

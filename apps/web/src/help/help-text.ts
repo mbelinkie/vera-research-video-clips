@@ -10,12 +10,21 @@ export const helpScreens = {
   projects: "Projects",
   sources: "Sources",
   "sources-empty": "An empty project",
+  "add-source": "Add a source",
   video: "Watching a video",
   page: "Reading a page",
   source: "A source",
+  book: "Book",
+  pdf: "PDF",
+  picture: "Picture",
+  sound: "Sound",
   library: "Library",
   "library-empty": "An empty Library",
+  "library-item": "Library item",
   settings: "Project settings",
+  "settings-members": "Project settings · Members",
+  "settings-keywords": "Project settings · Keywords",
+  "your-settings": "Your settings",
 } as const;
 export type HelpScreen = keyof typeof helpScreens;
 

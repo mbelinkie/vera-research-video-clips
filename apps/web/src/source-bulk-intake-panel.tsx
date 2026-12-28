@@ -3,10 +3,12 @@ import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useLayoutEffect,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   BatchInputListSchema,
@@ -73,6 +75,7 @@ export function SourceBulkIntakePanel({
   policy,
   onDraftChange,
   onClose,
+  escapeRef,
   onCreated,
   singleReasonDraft,
   openDirectVideo = false,
@@ -85,6 +88,7 @@ export function SourceBulkIntakePanel({
   policy?: BulkIntakePolicy;
   onDraftChange?(text: string): void;
   onClose(): void;
+  escapeRef?: Ref<() => boolean>;
   onCreated(
     response: CreateTranscriptionBatchResponse,
     signal: AbortSignal,
@@ -371,26 +375,17 @@ export function SourceBulkIntakePanel({
     if (searchOrigin && canWrite) setLeaving(true);
     else onClose();
   }
+  // Add a source also receives Escape from its portaled Help button.
+  useImperativeHandle(escapeRef, () => () => {
+    if (searchOrigin) {
+      if (leaving) setLeaving(false);
+      else requestClose();
+      return true;
+    }
+    return !closeAllowed || Boolean(admission && singleReasonDraft);
+  });
   return (
-    <div
-      className="research-bulk-overlay"
-      onKeyDown={(event) => {
-        if (
-          event.key === "Escape" &&
-          (searchOrigin ||
-            busy === "create" ||
-            busy === "handoff" ||
-            (admission && singleReasonDraft))
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (searchOrigin && closeAllowed) {
-            if (leaving) setLeaving(false);
-            else requestClose();
-          }
-        }
-      }}
-    >
+    <div className="research-bulk-overlay">
       <section
         role="dialog"
         aria-modal="true"
