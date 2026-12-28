@@ -490,7 +490,11 @@ Object.assign(pages, {
 export type PageServer = {
   url: (name: string) => string;
   /** What the extension sent, by path. */
-  sent: { path: string; body: unknown }[];
+  sent: {
+    path: string;
+    body: unknown;
+    offlineSave?: { accountId: string; savedAt: string };
+  }[];
   origin: string;
   answer: { savedPage: number };
   close: () => Promise<void>;
@@ -507,7 +511,10 @@ export async function servePages(): Promise<PageServer> {
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         const path = url.pathname.replace("/extension/v1/", "");
-        sent.push({ path, body: JSON.parse(Buffer.concat(chunks).toString()) });
+        const { offlineSave, ...body } = JSON.parse(
+          Buffer.concat(chunks).toString(),
+        );
+        sent.push({ path, body, ...(offlineSave && { offlineSave }) });
         const reply = (status: number, value: unknown) => {
           response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify(value));

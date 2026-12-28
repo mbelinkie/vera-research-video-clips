@@ -152,6 +152,13 @@ test("saved while the whole page is still on its way", async ({ real }) => {
   const [quick, whole] = real.server.sent.filter(({ path }) =>
     path.includes("/captures"),
   );
+  expect(quick!.offlineSave).toMatchObject({
+    accountId: "44444444-4444-4444-8444-444444444444",
+    savedAt: expect.any(String),
+  });
+  expect(whole!.offlineSave).toMatchObject({
+    accountId: quick!.offlineSave!.accountId,
+  });
   expect(quick!.body).toHaveProperty("top.data");
   expect(quick!.body).not.toHaveProperty("longPage");
   expect(whole!.path).toMatch(
@@ -483,11 +490,11 @@ test("closing with Chrome's own button during a retry still keeps the part", asy
   expect(codes(savedPages(real)[0]!.body as never)).toContain("page_covered");
 });
 
-test("closed while another account is connected: the part is still held", async ({
+test("closed when the server refuses the saved page: the part is still held", async ({
   real,
 }) => {
   const { page, window } = await savedPart(real);
-  // VERA's answer to an account that didn't make the save.
+  // A lost project or capture must leave its confirmed whole page waiting.
   real.server.answer.savedPage = 404;
   await window.close();
   await expect.poll(() => savedPages(real).length).toBe(1);
@@ -496,12 +503,12 @@ test("closed while another account is connected: the part is still held", async 
   const held = await real.worker.evaluate(
     () =>
       new Promise<number>((resolve, reject) => {
-        const open = indexedDB.open("vera.held-pages", 1);
+        const open = indexedDB.open("vera.pending-saves", 1);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const count = open.result
-            .transaction("pages")
-            .objectStore("pages")
+            .transaction("saves")
+            .objectStore("saves")
             .count();
           count.onerror = () => reject(count.error);
           count.onsuccess = () => {

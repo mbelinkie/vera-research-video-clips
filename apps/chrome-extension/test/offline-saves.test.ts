@@ -16,6 +16,9 @@ function fixture() {
     put: vi.fn(async (entry: any) => {
       entries.set(entry.id, structuredClone(entry));
     }),
+    putMany: vi.fn(async (values: any[]) => {
+      for (const entry of values) entries.set(entry.id, structuredClone(entry));
+    }),
     remove: vi.fn(async (id: string) => {
       entries.delete(id);
     }),
@@ -128,6 +131,66 @@ describe("durable extension saves", () => {
       }),
     ]);
     expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("retains still words without claiming that discarded pixels were saved", async () => {
+    const f = fixture();
+    f.store.put.mockRejectedValueOnce(
+      new DOMException("Full", "QuotaExceededError"),
+    );
+    const body = {
+      kind: "still",
+      requestId: "stable",
+      data: "pixels",
+      title: "Original title",
+      altText: "Caption",
+      topics: ["topic"],
+    };
+    expect(await f.queue.submit(original, "p", "P", body)).toMatchObject({
+      queued: true,
+      problem: "picture",
+    });
+    expect(await f.queue.list()).toEqual([
+      expect.objectContaining({
+        problem: "picture",
+        body: {
+          kind: "still",
+          requestId: "stable",
+          title: "Original title",
+          altText: "Caption",
+          topics: ["topic"],
+        },
+      }),
+    ]);
+    await f.restart().replay();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("moves a retained whole page together with the parent capture", async () => {
+    const f = fixture();
+    await f.queue.submit({ ...original, offline: true }, "p", "P", {
+      kind: "page",
+      requestId: "stable",
+    });
+    await f.queue.submitWholePage(
+      { ...original, offline: true },
+      "p",
+      "stable",
+      { words: ["one"] },
+    );
+    f.send.mockRejectedValueOnce({ status: 403 });
+    await f.restart().replay();
+    const [parent] = (await f.queue.list()).filter(
+      (entry: any) => !entry.wholePage,
+    );
+    await f.queue.move(parent.id, "new", "New");
+    await f.restart().replay();
+    expect(f.send.mock.calls.map((args: any[]) => args[1])).toEqual([
+      "projects/p/captures",
+      "projects/new/captures",
+      "projects/new/captures/stable/saved-page",
+    ]);
+    expect(await f.queue.list()).toEqual([]);
   });
 
   it("does not claim a save that could not be retained", async () => {

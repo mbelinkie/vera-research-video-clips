@@ -241,6 +241,18 @@ async function showWaiting() {
         }
       };
       li.append(select, button);
+    } else if (entry.problem === "picture") {
+      li.append(" — Picture could not be kept. ");
+      const words = document.createElement("p");
+      words.textContent = [
+        entry.body.title,
+        entry.body.altText,
+        entry.body.credit,
+        ...(entry.body.topics ?? []),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      li.append(words);
     } else if (entry.problem === "review")
       li.append(" — VERA could not keep this save; it is still here.");
     list.append(li);

@@ -1038,6 +1038,9 @@ byId("save").onsubmit = async (event) => {
       else if (receipt.problem === "project")
         status.textContent =
           "This project is no longer open to you. Choose another in Settings.";
+      else if (receipt.problem === "picture")
+        status.textContent =
+          "The picture could not be kept. Its words are kept in Settings.";
       else if (receipt.problem)
         status.textContent = "Your save is kept. Open Settings to review it.";
       const needsAction = Boolean(receipt.problem);

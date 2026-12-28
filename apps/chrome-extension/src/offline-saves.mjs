@@ -45,6 +45,12 @@ const durableStore = {
   all: () => transaction("readonly", (s) => s.getAll()),
   put: (entry) => transaction("readwrite", (s) => s.put(entry)),
   remove: (id) => transaction("readwrite", (s) => s.delete(id)),
+  putMany: (entries) =>
+    transaction("readwrite", (s) => {
+      let last;
+      for (const entry of entries) last = s.put(entry);
+      return last;
+    }),
 };
 
 // The same lock covers foreground submission, periodic replay and Settings
@@ -79,7 +85,12 @@ function requestBody(entry) {
 }
 
 function withoutPictures(entry) {
-  if (entry.wholePage || !["page", "quote"].includes(entry.kind)) return null;
+  if (entry.wholePage) return null;
+  if (entry.kind === "still" && entry.body.data) {
+    const { data, ...body } = entry.body;
+    return { ...entry, body, picturesDropped: true, problem: "picture" };
+  }
+  if (!["page", "quote"].includes(entry.kind)) return null;
   const { top, passage, ...body } = entry.body;
   if (!top && !passage) return null;
   if (body.quote) {
@@ -199,6 +210,8 @@ export function pendingSaves({
           captureId: body.requestId,
         };
       }
+      if (entry.problem === "picture")
+        return { queued: true, problem: "picture", captureId: body.requestId };
       if (paired.offline) return { queued: true, captureId: body.requestId };
       return deliver(entry, paired, true);
     });
@@ -264,7 +277,8 @@ export function pendingSaves({
   async function move(id, projectId, projectName) {
     return lock(async () => {
       const paired = await verify(await current());
-      const entry = (await store.all()).find((value) => value.id === id);
+      const entries = await store.all();
+      const entry = entries.find((value) => value.id === id);
       if (
         !entry ||
         !belongsTo(entry, paired) ||
@@ -277,7 +291,23 @@ export function pendingSaves({
       // The explicit destination change is a different intent. Preserve the
       // original request ID and timestamp; server idempotency is project scoped.
       const moved = { ...entry, projectId, projectName, problem: undefined };
-      await store.put(moved);
+      const children = entries
+        .filter(
+          (child) =>
+            child.wholePage &&
+            child.origin === entry.origin &&
+            child.accountId === entry.accountId &&
+            child.projectId === entry.projectId &&
+            child.body.captureId === entry.body.requestId,
+        )
+        .map((child) => ({
+          ...child,
+          projectId,
+          projectName,
+          problem: undefined,
+        }));
+      // Both payloads move together or neither does.
+      await store.putMany([moved, ...children]);
       return deliver(moved, paired);
     });
   }
