@@ -13,7 +13,9 @@ import "./help-entry.css";
 
 const HelpPanel = import.meta.env.VERA_HELP_ENABLED
   ? lazy(() =>
-      import("./help-panel.tsx").then(({ HelpPanel }) => ({ default: HelpPanel })),
+      import("./help-panel.tsx").then(({ HelpPanel }) => ({
+        default: HelpPanel,
+      })),
     )
   : null;
 
