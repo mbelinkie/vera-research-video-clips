@@ -65,9 +65,9 @@ function PublicPage({
 
 const unavailable = (
   <>
-    <h1>You can’t ask for an account here yet</h1>
+    <h1>VERA accounts are by invitation</h1>
     <p>
-      VERA accounts are by invitation. <a href="/">Go to sign in</a>
+      Already have one? <a href="/">Sign in</a>
     </p>
   </>
 );
