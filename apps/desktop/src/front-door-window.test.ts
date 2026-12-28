@@ -35,12 +35,17 @@ function fakeWindow() {
     listener?.({ url, isMainFrame, preventDefault });
     return !preventDefault.mock.calls.length;
   };
-  return { window, loadURL, navigate };
+  const failLoad = (code: number, isMainFrame = true) =>
+    (
+      listeners.get("did-fail-load") as unknown as
+        ((...args: unknown[]) => void) | undefined
+    )?.({}, code, "synthetic", origin + "/auth/owner", isMainFrame);
+  return { window, loadURL, navigate, failLoad };
 }
 
 describe("owner front-door window lifecycle", () => {
   it("binds guards before the private launcher, then only permits the approved origin", async () => {
-    const owner = new OwnerFrontDoorWindow(profile);
+    const owner = new OwnerFrontDoorWindow(profile, () => {});
     const first = fakeWindow();
     await owner.open(first.window);
     expect(first.loadURL.mock.calls).toEqual([[launcherUrl]]);
@@ -80,7 +85,7 @@ describe("owner front-door window lifecycle", () => {
   });
 
   it("never retries a consumed launcher if the window closes before entry", async () => {
-    const owner = new OwnerFrontDoorWindow(profile);
+    const owner = new OwnerFrontDoorWindow(profile, () => {});
     await owner.open(fakeWindow().window);
     const second = fakeWindow();
     await expect(owner.open(second.window)).rejects.toThrow("Owner entry");
@@ -88,7 +93,7 @@ describe("owner front-door window lifecycle", () => {
   });
 
   it("tolerates only Chromium's expected initial abort after the permitted submission", async () => {
-    const owner = new OwnerFrontDoorWindow(profile);
+    const owner = new OwnerFrontDoorWindow(profile, () => {});
     const first = fakeWindow();
     first.loadURL.mockImplementationOnce(async () => {
       expect(first.navigate("will-navigate", origin + "/auth/owner")).toBe(
@@ -105,12 +110,34 @@ describe("owner front-door window lifecycle", () => {
   });
 
   it("does not expose private load errors or retry an unsuccessful launch", async () => {
-    const owner = new OwnerFrontDoorWindow(profile);
+    const owner = new OwnerFrontDoorWindow(profile, () => {});
     const first = fakeWindow();
     first.loadURL.mockRejectedValueOnce(new Error("private launcher path"));
     await expect(owner.open(first.window)).rejects.toThrow(
       "VERA owner front door could not be opened.",
     );
     expect(owner.canOpen()).toBe(false);
+  });
+
+  it("reports a stopped owner service instead of leaving a blank window", async () => {
+    const failed = vi.fn();
+    const owner = new OwnerFrontDoorWindow(profile, failed);
+    const first = fakeWindow();
+    await owner.open(first.window);
+    first.navigate("will-navigate", origin + "/auth/owner");
+    first.failLoad(-3); // the form replacing the launcher
+    first.failLoad(-102, false); // a frame, not the page
+    expect(failed).not.toHaveBeenCalled();
+    first.failLoad(-102);
+    expect(failed).toHaveBeenCalledTimes(1);
+
+    const later = vi.fn();
+    const entered = new OwnerFrontDoorWindow(profile, later);
+    const second = fakeWindow();
+    await entered.open(second.window);
+    second.navigate("will-navigate", origin + "/auth/owner");
+    second.navigate("will-redirect", origin + "/");
+    second.failLoad(-102);
+    expect(later).not.toHaveBeenCalled();
   });
 });

@@ -512,6 +512,9 @@ else {
     expect(ownerBranch).toContain('mainWindow = createMainWindow("owner")');
     expect(ownerBranch).toContain("await ownerWindow.open(mainWindow)");
     expect(ownerBranch).toContain("reopenOwnerWindow = openOwnerWindow");
+    expect(ownerBranch).toContain(
+      "new OwnerFrontDoorWindow(launchProfile, startupFailed)",
+    );
     expect(ownerBranch).toContain("pendingCallbacks.splice(0)");
     expect(ownerBranch).toContain(
       "await openOwnerWindow().catch(startupFailed);",

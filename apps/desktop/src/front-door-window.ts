@@ -14,7 +14,13 @@ type OwnerProfile = Extract<DesktopLaunchProfile, { kind: "owner" }>;
 export class OwnerFrontDoorWindow {
   private state: OwnerLaunchState = "pending";
 
-  constructor(private readonly profile: OwnerProfile) {}
+  /** `failed` runs when the owner service could not be reached during the first
+   * entry. That failure comes after open has resolved, because the launcher
+   * file itself did load, and would otherwise leave a blank window. */
+  constructor(
+    private readonly profile: OwnerProfile,
+    private readonly failed: () => void,
+  ) {}
 
   canOpen(): boolean {
     return this.state === "pending" || this.state === "entered";
@@ -42,6 +48,16 @@ export class OwnerFrontDoorWindow {
     // the existing video player) are not top-level mode navigation.
     window.webContents.on("will-navigate", decide);
     window.webContents.on("will-redirect", decide);
+    if (initial)
+      window.webContents.on(
+        "did-fail-load",
+        (_event, code, _description, _url, isMainFrame) => {
+          // -3 is ERR_ABORTED: the form replacing the launcher, or a refusal
+          // by the guards above.
+          if (isMainFrame && code !== -3 && this.state === "submitting")
+            this.failed();
+        },
+      );
     try {
       await window.loadURL(initial?.url ?? this.profile.origin + "/");
     } catch (error) {

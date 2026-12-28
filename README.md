@@ -193,14 +193,15 @@ approved low-cost development deployment values. That
 single-instance/PGlite/memory-adapter environment enables personal dogfood but
 does not satisfy the separate M7-01 production acceptance gate.
 
-The current verified local package is:
+The package is written to:
 
 ```text
-out/Research Video Clips-darwin-x64/Research Video Clips.app
+out/VERA-darwin-x64/VERA.app
 ```
 
 It is an unsigned, unnotarized x86_64 development/dogfood build, not a pilot
-release for remote distribution. The verified package's `app.asar` SHA-256 is
+release for remote distribution. The last verified package, built under the
+earlier name Research Video Clips, has the `app.asar` SHA-256
 `ff1e09a0669bfaed15b9c0749800c792137929dbb29a3be8f41f81ee03e73ead`;
 rebuilding changes the package and requires recording a new hash.
 

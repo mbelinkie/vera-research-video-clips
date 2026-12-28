@@ -2522,7 +2522,7 @@ platform, TikTok/Instagram/Facebook remain disabled, and social or AI expansion
 still requires separately prioritized M8 slices and exact external authority.
 
 The current dogfood artifact is the unsigned Intel macOS app at
-`out/Research Video Clips-darwin-x64/Research Video Clips.app`. It is a local
+`out/VERA-darwin-x64/VERA.app`. It is a local
 development build, not a signed/notarized or published pilot release. M7-01/
 M7-06 production AWS/Cognito and authorized live-source evidence remain honest
 external gates; M8 signing, updates, diagnostics, versioned help, and independent
