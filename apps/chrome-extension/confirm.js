@@ -37,6 +37,9 @@ let sampledPlayheadMs;
 let timeProbeAttempted = false;
 let timeProbePromise;
 let timeModeGeneration = 0;
+let adShown = false;
+let watchingForAds = false;
+let closing = false;
 let activeProjectId = "";
 let reasonRevision = 0;
 const reasonDrafts = new Map();
@@ -287,6 +290,7 @@ byId("add-topic").onclick = () => {
 };
 byId("cancel").onclick = async () => {
   if (complete && wholePage && !(await wholePage.keepPart())) return;
+  closing = true;
   await releaseCapture();
   window.close();
 };
@@ -449,10 +453,27 @@ async function prefillYouTubeReason(projectId) {
   }
 }
 
-/** Turns Moment off, with the reason, for as long as an ad plays. */
-async function waitForAd() {
-  let waited = false;
-  while (draft?.kind === "youtube" && !complete && !timeProbeAttempted) {
+/** Turns Moment off with the reason while an ad plays, and on again after. */
+function showAd(playing) {
+  if (playing === adShown) return;
+  adShown = playing;
+  time.disabled = playing;
+  timeText.textContent = playing
+    ? "Moment unavailable while an ad is playing."
+    : "Moment";
+  if (playing) {
+    time.checked = false;
+    youtubeMode(false);
+  }
+}
+
+/** Watches for ads until the time is read or the window closes. */
+async function watchForAds() {
+  if (watchingForAds) return;
+  watchingForAds = true;
+  const watching = () =>
+    draft?.kind === "youtube" && !complete && !closing && !timeProbeAttempted;
+  while (watching()) {
     let ad = false;
     try {
       const answer = await chrome.runtime.sendMessage({
@@ -463,20 +484,12 @@ async function waitForAd() {
     } catch {
       // Choosing Moment explains what is wrong.
     }
-    if (!ad) break;
-    if (!waited) {
-      waited = true;
-      time.checked = false;
-      time.disabled = true;
-      timeText.textContent = "Moment unavailable while an ad is playing.";
-      youtubeMode(false);
-    }
+    if (!watching()) break;
+    // Reading the time gives its own answer, and a save keeps what it started.
+    if (!timeProbePromise && !busy) showAd(ad);
     await new Promise((resolve) => setTimeout(resolve, 1_500));
   }
-  if (waited && !complete) {
-    time.disabled = false;
-    timeText.textContent = "Moment";
-  }
+  watchingForAds = false;
 }
 
 async function probeYouTubeTime() {
@@ -486,6 +499,7 @@ async function probeYouTubeTime() {
   }
   if (timeProbePromise) return timeProbePromise;
   const generation = ++timeModeGeneration;
+  adShown = false;
   time.disabled = true;
   timeText.textContent = "Reading current time…";
   syncYouTubeSubmit();
@@ -505,7 +519,8 @@ async function probeYouTubeTime() {
     }
     timeProbePromise = undefined;
     if (result?.adPlaying) {
-      void waitForAd();
+      showAd(true);
+      void watchForAds();
       return;
     }
     timeProbeAttempted = true;
@@ -630,7 +645,7 @@ async function load() {
         if (draft.initialMoment) {
           time.checked = true;
           void probeYouTubeTime();
-        } else void waitForAd();
+        } else void watchForAds();
       }
       if (["quote", "still", "audio"].includes(draft.kind))
         byId("topic-fields").hidden = false;

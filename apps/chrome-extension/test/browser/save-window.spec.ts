@@ -336,14 +336,14 @@ test("VERA refuses the whole page: the quick picture stays saved", async ({
 });
 
 /** After a save, part of a page waits for Try again. Close keeps it. */
-async function keepPart(lab: Lab, window: Page) {
+async function keepPart(lab: Lab, window: Page, reason = "") {
   await window.locator("#submit").click();
   await expect(window.locator("#status")).toContainText("Saved to");
   await expect(window.locator("#whole-page-title")).toHaveText(
     "✓ Part of the page captured",
   );
   await expect(window.locator("#whole-page-detail")).toContainText(
-    "Try again, or choose Close to keep this part.",
+    [reason, "Try again, or choose Close to keep this part."].join(" ").trim(),
   );
   expect(lab.server.sent.at(-1)!.path).toMatch(/\/captures$/u);
   const closed = window.waitForEvent("close");
@@ -593,10 +593,10 @@ test("deadline still reports the quote below the saved picture", async () => {
       "✓ Part of the page captured",
       { timeout: 15_000 },
     );
-    await expect(window.locator("#whole-page-detail")).toContainText(
-      "Your quote is further down. It’s in the quick picture.",
-    );
-    await keepPart(real, window);
+    const reason = "Your quote is further down. It’s in the quick picture.";
+    await expect(window.locator("#whole-page-detail")).toContainText(reason);
+    // Still there after "Saved to", while Try again or Close is waited for.
+    await keepPart(real, window, reason);
     const saved = accepted({
       page: real.server.sent.at(-1)!.body as never,
       ms: 0,

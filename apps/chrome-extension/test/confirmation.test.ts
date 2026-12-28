@@ -66,6 +66,8 @@ async function runConfirmation(
     discard?: boolean;
     /** Answers to "is an ad playing?", in turn. */
     ads?: boolean[];
+    /** Whether an ad stops each reading of the time, in turn. */
+    playheadAds?: boolean[];
     expectedStatus?: string;
   } = {},
 ) {
@@ -145,7 +147,9 @@ async function runConfirmation(
     if (message.type === "vera.capture.youtube-ad")
       return { adPlaying: options.ads?.shift() ?? false };
     if (message.type === "vera.capture.youtube-playhead")
-      return { ok: true, playheadMs: 193001 };
+      return options.playheadAds?.shift()
+        ? { ok: false, adPlaying: true }
+        : { ok: true, playheadMs: 193001 };
     return undefined;
   });
   const script = await readFile(
@@ -1068,3 +1072,83 @@ it("turns Moment off while an ad plays, says why, and turns it on afterwards", a
   await vi.waitFor(() => expect(time.disabled).toBe(false));
   expect(fixture.byId("time-text").textContent).toBe("Moment");
 });
+
+it("turns Moment off when a mid-roll starts later, and on again when it ends", async () => {
+  const fixture = await runConfirmation({ ads: [false, false, true, false] });
+  const time = fixture.byId("time");
+  const text = fixture.byId("time-text");
+  const checks = () =>
+    fixture.sendMessage.mock.calls.filter(
+      ([message]) => message.type === "vera.capture.youtube-ad",
+    ).length;
+  const waits = () => fixture.wait.mock.calls.filter(([, ms]) => ms === 1_500);
+  /** Lets the wait before check number `count` end, and that check finish. */
+  const check = async (count: number) => {
+    await vi.waitFor(() => expect(waits()).toHaveLength(count - 1));
+    waits().at(-1)![0]();
+    await vi.waitFor(() => expect(waits()).toHaveLength(count));
+    // One check at a time.
+    expect(checks()).toBe(count);
+  };
+  await vi.waitFor(() => expect(waits()).toHaveLength(1));
+  await check(2);
+  expect(time.disabled).toBe(false);
+  expect(text.textContent).toBe("Moment");
+  await check(3);
+  expect(time.disabled).toBe(true);
+  expect(text.textContent).toBe("Moment unavailable while an ad is playing.");
+  await check(4);
+  expect(time.disabled).toBe(false);
+  expect(text.textContent).toBe("Moment");
+
+  time.checked = true;
+  await time.onchange!();
+  expect(text.textContent).toBe("Moment at 3:13");
+  waits().at(-1)![0]();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(checks()).toBe(4);
+  expect(waits()).toHaveLength(4);
+  expect(text.textContent).toBe("Moment at 3:13");
+});
+
+it("shows the ad reason at once when Moment is chosen, without a second round of checks", async () => {
+  const fixture = await runConfirmation({ playheadAds: [true] });
+  const time = fixture.byId("time");
+  const waits = () => fixture.wait.mock.calls.filter(([, ms]) => ms === 1_500);
+  await vi.waitFor(() => expect(waits()).toHaveLength(1));
+  time.checked = true;
+  await time.onchange!();
+  expect(time.checked).toBe(false);
+  expect(time.disabled).toBe(true);
+  expect(fixture.byId("time-text").textContent).toBe(
+    "Moment unavailable while an ad is playing.",
+  );
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(waits()).toHaveLength(1);
+  waits()[0]![0]();
+  await vi.waitFor(() => expect(time.disabled).toBe(false));
+  expect(fixture.byId("time-text").textContent).toBe("Moment");
+});
+
+it.each(["Cancel", "Save"] as const)(
+  "stops checking for ads after %s",
+  async (how) => {
+    const fixture = await runConfirmation({ sourceReason: null });
+    const waits = () =>
+      fixture.wait.mock.calls.filter(([, ms]) => ms === 1_500);
+    await vi.waitFor(() => expect(waits()).toHaveLength(1));
+    if (how === "Cancel") await fixture.byId("cancel").onclick!();
+    else {
+      await vi.waitFor(() =>
+        expect(fixture.byId("submit").disabled).toBe(false),
+      );
+      await fixture.byId("save").onsubmit!({ preventDefault() {} });
+      expect(fixture.captures).toHaveLength(1);
+    }
+    fixture.sendMessage.mockClear();
+    waits()[0]![0]();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(fixture.sendMessage).not.toHaveBeenCalled();
+    expect(waits()).toHaveLength(1);
+  },
+);
