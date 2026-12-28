@@ -160,3 +160,21 @@ field. Clients with the old handle grammar will need the updated client
 before Discord handles with periods or two characters are enabled; this
 is not an authorization or release waiver. The separate Authoring client
 handle rule remains a cross-repository follow-up.
+
+## Hosted screens (#1045)
+
+The hosted UI uses the server-confirmed capability in the no-store session
+response, not a client flag. The admitted account's own methods projection
+determines which methods appear in Your settings. Connect Discord starts
+the existing authenticated CSRF POST and accepts only the HTTPS Discord
+authorization endpoint; the callback's URL marker alone cannot establish
+a connection. No unlink operation is exposed. The method projection does
+not return an email address; the screen shows the confirmed email/password
+method rather than inventing an address.
+
+The hosted Members screen opts in to current Discord contact names with
+`?discordContact=1` only while the feature is confirmed available. Verified
+email takes precedence, and live Producer authorization still determines
+whether any contact appears. The default roster shape stays unchanged.
+The production flag and the ingress, invitation and security-review
+release requirements remain unchanged.
