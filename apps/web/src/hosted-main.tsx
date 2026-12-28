@@ -53,7 +53,12 @@ import {
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
-import { AccountRegistrationPage } from "./account-registration.tsx";
+import {
+  AccountRegistrationPage,
+  ChooseRegistrationPasswordPage,
+  RegistrationWelcome,
+  useRegistrationFirstVisit,
+} from "./account-registration.tsx";
 import { AccountRegistrationNotice } from "./account-registration-review.tsx";
 import { accountReviewInAddress } from "./account-registration-address.ts";
 import { help } from "./help/help-state.ts";
@@ -1143,6 +1148,11 @@ function App() {
   }, [projectId, generation]);
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
+  const registrationVisit = useRegistrationFirstVisit(
+    session?.authenticated && session.registered
+      ? session.csrfToken
+      : undefined,
+  );
   const canStartProjects =
     !browserMode ||
     (session?.authenticated === true &&
@@ -3748,6 +3758,11 @@ function App() {
     return (
       <FirstProjectPage
         canStartProjects={canStartProjects}
+        registrationWelcome={
+          registrationVisit.firstVisit ? (
+            <RegistrationWelcome finish={registrationVisit.finish} />
+          ) : undefined
+        }
         key={generation}
         name={session.user.displayName}
         userId={sessionUserId}
@@ -4940,6 +4955,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     {location.search === "?account-request" ? (
       <AccountRegistrationPage />
+    ) : location.search === "?choose-registration-password" ? (
+      <ChooseRegistrationPasswordPage />
     ) : ["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
       <ChromePairing />
     ) : (

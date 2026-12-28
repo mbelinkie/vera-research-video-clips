@@ -314,6 +314,8 @@ export interface CloudApiDependencies {
   accountCreatorSubject?: string;
   /** Explicitly provisioned private account-admission adapter; absent by default. */
   registrationAdmission?: RegistrationAdmission;
+  registrationPassword?: import("./registration-mail.ts").RegistrationPassword;
+  registrationMail?: import("./registration-mail.ts").RegistrationMail;
   /** Requires separate approval to enable; no production wiring yet. */
   accountRegistrationEnabled?: boolean;
   plannedDowntime?: PlannedDowntime;

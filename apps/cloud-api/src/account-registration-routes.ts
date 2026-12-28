@@ -22,22 +22,32 @@ export function registerAccountRegistrationRoutes(
   deps: CloudApiDependencies,
 ) {
   const admission = deps.registrationAdmission;
+  const password = deps.registrationPassword;
   const enabled = Boolean(
     deps.accountRegistrationEnabled === true &&
     admission &&
+    password &&
+    deps.registrationMail &&
     deps.browserAuth &&
     deps.accountCreatorSubject &&
     deps.publicApiOrigin &&
     deps.catalog.accountRegistrationSupported &&
     !deps.ownerSubject,
   );
-  app.get("/auth/registration-capability", async (_request, reply) => {
+  app.get("/auth/registration-capability", async (request, reply) => {
     reply.header("cache-control", "no-store");
+    reply.header("vary", "Origin");
+    const origin = request.headers.origin;
+    if (
+      typeof origin === "string" &&
+      /^chrome-extension:\/\/[a-p]{32}$/u.test(origin)
+    )
+      reply.header("access-control-allow-origin", origin);
     return { enabled };
   });
   // A deployment without explicit approval and the private admission adapter
   // does not expose registration. The existing ingress guard is never bypassed.
-  if (!enabled || !admission) return;
+  if (!enabled || !admission || !password) return;
   const requests = deps.catalog.accountRegistrationRequests;
   const origin = new URL(deps.publicApiOrigin!).origin;
   app.post("/auth/account-request", async (request, reply) => {
@@ -45,6 +55,32 @@ export function registerAccountRegistrationRoutes(
       throw new AuthorizationError("Request origin is not allowed.");
     await requests.submit(request.body, accessIdentity(request) ?? request.ip);
     return reply.code(202).send(registrationThanks);
+  });
+  app.post("/auth/choose-registration-password", async (request, reply) => {
+    if (request.headers.origin !== origin)
+      throw new AuthorizationError("Request origin is not allowed.");
+    const body = z
+      .strictObject({
+        token: z.string().max(128),
+        password: z.string().min(8).max(256),
+      })
+      .parse(request.body);
+    await requests.choosePassword(body.token, body.password, (input) =>
+      password.setPassword(input),
+    );
+    return reply.code(204).send();
+  });
+  app.get("/api/account-registration/first-visit", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    return {
+      registered: await requests.needsFirstVisit(
+        await deps.authenticate(request),
+      ),
+    };
+  });
+  app.post("/api/account-registration/first-visit", async (request, reply) => {
+    await requests.finishFirstVisit(await deps.authenticate(request));
+    return reply.code(204).send();
   });
   app.get("/api/account-requests", async (request) => {
     const actor = await deps.authenticate(request);

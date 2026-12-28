@@ -25,7 +25,10 @@ export type {
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { AccountRegistrationRequests } from "./account-registration.ts";
-export { registrationThanks } from "./account-registration.ts";
+export {
+  AccountRegistrationRequests,
+  registrationThanks,
+} from "./account-registration.ts";
 import { gunzipSync } from "node:zlib";
 import {
   withAuthorityWriter,
@@ -2359,11 +2362,20 @@ export class SharedProjectCatalog {
             can_start_projects, profile_pending)
            VALUES ($1,$2,$3,$3,$4,$5,$5,$6,$7,false)
            ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
-          [userId, verifiedNewSubject, handle, request.displayName,
-            this.now().toISOString(), clock.rows[0]!.generation, approval.canStartProjects],
+          [
+            userId,
+            verifiedNewSubject,
+            handle,
+            request.displayName,
+            this.now().toISOString(),
+            clock.rows[0]!.generation,
+            approval.canStartProjects,
+          ],
         );
         if (!inserted.rows.length)
-          throw new CatalogConflictError("That identity already has an account.");
+          throw new CatalogConflictError(
+            "That identity already has an account.",
+          );
         for (const project of approval.projects)
           await this.grantMember(
             this.database,

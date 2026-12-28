@@ -139,6 +139,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  registrationWelcome,
   discordSettings,
   canStartProjects = true,
 }: {
@@ -159,6 +160,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  registrationWelcome?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
@@ -511,7 +513,7 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{
           onNew: openNew,
-          canStartProjects,
+          canStartProjects: canStartProjects && !registrationWelcome,
           newProjectUnavailableReason:
             status === "failed"
               ? "Your projects didn’t load. Choose Try again."
@@ -520,6 +522,7 @@ export function FirstProjectPage({
       />
       {accountControls}
       {accountNotice}
+      {registrationWelcome}
       <LiftedVeraHome
         {...veraHomeValues({
           projects,
@@ -553,7 +556,7 @@ export function FirstProjectPage({
           onRetry: () => void onRefresh(),
         })}
         firstProject={
-          hasArchived === undefined ? (
+          registrationWelcome ? null : hasArchived === undefined ? (
             <div role="status">Loading your projects</div>
           ) : (
             // Preserve the archived-project empty state and account permission.
@@ -606,6 +609,11 @@ export function FirstProjectPage({
           ) : null
         }
       />
+      {registrationWelcome && canStartProjects && (
+        <button type="button" onClick={openNew} disabled={status !== "ready"}>
+          New project
+        </button>
+      )}
       {closure && rowDialogs && status === "ready" && (
         <rowDialogs.ProjectClosureDialog
           key={closure.project.id + closure.kind}

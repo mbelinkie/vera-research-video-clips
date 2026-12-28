@@ -193,6 +193,13 @@ it("persists requests without account writes, limits repeats, gates owner decisi
       owner,
       mail.find((m) => m.kind === "approval")!.id,
     );
+    expect(await requests.list(owner)).toHaveLength(1);
+    await requests.deliverApprovalMail(
+      owner,
+      id,
+      mail.find((m) => m.kind === "approval")!.id,
+      async () => {},
+    );
     expect(await requests.list(owner)).toEqual([]);
     const declined = await requests.submit(
       { displayName: "Declined", email: "declined@example.test" },

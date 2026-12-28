@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AuthorizationError } from "@research-video/auth";
 import {
@@ -205,19 +205,127 @@ export class AccountRegistrationRequests {
   async markMailSent(actor: AuthenticatedActor, id: string) {
     return this.db.transaction(async () => {
       await this.requireOwner(actor);
-      const mail = (
-        await this.db.query<{ kind: string; request_id: string | null }>(
-          "UPDATE account_registration_mail SET sent_at = $2 WHERE id = $1 AND sent_at IS NULL RETURNING kind,request_id",
-          [id, this.now().toISOString()],
+      await this.db.query(
+        "UPDATE account_registration_mail SET sent_at = $2 WHERE id = $1 AND sent_at IS NULL AND kind <> 'approval'",
+        [id, this.now().toISOString()],
+      );
+    });
+  }
+
+  /** Serialize approval delivery and persist only the hash. A lost database
+   * receipt may require a new email with a new link, never a recoverable token. */
+  async deliverApprovalMail(
+    actor: AuthenticatedActor,
+    id: string,
+    mailId: string,
+    send: (link: { token: string; deliveryId: string }) => Promise<void>,
+  ) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      const row = await this.locked(id);
+      if (row.state !== "approved")
+        throw conflict("No approval mail is pending.");
+      if (row.approval_mail_sent) return;
+      const pending = await this.db.query(
+        "SELECT id FROM account_registration_mail WHERE id=$1 AND request_id=$2 AND kind='approval' AND sent_at IS NULL FOR UPDATE",
+        [mailId, id],
+      );
+      if (!pending.rows.length) throw conflict("No approval mail is pending.");
+      const token = randomBytes(32).toString("base64url");
+      const tokenHash = hash(token);
+      const expires = new Date(this.now().getTime() + 7 * 24 * hour);
+      await this.db.query(
+        "INSERT INTO account_registration_password_links(request_id, token_hash, expires_at) VALUES ($1,$2,$3)",
+        [id, tokenHash, expires.toISOString()],
+      );
+      await send({ token, deliveryId: mailId + ":" + tokenHash });
+      const sentAt = this.now().toISOString();
+      await this.db.query(
+        "UPDATE account_registration_mail SET sent_at=$2 WHERE id=$1",
+        [mailId, sentAt],
+      );
+      await this.db.query(
+        "UPDATE account_registration_requests SET approval_mail_sent=true WHERE id=$1",
+        [id],
+      );
+    });
+  }
+
+  /** Hold the link lock through the injected password operation. The private
+   * provider must refuse an already initialized, disabled or foreign account. */
+  async choosePassword(
+    token: string,
+    password: string,
+    setPassword: (input: {
+      requestId: string;
+      subject: string;
+      email: string;
+      password: string;
+    }) => Promise<void>,
+  ) {
+    const expired = () =>
+      Object.assign(
+        new Error(
+          "This password link has expired or was already used. Ask the VERA administrator for help.",
+        ),
+        { statusCode: 410, code: "registration_link_expired" },
+      );
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) throw expired();
+    z.string().min(8).max(256).parse(password);
+    return this.db.transaction(async () => {
+      const row = (
+        await this.db.query<{
+          request_id: string;
+          admitted_subject: string;
+          email: string;
+          expires_at: Date | string;
+          used_at: Date | string | null;
+        }>(
+          `SELECT l.request_id, r.admitted_subject, r.email, l.expires_at, l.used_at
+          FROM account_registration_password_links l
+          JOIN account_registration_requests r ON r.id=l.request_id
+          JOIN users u ON u.external_subject=r.admitted_subject
+          WHERE l.token_hash=$1 AND r.state='approved' AND NOT u.admission_disabled
+          FOR UPDATE OF l FOR SHARE OF u`,
+          [hash(token)],
         )
       ).rows[0];
-      if (mail?.kind === "approval") {
-        await this.db.query(
-          "UPDATE account_registration_requests SET approval_mail_sent = true WHERE id = $1 AND state = 'approved'",
-          [mail.request_id],
-        );
-      }
+      if (
+        !row ||
+        row.used_at ||
+        new Date(row.expires_at).getTime() <= this.now().getTime()
+      )
+        throw expired();
+      await setPassword({
+        requestId: row.request_id,
+        subject: row.admitted_subject,
+        email: row.email,
+        password,
+      });
+      await this.db.query(
+        "UPDATE account_registration_password_links SET used_at=$2 WHERE request_id=$1",
+        [row.request_id, this.now().toISOString()],
+      );
     });
+  }
+
+  async needsFirstVisit(actor: AuthenticatedActor) {
+    const result = await this.db.query(
+      `SELECT 1 FROM account_registration_requests r JOIN users u ON u.external_subject=r.admitted_subject
+        WHERE r.state='approved' AND r.first_visit_finished_at IS NULL AND u.id=$1 AND u.external_subject=$2 AND NOT u.admission_disabled
+          AND NOT EXISTS (SELECT 1 FROM chrome_capture_connections c WHERE c.user_id=u.id AND c.admission_generation=u.admission_generation)`,
+      [actor.userId, actor.externalSubject],
+    );
+    return result.rows.length > 0;
+  }
+
+  async finishFirstVisit(actor: AuthenticatedActor) {
+    await this.db.query(
+      `UPDATE account_registration_requests r SET first_visit_finished_at=$3
+        FROM users u WHERE r.admitted_subject=u.external_subject AND r.state='approved'
+          AND r.first_visit_finished_at IS NULL AND u.id=$1 AND u.external_subject=$2 AND NOT u.admission_disabled`,
+      [actor.userId, actor.externalSubject, this.now().toISOString()],
+    );
   }
 
   private async requireOwner(actor: AuthenticatedActor) {

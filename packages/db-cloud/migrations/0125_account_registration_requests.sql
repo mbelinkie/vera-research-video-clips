@@ -10,6 +10,7 @@ CREATE TABLE account_registration_requests (
   approval jsonb,
   admitted_subject text,
   approval_mail_sent boolean NOT NULL DEFAULT false,
+  first_visit_finished_at timestamptz,
   CHECK (NOT approval_mail_sent OR state = 'approved'),
   -- Reserved for a later, separately authorized Producer invitation (#1048).
   invited_by uuid REFERENCES users(id) ON DELETE SET NULL,
@@ -51,3 +52,11 @@ CREATE TABLE account_registration_mail (
 );
 CREATE UNIQUE INDEX account_registration_one_decision_mail
   ON account_registration_mail(request_id, kind) WHERE kind <> 'acknowledgement';
+
+-- The bearer token itself exists only in the private mail delivery process.
+CREATE TABLE account_registration_password_links (
+  request_id uuid PRIMARY KEY REFERENCES account_registration_requests(id) ON DELETE CASCADE,
+  token_hash text NOT NULL UNIQUE CHECK (length(token_hash) = 64),
+  expires_at timestamptz NOT NULL,
+  used_at timestamptz
+);
