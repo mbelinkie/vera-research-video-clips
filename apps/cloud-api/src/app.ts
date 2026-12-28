@@ -3739,7 +3739,7 @@ export function createCloudApi(
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
         false,
-        { collected },
+        { collected, sourcePolicyInherited: body.sourcePolicy === undefined },
       );
       await markAlreadyInProject(catalog, actor, projectId, preflight.items);
       // Only validated, provider-origin fields from ready rows are retained.
@@ -3773,12 +3773,13 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
-        // Checking a batch again can change its review ID, its price and whether
-        // it needs paid translation. None of those makes a retry a new batch,
-        // and a replay starts nothing, so it can't spend more than was approved.
+        // Checking a batch again can change the review ID, inherited policy,
+        // price and translation consent. A replay returns the admitted batch
+        // without starting new work.
         const {
           submissionId,
           reviewId: _reviewId,
+          reviewedSourcePolicy,
           acceptedEstimateMicros: _accepted,
           translationConsent: _consent,
           ...intent
@@ -3799,9 +3800,22 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const { directAdd, ...batchBody } = body;
+        const {
+          directAdd,
+          reviewedSourcePolicy: _reviewedPolicy,
+          ...batchBody
+        } = body;
         if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const sourcePolicyInherited = batchBody.sourcePolicy === undefined;
         const options = await resolveBatchOptions(actor, projectId, batchBody);
+        if (
+          reviewedSourcePolicy !== undefined &&
+          options.sourcePolicy !== reviewedSourcePolicy
+        )
+          throw Object.assign(
+            new Error("Run preflight for the selected project."),
+            { statusCode: 409, code: "batch_source_policy_changed" },
+          );
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
@@ -3818,6 +3832,7 @@ export function createCloudApi(
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
           {
+            sourcePolicyInherited,
             reviewed: batchReviews.get(
               body.reviewId,
               reviewScope(actor, projectId, body.inputs, options),
@@ -3849,6 +3864,7 @@ export function createCloudApi(
           ...(submission ? { submission } : {}),
           options: preflight.options,
           items: preflight.items,
+          sourcePolicyInherited,
           ...(body.acceptedEstimateMicros !== undefined
             ? { acceptedEstimateMicros: body.acceptedEstimateMicros }
             : {}),
@@ -4853,8 +4869,12 @@ export async function preflightTranscriptionBatch(
   review: {
     reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
     collected?: Map<string, VideoMetadata>;
+    sourcePolicyInherited?: boolean;
   } = {},
 ): Promise<BatchPreflightResponse> {
+  // The project default controls acquisition when there is no transcript.
+  const reuseActiveTranscript =
+    options.sourcePolicy !== "force-generate" || review.sourcePolicyInherited;
   const normalized = inputs.map((input, inputIndex) => {
     try {
       return {
@@ -4918,7 +4938,7 @@ export async function preflightTranscriptionBatch(
     if (
       verifyActiveTranscriptArtifacts &&
       projectState?.activeTranscriptVersionId &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       activeTranscriptAvailable = false;
       try {
@@ -4940,7 +4960,7 @@ export async function preflightTranscriptionBatch(
     if (
       projectState?.activeTranscriptVersionId &&
       activeTranscriptAvailable &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,

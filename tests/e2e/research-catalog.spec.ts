@@ -5213,7 +5213,7 @@ for (const viewport of [
               fits: true,
               estimateMicros: inputs.length * 10000,
             },
-            options,
+            options: { ...options, sourcePolicy: "prefer-existing" },
             items,
             summary: {
               total: inputs.length,
@@ -5231,9 +5231,21 @@ for (const viewport of [
         `**/api/projects/${projectId}/transcription-batches`,
         (route) => {
           if (route.request().method() !== "POST") return route.fallback();
-          const { inputs, name, reviewId, acceptedEstimateMicros, ...options } =
-            route.request().postDataJSON();
-          creates.push({ inputs, reviewId, acceptedEstimateMicros, options });
+          const {
+            inputs,
+            name,
+            reviewId,
+            reviewedSourcePolicy,
+            acceptedEstimateMicros,
+            ...options
+          } = route.request().postDataJSON();
+          creates.push({
+            inputs,
+            reviewId,
+            reviewedSourcePolicy,
+            acceptedEstimateMicros,
+            options,
+          });
           const receipt = processingBatch(
             projectId,
             (inputs as string[]).map((input, inputIndex) => ({
@@ -5368,6 +5380,7 @@ for (const viewport of [
         {
           inputs,
           reviewId: id(10300 + preflights.length),
+          reviewedSourcePolicy: "prefer-existing",
           acceptedEstimateMicros: inputs.length * 10000,
           options,
         },
