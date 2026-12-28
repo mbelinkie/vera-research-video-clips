@@ -1245,7 +1245,11 @@ function App() {
       })
       .catch(() => {
         if (!controller.signal.aborted)
-          setHomeState({ generation, own: null, settledFor: projects });
+          setHomeState((current) => ({
+            generation,
+            own: current?.generation === generation ? current.own : null,
+            settledFor: projects,
+          }));
       });
     return () => controller.abort();
   }, [
