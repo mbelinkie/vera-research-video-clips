@@ -22,6 +22,12 @@ CREATE TABLE youtube_source_moment_topics (
 );
 CREATE INDEX youtube_source_moment_topics_tag ON youtube_source_moment_topics(project_id,tag_id,moment_id);
 
+-- Topic associations are project content, including direct updates and deletes.
+CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON library_source_topics
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
+CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON youtube_source_moment_topics
+  FOR EACH ROW EXECUTE FUNCTION guard_project_content();
+
 CREATE OR REPLACE FUNCTION library_unlink_unused_video() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM 1 FROM library_sources WHERE project_id=OLD.project_id AND id=OLD.video_id FOR UPDATE;

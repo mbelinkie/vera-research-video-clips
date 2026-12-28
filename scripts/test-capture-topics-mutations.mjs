@@ -35,6 +35,15 @@ const preservation =
 const topics = "packages/catalog/src/topics.ts";
 const rejected = /promise resolved|resolved instead of rejecting/i;
 const cases = [
+  ...["library_source_topics", "youtube_source_moment_topics"].map((table) => [
+    `${table} project state`,
+    migration,
+    "scripts/pilot-host/project-state.postgres.test.ts",
+    "guards source and moment topic writes while archived or closed",
+    `CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON ${table}\n  FOR EACH ROW EXECUTE FUNCTION guard_project_content();`,
+    "",
+    rejected,
+  ]),
   [
     "source capacity",
     topics,
