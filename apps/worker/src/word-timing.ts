@@ -14,6 +14,10 @@ import {
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 
+import type {
+  createWorkerFailureLog,
+  WorkerFailureStage,
+} from "./failure-log.ts";
 import type { TranscriptAlignmentProvider } from "./pipeline.ts";
 import {
   timeTranscriptStage,
@@ -94,6 +98,7 @@ export type WordTimingWorkerOptions = {
   /** Stops an alignment in progress; unlike captions it can simply resume. */
   signal?: AbortSignal;
   timing?: TranscriptTimingSink;
+  logFailure?: ReturnType<typeof createWorkerFailureLog>["report"];
   completionRetryMs?: number;
 };
 
@@ -119,11 +124,29 @@ export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
     const signal = this.options.signal
       ? AbortSignal.any([lease.signal, this.options.signal])
       : lease.signal;
+    let stage: WorkerFailureStage = "getting the audio";
     try {
-      const result = await this.measure(job, signal);
+      const result = await this.measure(job, signal, (next) => (stage = next));
+      stage = "saving the result";
       await this.complete(job.jobId, result, signal);
       return "processed";
     } catch (error) {
+      try {
+        this.options.logFailure?.(
+          lease.signal.aborted ? lease.signal.reason : error,
+          {
+            stage,
+            jobId: job.jobId,
+            attempt: job.attempt,
+            stopped:
+              this.options.signal?.aborted === true &&
+              signal.reason === this.options.signal.reason,
+            heartbeatFailed: lease.signal.aborted,
+          },
+        );
+      } catch {
+        // An error in diagnostics must not prevent reporting the job failure.
+      }
       try {
         await controlPlane.fail(job.jobId, failureFrom(error, job.attempt));
         return "failed";
@@ -139,6 +162,7 @@ export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
   private async measure(
     job: ClaimedWordTimingJob,
     signal: AbortSignal,
+    setStage: (stage: WorkerFailureStage) => void,
   ): Promise<CompleteWordTimingRequest> {
     const { media, scratchRoot, timing } = this.options;
     await mkdir(scratchRoot, { recursive: true, mode: 0o700 });
@@ -147,11 +171,14 @@ export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
     );
     let retainScratch = false;
     try {
+      setStage("timing the words");
       const alignment = await this.options.alignment();
+      setStage("getting the audio");
       const audio = await timeTranscriptStage(timing, "media-acquisition", () =>
         media.acquireAuthorizedSource(job.providerMediaId, scratch, signal),
       );
       signal.throwIfAborted();
+      setStage("timing the words");
       const aligned = await alignExclusively({
         alignment,
         transcript: job.transcript,

@@ -10710,16 +10710,36 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     };
     requestAnimationFrame(tick);
   });
+  // While a trace is recorded, as it is in CI, Playwright copies the whole page
+  // around every page.mouse, page.evaluate and page.waitForTimeout call. With
+  // 16,000 words that stalled every frame, so the clock timed the copying.
+  // These are the browser commands page.mouse itself sends, without the copies.
+  const browser = await page.context().newCDPSession(page);
+  const mouse = (
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    at: { x: number; y: number },
+    held = type !== "mouseMoved",
+  ) =>
+    browser.send("Input.dispatchMouseEvent", {
+      type,
+      x: at.x,
+      y: at.y,
+      button: held ? "left" : "none",
+      buttons: held && type !== "mouseReleased" ? 1 : 0,
+      clickCount: type === "mouseMoved" ? 0 : 1,
+    });
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
   const quick = async (label: string, act: () => Promise<void>) => {
-    await page.evaluate(() => {
-      const state = Reflect.get(window, "quick") as { frames: number[] };
-      state.frames = [];
+    await browser.send("Runtime.evaluate", {
+      expression: "window.quick.frames = []",
     });
     await act();
-    const state = await page.evaluate(
-      () =>
-        Reflect.get(window, "quick") as { frames: number[]; redraws: number },
-    );
+    const { result } = await browser.send("Runtime.evaluate", {
+      expression: "window.quick",
+      returnByValue: true,
+    });
+    const state = result.value as { frames: number[]; redraws: number };
     const frames = state.frames.toSorted((a, b) => a - b);
     expect(frames.length, label).toBeGreaterThan(10);
     // Smooth is about 17 ms. This allows a slow test machine, not a stall.
@@ -10728,11 +10748,15 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     expect(state.redraws, label).toBe(0);
   };
   const drag = async (start: { x: number; y: number }, dx: number) => {
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
+    await mouse("mouseMoved", start);
+    await mouse("mousePressed", start);
     for (let step = 1; step <= 40; step++)
-      await page.mouse.move(start.x + (dx * step) / 40, start.y);
-    await page.mouse.up();
+      await mouse(
+        "mouseMoved",
+        { x: start.x + (dx * step) / 40, y: start.y },
+        true,
+      );
+    await mouse("mouseReleased", { x: start.x + dx, y: start.y });
   };
   const middle = (rect: {
     x: number;
@@ -10763,15 +10787,24 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   await quick("zoom", async () => {
     for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
       for (let press = 0; press < 4; press++) {
-        await page.mouse.click(at.x, at.y);
-        await page.waitForTimeout(50);
+        await mouse("mouseMoved", at);
+        await mouse("mousePressed", at);
+        await mouse("mouseReleased", at);
+        await pause(50);
       }
   });
   const list = middle(await box(words));
   await quick("scroll", async () => {
-    await page.mouse.move(list.x, list.y);
-    for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
-    await page.waitForTimeout(300);
+    await mouse("mouseMoved", list);
+    for (let turn = 0; turn < 20; turn++)
+      await browser.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: list.x,
+        y: list.y,
+        deltaX: 0,
+        deltaY: 300,
+      });
+    await pause(300);
   });
   await expect
     .poll(() => words.evaluate((element) => element.scrollTop))
@@ -11089,6 +11122,200 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   ).toBeVisible();
   expect(manifestRequests).toHaveLength(1);
   expect(manifestRequests[0]).toMatch(/\/stills\/[^/]+\/assets$/u);
+});
+
+// The server changes only the source metadata; the item revision is unchanged.
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`#1030 collaborator rename refreshes Library rows and open detail at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sources, items } = await research(page);
+    const clip = items.find((item) => item.kind === "clip")!;
+    const duplicate = LibraryItemSchema.parse({
+      ...clip,
+      id: id(9301),
+      content: { startMs: 2000, endMs: 4000, text: "Another saved excerpt" },
+    });
+    items.push(duplicate);
+    const before = items.map((item) => ({ ...item }));
+    const nav = page.getByRole("navigation", { name: "Research", exact: true });
+    await nav.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const list = library.getByRole("listbox", { includeHidden: true });
+    const first = list.locator(`[data-row="${clip.id}"]`);
+    const second = list.locator(`[data-row="${duplicate.id}"]`);
+    await expect(first).toContainText("A fixture video");
+    await expect(second).toContainText("A fixture video");
+    await first.click();
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText("A fixture video");
+    if (viewport.width === 1024) await expect(list).toBeHidden();
+
+    const index = sources.findIndex((source) => source.id === videoId);
+    const original = sources[index]!;
+    sources[index] = LibrarySourceSchema.parse({
+      ...original,
+      version: original.version + 1,
+      bibliography: {
+        ...original.bibliography,
+        title: confirmed("Renamed source #1030"),
+      },
+    });
+    await expect(detail).toContainText("Renamed source #1030", {
+      timeout: 12_000,
+    });
+    await expect(detail).not.toContainText("A fixture video");
+    await expect(detail).toContainText("A clip excerpt");
+    await expect(detail.locator("dl")).toContainText("In0:00.0Out0:02.0");
+    await expect(first).toHaveAttribute("aria-selected", "true");
+    if (viewport.width === 1024) {
+      await detail.getByRole("button", { name: "← Back to Library" }).click();
+      await expect(list).toBeVisible();
+      await expect(first).toBeFocused();
+    }
+    for (const row of [first, second]) {
+      await expect(row).toContainText("Renamed source #1030");
+      await expect(row).not.toContainText("A fixture video");
+      await expect(row).toHaveAccessibleName(/From Renamed source #1030/);
+    }
+    expect(items).toEqual(before);
+  });
+}
+
+test("#1030 one exact source read per Library refresh for shared rows and detail", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { sources, items } = await research(page);
+  const clip = items.find((item) => item.kind === "clip")!;
+  items.push(
+    LibraryItemSchema.parse({
+      ...clip,
+      id: id(9302),
+      content: { startMs: 2000, endMs: 4000, text: "Second excerpt" },
+    }),
+  );
+  let reads = 0;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${videoId}`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return route.fulfill({
+        json: sources.find((source) => source.id === videoId),
+      });
+    },
+  );
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("option");
+  const first = rows.filter({ hasText: "A clip excerpt" });
+  await expect(first).toContainText("A fixture video");
+  await expect(rows.filter({ hasText: "Second excerpt" })).toContainText(
+    "A fixture video",
+  );
+  expect(reads).toBe(1);
+  await first.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("A fixture video");
+  expect(reads).toBe(1);
+  const index = sources.findIndex((source) => source.id === videoId);
+  const original = sources[index]!;
+  sources[index] = LibrarySourceSchema.parse({
+    ...original,
+    version: original.version + 1,
+    bibliography: {
+      ...original.bibliography,
+      title: confirmed("Next source title"),
+    },
+  });
+  await page.clock.fastForward(4_000);
+  await expect(detail).toContainText("Next source title");
+  await expect(first).toContainText("Next source title");
+  expect(reads).toBe(2);
+});
+
+test("#1030 source refresh retains transient title, clears refusal and ignores a closed view's late answer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { sources } = await research(page);
+  const original = sources.find((source) => source.id === videoId)!;
+  const renamed = (title: string) =>
+    LibrarySourceSchema.parse({
+      ...original,
+      version: original.version + 1,
+      bibliography: { ...original.bibliography, title: confirmed(title) },
+    });
+  let mode: "ok" | "temporary" | "refused" | "held" | "fresh" = "ok";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requests = 0;
+  let heldRequests = 0;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${videoId}`,
+    async (route) => {
+      requests++;
+      if (mode === "temporary") return route.fulfill({ status: 503, json: {} });
+      if (mode === "refused") return route.fulfill({ status: 403, json: {} });
+      if (mode === "held") {
+        heldRequests++;
+        await held;
+        // The client may have canceled this intercepted response.
+        await route
+          .fulfill({ json: renamed("Obsolete held title") })
+          .catch(() => {});
+        return;
+      }
+      return route.fulfill({
+        json: mode === "fresh" ? renamed("Current returned title") : original,
+      });
+    },
+  );
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  await nav.locator(LIBRARY_TAB).click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option").filter({ hasText: "A clip excerpt" });
+  const other = library
+    .getByRole("option")
+    .filter({ hasText: "Ambient audio" });
+  await expect(row).toContainText("A fixture video");
+  await expect(other).toContainText("Fixture audio");
+  await row.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("A fixture video");
+  mode = "temporary";
+  const before = requests;
+  await expect
+    .poll(() => requests, { timeout: 12_000 })
+    .toBeGreaterThan(before);
+  await expect(row).toContainText("A fixture video");
+  await expect(detail).toContainText("A fixture video");
+  mode = "refused";
+  await expect(row).not.toContainText("A fixture video", { timeout: 12_000 });
+  await expect(detail).not.toContainText("A fixture video");
+  await expect(other).toContainText("Fixture audio");
+  mode = "held";
+  await expect.poll(() => heldRequests, { timeout: 12_000 }).toBeGreaterThan(0);
+  await nav.locator(SOURCES_TAB).click();
+  mode = "fresh";
+  release();
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(row).toContainText("Current returned title", {
+    timeout: 12_000,
+  });
+  await expect(library).not.toContainText("Obsolete held title");
 });
 
 test("Library sort is global and starts the new order at page one", async ({
