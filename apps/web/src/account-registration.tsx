@@ -9,10 +9,11 @@ import { VeraLogo } from "./vera-logo.tsx";
 import "./account-registration.css";
 
 /** Undefined while asking. Failure, an unexpected response, or an unavailable
- * server all mean off. */
-export function useAccountRegistrationEnabled() {
+ * server all mean off. `wanted` keeps pages that never show it from asking. */
+export function useAccountRegistrationEnabled(wanted = true) {
   const [enabled, setEnabled] = useState<boolean>();
   useEffect(() => {
+    if (!wanted) return;
     const controller = new AbortController();
     void fetch("/cloud-api/auth/registration-capability", {
       credentials: "same-origin",
@@ -27,7 +28,7 @@ export function useAccountRegistrationEnabled() {
         if (!controller.signal.aborted) setEnabled(false);
       });
     return () => controller.abort();
-  }, []);
+  }, [wanted]);
   return enabled;
 }
 

@@ -3193,11 +3193,13 @@ function App() {
     (!activeProject || homeStatus !== "ready");
   const openProjectId = activeProject?.id;
   const homeShown = atHome && homeStatus === "ready";
-  const registrationEnabled = useAccountRegistrationEnabled();
   const homeSession =
     atHome && session?.authenticated && session.registered
       ? session.csrfToken
       : undefined;
+  const registrationEnabled = useAccountRegistrationEnabled(
+    homeSession !== undefined,
+  );
   const registrationVisit = useRegistrationFirstVisit(
     registrationEnabled,
     homeSession,
