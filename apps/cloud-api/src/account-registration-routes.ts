@@ -72,10 +72,12 @@ export function registerAccountRegistrationRoutes(
   });
   app.get("/api/account-registration/first-visit", async (request, reply) => {
     reply.header("cache-control", "no-store");
+    const registered = await requests.needsFirstVisit(
+      await deps.authenticate(request),
+    );
     return {
-      registered: await requests.needsFirstVisit(
-        await deps.authenticate(request),
-      ),
+      registered,
+      ...(registered && { addedBy: await requests.approverName() }),
     };
   });
   app.post("/api/account-registration/first-visit", async (request, reply) => {
@@ -94,12 +96,22 @@ export function registerAccountRegistrationRoutes(
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const intent = await requests.prepareApproval(actor, id, request.body);
     if (intent.state === "approved") return intent;
-    const identity = await admission.provision({
-      requestId: id,
-      email: intent.email,
-      displayName: intent.displayName,
-    });
-    return deps.catalog.finishAccountRegistration(actor, id, identity.subject);
+    try {
+      const identity = await admission.provision({
+        requestId: id,
+        email: intent.email,
+        displayName: intent.displayName,
+      });
+      return await deps.catalog.finishAccountRegistration(
+        actor,
+        id,
+        identity.subject,
+      );
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode;
+      if (status === 403 || status === 409) await requests.reopen(actor, id);
+      throw error;
+    }
   });
   app.post("/api/account-requests/:id/decline", async (request) => {
     const actor = await deps.authenticate(request);

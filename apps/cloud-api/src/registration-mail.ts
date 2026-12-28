@@ -18,6 +18,13 @@ export interface RegistrationMail {
   }): Promise<void>;
 }
 
+const ROLE = {
+  administrator: "a Producer",
+  editor: "an Editor",
+  researcher: "a Researcher",
+  viewer: "a Viewer",
+} as const;
+
 /** Private, explicitly invoked sender. No runtime scheduling or credentials. */
 export async function deliverRegistrationMail(
   requests: AccountRegistrationRequests,
@@ -28,53 +35,73 @@ export async function deliverRegistrationMail(
   mail: RegistrationMail,
 ) {
   for (const pending of await requests.pendingMail(owner)) {
-    const id = pending.id;
-    let to = pending.email;
-    let subject = "Your VERA account request";
-    let text =
-      "Thank you for asking for a VERA account. If you already have one, sign in or reset your password. Otherwise, wait for the administrator to review your request.";
-    if (pending.kind === "owner_alert") {
-      to = ownerEmail;
-      subject = "Someone is asking for a VERA account";
-      text =
-        "Review this account request: " +
-        new URL("/?account-review=" + pending.request_id, origin);
-    } else if (pending.kind === "approval") {
-      const request = await requests.get(owner, pending.request_id!);
-      const projects = await requests.projects(owner);
-      const grants = request.approval!.projects.map(
-        (grant) =>
-          (projects.find((project) => project.id === grant.projectId)?.name ??
-            "Project") +
-          " — " +
-          grant.role,
-      );
-      await requests.deliverApprovalMail(
-        owner,
-        request.id,
-        pending.id,
-        async (link) => {
-          const url = new URL("/?choose-registration-password", origin);
-          url.hash = link.token;
-          await mail.send({
-            id: link.deliveryId,
-            to,
-            subject: "Your VERA account is ready",
-            text:
-              ownerName +
-              " approved your VERA account.\n" +
-              grants.join("\n") +
-              (request.approval!.canStartProjects
-                ? "\nYou can start projects."
-                : "") +
-              "\nChoose your password within 7 days: " +
-              url.href,
-          });
-        },
-      );
+    const { id, email } = pending;
+    if (pending.kind === "acknowledgement") {
+      await mail.send({
+        id,
+        to: email,
+        subject: "Your VERA account request",
+        text: [
+          "Someone asked for a VERA account with this email address.",
+          "If you already have an account, sign in at " +
+            new URL("/", origin) +
+            ". If you forgot your password, you can reset it there.",
+          "If you don’t have one yet, there’s nothing to do until we email you a link to choose your password.",
+          "If this wasn’t you, ignore this email.",
+        ].join("\n\n"),
+      });
+      await requests.markMailSent(owner, id);
       continue;
     }
-    await mail.send({ id, to, subject, text });
-    await requests.markMailSent(owner, pending.id);
+    const request = await requests.get(owner, pending.request_id!);
+    if (pending.kind === "owner_alert") {
+      const who = `${request.displayName} (${request.email})`;
+      await mail.send({
+        id,
+        to: ownerEmail,
+        subject: `${request.displayName} is asking for a VERA account`,
+        text: [
+          request.note
+            ? `${who} is working on:\n\n“${request.note}”`
+            : `${who} is asking for an account.`,
+          "Review the request: " +
+            new URL("/?account-review=" + request.id, origin),
+        ].join("\n\n"),
+      });
+      await requests.markMailSent(owner, id);
+      continue;
+    }
+    const projects = await requests.projects(owner);
+    const added = request.approval!.projects.map(
+      ({ projectId, role }) =>
+        `${projects.find(({ id }) => id === projectId)?.name ?? "a project"} as ${ROLE[role]}`,
+    );
+    await requests.deliverApprovalMail(
+      owner,
+      request.id,
+      id,
+      async ({ token, deliveryId }) => {
+        const link = new URL("/?choose-registration-password", origin);
+        link.hash = token;
+        await mail.send({
+          id: deliveryId,
+          to: email,
+          subject: "Your VERA account is ready",
+          text: [
+            `Hi ${request.displayName.split(/\s+/u)[0]},`,
+            "Welcome to VERA. " +
+              (added.length
+                ? `${ownerName} added you to ${new Intl.ListFormat("en").format(added)}.`
+                : `${ownerName} approved your account.`) +
+              (request.approval!.canStartProjects
+                ? " You can start your own projects."
+                : ""),
+            "Choose a password and you can start: " + link.href,
+            "This link works for 7 days. If it runs out, ask for an account again with this email address to get a new one: " +
+              new URL("/?account-request", origin),
+          ].join("\n\n"),
+        });
+      },
+    );
   }
 }

@@ -57,9 +57,14 @@ import {
   AccountRegistrationPage,
   ChooseRegistrationPasswordPage,
   RegistrationWelcome,
+  useAccountRegistrationEnabled,
   useRegistrationFirstVisit,
 } from "./account-registration.tsx";
-import { AccountRegistrationNotice } from "./account-registration-review.tsx";
+import {
+  AccountRegistrationNotice,
+  AccountRequestsReview,
+  useAccountRequests,
+} from "./account-registration-review.tsx";
 import { accountReviewInAddress } from "./account-registration-address.ts";
 import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
@@ -1149,11 +1154,6 @@ function App() {
   }, [projectId, generation]);
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
-  const registrationVisit = useRegistrationFirstVisit(
-    session?.authenticated && session.registered
-      ? session.csrfToken
-      : undefined,
-  );
   const canStartProjects =
     !browserMode ||
     (session?.authenticated === true &&
@@ -3193,6 +3193,20 @@ function App() {
     (!activeProject || homeStatus !== "ready");
   const openProjectId = activeProject?.id;
   const homeShown = atHome && homeStatus === "ready";
+  const registrationEnabled = useAccountRegistrationEnabled();
+  const homeSession =
+    atHome && session?.authenticated && session.registered
+      ? session.csrfToken
+      : undefined;
+  const registrationVisit = useRegistrationFirstVisit(
+    registrationEnabled,
+    homeSession,
+  );
+  const accountRequests = useAccountRequests(
+    registrationEnabled,
+    homeSession,
+    reviewRequestId,
+  );
   useEffect(() => {
     if (!browserMode || explicitFixture || !sessionUserId) return;
     if (openProjectId)
@@ -3760,10 +3774,34 @@ function App() {
     return (
       <FirstProjectPage
         canStartProjects={canStartProjects}
-        registrationWelcome={
-          registrationVisit.firstVisit ? (
-            <RegistrationWelcome finish={registrationVisit.finish} />
-          ) : undefined
+        renderInstead={
+          accountRequests.reviewing
+            ? () => (
+                <AccountRequestsReview
+                  requests={accountRequests.waiting}
+                  projects={accountRequests.projects}
+                  csrf={session.csrfToken}
+                  onRefresh={accountRequests.refresh}
+                  onClose={accountRequests.close}
+                />
+              )
+            : registrationVisit.firstVisit
+              ? ({ openNew }) => (
+                  <RegistrationWelcome
+                    name={session.user!.displayName}
+                    addedBy={registrationVisit.addedBy}
+                    projects={homeProjects}
+                    status={homeStatus}
+                    canStartProjects={canStartProjects}
+                    onOpen={(id) => {
+                      registrationVisit.finish();
+                      void openHomeProject(id);
+                    }}
+                    onNew={openNew}
+                    onRetry={() => void refreshAccountProjects()}
+                  />
+                )
+              : undefined
         }
         key={generation}
         name={session.user.displayName}
@@ -3771,12 +3809,13 @@ function App() {
         discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
-        onCreate={(command) =>
-          createProjectFromHeader(
+        onCreate={async (command) => {
+          await createProjectFromHeader(
             command,
             () => !currentSettingsProject.current && !latestLinkedScope.current,
-          )
-        }
+          );
+          if (registrationVisit.firstVisit) registrationVisit.finish();
+        }}
         request={accountRequest}
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
@@ -3790,11 +3829,12 @@ function App() {
         }}
         accountNotice={
           <>
-            <AccountRegistrationNotice
-              key={session.csrfToken}
-              csrf={session.csrfToken}
-              initialRequestId={reviewRequestId}
-            />
+            {!accountRequests.reviewing && (
+              <AccountRegistrationNotice
+                count={accountRequests.waiting.length}
+                onReview={accountRequests.review}
+              />
+            )}
             {plannedDowntimeBanner}
             {discordAccountNotice}
             {projectLeft && homeStatus === "ready" && (

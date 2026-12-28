@@ -15,7 +15,7 @@ CREATE TABLE account_registration_requests (
   -- Reserved for a later, separately authorized Producer invitation (#1048).
   invited_by uuid REFERENCES users(id) ON DELETE SET NULL,
   invited_project_id uuid REFERENCES projects(id) ON DELETE SET NULL,
-  invited_role text CHECK (invited_role IN ('editor', 'researcher', 'viewer')),
+  invited_role text CHECK (invited_role IN ('administrator', 'editor', 'researcher', 'viewer')),
   CHECK ((state IN ('approving', 'approved')) = (approval IS NOT NULL)),
   CHECK ((state = 'approved') = (admitted_subject IS NOT NULL)),
   CHECK ((state IN ('approved', 'declined')) = (decided_at IS NOT NULL))

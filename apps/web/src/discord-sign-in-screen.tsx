@@ -52,9 +52,9 @@ export function DiscordSignInScreen({
         {values.siFootOn ? (
           <span className="discord-signin-foot">
             {registrationEnabled ? (
-              <>
+              <span className="registration-ask">
                 New to VERA? <a href="/?account-request">Ask for an account</a>
-              </>
+              </span>
             ) : (
               "Accounts are by invitation."
             )}

@@ -1,8 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { z } from "zod";
+import {
+  roleName,
+  type HomeProject,
+  type HomeStatus,
+} from "./lifted/vera-home-values.ts";
+import { VeraLogo } from "./vera-logo.tsx";
+import "./account-registration.css";
 
-/** Failure, an unexpected response, or an unavailable server all mean off. */
+/** Undefined while asking. Failure, an unexpected response, or an unavailable
+ * server all mean off. */
 export function useAccountRegistrationEnabled() {
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState<boolean>();
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/cloud-api/auth/registration-capability", {
@@ -11,99 +20,151 @@ export function useAccountRegistrationEnabled() {
       signal: controller.signal,
     })
       .then(async (response) => {
-        if (response.ok && !controller.signal.aborted) {
-          const value = await response.json();
-          if (!controller.signal.aborted) setEnabled(value?.enabled === true);
-        }
+        const value = response.ok ? await response.json() : undefined;
+        if (!controller.signal.aborted) setEnabled(value?.enabled === true);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setEnabled(false);
+      });
     return () => controller.abort();
   }, []);
   return enabled;
 }
 
+const firstName = (name: string) => name.trim().split(/\s+/u)[0] ?? "";
+
+/** The signed-out pages: just the name and one thing to do. */
+function PublicPage({
+  children,
+  steps = false,
+}: {
+  children: ReactNode;
+  steps?: boolean;
+}) {
+  return (
+    <div className="research-frame-page">
+      <main className="registration">
+        <div
+          className={
+            steps
+              ? "registration-card registration-card--steps"
+              : "registration-card"
+          }
+        >
+          <div className="registration-name">
+            <VeraLogo size={24} />
+            VERA
+          </div>
+          {children}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+const unavailable = (
+  <>
+    <h1>You can’t ask for an account here yet</h1>
+    <p>
+      VERA accounts are by invitation. <a href="/">Go to sign in</a>
+    </p>
+  </>
+);
+
 export function AccountRegistrationPage() {
   const enabled = useAccountRegistrationEnabled();
-  const [state, setState] = useState<"form" | "sending" | "sent" | "failed">(
-    "form",
-  );
+  const [sent, setSent] = useState<{ name: string; email: string }>();
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!enabled || state === "sending") return;
+    if (!enabled || sending) return;
     const fields = new FormData(event.currentTarget);
-    setState("sending");
+    const name = String(fields.get("displayName"));
+    const email = String(fields.get("email"));
+    setSending(true);
+    setFailed(false);
     try {
       const response = await fetch("/cloud-api/auth/account-request", {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          displayName: fields.get("displayName"),
-          email: fields.get("email"),
+          displayName: name,
+          email,
           note: fields.get("note"),
         }),
       });
       if (!response.ok) throw new Error("Request unavailable");
-      setState("sent");
+      setSent({ name, email: email.trim() });
     } catch {
-      setState("failed");
+      setFailed(true);
+    } finally {
+      setSending(false);
     }
   }
-  return (
-    <main className="discord-signin">
-      <div className="discord-signin-card">
-        <h1>Ask for a VERA account</h1>
-        {!enabled ? (
-          <p>Account registration is unavailable.</p>
-        ) : state === "sent" ? (
-          <div role="status">
-            <h2>Thank you.</h2>
-            <p>Check your email for what to do next.</p>
-          </div>
-        ) : (
-          <form onSubmit={(event) => void submit(event)}>
-            <p>
-              <label>
-                Your name{" "}
-                <input
-                  name="displayName"
-                  autoComplete="name"
-                  required
-                  maxLength={160}
-                />
-              </label>
-            </p>
-            <p>
-              <label>
-                Email{" "}
-                <input
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  maxLength={254}
-                />
-              </label>
-            </p>
-            <p>
-              <label>
-                What are you working on? (optional)
-                <textarea name="note" maxLength={2000} />
-              </label>
-            </p>
-            <button type="submit" disabled={state === "sending"}>
-              {state === "sending" ? "Sending…" : "Ask for an account"}
-            </button>
-            {state === "failed" && (
-              <p role="alert">Couldn't send your request. Please try again.</p>
-            )}
-          </form>
-        )}
-        <p>
-          <a href="/">Back to sign in</a>
+  if (enabled === undefined) return <PublicPage>{null}</PublicPage>;
+  if (!enabled) return <PublicPage>{unavailable}</PublicPage>;
+  // The same words whether or not the address already has an account.
+  if (sent)
+    return (
+      <PublicPage steps>
+        <h1 className="registration-title--large" role="status">
+          Thanks, {firstName(sent.name)}. Your request is in.
+        </h1>
+        <p>Here’s what happens next:</p>
+        <ol className="registration-steps">
+          <li>We read your request and choose the projects you’ll work on.</li>
+          <li>We email {sent.email} with a link to choose your password.</li>
+          <li>You sign in, connect Chrome, and start researching.</li>
+        </ol>
+        <p className="registration-quiet">
+          Nothing to do until the email arrives. You can close this tab.
         </p>
-      </div>
-    </main>
+      </PublicPage>
+    );
+  return (
+    <PublicPage>
+      <h1>Ask for an account</h1>
+      <p>Tell us who you are.</p>
+      <form onSubmit={(event) => void submit(event)}>
+        <label className="registration-field">
+          Name
+          <input
+            name="displayName"
+            autoComplete="name"
+            required
+            maxLength={160}
+          />
+        </label>
+        <label className="registration-field">
+          Email
+          <input
+            name="email"
+            type="email"
+            autoComplete="email"
+            required
+            maxLength={254}
+          />
+        </label>
+        <label className="registration-field">
+          What are you working on? (optional)
+          <textarea name="note" maxLength={2000} />
+        </label>
+        <button
+          type="submit"
+          className="registration-button registration-button--main"
+          disabled={sending}
+        >
+          {sending ? "Sending…" : "Send request"}
+        </button>
+        {failed && (
+          <p role="alert" className="registration-problem">
+            Your request wasn’t sent. Try again.
+          </p>
+        )}
+      </form>
+    </PublicPage>
   );
 }
 
@@ -139,53 +200,79 @@ export function ChooseRegistrationPasswordPage() {
       setState("failed");
     }
   }
+  if (enabled === undefined) return <PublicPage>{null}</PublicPage>;
+  if (!enabled) return <PublicPage>{unavailable}</PublicPage>;
+  if (state === "done")
+    return (
+      <PublicPage>
+        <h1 role="status">Your password is ready</h1>
+        <p>
+          <a href="/">Sign in to VERA</a>
+        </p>
+      </PublicPage>
+    );
+  if (state === "expired")
+    return (
+      <PublicPage>
+        <h1 role="alert">This link doesn’t work anymore</h1>
+        <p>
+          Links work for 7 days, and only once. If you already chose a password,{" "}
+          <a href="/">sign in</a>.
+        </p>
+        <p>
+          To get a new link, <a href="/?account-request">ask for an account</a>{" "}
+          again with the same email.
+        </p>
+      </PublicPage>
+    );
   return (
-    <main className="discord-signin">
-      <div className="discord-signin-card">
-        <h1>Choose your VERA password</h1>
-        {!enabled ? (
-          <p>Account registration is unavailable.</p>
-        ) : state === "done" ? (
-          <p role="status">
-            Your password is ready. <a href="/">Sign in to VERA</a>.
+    <PublicPage>
+      <h1>Choose a password</h1>
+      <form onSubmit={(event) => void submit(event)}>
+        <label className="registration-field">
+          Password
+          <input
+            type="password"
+            name="password"
+            required
+            minLength={8}
+            maxLength={256}
+            autoComplete="new-password"
+            aria-describedby="registration-password-rule"
+          />
+        </label>
+        <p className="registration-quiet" id="registration-password-rule">
+          At least 14 characters, with a capital letter, a small letter, a
+          number and a symbol.
+        </p>
+        <button
+          type="submit"
+          className="registration-button registration-button--main"
+          disabled={state === "sending"}
+        >
+          {state === "sending" ? "Saving…" : "Save password"}
+        </button>
+        {state === "failed" && (
+          <p role="alert" className="registration-problem">
+            Your password wasn’t saved. Check that it follows the rule above,
+            then try again.
           </p>
-        ) : state === "expired" ? (
-          <p role="alert">
-            This password link has expired or was already used. Ask the VERA
-            administrator for help.
-          </p>
-        ) : (
-          <form onSubmit={(event) => void submit(event)}>
-            <label>
-              New password{" "}
-              <input
-                type="password"
-                name="password"
-                required
-                minLength={8}
-                maxLength={256}
-                autoComplete="new-password"
-              />
-            </label>
-            <button type="submit" disabled={state === "sending"}>
-              Choose password
-            </button>
-            {state === "failed" && (
-              <p role="alert">
-                Could not set your password. Check the requirements and try
-                again.
-              </p>
-            )}
-          </form>
         )}
-      </div>
-    </main>
+      </form>
+    </PublicPage>
   );
 }
 
-export function useRegistrationFirstVisit(csrf: string | undefined) {
-  const enabled = useAccountRegistrationEnabled();
-  const [visit, setVisit] = useState<string>();
+const firstVisitSchema = z.object({
+  registered: z.boolean(),
+  addedBy: z.string().optional(),
+});
+
+export function useRegistrationFirstVisit(
+  enabled: boolean | undefined,
+  csrf: string | undefined,
+) {
+  const [visit, setVisit] = useState<{ csrf: string; addedBy?: string }>();
   useEffect(() => {
     if (!csrf || !enabled) return;
     const controller = new AbortController();
@@ -195,58 +282,148 @@ export function useRegistrationFirstVisit(csrf: string | undefined) {
       signal: controller.signal,
     })
       .then(async (response) => {
-        if (
-          response.ok &&
-          (await response.json())?.registered === true &&
-          !controller.signal.aborted
-        )
-          setVisit(csrf);
+        if (response.ok && !controller.signal.aborted) {
+          const found = firstVisitSchema.parse(await response.json());
+          if (found.registered && !controller.signal.aborted)
+            setVisit({
+              csrf,
+              ...(found.addedBy && { addedBy: found.addedBy }),
+            });
+        }
       })
       .catch(() => {});
     return () => controller.abort();
   }, [csrf, enabled]);
   return {
-    firstVisit: Boolean(enabled && csrf && visit === csrf),
-    async finish() {
+    firstVisit: Boolean(enabled && csrf && visit?.csrf === csrf),
+    addedBy: visit?.addedBy,
+    /** Only a reminder: if this fails, the welcome is there next time. */
+    finish() {
       if (!csrf || !enabled) return;
-      const response = await fetch(
-        "/cloud-api/api/account-registration/first-visit",
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "x-vera-csrf": csrf },
-        },
-      );
-      if (!response.ok) throw new Error("Couldn't finish setup. Try again.");
-      setVisit((current) => (current === csrf ? undefined : current));
+      setVisit(undefined);
+      void fetch("/cloud-api/api/account-registration/first-visit", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "x-vera-csrf": csrf },
+      }).catch(() => {});
     },
   };
 }
 
-export function RegistrationWelcome({ finish }: { finish(): Promise<void> }) {
-  const [instructions, setInstructions] = useState(false);
-  const [failed, setFailed] = useState(false);
+const article = (role: string) => (role === "Editor" ? "an" : "a");
+
+/** Home, the first time: connect Chrome, then the projects (boards 8a, 8b). */
+export function RegistrationWelcome({
+  name,
+  addedBy,
+  projects,
+  status,
+  canStartProjects,
+  onOpen,
+  onNew,
+  onRetry,
+}: {
+  name: string;
+  addedBy?: string | undefined;
+  projects: readonly HomeProject[];
+  status: HomeStatus;
+  canStartProjects: boolean;
+  onOpen(id: string): void;
+  onNew(): void;
+  onRetry(): void;
+}) {
+  const [connecting, setConnecting] = useState(false);
   return (
-    <section className="session-panel registration-welcome">
-      <h1>Welcome to VERA</h1>
-      <p>Connect Chrome to save your research straight into your projects.</p>
-      <button type="button" onClick={() => setInstructions(true)}>
-        Connect Chrome
-      </button>
-      {instructions && (
+    <main className="registration">
+      <div className="registration-card registration-card--wide">
+        <h1 className="registration-title--welcome">
+          Welcome, {firstName(name)}
+        </h1>
         <p>
-          Open the VERA extension in Chrome, choose I have an account or
-          Connect, and enter the eight-digit code in the VERA window it opens.
-          Pin VERA in Chrome’s toolbar to keep it handy.
+          Connect Chrome first, so you can save quotes and pages while you
+          browse.
         </p>
-      )}
-      <button
-        type="button"
-        onClick={() => void finish().catch(() => setFailed(true))}
-      >
-        Continue to VERA
-      </button>
-      {failed && <p role="alert">Couldn't finish setup. Try again.</p>}
-    </section>
+        <button
+          type="button"
+          className="registration-button registration-button--main"
+          aria-expanded={connecting}
+          onClick={() => setConnecting(true)}
+        >
+          Connect Chrome…
+        </button>
+        {connecting && (
+          <p role="status">
+            Click the puzzle piece in Chrome’s toolbar, then VERA, then Connect.
+            VERA opens a page where you type the code it shows.
+          </p>
+        )}
+        {status === "loading" && (
+          <p role="status" className="registration-quiet">
+            Loading your projects
+          </p>
+        )}
+        {(status === "failed" || status === "offline") && (
+          <p role="alert">
+            Your projects didn’t load.{" "}
+            <button
+              type="button"
+              className="registration-button"
+              onClick={onRetry}
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {status === "ready" && projects.length > 0 && (
+          <section className="registration-projects">
+            <h2>Your projects</h2>
+            {projects.map((project) => {
+              const role = roleName(project.currentUserRole);
+              return (
+                <div className="registration-project" key={project.id}>
+                  <div>
+                    <strong>{project.name}</strong>
+                    <p className="registration-quiet">
+                      You’re {article(role)} {role}
+                      {addedBy && ` · added by ${addedBy}`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="registration-button"
+                    aria-label={`Open ${project.name}`}
+                    onClick={() => onOpen(project.id)}
+                  >
+                    Open
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+        )}
+        {status === "ready" && canStartProjects && (
+          <div className="registration-own-project">
+            <div>
+              <p>
+                {projects.length
+                  ? "Or start a project of your own."
+                  : "Start a project of your own."}
+              </p>
+              <p className="registration-quiet">
+                You can invite people once it exists.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="registration-button"
+              data-newp-btn="1"
+              onClick={onNew}
+            >
+              New project
+            </button>
+          </div>
+        )}
+      </div>
+    </main>
   );
 }

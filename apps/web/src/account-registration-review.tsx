@@ -1,18 +1,26 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { z } from "zod";
-import { useAccountRegistrationEnabled } from "./account-registration.tsx";
 
-const roleSchema = z.enum(["researcher", "editor", "viewer"]);
+const ROLES = {
+  researcher: "Researcher",
+  editor: "Editor",
+  administrator: "Producer",
+  viewer: "Viewer",
+} as const;
+const roleSchema = z.enum(["researcher", "editor", "administrator", "viewer"]);
 type Role = z.infer<typeof roleSchema>;
-const choiceSchema = z.object({ projectId: z.uuid(), role: roleSchema });
 const requestSchema = z.object({
   id: z.uuid(),
   displayName: z.string(),
   email: z.string(),
   note: z.string(),
+  createdAt: z.iso.datetime(),
   state: z.enum(["pending", "approving", "approved"]),
   approval: z
-    .object({ projects: z.array(choiceSchema), canStartProjects: z.boolean() })
+    .object({
+      projects: z.array(z.object({ projectId: z.uuid(), role: roleSchema })),
+      canStartProjects: z.boolean(),
+    })
     .nullable(),
 });
 const responseSchema = z.object({
@@ -22,172 +30,28 @@ const responseSchema = z.object({
 type Request = z.infer<typeof requestSchema>;
 type Data = z.infer<typeof responseSchema>;
 
-function Review({
-  request,
-  projects,
-  csrf,
-  refresh,
-}: {
-  request: Request;
-  projects: Data["projects"];
-  csrf: string;
-  refresh: () => void;
-}) {
-  const [choices, setChoices] = useState<Record<string, Role>>(
-    Object.fromEntries(
-      (request.approval?.projects ?? []).map((item) => [
-        item.projectId,
-        item.role,
-      ]),
-    ),
-  );
-  const [canStart, setCanStart] = useState(
-    request.approval?.canStartProjects ?? false,
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
-  const [confirmDecline, setConfirmDecline] = useState(false);
-  const locked = request.state !== "pending";
-  async function decide(action: "approve" | "decline") {
-    if (busy) return;
-    setBusy(true);
-    setError(false);
-    try {
-      const response = await fetch(
-        "/cloud-api/api/account-requests/" + request.id + "/" + action,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json", "x-vera-csrf": csrf },
-          body: JSON.stringify(
-            action === "approve"
-              ? {
-                  projects: Object.entries(choices).map(
-                    ([projectId, role]) => ({ projectId, role }),
-                  ),
-                  canStartProjects: canStart,
-                }
-              : {},
-          ),
-        },
-      );
-      if (!response.ok) throw new Error("Review failed");
-      refresh();
-    } catch {
-      setError(true);
-      // The provider may have begun approval: reload its frozen choices.
-      refresh();
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <section>
-      <h3>{request.displayName}</h3>
-      <p>{request.email}</p>
-      {request.note && <p>{request.note}</p>}
-      {request.state === "approved" ? (
-        <p>Account approved. Email delivery is pending.</p>
-      ) : (
-        <>
-          <fieldset disabled={locked || busy}>
-            <legend>Projects</legend>
-            {projects.map((project) => (
-              <div key={project.id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(choices[project.id])}
-                    onChange={(event) => {
-                      const checked = event.target.checked;
-                      setChoices((current) => {
-                        const next = { ...current };
-                        if (checked) next[project.id] = "researcher";
-                        else delete next[project.id];
-                        return next;
-                      });
-                    }}
-                  />
-                  {project.name}
-                </label>
-                {choices[project.id] && (
-                  <select
-                    aria-label={"Role in " + project.name}
-                    value={choices[project.id]}
-                    onChange={(event) => {
-                      const role = roleSchema.parse(event.target.value);
-                      setChoices((current) => ({
-                        ...current,
-                        [project.id]: role,
-                      }));
-                    }}
-                  >
-                    <option value="researcher">Researcher</option>
-                    <option value="editor">Editor</option>
-                    <option value="viewer">Viewer</option>
-                  </select>
-                )}
-              </div>
-            ))}
-            <label>
-              <input
-                type="checkbox"
-                checked={canStart}
-                onChange={(event) => setCanStart(event.target.checked)}
-              />
-              Can start projects
-            </label>
-          </fieldset>
-          <button
-            type="button"
-            disabled={busy || (!canStart && !Object.keys(choices).length)}
-            onClick={() => void decide("approve")}
-          >
-            {locked ? "Retry approval" : "Approve"}
-          </button>
-          {!locked && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmDecline(true)}
-            >
-              Decline…
-            </button>
-          )}
-          {confirmDecline && !locked && (
-            <div role="group" aria-label="Confirm decline">
-              <p>VERA won't tell them. They can ask again later.</p>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void decide("decline")}
-              >
-                Decline
-              </button>
-              <button type="button" onClick={() => setConfirmDecline(false)}>
-                Cancel
-              </button>
-            </div>
-          )}
-          {error && (
-            <p role="alert">Couldn't complete the request. Please try again.</p>
-          )}
-        </>
-      )}
-    </section>
-  );
+/** "today at 2:15 pm", or "Dec 28 at 2:15 pm", in the reader's own time. */
+export function askedAt(createdAt: string, now = new Date()) {
+  const at = new Date(createdAt);
+  const time = at
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+    .toLowerCase();
+  const day =
+    at.toDateString() === now.toDateString()
+      ? "today"
+      : at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return `${day} at ${time}`;
 }
 
-export function AccountRegistrationNotice({
-  csrf,
-  initialRequestId,
-}: {
-  csrf: string;
-  initialRequestId?: string | undefined;
-}) {
-  const enabled = useAccountRegistrationEnabled();
-  const [data, setData] = useState<Data>();
-  const [expanded, setExpanded] = useState(Boolean(initialRequestId));
+/** The requests still waiting for an answer. The server gives them only to the
+ * account owner; for everyone else this stays empty. */
+export function useAccountRequests(
+  enabled: boolean | undefined,
+  csrf: string | undefined,
+  initialRequestId: string | undefined,
+) {
+  const [found, setFound] = useState<Data & { csrf: string }>();
+  const [open, setOpen] = useState(Boolean(initialRequestId));
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!enabled || !csrf) return;
@@ -200,42 +64,278 @@ export function AccountRegistrationNotice({
       .then(async (response) => {
         if (!response.ok) return;
         const parsed = responseSchema.safeParse(await response.json());
-        if (!controller.signal.aborted && parsed.success) setData(parsed.data);
+        if (!controller.signal.aborted && parsed.success)
+          setFound({ ...parsed.data, csrf });
       })
       .catch(() => {});
     return () => controller.abort();
   }, [enabled, csrf, revision]);
-  if (!enabled || !data?.requests.length) return null;
-  const count = data.requests.length;
-  // The list was authorized by the server. A link only orders the existing
-  // rows; it cannot fetch or reveal a request belonging to anyone else.
-  const ordered = initialRequestId
-    ? [...data.requests].sort(
-        (a, b) =>
-          Number(b.id === initialRequestId) - Number(a.id === initialRequestId),
-      )
-    : data.requests;
+  const data = enabled && csrf && found?.csrf === csrf ? found : undefined;
+  const waiting = (data?.requests ?? []).filter(
+    ({ state }) => state !== "approved",
+  );
+  // The email's link only puts its request first; it can't reveal another.
+  waiting.sort(
+    (a, b) =>
+      Number(b.id === initialRequestId) - Number(a.id === initialRequestId),
+  );
+  return {
+    waiting,
+    projects: data?.projects ?? [],
+    reviewing: open && waiting.length > 0,
+    review: () => setOpen(true),
+    close: () => {
+      setOpen(false);
+      if (location.search.startsWith("?account-review="))
+        history.replaceState(null, "", "/");
+    },
+    refresh: () => setRevision((current) => current + 1),
+  };
+}
+
+export function AccountRegistrationNotice({
+  count,
+  onReview,
+}: {
+  count: number;
+  onReview(): void;
+}) {
+  if (!count) return null;
   return (
-    <aside className="session-panel">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((current) => !current)}
-      >
+    <div className="registration-notice" role="status">
+      <span>
         {count === 1
           ? "1 person is asking for an account."
-          : count + " people are asking for an account."}
+          : `${count} people are asking for an account.`}
+      </span>
+      <button
+        type="button"
+        className="registration-button registration-button--main"
+        onClick={onReview}
+      >
+        Review
       </button>
-      {expanded &&
-        ordered.map((request) => (
-          <Review
-            key={request.id + ":" + request.state}
+    </div>
+  );
+}
+
+function ReviewRequest({
+  request,
+  projects,
+  csrf,
+  refresh,
+}: {
+  request: Request;
+  projects: Data["projects"];
+  csrf: string;
+  refresh(): void;
+}) {
+  const id = useId();
+  const [picked, setPicked] = useState<ReadonlySet<string>>(
+    () => new Set(request.approval?.projects.map((p) => p.projectId)),
+  );
+  const [roles, setRoles] = useState<Record<string, Role>>(() =>
+    Object.fromEntries(
+      (request.approval?.projects ?? []).map((p) => [p.projectId, p.role]),
+    ),
+  );
+  const [canStart, setCanStart] = useState(
+    request.approval?.canStartProjects ?? false,
+  );
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  // Approval began but its outcome is unknown: only the same choices may finish
+  // it, so nobody is ever given two accounts or a different set of projects.
+  const locked = request.state === "approving";
+  const ready = canStart || picked.size > 0;
+  async function decide(action: "approve" | "decline") {
+    if (busy || (action === "approve" && !ready)) return;
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      const response = await fetch(
+        `/cloud-api/api/account-requests/${request.id}/${action}`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json", "x-vera-csrf": csrf },
+          body: JSON.stringify(
+            action === "approve"
+              ? {
+                  projects: [...picked].map((projectId) => ({
+                    projectId,
+                    role: roles[projectId] ?? "researcher",
+                  })),
+                  canStartProjects: canStart,
+                }
+              : {},
+          ),
+        },
+      );
+      if (!response.ok)
+        setProblem(
+          response.status === 409
+            ? "VERA couldn’t do that. This email may already have an account."
+            : response.status === 403
+              ? "One of these projects isn’t yours to add people to anymore."
+              : "That didn’t go through. Try again.",
+        );
+    } catch {
+      setProblem("That didn’t go through. Try again.");
+    }
+    setBusy(false);
+    refresh();
+  }
+  return (
+    <section className="registration-request" aria-labelledby={id + "title"}>
+      <h1 className="registration-title--request" id={id + "title"}>
+        {request.displayName} is asking for an account
+      </h1>
+      <p className="registration-quiet">
+        {request.email} · {askedAt(request.createdAt)}
+      </p>
+      {request.note && <p>“{request.note}”</p>}
+      <fieldset disabled={locked || busy}>
+        {projects.length > 0 && <legend>Add to projects</legend>}
+        {projects.map((project) => (
+          <div className="registration-choice" key={project.id}>
+            <label>
+              <input
+                type="checkbox"
+                checked={picked.has(project.id)}
+                onChange={(event) => {
+                  const next = new Set(picked);
+                  if (event.target.checked) next.add(project.id);
+                  else next.delete(project.id);
+                  setPicked(next);
+                }}
+              />
+              {project.name}
+            </label>
+            <select
+              aria-label={`Role in ${project.name}`}
+              value={roles[project.id] ?? "researcher"}
+              onChange={(event) =>
+                setRoles({
+                  ...roles,
+                  [project.id]: roleSchema.parse(event.target.value),
+                })
+              }
+            >
+              {roleSchema.options.map((role) => (
+                <option key={role} value={role}>
+                  {ROLES[role]}
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+        <div className="registration-choice">
+          <label>
+            <input
+              type="checkbox"
+              checked={canStart}
+              onChange={(event) => setCanStart(event.target.checked)}
+            />
+            Can start their own projects
+          </label>
+        </div>
+      </fieldset>
+      {problem && (
+        <p role="alert" className="registration-problem">
+          {problem}
+        </p>
+      )}
+      <div className="registration-actions">
+        <span role="status" className="registration-quiet">
+          {locked
+            ? "This approval didn’t finish. Approve again to finish it."
+            : ready
+              ? ""
+              : "Choose a project, or let them start their own."}
+        </span>
+        {!locked && (
+          <button
+            type="button"
+            className="registration-button"
+            disabled={busy}
+            onClick={() => dialog.current?.showModal()}
+          >
+            Decline…
+          </button>
+        )}
+        <button
+          type="button"
+          className="registration-button registration-button--main"
+          aria-disabled={!ready || busy}
+          onClick={() => void decide("approve")}
+        >
+          {busy ? "Working…" : "Approve"}
+        </button>
+      </div>
+      <dialog
+        ref={dialog}
+        className="registration-dialog"
+        role="alertdialog"
+        aria-labelledby={id + "decline"}
+        aria-describedby={id + "quiet"}
+      >
+        <h2 id={id + "decline"}>Decline {request.displayName}?</h2>
+        <p id={id + "quiet"}>VERA won’t tell them. They can ask again later.</p>
+        <div className="registration-actions">
+          <button
+            type="button"
+            className="registration-button"
+            onClick={() => dialog.current?.close()}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="registration-button registration-button--decline"
+            onClick={() => {
+              dialog.current?.close();
+              void decide("decline");
+            }}
+          >
+            Decline
+          </button>
+        </div>
+      </dialog>
+    </section>
+  );
+}
+
+export function AccountRequestsReview({
+  requests,
+  projects,
+  csrf,
+  onRefresh,
+  onClose,
+}: {
+  requests: readonly Request[];
+  projects: Data["projects"];
+  csrf: string;
+  onRefresh(): void;
+  onClose(): void;
+}) {
+  return (
+    <main className="registration registration--top">
+      <div className="registration-card registration-card--wide">
+        {requests.map((request) => (
+          <ReviewRequest
+            key={request.id}
             request={request}
-            projects={data.projects}
+            projects={projects}
             csrf={csrf}
-            refresh={() => setRevision((current) => current + 1)}
+            refresh={onRefresh}
           />
         ))}
-    </aside>
+        <button type="button" className="registration-button" onClick={onClose}>
+          Back to your projects
+        </button>
+      </div>
+    </main>
   );
 }

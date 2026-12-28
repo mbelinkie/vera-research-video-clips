@@ -45,6 +45,9 @@ const catalogTest = [
   "packages/catalog/src/account-registration.test.ts",
   "persists requests without account writes",
 ];
+const flowFile = "apps/cloud-api/src/account-registration-flow.test.ts";
+const accessTest = [flowFile, "takes a person from the form to one account"];
+const shutOutTest = [flowFile, "never lets someone who was shut out back in"];
 const schemaTest = [catalogTest[0], "normalizes addresses and rejects"];
 const cases = [
   [
@@ -264,6 +267,30 @@ const cases = [
     /410|resolved/,
   ],
   [
+    "a working link is never replaced",
+    catalog,
+    "AND l.used_at IS NULL AND l.expires_at <= $2 FOR UPDATE",
+    "AND l.used_at IS NULL AND $2::text IS NOT NULL FOR UPDATE",
+    accessTest,
+    /Your VERA account is ready/,
+  ],
+  [
+    "no new link for a disabled account",
+    catalog,
+    "WHERE r.email=$1 AND r.state='approved' AND NOT u.admission_disabled",
+    "WHERE r.email=$1 AND r.state='approved'",
+    shutOutTest,
+    /false|true/,
+  ],
+  [
+    "a refused approval can be declined",
+    routes,
+    "if (status === 403 || status === 409) await requests.reopen(actor, id);",
+    "",
+    shutOutTest,
+    /409|200/,
+  ],
+  [
     "no empty approval",
     catalog,
     "({ projects, canStartProjects }) => projects.length > 0 || canStartProjects",
@@ -282,8 +309,8 @@ const cases = [
   [
     "no owner grant",
     catalog,
-    'z.enum(["editor", "researcher", "viewer"])',
-    'z.enum(["editor", "researcher", "viewer", "owner"])',
+    'z.enum(["administrator", "editor", "researcher", "viewer"])',
+    'z.enum(["administrator", "editor", "researcher", "viewer", "owner"])',
     schemaTest,
     /false|true/,
   ],

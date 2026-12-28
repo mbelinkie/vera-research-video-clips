@@ -265,7 +265,7 @@ it.skipIf(!hasPostgres)(
       const choices = {
         projects: [
           { projectId: project!, role: "researcher" },
-          { projectId: secondProject, role: "viewer" },
+          { projectId: secondProject, role: "administrator" },
         ],
         canStartProjects: true,
       };
@@ -311,7 +311,7 @@ it.skipIf(!hasPostgres)(
       ).toEqual(
         expect.arrayContaining([
           { project_id: project, role: "researcher" },
-          { project_id: secondProject, role: "viewer" },
+          { project_id: secondProject, role: "administrator" },
         ]),
       );
       expect(
@@ -359,10 +359,10 @@ it.skipIf(!hasPostgres)(
         .map(([m]) => m)
         .find((m) => m.subject === "Your VERA account is ready")!;
       expect(approvalMail.to).toBe("new@example.test");
-      expect(approvalMail.text).toContain("Owner approved your VERA account");
-      expect(approvalMail.text).toContain("Second project — viewer");
-      expect(approvalMail.text).toContain("You can start projects");
-      const token = approvalMail.text.split("#").at(-1)!;
+      expect(approvalMail.text).toContain("Owner added you to");
+      expect(approvalMail.text).toContain("Second project as a Producer");
+      expect(approvalMail.text).toContain("You can start your own projects");
+      const token = /#([\w-]+)/u.exec(approvalMail.text)![1]!;
       expect(
         send.mock.calls.some(
           ([m]) =>

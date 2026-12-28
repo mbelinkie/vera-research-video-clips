@@ -10,6 +10,8 @@ const DiscordSignInScreen = lazy(() =>
   })),
 );
 
+const INVITATION_ONLY = "Accounts are by invitation.";
+
 export function HostedSignIn({
   values,
   onDiscord,
@@ -20,17 +22,22 @@ export function HostedSignIn({
   notice?: string | undefined;
 }) {
   const registrationEnabled = useAccountRegistrationEnabled();
-  const registration =
+  const invitation =
     registrationEnabled &&
     values.siFootOn &&
     typeof values.siFoot === "string" &&
-    values.siFoot.startsWith("Accounts are by invitation.");
-  const shownValues = registration
+    values.siFoot.startsWith(INVITATION_ONLY)
+      ? values.siFoot
+      : undefined;
+  const shownValues = invitation
     ? {
         ...values,
         siFoot: (
           <>
-            New to VERA? <a href="/?account-request">Ask for an account</a>
+            {invitation.slice(INVITATION_ONLY.length).trim()}
+            <span className="registration-ask">
+              New to VERA? <a href="/?account-request">Ask for an account</a>
+            </span>
           </>
         ),
       }
@@ -44,7 +51,7 @@ export function HostedSignIn({
     >
       <DiscordSignInScreen
         values={shownValues}
-        registrationEnabled={Boolean(registration)}
+        registrationEnabled={Boolean(invitation)}
         onDiscord={onDiscord}
         notice={notice}
       />

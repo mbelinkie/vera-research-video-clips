@@ -8,7 +8,13 @@ import {
 import type { CloudDatabase } from "@research-video/db-cloud";
 
 export const RegistrationRequestSchema = z.strictObject({
-  displayName: z.string().trim().min(1).max(160),
+  // The name goes into email subjects, so it is one line of ordinary text.
+  displayName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u),
   email: MemberEmailSchema,
   note: z.string().trim().max(2000).default(""),
 });
@@ -18,7 +24,7 @@ export const RegistrationApprovalSchema = z
       .array(
         z.strictObject({
           projectId: z.uuid().transform((id) => id.toLowerCase()),
-          role: z.enum(["editor", "researcher", "viewer"]),
+          role: z.enum(["administrator", "editor", "researcher", "viewer"]),
         }),
       )
       .max(100),
@@ -168,8 +174,37 @@ export class AccountRegistrationRequests {
         await this.queueMail("owner_alert", id, request.email);
         return { kind: "new" as const, id, email: request.email };
       }
+      await this.renewExpiredLink(request.email, now);
       return { kind: "waiting" as const, email: request.email };
     });
+  }
+
+  /** Asking again is how someone gets a new link after theirs ran out. Only an
+   * expired, unused link of an account that is still allowed in is replaced,
+   * so asking on someone's behalf can never cancel a link that still works. */
+  private async renewExpiredLink(email: string, now: Date) {
+    const expired = await this.db.query<{ request_id: string }>(
+      `SELECT l.request_id FROM account_registration_password_links l
+        JOIN account_registration_requests r ON r.id=l.request_id
+        JOIN users u ON u.external_subject=r.admitted_subject
+        WHERE r.email=$1 AND r.state='approved' AND NOT u.admission_disabled
+          AND l.used_at IS NULL AND l.expires_at <= $2 FOR UPDATE OF r, l`,
+      [email, now.toISOString()],
+    );
+    const id = expired.rows[0]?.request_id;
+    if (!id) return;
+    await this.db.query(
+      "DELETE FROM account_registration_password_links WHERE request_id=$1",
+      [id],
+    );
+    await this.db.query(
+      "UPDATE account_registration_mail SET sent_at=NULL WHERE request_id=$1 AND kind='approval'",
+      [id],
+    );
+    await this.db.query(
+      "UPDATE account_registration_requests SET approval_mail_sent=false WHERE id=$1",
+      [id],
+    );
   }
 
   private async queueMail(
@@ -266,7 +301,7 @@ export class AccountRegistrationRequests {
     const expired = () =>
       Object.assign(
         new Error(
-          "This password link has expired or was already used. Ask the VERA administrator for help.",
+          "This link has expired or was already used. Ask for an account again with the same email to get a new one.",
         ),
         { statusCode: 410, code: "registration_link_expired" },
       );
@@ -307,6 +342,15 @@ export class AccountRegistrationRequests {
         [row.request_id, this.now().toISOString()],
       );
     });
+  }
+
+  /** Who to credit on the first visit: the account owner approves everyone. */
+  async approverName() {
+    const owner = await this.db.query<{ display_name: string | null }>(
+      "SELECT display_name FROM users WHERE external_subject=$1",
+      [this.ownerSubject ?? null],
+    );
+    return owner.rows[0]?.display_name || undefined;
   }
 
   async needsFirstVisit(actor: AuthenticatedActor) {
@@ -471,6 +515,18 @@ export class AccountRegistrationRequests {
       );
       await this.queueMail("approval", id, row.email);
       return view(result.rows[0]!);
+    });
+  }
+
+  /** A definite refusal admitted nobody, so the owner may choose again or
+   * decline. An unclear provider outcome keeps the frozen intent instead. */
+  async reopen(actor: AuthenticatedActor, id: string) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      await this.db.query(
+        "UPDATE account_registration_requests SET state='pending', approval=NULL WHERE id=$1 AND state='approving'",
+        [id],
+      );
     });
   }
 
