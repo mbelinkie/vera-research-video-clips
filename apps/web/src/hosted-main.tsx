@@ -53,6 +53,8 @@ import {
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import { AccountRegistrationPage } from "./account-registration.tsx";
+import { AccountRegistrationNotice } from "./account-registration-review.tsx";
 import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
 import {
@@ -3765,6 +3767,10 @@ function App() {
         }}
         accountNotice={
           <>
+            <AccountRegistrationNotice
+              key={session.csrfToken}
+              csrf={session.csrfToken}
+            />
             {plannedDowntimeBanner}
             {discordAccountNotice}
             {projectLeft && homeStatus === "ready" && (
@@ -4925,7 +4931,9 @@ function App() {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
+    {location.search === "?account-request" ? (
+      <AccountRegistrationPage />
+    ) : ["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
       <ChromePairing />
     ) : (
       <App />

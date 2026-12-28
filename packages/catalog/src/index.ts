@@ -24,6 +24,8 @@ export type {
   EvidenceScope,
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { AccountRegistrationRequests } from "./account-registration.ts";
+export { registrationThanks } from "./account-registration.ts";
 import { gunzipSync } from "node:zlib";
 import {
   withAuthorityWriter,
@@ -1268,6 +1270,7 @@ const RESEARCH_REVISION = `(
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
+  readonly accountRegistrationRequests: AccountRegistrationRequests;
   /** SqlDatabase view for the library modules; its transactions share this.database's connection. */
   private readonly sql: SqlDatabase;
 
@@ -1283,6 +1286,13 @@ export class SharedProjectCatalog {
     private readonly hostedProjectCreation?: { ownerSubject?: string },
   ) {
     this.database = asCloudDatabase(database);
+    this.accountRegistrationRequests = new AccountRegistrationRequests(
+      this.database,
+      this.authorityBroker
+        ? undefined
+        : this.hostedProjectCreation?.ownerSubject,
+      this.now,
+    );
     const cloud = this.database;
     this.sql = {
       query: (statement, parameters) => cloud.query(statement, parameters),
@@ -2294,6 +2304,73 @@ export class SharedProjectCatalog {
           subject,
           userId,
         );
+      },
+    );
+  }
+
+  /** Public registration is never an alternative to reviewed shared admission.
+   * Only a separately configured private provider may finish a frozen request.
+   */
+  get accountRegistrationSupported(): boolean {
+    return Boolean(
+      !this.authorityBroker && this.hostedProjectCreation?.ownerSubject,
+    );
+  }
+
+  async finishAccountRegistration(
+    actor: AuthenticatedActor,
+    requestId: string,
+    verifiedNewSubject: string,
+  ) {
+    const owner = this.hostedProjectCreation?.ownerSubject;
+    const prefix = owner?.slice(0, owner.lastIndexOf("#") + 1);
+    if (
+      !this.accountRegistrationSupported ||
+      !owner ||
+      !prefix?.startsWith("cognito:") ||
+      !verifiedNewSubject.startsWith(prefix) ||
+      !z.uuid().safeParse(verifiedNewSubject.slice(prefix.length)).success ||
+      verifiedNewSubject === owner ||
+      verifiedNewSubject.length > 512
+    )
+      throw new AuthorizationError("Private account admission is unavailable.");
+    return this.accountRegistrationRequests.finishApproval(
+      actor,
+      requestId,
+      verifiedNewSubject,
+      async (request, approval) => {
+        // Never repurpose an existing catalog account or treat a supplied
+        // email address as verified. The private identity adapter verifies
+        // a new Cognito subject before invoking this method.
+        const known = await this.database.query(
+          "SELECT 1 FROM verified_member_emails WHERE email = $1 LIMIT 1",
+          [request.email],
+        );
+        if (known.rows.length)
+          throw new CatalogConflictError("That email already has an account.");
+        const userId = await this.reservePilotAccount(verifiedNewSubject);
+        const clock = await this.database.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        await this.database.query(
+          "UPDATE users SET admission_generation = $1 WHERE id = $2",
+          [clock.rows[0]!.generation, userId],
+        );
+        await this.registerUser(
+          { userId, externalSubject: verifiedNewSubject },
+          request.displayName,
+        );
+        await this.database.query(
+          "UPDATE users SET can_start_projects = $1 WHERE id = $2",
+          [approval.canStartProjects, userId],
+        );
+        for (const project of approval.projects)
+          await this.grantMember(
+            this.database,
+            project.projectId,
+            userId,
+            project.role,
+          );
       },
     );
   }

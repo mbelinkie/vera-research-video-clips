@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import type { LiftedVeraSigninProps } from "./lifted/vera-signin.generated.tsx";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import "./hosted-sign-in.css";
+import { useAccountRegistrationEnabled } from "./account-registration.tsx";
 
 const DiscordSignInScreen = lazy(() =>
   import("./discord-sign-in-screen.tsx").then(({ DiscordSignInScreen }) => ({
@@ -18,13 +19,32 @@ export function HostedSignIn({
   onDiscord?: (() => void) | undefined;
   notice?: string | undefined;
 }) {
-  if (!onDiscord) return <LiftedVeraSignin {...values} />;
+  const registrationEnabled = useAccountRegistrationEnabled();
+  const registration =
+    registrationEnabled &&
+    values.siFootOn &&
+    typeof values.siFoot === "string" &&
+    values.siFoot.startsWith("Accounts are by invitation.");
+  const shownValues = registration
+    ? {
+        ...values,
+        siFoot: (
+          <>
+            New to VERA? <a href="/?account-request">Ask for an account</a>
+          </>
+        ),
+      }
+    : values;
+  if (!onDiscord) return <LiftedVeraSignin {...shownValues} />;
   return (
     <Suspense
-      fallback={<LiftedVeraSignin {...values} siBtnOn={false} siChecking />}
+      fallback={
+        <LiftedVeraSignin {...shownValues} siBtnOn={false} siChecking />
+      }
     >
       <DiscordSignInScreen
-        values={values}
+        values={shownValues}
+        registrationEnabled={Boolean(registration)}
         onDiscord={onDiscord}
         notice={notice}
       />
