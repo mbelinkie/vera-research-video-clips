@@ -3,7 +3,10 @@ import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
 import { registerWebPageReading } from "./web-page-reading.ts";
 import type { CloudApiDependencies } from "./app.ts";
-import { LibrarySourceSchema } from "@research-video/contracts";
+import {
+  LibrarySourceSchema,
+  type LibrarySource,
+} from "@research-video/contracts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const sourceId = "22222222-2222-4222-8222-222222222222";
@@ -28,7 +31,7 @@ describe("same-source page retry route", () => {
     });
     const actor = { userId, externalSubject: "fixture" };
     const authorizeSourceWrite = vi.fn(async () => {});
-    const getSource = vi.fn(async () => source);
+    const getSource = vi.fn(async (): Promise<LibrarySource> => source);
     const updateSource = vi.fn(async () => ({ ...source, version: 3 }));
     const publicPageReader = vi.fn(async () => ({
       status: 200,
@@ -69,6 +72,25 @@ describe("same-source page retry route", () => {
       );
       expect((await attempt(2)).statusCode).toBe(403);
       expect(publicPageReader).not.toHaveBeenCalled();
+      getSource.mockResolvedValueOnce(
+        LibrarySourceSchema.parse({
+          ...source,
+          details: {
+            submittedUrl: url,
+            extraction: { status: "ready", text: "Already read." },
+          },
+        }),
+      );
+      expect((await attempt(2)).statusCode).toBe(409);
+      getSource.mockResolvedValueOnce(
+        LibrarySourceSchema.parse({
+          ...source,
+          details: { extraction: { status: "failed", reason: "blocked" } },
+        }),
+      );
+      expect((await attempt(2)).statusCode).toBe(409);
+      expect(publicPageReader).not.toHaveBeenCalled();
+      expect(updateSource).not.toHaveBeenCalled();
       expect((await attempt(2)).statusCode).toBe(200);
       expect(publicPageReader).toHaveBeenCalledWith(url);
       expect(updateSource).toHaveBeenCalledWith(actor, projectId, sourceId, {
