@@ -322,7 +322,9 @@ function run([file, name], expectedFailure) {
     if (
       result.status !== 1 ||
       test.status !== "failed" ||
-      !/AssertionError/.test(failure) ||
+      !/AssertionError|Error: promise resolved [\s\S]* instead of rejecting/.test(
+        failure,
+      ) ||
       !expectedFailure.test(failure)
     )
       throw new Error(
