@@ -425,6 +425,20 @@ describe("browser BFF configuration boundary", () => {
       expect(() =>
         loadConfig({ ...frontDoor, AUTHORING_RESEARCH_PORT: String(port) }),
       ).toThrow();
+    const privateOn = { ...frontDoor, AUTHORING_RESEARCH_PORT: "43320" };
+    for (const name of [
+      "PILOT_OWNER_PORT",
+      "CLOUD_API_PORT",
+      "OPERATOR_PORT",
+      "AUTHORING_PORT",
+    ])
+      expect(() => loadConfig({ ...privateOn, [name]: "43320" }), name).toThrow(
+        `AUTHORING_RESEARCH_PORT must be a separate port: it is the same as ${name}`,
+      );
+    expect(
+      loadConfig({ ...privateOn, PILOT_OWNER_PORT: "43212" })
+        .authoringResearchPort,
+    ).toBe(43_320);
   });
   it("requires Cloudflare Access verification for a friend-facing pilot", () => {
     const withoutAccess: Record<string, string> = { ...valid };
