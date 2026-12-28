@@ -62,7 +62,6 @@ describe("immediate Research transcript adapter", () => {
       inputs: [url],
       targetLanguage: "en",
       transcriptionProfile: "default",
-      sourcePolicy: "prefer-existing",
       executionLocation: "local",
       priority: "high",
     });

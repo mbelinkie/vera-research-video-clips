@@ -176,10 +176,14 @@ export const OwnSignInMethodsSchema = z
   .object({
     emailPassword: z.boolean(),
     discordUsername: DiscordUsernameSchema.nullable(),
+    verifiedEmail: z.lazy(() => MemberEmailSchema).optional(),
   })
   .strict()
   .refine(
     (methods) => methods.emailPassword || methods.discordUsername !== null,
+  )
+  .refine(
+    (methods) => methods.emailPassword || methods.verifiedEmail === undefined,
   );
 export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
 
@@ -295,7 +299,7 @@ const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
 const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/(?:pages\/[1-9]\d*\/picture|thumbnail)|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2})$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/(?:pages\/[1-9]\d*\/picture|thumbnail)|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2}|sources\/[a-f0-9-]{36}\/article-images\/[1-9]\d*\/[0-7])$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -5480,7 +5484,10 @@ function requireSourceRightsSnapshot(
 }
 
 export const CreateClipExportRequestSchema = createExportRequestBaseSchema
-  .safeExtend({ sourceRights: ExportSourceRightsSnapshotSchema })
+  .safeExtend({
+    sourceRights: ExportSourceRightsSnapshotSchema,
+    targetWorkerId: IdSchema.optional(),
+  })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
 export const ReexportArtifactVersionRequestSchema =
@@ -7894,6 +7901,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The resolved policy shown in preflight, independent of an override. */
+    reviewedSourcePolicy: BatchSourcePolicySchema.optional(),
     /** Stable for retries of one explicit batch submission. */
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */

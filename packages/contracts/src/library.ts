@@ -144,8 +144,17 @@ export const AudioRoleSchema = z.enum([
   "music",
   "speech",
 ]);
+export const WebPageArticleImageSchema = z.strictObject({
+  url: WebUrlSchema,
+  caption: TextSchema.max(500),
+  after: z.number().int().min(0).max(100_000),
+});
 export const WebPageExtractionSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("ready"), text: ExcerptSchema }),
+  z.strictObject({
+    status: z.literal("ready"),
+    text: ExcerptSchema,
+    images: z.array(WebPageArticleImageSchema).max(8).optional(),
+  }),
   z.strictObject({
     status: z.literal("failed"),
     reason: z.enum([
@@ -159,6 +168,9 @@ export const WebPageExtractionSchema = z.discriminatedUnion("status", [
   }),
 ]);
 export type WebPageExtraction = z.infer<typeof WebPageExtractionSchema>;
+export const RetryWebPageRequestSchema = z.strictObject({
+  expectedVersion: VersionSchema,
+});
 
 export const webPageExtractionMessages = {
   blocked:
@@ -983,6 +995,7 @@ const AudioCapture = z.strictObject({
   ...captureAction,
   pageUrl: CaptureUrl,
   title: TitleSchema.optional(),
+  topics: TopicsSchema.optional(),
 });
 export const ExtensionCaptureRequestSchema = z.discriminatedUnion("kind", [
   PageCapture,
@@ -1086,6 +1099,7 @@ export const ExtensionDraftSchema = z.discriminatedUnion("kind", [
     title: TitleSchema,
     altText: TextSchema.max(2000).optional(),
     credit: BibliographyFields.credit.shape.value.optional(),
+    topics: TopicsSchema.optional(),
     data: encodedBytes(20 * 1024 * 1024),
     mimeType: StillImageMimeSchema,
   }),

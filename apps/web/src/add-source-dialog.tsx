@@ -6,6 +6,7 @@ import {
   waitReason,
 } from "./off-reason.ts";
 import { wrapDialogTab } from "./dialog-focus.ts";
+import { helpText, useHelpScreen, useHelpWidth } from "./help/help-state.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -14,6 +15,7 @@ import {
 import {
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useSyncExternalStore,
@@ -525,6 +527,7 @@ export function AddSourceDialog({
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const bulkEscape = useRef<() => boolean>(null);
   const [kind, setKind] = useExpiryField<AddKind>("add:kind", "link", canWrite);
   const [typedKind, setTypedKind] = useExpiryField<AddTypedKind>(
     "add:typed-kind",
@@ -800,6 +803,7 @@ export function AddSourceDialog({
         if (
           sibling !== node &&
           sibling instanceof HTMLElement &&
+          !sibling.matches("[data-help-host]") &&
           !sibling.inert
         ) {
           sibling.inert = true;
@@ -1391,10 +1395,13 @@ export function AddSourceDialog({
     const at = why.getBoundingClientRect();
     return { left: at.left - frame.left, top: at.bottom - frame.top + 6 };
   };
-  function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function keyDown(
+    event: KeyboardEvent<HTMLDivElement> | globalThis.KeyboardEvent,
+  ) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (bulkEscape.current?.()) return;
       const filters = root.current?.querySelector<HTMLButtonElement>(
         '[data-f="yt-morefilters"][aria-expanded="true"]',
       );
@@ -1433,6 +1440,41 @@ export function AddSourceDialog({
     }
     if (root.current) wrapDialogTab(root.current, event);
   }
+
+  useHelpScreen("add-source", 3, {
+    ref: root,
+    after: bulk === undefined ? '[role="dialog"] > h3' : "#research-bulk-title",
+    containPanel: true,
+  });
+  const besideHelp = useHelpWidth() > 0;
+  const dialogKeys = useEffectEvent(keyDown);
+  useLayoutEffect(() => {
+    const frame = root.current;
+    if (!helpText || !frame) return;
+    const dialog = frame.querySelector('[role="dialog"]');
+    if (besideHelp) dialog?.removeAttribute("aria-modal");
+
+    // The Help controls are portaled here, so their React events go to the
+    // header. Keep Tab in the window and let Escape close Add a source once
+    // Help has closed.
+    const keys = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("[data-help-host], [data-help-btn]"))
+        wrapDialogTab(frame, event);
+      if (
+        event.key === "Escape" &&
+        target.closest('[data-help-btn][aria-expanded="false"]')
+      )
+        dialogKeys(event);
+    };
+    frame.addEventListener("keydown", keys, true);
+    return () => {
+      if (besideHelp) dialog?.setAttribute("aria-modal", "true");
+      frame.removeEventListener("keydown", keys, true);
+    };
+  }, [besideHelp, bulk]);
+
   return (
     <div
       ref={root}
@@ -1458,6 +1500,7 @@ export function AddSourceDialog({
             ? { onDraftChange: onBulkDraftChange }
             : {})}
           onClose={searchReview ? finishClose : close}
+          escapeRef={bulkEscape}
           {...(searchReview
             ? {
                 searchOrigin: {

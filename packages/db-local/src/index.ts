@@ -4545,28 +4545,8 @@ export class LocalArtifactLocatorRepository {
     pathFingerprint: string;
     filesystemIdentity: string;
   }): ArtifactRootSummary {
-    const existing = this.database
-      .prepare(
-        `SELECT * FROM artifact_roots
-         WHERE platform = ? AND path_fingerprint = ?`,
-      )
-      .get(input.platform, input.pathFingerprint) as
-      Record<string, unknown> | undefined;
-    if (existing) {
-      const root = mapLocalArtifactRoot(existing);
-      if (
-        root.absolutePath !== input.absolutePath ||
-        !localFilesystemIdentitiesMatch(
-          root.filesystemIdentity,
-          input.filesystemIdentity,
-        )
-      ) {
-        throw new LocalArtifactCatalogError(
-          "Configured artifact root identity conflicts with an existing root.",
-        );
-      }
-      return toArtifactRootSummary(root);
-    }
+    const existing = this.findCompatibleRoot(input);
+    if (existing) return existing;
     const id = randomUUID();
     const now = this.now().toISOString();
     this.database
@@ -4588,6 +4568,35 @@ export class LocalArtifactLocatorRepository {
         now,
       );
     return toArtifactRootSummary(this.getRoot(id)!);
+  }
+
+  findCompatibleRoot(input: {
+    platform: ArtifactStoragePlatform;
+    absolutePath: string;
+    pathFingerprint: string;
+    filesystemIdentity: string;
+  }): ArtifactRootSummary | undefined {
+    const existing = this.database
+      .prepare(
+        `SELECT * FROM artifact_roots
+         WHERE platform = ? AND path_fingerprint = ?`,
+      )
+      .get(input.platform, input.pathFingerprint) as
+      Record<string, unknown> | undefined;
+    if (!existing) return undefined;
+    const root = mapLocalArtifactRoot(existing);
+    if (
+      root.absolutePath !== input.absolutePath ||
+      !localFilesystemIdentitiesMatch(
+        root.filesystemIdentity,
+        input.filesystemIdentity,
+      )
+    ) {
+      throw new LocalArtifactCatalogError(
+        "Configured artifact root identity conflicts with an existing root.",
+      );
+    }
+    return toArtifactRootSummary(root);
   }
 
   getRoot(rootId: string): LocalArtifactRootRecord | undefined {

@@ -81,13 +81,19 @@ export function useLocalOriginal(
     if (!path) return;
     const check = ++checkSequence.current;
     const abort = new AbortController();
-    void readResearch(
-      request,
-      path + "/availability",
-      LocalFileAvailabilitySchema,
-      { signal: abort.signal },
-      "local",
-    )
+    // Library can already have source metadata when detail mounts. Let
+    // StrictMode dispose its throwaway effect before checking the original.
+    void Promise.resolve()
+      .then(() => {
+        abort.signal.throwIfAborted();
+        return readResearch(
+          request,
+          path + "/availability",
+          LocalFileAvailabilitySchema,
+          { signal: abort.signal },
+          "local",
+        );
+      })
       .then(({ status }) => {
         if (abort.signal.aborted) return;
         setChecked({ path, status });

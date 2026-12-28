@@ -16,6 +16,8 @@ describe("which cloud answers Desktop passes on as bytes", () => {
     [`pdfs/${id}/pages/1/picture`, "image/jpeg"],
     [`pdfs/${id}/pages/1/picture`, "image/webp"],
     [`stills/${id}/assets/display`, "image/png"],
+    [`sources/${id}/article-images/1/0`, "image/png"],
+    [`sources/${id}/article-images/12/7`, "image/webp"],
     [`audio/${id}/playback`, "audio/wav"],
     [`local-files/${id}/preview`, "video/mp4"],
   ])("%s as %s", (path, mediaType) => {
@@ -38,6 +40,10 @@ describe("which cloud answers Desktop passes on as bytes", () => {
     [`pdfs/${id}/pages/1/picture`, "image/svg+xml"],
     [`stills/${id}/assets/display`, "application/pdf"],
     [`pdfs/${id}`, "application/pdf"],
+    [`sources/${id}/article-images/0/0`, "image/png"],
+    [`sources/${id}/article-images/1/8`, "image/png"],
+    [`sources/${id}/article-images/1/0/extra`, "image/png"],
+    [`sources/${id}/article-images/1/0`, "image/svg+xml"],
   ])("not %s as %s", (path, mediaType) => {
     expect(desktopReturnsBytes(read(path), true, mediaType)).toBe(false);
   });

@@ -292,6 +292,13 @@ it("restricts keys to the originating extension and writable projects, refusing 
     [viewer.id, alice.id],
   );
   const { client } = await connect(alice.headers);
+  const info = await post(gateway + "/connection-info", client);
+  expect(info.statusCode, info.body).toBe(200);
+  expect(info.json()).toMatchObject({ accountId: alice.id });
+  expect(Date.parse(info.json().expiresAt)).toBeGreaterThan(Date.now());
+  expect(
+    (await post(gateway + "/connection-info", { origin })).statusCode,
+  ).toBe(401);
   await projects(client, [owned]);
   gatewayError(
     await post(gateway + "/projects", { origin }),
@@ -391,6 +398,62 @@ it("restricts keys to the originating extension and writable projects, refusing 
     expect(result.rows).toEqual([]);
   }
   await projects(client, [owned]);
+  const pageAddress = "https://fixture.example/article";
+  const pageLookup = (id: string, kind = "page") =>
+    post(gateway + "/projects/" + id + "/capture-source", client, {
+      kind,
+      url: pageAddress,
+    });
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const created = await post(
+    gateway + "/projects/" + owned.id + "/captures",
+    client,
+    {
+      kind: "quote",
+      requestId: randomUUID(),
+      url: pageAddress,
+      metadata: {},
+      quote: { text: "Synthetic quote" },
+      topics: ["News", "Editorial"],
+    },
+  );
+  expect(created.statusCode, created.body).toBe(201);
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: created.json().sourceId,
+    quoteCount: 1,
+  });
+  expect((await pageLookup(owned.id, "pdf")).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const second = await project(alice.headers, "Second writable project");
+  expect((await pageLookup(second.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const topicLookup = (id: string, search = "") =>
+    post(gateway + "/projects/" + id + "/capture-topics", client, { search });
+  expect((await topicLookup(owned.id)).json()).toEqual(["Editorial", "News"]);
+  expect((await topicLookup(owned.id, "NEWS")).json()).toEqual(["News"]);
+  expect((await topicLookup(second.id)).json()).toEqual([]);
+  expect((await topicLookup(second.id, "NEWS")).json()).toEqual([]);
+  for (const { id } of [viewer, foreign]) {
+    gatewayError(
+      await pageLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+    gatewayError(
+      await topicLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+  }
 });
 
 it("revokes only the current key on extension disconnect, then all of one account on browser revoke", async () => {
@@ -656,4 +719,29 @@ it("still limits pairings where no Access guard runs", async () => {
       429,
       tooMany,
     );
+});
+
+it("tells the extension whether this account can start projects, as the account stands now", async () => {
+  await app.close();
+  app = createCloudApi({
+    catalog: new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    ),
+    authenticate: authenticateDevBearer,
+  });
+  const alice = await user("Permission");
+  const { client } = await connect(alice.headers);
+  const allowed = async () =>
+    (await post(gateway + "/connection-info", client)).json().canStartProjects;
+  expect(await allowed()).toBe(false);
+  await db.query("UPDATE users SET can_start_projects=true WHERE id=$1", [
+    alice.id,
+  ]);
+  expect(await allowed()).toBe(true);
 });

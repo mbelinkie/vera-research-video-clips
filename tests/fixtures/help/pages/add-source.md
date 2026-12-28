@@ -4,7 +4,7 @@ summary: Test words for the Sources screen
 status: approved
 kind: page
 order: 3
-screens: sources 1, sources-empty 2, source 1
+screens: add-source 1, sources 1, sources-empty 2, source 1
 related: log-clip, log-quote
 search: upload link
 ---

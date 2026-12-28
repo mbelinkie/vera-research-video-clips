@@ -1,8 +1,72 @@
-import type { IpcMainInvokeEvent } from "electron";
+import { randomUUID } from "node:crypto";
+import type { IpcMainInvokeEvent, OpenDialogReturnValue } from "electron";
 import {
   LocalFileNativeSelectionPath,
   LocalFileOriginalPath,
+  SetupSnapshotSchema,
+  type SetupSnapshot,
 } from "@research-video/contracts";
+
+export async function completeSetupSelection(
+  selected: OpenDialogReturnValue,
+  readSetup: () => Promise<SetupSnapshot>,
+  apply: (path: string) => Promise<unknown>,
+  restart: () => Promise<void>,
+): Promise<SetupSnapshot> {
+  if (selected.canceled || selected.filePaths.length !== 1) return readSetup();
+  const snapshot = SetupSnapshotSchema.parse(
+    await apply(selected.filePaths[0]!),
+  );
+  await restart();
+  return snapshot;
+}
+
+export class DesktopSetupActionError extends Error {}
+
+export function createOutputRootPicker(
+  readSetup: () => Promise<SetupSnapshot>,
+  apply: (path: string, selectionId: string) => Promise<unknown>,
+  restart: () => Promise<void>,
+) {
+  let pending:
+    { path: string; id: string; snapshot?: SetupSnapshot } | undefined;
+  let inFlight: Promise<SetupSnapshot> | undefined;
+
+  const choose = async (open: () => Promise<OpenDialogReturnValue>) => {
+    if (!pending) {
+      const selected = await open();
+      if (selected.canceled || selected.filePaths.length !== 1)
+        return readSetup();
+      pending = { path: selected.filePaths[0]!, id: randomUUID() };
+    }
+    const selection = pending;
+    if (!selection.snapshot) {
+      const readSelection = async () =>
+        SetupSnapshotSchema.parse(await apply(selection.path, selection.id));
+      try {
+        selection.snapshot = await readSelection().catch((error) => {
+          if (error instanceof DesktopSetupActionError) throw error;
+          // The first request may have committed before its reply was lost.
+          return readSelection();
+        });
+      } catch (error) {
+        if (error instanceof DesktopSetupActionError) {
+          pending = undefined;
+          throw error;
+        }
+        throw new Error("Desktop setup action failed.");
+      }
+    }
+    await restart();
+    pending = undefined;
+    return selection.snapshot;
+  };
+
+  return (open: () => Promise<OpenDialogReturnValue>) =>
+    (inFlight ??= choose(open).finally(() => {
+      inFlight = undefined;
+    }));
+}
 
 const LocalFilePlayablePath =
   /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/playable$/iu;

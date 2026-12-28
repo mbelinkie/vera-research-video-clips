@@ -167,7 +167,6 @@ const rows = {
     let image;
     for (const [name, selector, reason] of [
       ["Authoring", '[data-mode="authoring"]', "Not available yet"],
-      ["View settings", "[data-vs-btn]", "Coming later"],
     ]) {
       const control = header.locator(selector);
       must(
@@ -188,8 +187,21 @@ const rows = {
       must((await tip.innerText()) === reason, `${name} on hover`);
       await page.mouse.move(2, 400);
     }
+    const view = header.locator("[data-vs-btn]");
+    await view.press("Enter");
+    const slider = header.locator("[data-textsize]");
+    await slider.waitFor();
+    await focusIs(page, "[data-textsize]", "slider did not receive focus");
+    await slider.press("ArrowRight");
+    must((await slider.inputValue()) === "105", "text size did not increase");
+    await slider.press("Escape");
+    await focusIs(
+      page,
+      "[data-vs-btn]",
+      "focus did not return to View settings",
+    );
     return {
-      observed: "Research stays; both others say why they are off",
+      observed: "Research stays; Authoring is off; View settings works",
       image,
     };
   },
