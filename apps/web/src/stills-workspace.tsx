@@ -514,8 +514,8 @@ function StillWorkspaceSession({
       : "Save a new still";
 
   useLayoutEffect(() => {
-    if (captureTarget) captureHeading.current?.focus();
-  }, [captureTarget]);
+    if (captureTarget || cropTargetId) captureHeading.current?.focus();
+  }, [captureTarget, cropTargetId]);
 
   useEffect(() => {
     if (
@@ -2048,7 +2048,7 @@ function StillWorkspaceSession({
                     <p className="eyebrow">Retain an image</p>
                     <h3
                       ref={captureHeading}
-                      tabIndex={captureTarget ? -1 : undefined}
+                      tabIndex={cropping ? -1 : undefined}
                     >
                       {formTitle}
                     </h3>

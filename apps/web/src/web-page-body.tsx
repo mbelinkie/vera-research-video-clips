@@ -8,6 +8,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   type ReactElement,
   useState,
@@ -16,6 +17,7 @@ import {
   type RefObject,
 } from "react";
 import { ResearchImage } from "./research-catalog.tsx";
+import { limitArticleImageRequests } from "./article-image-requests.ts";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
 import type { LibrarySource } from "@research-video/contracts";
 
@@ -153,6 +155,10 @@ export function WebPageBody({
   onOpenQuote(quote: WebPageQuote): void;
   tools: ReactNode;
 }) {
+  const articleImageRequest = useMemo(
+    () => limitArticleImageRequests(request),
+    [request],
+  );
   const [s, setS] = useState<ArticleState>(initialArticle);
   const [said, setSaid] = useState("");
   // While the button is down the body's markup stays as it was: a redraw
@@ -346,7 +352,7 @@ export function WebPageBody({
       articleImage: (image, index) => (
         <span className="article-image-content">
           <ResearchImage
-            request={request}
+            request={articleImageRequest}
             path={`${projectPath(data.source.projectId)}/sources/${data.source.id}/article-images/${data.source.version}/${index}`}
             alt={image.caption || "Article image"}
           />

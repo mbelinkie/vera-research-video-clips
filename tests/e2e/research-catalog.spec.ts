@@ -7678,13 +7678,11 @@ for (const viewport of [
               extraction: {
                 status: "ready",
                 text: articleText,
-                images: [
-                  {
-                    url: "https://fixture.example/picture.png",
-                    caption: "Fixture picture",
-                    after: 11,
-                  },
-                ],
+                images: Array.from({ length: 3 }, (_, index) => ({
+                  url: `https://fixture.example/picture-${index}.png`,
+                  caption: `Fixture picture ${index + 1}`,
+                  after: 11,
+                })),
               },
             },
           });
@@ -7697,10 +7695,26 @@ for (const viewport of [
         ),
       );
       let reads = 0;
+      let active = 0;
+      let peak = 0;
       await page.route(
-        `**/api/projects/${projectId}/sources/${articleId}/article-images/1/0`,
+        `**/api/projects/${projectId}/sources/${articleId}/article-images/1/*`,
         async (route) => {
           reads++;
+          active++;
+          peak = Math.max(peak, active);
+          if (active > 2) {
+            active--;
+            await route.fulfill({
+              status: 429,
+              body: "Other images are loading.",
+            });
+            return;
+          }
+          // Keep the two available server slots occupied while another image
+          // is requested; the third must wait rather than permanently fail.
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          active--;
           await route.fulfill({
             contentType: "image/png",
             body: picture,
@@ -7710,16 +7724,19 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
-      const toggle = page.getByRole("checkbox", { name: "Show images (1)" });
+      const toggle = page.getByRole("checkbox", { name: "Show images (3)" });
       expect(reads).toBe(0);
       await toggle.press("Space");
-      await expect(
-        page.getByRole("img", { name: "Fixture picture" }),
-      ).toBeVisible();
-      expect(reads).toBe(1);
+      for (let index = 1; index <= 3; index++) {
+        await expect(
+          page.getByRole("img", { name: `Fixture picture ${index}` }),
+        ).toBeVisible();
+      }
+      expect(reads).toBe(3);
+      expect(peak).toBeLessThanOrEqual(2);
       await toggle.press("Space");
       await expect(
-        page.getByRole("img", { name: "Fixture picture" }),
+        page.getByRole("img", { name: /^Fixture picture / }),
       ).toHaveCount(0);
     });
 
@@ -17870,6 +17887,17 @@ test.describe("RS-DF-17 still Library and source operations", () => {
       const cropButton = stills.getByRole("button", {
         name: "Crop this still",
       });
+      await cropButton.press("Enter");
+      await expect(
+        stills.getByRole("heading", { name: "Crop a saved still" }),
+      ).toBeFocused();
+      // Escape from the initial focus, without focusing a crop input first.
+      await page.keyboard.press("Escape");
+      await expect(
+        stills.getByRole("button", { name: "Save cropped still" }),
+      ).toHaveCount(0);
+      await expect(cropButton).toBeFocused();
+      expect(cropRequests).toHaveLength(0);
       await cropButton.press("Enter");
       const width = stills.getByLabel("Width", { exact: true });
       await width.press("ArrowDown");
