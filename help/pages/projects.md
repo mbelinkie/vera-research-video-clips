@@ -57,4 +57,5 @@ settings**. Under **How you sign in**, choose **Connect Discord** while signed
 in with email and password. Confirm at Discord and return to VERA. Your
 projects, history and handle stay the same. You can use either connected
 method. The screen shows only methods VERA has confirmed; it cannot disconnect
-a sign-in method.
+a sign-in method. If VERA knows your verified email address, it appears under
+**Email and password**. You do not need an email address to use VERA.

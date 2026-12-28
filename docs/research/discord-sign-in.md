@@ -168,9 +168,13 @@ response, not a client flag. The admitted account's own methods projection
 determines which methods appear in Your settings. Connect Discord starts
 the existing authenticated CSRF POST and accepts only the HTTPS Discord
 authorization endpoint; the callback's URL marker alone cannot establish
-a connection. No unlink operation is exposed. The method projection does
-not return an email address; the screen shows the confirmed email/password
-method rather than inventing an address.
+a connection. No unlink operation is exposed. The method projection returns the admitted
+canonical Cognito account's own verified email when a fresh observation is
+available (#1129), including when that account signs in through linked Discord.
+Your settings shows it beneath Email and password; missing, null or stale
+addresses leave no extra line and do not change the available sign-in methods.
+No address is projected for standalone Discord accounts. Discord still requests
+only identify scope, and no email is required to use VERA.
 
 The hosted Members screen opts in to current Discord contact names with
 `?discordContact=1` only while the feature is confirmed available. Verified

@@ -356,7 +356,9 @@ describe("canonical Discord identity", () => {
       "INSERT INTO verified_member_emails(user_id,email,observed_at) VALUES ($1,$2,$3)",
       [standalone.userId, "unexpected@example.test", start],
     );
-    expect(await catalog.readOwnSignInMethods(standalone, 0, digest)).toEqual({
+    await expect(
+      catalog.readOwnSignInMethods(standalone, 0, digest),
+    ).resolves.toEqual({
       emailPassword: false,
       discordUsername: "jordan.okafor",
     });
