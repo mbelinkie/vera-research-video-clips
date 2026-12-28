@@ -715,6 +715,7 @@ export interface CreateClaimedTranscriptUploadInput {
 export interface CreateTranscriptionBatchInput {
   submission?: { id: string; fingerprint: string };
   chromeRequestId?: string;
+  captureSavedAt?: string;
   youtubeDetails?: YouTubeCaptureDetails;
   submissionComment?: string;
   timecodeMs?: number;
@@ -15848,6 +15849,9 @@ export class SharedProjectCatalog {
     await this.authorize(actor, input.projectId, "write");
     let batchId: string = randomUUID();
     const createdAt = this.now().toISOString();
+    const captureSavedAt = input.chromeRequestId
+      ? (input.captureSavedAt ?? createdAt)
+      : createdAt;
     const details = input.youtubeDetails;
     let captureReceipt: CreateTranscriptionBatchResponse["captureReceipt"];
     if (
@@ -15886,8 +15890,8 @@ export class SharedProjectCatalog {
       const id = randomUUID();
       await tx.query(
         `INSERT INTO chrome_video_submissions(
-          id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint,source_disposition
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint,source_disposition,created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
           id,
           input.projectId,
@@ -15899,6 +15903,7 @@ export class SharedProjectCatalog {
           input.timecodeMs ?? null,
           detailsFingerprint,
           sourceDisposition,
+          captureSavedAt,
         ],
       );
       if (details?.kind === "general" && details.reason !== undefined) {
@@ -15925,15 +15930,16 @@ export class SharedProjectCatalog {
           sourceId,
           actor.userId,
           details.reason || null,
+          captureSavedAt,
         ];
         const changed =
           details.expectedReasonVersion === 0
             ? await tx.query(
-                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING version",
+                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,$5) ON CONFLICT DO NOTHING RETURNING version",
                 args,
               )
             : await tx.query(
-                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=clock_timestamp() WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$5 RETURNING version",
+                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=$5 WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$6 RETURNING version",
                 [...args, details.expectedReasonVersion],
               );
         if (!changed.rows.length)
@@ -15943,7 +15949,7 @@ export class SharedProjectCatalog {
       } else if (details?.kind === "moment") {
         await tx.query(
           `INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,note,created_by,created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
           [
             id,
             input.projectId,
@@ -15951,6 +15957,7 @@ export class SharedProjectCatalog {
             details.timecodeMs,
             details.note || null,
             actor.userId,
+            captureSavedAt,
           ],
         );
       }
@@ -16222,6 +16229,7 @@ export class SharedProjectCatalog {
           Boolean(input.chromeRequestId),
           input.paidStart?.requestId,
           input.sourcePolicyInherited,
+          input.chromeRequestId ? captureSavedAt : undefined,
         );
         if (input.chromeRequestId && catalogVideoId)
           await recordSubmission(
@@ -23795,6 +23803,7 @@ export class SharedProjectCatalog {
     isChromeIntake = false,
     paidRequestId?: string,
     sourcePolicyInherited = false,
+    captureSavedAt?: string,
   ): Promise<string | undefined> {
     let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
@@ -23814,6 +23823,7 @@ export class SharedProjectCatalog {
           sourceDisposition = value;
           onSourceDisposition?.(value);
         },
+        captureSavedAt,
       );
     }
 
@@ -24242,6 +24252,7 @@ export class SharedProjectCatalog {
     },
     now: string,
     onSourceDisposition?: (value: "created" | "reused") => void,
+    captureSavedAt?: string,
   ): Promise<string> {
     if (!item.youtubeVideoId || !item.canonicalUrl || !item.title) {
       throw new CatalogInvalidRequestError(
@@ -24302,9 +24313,9 @@ export class SharedProjectCatalog {
     await this.database.query(
       `INSERT INTO project_videos
          (project_id, video_id, version, created_at, updated_at, added_by)
-       VALUES ($1, $2, 1, $3, $3, $4)
+       VALUES ($1, $2, 1, $3, $5, $4)
        ON CONFLICT (project_id, video_id) DO NOTHING`,
-      [projectId, id, now, actorId],
+      [projectId, id, captureSavedAt ?? now, actorId, now],
     );
     await this.database.query(
       `INSERT INTO project_video_review_cycles

@@ -946,3 +946,99 @@ it("tells the extension whether this account can start projects, as the account 
   ]);
   expect(await allowed()).toBe(true);
 });
+
+it("replays offline captures once with their original author and time, refusing a different paired writer", async () => {
+  const alice = await user("Offline Alice");
+  const bob = await user("Offline Bob");
+  const owned = await project(alice.headers, "Offline project");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const firstPair = await connect(alice.headers);
+  const otherPair = await connect(bob.headers);
+  const path = gateway + "/projects/" + owned.id + "/captures";
+  const savedAt = "2026-01-01T12:00:00.000Z";
+  const offlineSave = { accountId: alice.id, savedAt };
+  const quote = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/offline-quote",
+    metadata: {},
+    quote: { text: "Original words" },
+    notes: "Original note",
+    topics: ["Offline"],
+    offlineSave,
+  };
+  gatewayError(
+    await post(path, otherPair.client, quote),
+    401,
+    "Connect to the account that started this save.",
+  );
+  expect(
+    (
+      await db.query("SELECT id FROM library_items WHERE project_id=$1", [
+        owned.id,
+      ])
+    ).rows,
+  ).toEqual([]);
+  const initial = await post(path, firstPair.client, quote);
+  expect(initial.statusCode, initial.body).toBe(201);
+  const renewed = await connect(alice.headers);
+  const again = await post(path, renewed.client, quote);
+  expect(again.statusCode, again.body).toBe(201);
+  expect(again.json()).toEqual(initial.json());
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at,notes FROM library_items WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      created_by: alice.id,
+      created_at: new Date(savedAt),
+      notes: "Original note",
+    },
+  ]);
+
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const moment = {
+    kind: "youtube",
+    requestId: randomUUID(),
+    url,
+    youtubeDetails: {
+      kind: "moment",
+      timecodeMs: 1200,
+      note: "Original moment",
+    },
+    offlineSave,
+  };
+  const savedMoment = await post(path, renewed.client, moment);
+  expect(savedMoment.statusCode, savedMoment.body).toBe(201);
+  const replayedMoment = await post(path, renewed.client, moment);
+  expect(replayedMoment.statusCode, replayedMoment.body).toBe(201);
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at,note FROM youtube_source_moments WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      created_by: alice.id,
+      created_at: new Date(savedAt),
+      note: "Original moment",
+    },
+  ]);
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at FROM chrome_video_submissions WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+});
