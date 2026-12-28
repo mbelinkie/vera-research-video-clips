@@ -3252,6 +3252,7 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: session.user.id,
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
