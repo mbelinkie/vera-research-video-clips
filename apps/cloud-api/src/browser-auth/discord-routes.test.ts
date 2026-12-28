@@ -94,6 +94,7 @@ function fixture(enabled = true, standalone = false) {
           ? {
               emailPassword: !standalone,
               discordUsername: approved ? username : null,
+              ...(!standalone ? { verifiedEmail: "alice@example.test" } : {}),
             }
           : undefined,
     ),
@@ -277,18 +278,34 @@ describe("1045 server-owned session presentation", () => {
     const logged = await f.login(true);
     expect(logged.state).toMatchObject({
       discordSignInEnabled: true,
-      ownSignInMethods: { emailPassword: true, discordUsername: null },
+      ownSignInMethods: {
+        emailPassword: true,
+        discordUsername: null,
+        verifiedEmail: "alice@example.test",
+      },
     });
     expect(f.catalog.readOwnSignInMethods).toHaveBeenCalledWith(
       actor,
       0,
       expect.stringMatching(/^[a-f0-9]{64}$/u),
     );
+    const spoofed = await f.request(
+      "/api/session?userId=other&email=bob%40example.test&subject=cognito%3Abob",
+      logged.headers,
+    );
+    expect(spoofed.headers["cache-control"]).toBe("no-store");
+    expect(spoofed.json().ownSignInMethods).toEqual({
+      emailPassword: true,
+      discordUsername: null,
+      verifiedEmail: "alice@example.test",
+    });
+    expect(JSON.stringify(spoofed.json())).not.toContain("bob@example.test");
     f.approve();
     const linked = await f.login();
     expect(linked.state.ownSignInMethods).toEqual({
       emailPassword: true,
       discordUsername: "alice.discord",
+      verifiedEmail: "alice@example.test",
     });
     expect(JSON.stringify(linked.state)).not.toMatch(
       /9007199254740993|discord-access|discord-refresh|cognito:alice/,
@@ -315,7 +332,11 @@ describe("1045 server-owned session presentation", () => {
     const logged = await f.login(true);
     f.catalog.readOwnSignInMethods.mockImplementationOnce(async () => {
       f.remove();
-      return { emailPassword: true, discordUsername: "old.name" };
+      return {
+        emailPassword: true,
+        discordUsername: "old.name",
+        verifiedEmail: "alice@example.test",
+      };
     });
     expect((await f.request("/api/session", logged.headers)).json()).toEqual({
       authenticated: false,

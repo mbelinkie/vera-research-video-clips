@@ -176,10 +176,14 @@ export const OwnSignInMethodsSchema = z
   .object({
     emailPassword: z.boolean(),
     discordUsername: DiscordUsernameSchema.nullable(),
+    verifiedEmail: z.lazy(() => MemberEmailSchema).optional(),
   })
   .strict()
   .refine(
     (methods) => methods.emailPassword || methods.discordUsername !== null,
+  )
+  .refine(
+    (methods) => methods.emailPassword || methods.verifiedEmail === undefined,
   );
 export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
 
