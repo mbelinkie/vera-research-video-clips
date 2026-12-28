@@ -153,11 +153,11 @@
     return stops.length > 0 && stops.every((stop) => rgba(stop)[3] > 0.9);
   }
 
-  function change(element, properties) {
-    let entry = state.changed.get(element);
+  function change(element, properties, changed = state.changed) {
+    let entry = changed.get(element);
     if (!entry) {
       entry = { before: element.getAttribute("style"), properties: new Map() };
-      state.changed.set(element, entry);
+      changed.set(element, entry);
     }
     for (const [name, value] of Object.entries(properties)) {
       if (!entry.properties.has(name))
@@ -251,6 +251,30 @@
     return [...(shadow(element) ?? element).children].flatMap((child) =>
       visibleParts(child, depth + 1),
     );
+  }
+
+  /** Comparison bounds include the paint outside a fixed box. */
+  function paintedParts(element) {
+    const parts = visibleParts(element);
+    const shadow = getComputedStyle(element).boxShadow;
+    if (shadow === "none") return parts;
+    const box = element.getBoundingClientRect();
+    const scaleX = box.width / (element.offsetWidth || box.width || 1);
+    const scaleY = box.height / (element.offsetHeight || box.height || 1);
+    for (const value of shadow.replace(/\([^()]*\)/gu, "").split(",")) {
+      if (value.includes("inset")) continue;
+      const [x, y, blur = 0, spread = 0] =
+        value.match(/-?[\d.]+px/gu)?.map(parseFloat) ?? [];
+      if (x === undefined || y === undefined) continue;
+      const edge = 2 * blur + spread;
+      parts.push({
+        left: Math.max(0, box.left + (x - edge) * scaleX),
+        top: Math.max(0, box.top + (y - edge) * scaleY),
+        right: Math.min(innerWidth, box.right + (x + edge) * scaleX),
+        bottom: Math.min(innerHeight, box.bottom + (y + edge) * scaleY),
+      });
+    }
+    return parts;
   }
 
   /**
@@ -857,6 +881,7 @@
       landmarks: findLandmarks(),
       marker: scrollY > 0 ? placeMarker() : null,
       changed: new Map(),
+      hidden: new Map(),
       paused: [],
       pictures: [],
       live: [],
@@ -910,6 +935,7 @@
 
   async function at({ y, first, wait }) {
     const mine = state;
+    if (first) showFixed(mine);
     go(y);
     await frame();
     await frame();
@@ -942,7 +968,7 @@
     let limit = viewHeight();
     // A box low in the window, or over some words, hides what the next screen
     // can show. End this one above it.
-    if (first && !covered && !state.panel) {
+    if (first && !covered && !state.panel && pageHeight() > viewHeight()) {
       for (const box of fixed)
         for (const { top } of visibleParts(box))
           if (top > innerHeight * 0.4) limit = Math.min(limit, top - 2);
@@ -954,6 +980,7 @@
       limit: Math.floor(limit),
       pictures,
       moving: movingBoxes(),
+      fixed: first ? fixed.flatMap(paintedParts) : [],
       ...read,
       // An overlay that scrolls with the page still hides what is under it.
       buried: read.under > 20 && read.under > read.words.length,
@@ -963,7 +990,12 @@
   /** Only see-through: hiding it any other way takes away a reader's cursor. */
   function hide(boxes) {
     for (const element of boxes)
-      change(element, { opacity: "0", transition: "none" });
+      change(element, { opacity: "0", transition: "none" }, state.hidden);
+  }
+
+  function showFixed(saved) {
+    for (const [element, entry] of saved.hidden) putBack(element, entry);
+    saved.hidden.clear();
   }
 
   /** After the photograph: which words have moved, changed or faded since. */
@@ -1015,6 +1047,7 @@
     const saved = state;
     const same = samePage();
     state = null;
+    showFixed(saved);
     for (const [element, entry] of [...saved.changed].reverse())
       putBack(element, entry);
     for (const animation of saved.paused) {

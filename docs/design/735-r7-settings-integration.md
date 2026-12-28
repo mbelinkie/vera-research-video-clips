@@ -1,135 +1,107 @@
-# Research r7 Project settings — integration inventory (#735)
+# Research Project settings inventory (#735)
 
-Authority: [TL#1106](https://github.com/mbelinkie/vera-script-to-timeline/issues/1106),
-`docs/prototypes/issue-1106/tl1106-project-settings-r7-approved.zip`
-(SHA-256 `0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b`),
-source `TL1106 Project settings r7.dc.html`, spec and decisions in that archive.
-This is an implementation inventory, not a replacement design or visual acceptance.
-
-## Ownership and baseline
-
-Inspected Research main `bd5712b1` and Timeline main `f155b0b6` on
-2026-12-20. The existing Research gear mounts the r2 Members lift
-(`research-project-settings.tsx`, `lifted/vera-project-settings-values.ts`).
-Its Members operations are real; the Narration pace and Delivery entries
-are placeholders. The existing region `research.frame.project-settings`
-is pending, not a claim of r7 fidelity.
-
+Research main inspected at `2e745b95` on 2026-12-27, after
+[PR #1003](https://github.com/mbelinkie/vera-research-video-clips/pull/1003)
+and [PR #1051](https://github.com/mbelinkie/vera-research-video-clips/pull/1051).
+The authority is the [approved r7 package from TL#1106](https://github.com/mbelinkie/vera-script-to-timeline/tree/main/docs/prototypes/issue-1106)
+(SHA-256 `0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b`).
+[TL PR #1993](https://github.com/mbelinkie/vera-script-to-timeline/pull/1993)
+landed the Authoring implementation at `0670d5e4`.
 [TL#1170](https://github.com/mbelinkie/vera-script-to-timeline/issues/1170)
-owns shared presentation. Its active pipeline claim and retained/published
-branch at `9f29c4e36b057bc8a031c33b5bd0d733517cbccb` are unchanged.
-[TL PR #1773](https://github.com/mbelinkie/vera-script-to-timeline/pull/1773)
-is open, draft and reported not mergeable. Its three commits implement an
-isolated image-background controller/card and tests, not a consumable
-cross-app r7 panel. The Producer's December 20 comment on TL#1170
-explicitly assigns Research integration and acceptance here, not a competing
-shared panel. Do not touch that owner's work or edit the existing generated
-r2 lift to simulate r7. A shared shell/component contract and its Research
-mount are a real dependency on TL#1170; merging the background-only PR
-alone does not satisfy it.
+tracks shared settings. Research mounts the r7 shell in
+`research-settings-r7.tsx` and uses the existing Members lift and scoped
+Research adapters.
 
-## Project settings inventory
+## Gear and access
 
-State describes the Research gear, not whether a backend ticket is closed.
-"Missing" means no live r7 control in Research. "Shared" means a dependency
-on TL#1170 and its corresponding Authoring contract; it does not establish
-that that contract is completely implemented.
+The Research header gear is **Project settings**. It opens the dialog directly
+on Members. Close and Escape return focus to the gear. The six sections are
+Members, General, Paid services, Research & script, Video & audio, and Delivery.
+Section shortcuts scroll to their card and move focus there. Owner, Producer
+(the `administrator` project role), Editor, Researcher and Viewer all get the
+same section and card titles at 1280×800 and 1024×768. Editors, Researchers and
+Viewers see the Producer-only explanation and the current shared values.
 
-| r7 card/control (source selector)                                                                                                   | State and concrete integration authority                                                                                                                                                                                                                  |
-| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Members: roster, search, show all, invite by email, roles, remove, withdraw invitation, ownership transfer, open to join            | Wired in r2, not r7-accepted. Existing `research-project-settings.tsx`, `project-settings-command.ts`, `/members`, `/invitations`, `/governance`. Preserve owner/administrator permissions and email projection; reuse in shared mount.                   |
-| Project name (`name`)                                                                                                               | Wired through the versioned catalog rename command in `project-name-card.tsx`.                                                                                                                                                                            |
-| Description (`desc`)                                                                                                                | Wired via #1003’s Producer-only `PATCH /api/projects/:projectId/description`. Reopening refreshes saved text. Verified Producer recovery restores the exact retry. Refusals show the confirmed value. Stale saves offer keep or reapply.                  |
-| Rights basis (`rights`)                                                                                                             | Explicitly held [R#335](https://github.com/mbelinkie/vera-research-video-clips/issues/335); do not replace per-export or desktop confirmations.                                                                                                           |
-| Archive/bring back (`archive`), owner delete (`delete`)                                                                             | Missing; Research governance schema does not offer these actions. Shared lifecycle/retention authority required in TL#1170, destructive operations separately authorized.                                                                                 |
-| Paid services: transcription, translation, narration policy/provider disclosure (`data-svc`)                                        | Missing; [R#332](https://github.com/mbelinkie/vera-research-video-clips/issues/332) GET `/paid-services`, PUT `/paid-services/:service`, per-role decisions. No paid operation from settings. Narration enforcement is TL#1320; no Ask substitute.        |
-| Paid services: limit, no limit, spend/held/remaining and warning (`limit`)                                                          | Missing; [R#333](https://github.com/mbelinkie/vera-research-video-clips/issues/333) released Dec 9, GET `/paid-services`, PUT `/paid-service-limit`; response projections are role-dependent. Preserve privacy; no fabricated figures.                    |
-| Paid requests/approvals, approve/decline/release/revoke (`requests`, `approved`)                                                    | Deferred [R#334](https://github.com/mbelinkie/vera-research-video-clips/issues/334). Approval-required is not permission to run.                                                                                                                          |
-| Transcripts: source captions preference and acquisition-order explanation (`transcripts`)                                           | Missing live card; backend R#331 split [R#348](https://github.com/mbelinkie/vera-research-video-clips/issues/348), GET/PATCH `/settings/source-captions`. Research adapter delivered here; shared card must mount it. Server value/version authoritative. |
-| Keywords: quick add, detailed label/description/phrases/languages, enable/disable, edit aliases, counts/filter, rescan (`keywords`) | Missing; [R#331](https://github.com/mbelinkie/vera-research-video-clips/issues/331), GET/POST `/keywords`, PATCH `/keywords/:keywordId` and `/aliases/:aliasId`, POST `/keywords/rescan`. Preserve version/phrase ownership and actual Sources filter.    |
-| Presenter image, upload/remove and two stored crops (`presenter`)                                                                   | Shared Authoring settings, `presenterStill` in TL `authoring-project-settings-v2.schema.json`; Research mount/storage authority missing.                                                                                                                  |
-| Narration pace, manual and timed speech sample (`pace`)                                                                             | r2 placeholder; shared TL settings v2 `narrationPace`; no Research integration proved.                                                                                                                                                                    |
-| B-roll cut warnings (`cutwarn`)                                                                                                     | Explicit Later, disabled in r7.                                                                                                                                                                                                                           |
-| Video format, frame rate, frame size and reset (`fmt`)                                                                              | Shared TL settings v2 `videoFormat`; no Research integration proved.                                                                                                                                                                                      |
-| Narrator voice, preview, reset and policy reason (`voice`)                                                                          | Shared TL settings v2 `narratorVoice`; paid narration TL#1320 and R#332 policy. No paid preview.                                                                                                                                                          |
-| Transitions, verified library, duration, remove, recheck (`trlist`); defaults, apply to all (`trans`)                               | Shared Authoring/Resolve; no Research transport proved. No native operations.                                                                                                                                                                             |
-| Graphics templates, selection and unavailable reason (`tpl`)                                                                        | Shared Authoring/Resolve, no Research transport proved. Add from file (`tplfile`) explicitly Later.                                                                                                                                                       |
-| Wall of Text countdown, choose/replace/remove folder, thumbnail frame and reset (`wot`)                                             | Shared TL#1323; countdown-settings.js exists on Timeline main; no Research integration, no native file operations.                                                                                                                                        |
-| Still length (`still`), image motion (`motion`)                                                                                     | Shared TL settings v2 `visualOnlyStillDurationMs`, `imageMotionDefault`; no Research integration proved.                                                                                                                                                  |
-| Background behind images (`bg`), modes/color/reset                                                                                  | Shared TL settings v2 `imageBackground`, retained TL#1170 PR #1773 independent slice; not a reusable shared panel.                                                                                                                                        |
-| Hide encoded black bars (`bars`)                                                                                                    | Shared TL settings v2 `hideEncodedBars`; no Research integration proved.                                                                                                                                                                                  |
-| Grade and framing per recording (`grade`), color conversion (`color`)                                                               | Explicit Later, disabled in r7.                                                                                                                                                                                                                           |
-| Delivery: Drive uploads (`drive`), render presets, choose/recheck/remove/default (`presets`)                                        | r2 placeholder; shared TL Delivery and Resolve; Research export presets endpoint is not a substitute for verified Resolve MP4 presets.                                                                                                                    |
+Your settings lives under the account name. View settings is a separate header
+control, tracked by [R#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267).
+Archive, Bring back and Delete moved to the project list in
+[R#980](https://github.com/mbelinkie/vera-research-video-clips/issues/980).
+Paid requests and approvals are outside the mounted cards and held in
+[R#334](https://github.com/mbelinkie/vera-research-video-clips/issues/334).
 
-Account menu and Your settings are separate from the project gear. R#336
-supplies account/profile and computer status contracts; paid services
-across projects are R#332. Do not move name/handle, preferred language,
-computer folders/free space/models/packs/tools/working-file clearing or
-administrator state into project settings. View settings remain separate.
+## Working controls
 
-## First independent Research seam
+| Section and control                                                      | Owner                                                                                                      | Producer                    | Editor, Researcher, Viewer                                             | Storage or behavior                                                                                                                                                                            |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Members · roster, find by name, show all                                 | Read, search, expand                                                                                       | Same                        | Same, with contact and pending invite details omitted                  | `GET /members`. Search and expansion apply to this dialog. Producers can also search the contact text they see.                                                                                |
+| Members · invite by email and choose role, withdraw a pending invitation | Manage                                                                                                     | Manage                      | Read roster                                                            | `POST /members/by-email` and versioned withdrawal. A pending invitation survives reload. The invitee accepts from their own account.                                                           |
+| Members · role selector, promote to Producer, remove                     | Manage except the Owner row                                                                                | Manage except the Owner row | Read roster                                                            | Versioned `PATCH` or `DELETE /members/:userId`. Promotion asks for confirmation.                                                                                                               |
+| Members · change your own role, leave                                    | Owner protected                                                                                            | Confirm then save or leave  | These actions are absent in the gear                                   | Same member commands. Both actions ask for confirmation and can change the current account's access.                                                                                           |
+| Members · hand ownership on                                              | To another Producer                                                                                        | Owner-only explanation      | Owner-only explanation                                                 | Versioned `POST /members/transfer`. The previous Owner becomes a Producer.                                                                                                                     |
+| Members · Open to join                                                   | Turn on or off for shared projects                                                                         | Turn off if enabled         | Read-only                                                              | Versioned `PATCH /governance`. Turning it on allows registered accounts to join as Researchers. Personal projects show a disabled switch with the reason.                                      |
+| General · Project name                                                   | Save or cancel                                                                                             | Same                        | Read-only field with reason                                            | Versioned `PATCH /projects/:id`. [R#286](https://github.com/mbelinkie/vera-research-video-clips/issues/286)                                                                                    |
+| General · Description                                                    | Save, cancel, resolve stale save                                                                           | Same                        | Read-only field with reason                                            | Versioned `PATCH /projects/:id/description`. PRs #1003 and #1051                                                                                                                               |
+| General · Rights basis                                                   | Confirm or change basis                                                                                    | Same                        | Read current basis and who can change it                               | Versioned `PUT /projects/:id/rights-basis`. A change keeps earlier exports on their confirmed version. [R#335](https://github.com/mbelinkie/vera-research-video-clips/issues/335)              |
+| Paid services · Transcripts                                              | Toggle source captions preference                                                                          | Same                        | Read-only checkbox with reason                                         | Versioned `PATCH /projects/:id/settings/source-captions`. [R#348](https://github.com/mbelinkie/vera-research-video-clips/issues/348)                                                           |
+| Research & script · Keywords                                             | Quick add, add with details, edit, disable or restore keywords and phrases, approve or decline suggestions | Same                        | Read keywords, search, filter, sort and follow available source counts | Project `/keywords` and suggestion commands. Readers' list controls apply to the dialog or open filtered Sources. [R#1008](https://github.com/mbelinkie/vera-research-video-clips/issues/1008) |
 
-`apps/web/src/project-source-captions-settings.ts` provides the shared
-Transcripts card with strict reads and immutable project/version/key-bound
-commands, Producer-only writes (server still enforces authorization),
-stale conflict refresh without implicit reapply, exact retry after ambiguous
-failure, and checked PATCH receipt plus GET readback. The caller supplies
-the current verified roster role, project/account lifetime, signal and
-transport auth. Keep cancels; explicit Apply again creates a new command
-against the refreshed version. Never display Saved on an unverified read.
-This is not yet mounted in the r2 gear: it avoids introducing a duplicate
-panel or falsely implying that the approved r7 design is present.
+The signed-in Playwright spec uses the real web app, HTTPS browser-auth service
+and a disposable synthetic catalog. The #735 cases open every section at both
+sizes with all five project roles, exercise the live writes and reloads, check
+role-specific controls and polite refusals, and follow the Delivery shortcut to
+its focused card. Each card title is scrolled into view and checked for
+visibility. Tests hold the project list refresh across rename, description and
+Open to join saves to verify that Members and General share the returned
+project version. A separate test holds membership verification during a project
+switch and checks that General reads the latest description when it finishes.
+Existing signed-in cases cover keyboard traversal and
+return focus, delayed Members reads, stale member and captions changes,
+description recovery and project switches, rights-basis replay and changes,
+and the detailed keyword, suggestion and Sources flows. The functional
+`members-long-roster.browser.mjs` and `members-find-refresh.browser.mjs` specs
+exercise Members search, Show all and live roster changes. Search, filters,
+shortcuts and dialog actions apply to the current view.
 
-The new focused tests use the real scoped settings transport with synthetic
-IPC responses, not production data. They establish wire envelopes, readback,
-role checks, stale/refused/malformed response and lifetime guards. They do
-not prove real app interaction or backend persistence by themselves.
-R#348's existing catalog and PostgreSQL tests cover the server contract.
+## Switched-off cards
 
-## Remaining bounded work / acceptance
+The 22 disabled cards below match the settings entries in
+[`unavailableControls`](../../design/fidelity/composition.json). **Images**
+is a heading card, followed by Still length, Image motion and Background behind
+images. All roles see the heading and the disabled cards. Producer action
+buttons on Presenter image, Transitions, Wall of Text countdown, Drive uploads
+and Render presets are omitted for readers. Four cards explicitly say
+**Later**. Ticket states were checked in both repositories on 2026-12-27.
+A shared feature ticket identifies the dependency or owner where its scope
+covers the work. A closed backend ticket and the #735 placeholder do not
+supply an owner for a Research card.
 
-1. TL#1170: deliver a consumable shared shell and role-aware card interface
-   for both apps; coordinate retained owner and exact revision. R#735 then
-   mounts the Research adapter and real Members path without regressing
-   focus, project switching or existing locks.
-2. Independent Research integrations: keywords and paid policy/limit cards
-   against existing contracts; use actual server projections and explicit
-   versioned conflict/reload behavior. R#334 and R#335 stay deferred/held.
-3. Shared General/Script/Video & audio/Delivery integration and truthful
-   unavailable states for unsupported/deferred controls. Do not close
-   R#735 based on the captions seam or backend ticket status.
-4. Final phase: real synthetic app gear at 1280×800 and 1024×768 and
-   wide/narrow; keyboard/Escape/focus, scroll, every section and supported
-   role, loading/error, save/reopen, stale conflict and project switch.
-   Capture full-window and panel images against approved r7, require
-   independent visual acceptance, and preserve locks. Until shared mount
-   exists these remain unverified, not passing. Run focused guard mutations
-   on disposable checkout, restored green, then managed full check on final
-   SHA and protected review. Do not use native Resolve, paid calls or real data.
+| Section · card                                  | Open owner or dependency                                                                                                                                                                                                                                                                                                                                             | Research status                                                    |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Paid services · Online transcription            | No card ticket. [R#332](https://github.com/mbelinkie/vera-research-video-clips/issues/332) delivered the policy API. R#334 covers job approvals.                                                                                                                                                                                                                     | Disabled policy selector                                           |
+| Paid services · Online translation              | No card ticket. R#332 delivered the policy API. R#334 covers job approvals.                                                                                                                                                                                                                                                                                          | Disabled policy selector                                           |
+| Paid services · Narration voices                | No policy-card ticket. [TL#1320](https://github.com/mbelinkie/vera-script-to-timeline/issues/1320) owns the paid narration lifecycle and explicitly leaves its screens to TL#1170 and splits.                                                                                                                                                                        | Disabled policy selector                                           |
+| Paid services · Monthly limit                   | No card ticket. [R#333](https://github.com/mbelinkie/vera-research-video-clips/issues/333) delivered the versioned limit and role-based spend projection.                                                                                                                                                                                                            | Disabled limit radios and amount                                   |
+| Research & script · Presenter image             | [TL#2261](https://github.com/mbelinkie/vera-script-to-timeline/issues/2261) owns upload and crops. [TL PR #2285](https://github.com/mbelinkie/vera-script-to-timeline/pull/2285) was open.                                                                                                                                                                           | Shared dependency, disabled upload                                 |
+| Research & script · Narration pace              | [TL#2257](https://github.com/mbelinkie/vera-script-to-timeline/issues/2257) owns measured pace. No ticket for mounting manual and measured pace in Research.                                                                                                                                                                                                         | Disabled manual and measured choices                               |
+| Research & script · B-roll cut warnings         | [TL#331](https://github.com/mbelinkie/vera-script-to-timeline/issues/331) owns warnings and range correction.                                                                                                                                                                                                                                                        | Later                                                              |
+| Video & audio · Video format                    | [TL#2265](https://github.com/mbelinkie/vera-script-to-timeline/issues/2265) owns the shared format controls.                                                                                                                                                                                                                                                         | Shared dependency, disabled frame rate, resolution and sample rate |
+| Video & audio · Narrator voice                  | [TL#1320](https://github.com/mbelinkie/vera-script-to-timeline/issues/1320) owns the voice applied in Build. No ticket for the picker and sample in Research.                                                                                                                                                                                                        | Deferred paid narration, disabled voice and preview                |
+| Video & audio · Transitions                     | No card ticket. [TL#1318](https://github.com/mbelinkie/vera-script-to-timeline/issues/1318) owns the transition library and leaves the screens to TL#1170 and splits. Discovery and verification are in [TL#1317](https://github.com/mbelinkie/vera-script-to-timeline/issues/1317) and [TL#2083](https://github.com/mbelinkie/vera-script-to-timeline/issues/2083). | Shared dependency, disabled Resolve controls                       |
+| Video & audio · Default transitions             | No card ticket. TL#1318 owns project defaults and leaves the screens to TL#1170 and splits.                                                                                                                                                                                                                                                                          | Shared dependency, disabled choices, durations and apply-all       |
+| Video & audio · Graphics templates              | [TL#2264](https://github.com/mbelinkie/vera-script-to-timeline/issues/2264) owns template selection.                                                                                                                                                                                                                                                                 | Shared dependency, disabled Resolve check and template selectors   |
+| Video & audio · Add a template from a file      | [R#1065](https://github.com/mbelinkie/vera-research-video-clips/issues/1065) owns the pending Producer decision.                                                                                                                                                                                                                                                     | Later                                                              |
+| Video & audio · Wall of Text countdown          | No Research card ticket. [TL#1323](https://github.com/mbelinkie/vera-script-to-timeline/issues/1323) delivered the project setting in Timeline. [TL#610](https://github.com/mbelinkie/vera-script-to-timeline/issues/610) covers use in Build.                                                                                                                       | Disabled folder chooser                                            |
+| Video & audio · Still length                    | No card ticket. The shared settings schema has `visualOnlyStillDurationMs`.                                                                                                                                                                                                                                                                                          | Disabled duration                                                  |
+| Video & audio · Image motion                    | No card ticket. The shared settings schema has `imageMotionDefault`.                                                                                                                                                                                                                                                                                                 | Disabled motion choices                                            |
+| Video & audio · Background behind images        | No Research card ticket. [TL#1380](https://github.com/mbelinkie/vera-script-to-timeline/issues/1380) covers blurred-copy rendering only.                                                                                                                                                                                                                             | Disabled background choices                                        |
+| Video & audio · Hide black bars in footage      | No Research card ticket. [TL#635](https://github.com/mbelinkie/vera-script-to-timeline/issues/635) covers extending the existing opt-in to other Resolve routes.                                                                                                                                                                                                     | Disabled checkbox                                                  |
+| Video & audio · Grade and framing per recording | [TL#558](https://github.com/mbelinkie/vera-script-to-timeline/issues/558) owns recording ingest.                                                                                                                                                                                                                                                                     | Later                                                              |
+| Video & audio · Color conversion                | R#1065 owns the pending Producer decision.                                                                                                                                                                                                                                                                                                                           | Later                                                              |
+| Delivery · Drive uploads                        | No Research card ticket. [TL#2253](https://github.com/mbelinkie/vera-script-to-timeline/issues/2253) owns connecting the project account in Authoring.                                                                                                                                                                                                               | Shared dependency, disabled connection                             |
+| Delivery · Render presets                       | No card ticket. [TL#1319](https://github.com/mbelinkie/vera-script-to-timeline/issues/1319) owns verified project presets and the Build choice, and leaves the screens to TL#1170 and splits.                                                                                                                                                                        | Shared dependency, disabled Resolve controls                       |
 
-## December 23 — first slice resumed
-
-Timeline PR #1993 landed the approved r7 dialog at `0670d5e4`. The previous
-dependency on the shell no longer blocks the first Research slice. The
-Timeline implementation is imperative DOM code coupled to Authoring
-controllers, not a package that Research can directly import. The Research
-mount follows its six-section navigation, card anchors, modal layout and CSS
-at that pinned revision. The existing approved Research Members body is
-lifted using a separate generator entry, with the existing roster adapter,
-commands and role checks unchanged. No hand-edit of the frozen prototype or
-generated output was made. The source captions control uses the scoped
-versioned adapter above. All other cards in this first slice are non-writable,
-with explicit unavailable reasons and no invented current values.
-
-This is a first-slice mount, not final visual acceptance or full r7 delivery.
-The pending Project settings comparison now points to the byte-for-byte
-approved r7 authority (TL#1106, December 8 approval); the stable region and
-state identifiers and every other existing lock are unchanged. Independent
-visual acceptance of the new comparison remains required.
-The browser-auth regression covers real persistence, stale version, explicit
-reapply, reader access, project switch, delayed Members load and keyboard
-focus, and writes panel/full-window screenshots at both requested sizes when
-run. Browser execution, image-capable review, full check and guard mutations
-are deferred to phase 2. Keywords, paid policies/limit, shared project
-metadata and other card integrations remain separate later slices. PR #741
-must stay non-closing (Refs #735); do not close R735 on this first slice.
+This inventory leaves #735 open for the remaining card work, Mac verification,
+visual acceptance including the five Members pictures, and the description
+history decision. Rename concurrency and stale keyword suggestion review are
+tracked independently by [R#1034](https://github.com/mbelinkie/vera-research-video-clips/issues/1034)
+and [R#1033](https://github.com/mbelinkie/vera-research-video-clips/issues/1033).

@@ -1,3 +1,4 @@
+import { memberContact } from "./discord-account-values.ts";
 import { useEffect, useRef, useState } from "react";
 
 import { MANAGED_INVITATION_NAMES, invitedName } from "./invitation-names.ts";
@@ -52,7 +53,9 @@ export function ProjectMembersPanel({
   projectName,
 }: ProjectMembersPanelProps) {
   const [membership, setMembership] = useState<ProjectMember>();
-  const [members, setMembers] = useState<ProjectMemberDetails[]>([]);
+  const [members, setMembers] = useState<
+    (ProjectMemberDetails & { discordUsername?: string | undefined })[]
+  >([]);
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [email, setEmail] = useState("");
   const [grantRole, setGrantRole] = useState<AssignableProjectRole>("editor");
@@ -222,10 +225,6 @@ export function ProjectMembersPanel({
 
   function displayName(member: ProjectMemberDetails) {
     return member.displayName || "Registered member";
-  }
-
-  function memberContact(member: ProjectMemberDetails) {
-    return member.verifiedEmail ?? "Verified email unavailable";
   }
 
   async function grantMember() {
@@ -448,7 +447,9 @@ export function ProjectMembersPanel({
                         {displayName(member)} {isCurrent ? "(you)" : ""}
                       </strong>
                       {isProducer(membership.role) ? (
-                        <span>{memberContact(member)}</span>
+                        <span>
+                          {memberContact(member, isProducer(membership.role))}
+                        </span>
                       ) : null}
                     </div>
                     <div className="member-role">

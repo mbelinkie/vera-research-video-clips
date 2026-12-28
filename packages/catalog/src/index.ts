@@ -214,6 +214,7 @@ import {
   RescanProjectKeywordsResponseSchema,
   SuggestProjectKeywordRequestSchema,
   SuggestProjectKeywordResponseSchema,
+  ProjectKeywordSuggestionSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   ReviewProjectKeywordSuggestionResponseSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
@@ -288,6 +289,8 @@ import {
   languagesEquivalent,
   normalizeUserHandle,
   DiscordIdentityObservationSchema,
+  OwnSignInMethodsSchema,
+  type OwnSignInMethods,
   type DiscordIdentityObservation,
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
@@ -600,7 +603,7 @@ import {
   requireRevivedHoldFits,
   type PaidStartClaim,
 } from "./paid-service-requests.ts";
-import { updateMonthlyLimit } from "./paid-service-limit.ts";
+import { isNewBatchWork, updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
@@ -1703,6 +1706,38 @@ export class SharedProjectCatalog {
        WHERE discord_id = $1 AND user_id = $2 AND observed_at < $4`,
       [discordId, userId, observation.username, observation.observedAt],
     );
+  }
+
+  /** Presentation only: derive methods from the canonical, currently admitted
+   * account, never from a provider token, name, or email observation. */
+  async readOwnSignInMethods(
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+  ): Promise<OwnSignInMethods | undefined> {
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0
+    )
+      return undefined;
+    const result = await this.database.query<DbRow>(
+      `SELECT u.external_subject, d.username FROM users u
+       LEFT JOIN discord_account_identities d ON d.user_id = u.id
+         AND NOT EXISTS (SELECT 1 FROM users conflict
+           WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)
+       WHERE u.id = $1 AND u.external_subject = $2
+         AND u.admission_generation = $3 AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $4)
+         AND (u.external_subject LIKE 'cognito:%' OR u.external_subject = CONCAT('discord:', d.discord_id))`,
+      [actor.userId, actor.externalSubject, generation, sessionKeyDigest],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return OwnSignInMethodsSchema.parse({
+      emailPassword: String(row.external_subject).startsWith("cognito:"),
+      discordUsername: row.username ?? null,
+    });
   }
 
   /** Check on every Discord session admission, before and after refresh. */
@@ -8971,6 +9006,7 @@ export class SharedProjectCatalog {
   async listProjectMembers(
     actor: AuthenticatedActor,
     projectId: string,
+    includeDiscordContact = false,
   ): Promise<ProjectMemberRosterEntry[]> {
     // Bind the roster and contact disclosure to the same live membership query.
     const result = await this.database.query<DbRow>(
@@ -8979,11 +9015,21 @@ export class SharedProjectCatalog {
               COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name,
               requester.role AS requester_role,
               CASE WHEN requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
+              ${includeDiscordContact ? ", CASE WHEN requester.role IN ('owner','administrator') THEN d.username ELSE NULL END AS discord_username" : ""}
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = $3
        JOIN users account ON account.id = requester.user_id AND account.external_subject = $4 AND NOT account.admission_disabled
        LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id AND e.observed_at > $2
+       ${
+         includeDiscordContact
+           ? `LEFT JOIN discord_account_identities d ON d.user_id = pm.user_id
+         AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND (u.external_subject LIKE 'cognito:%' OR u.external_subject = CONCAT('discord:', d.discord_id))
+         AND NOT EXISTS (SELECT 1 FROM users conflict
+           WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)`
+           : ""
+       }
        WHERE pm.project_id = $1
        ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'administrator' THEN 1 ELSE 2 END,
                 u.normalized_handle, u.id`,
@@ -9003,7 +9049,12 @@ export class SharedProjectCatalog {
         // Only Producers receive contact details; other roles get no key at all.
         ...(row.requester_role === "owner" ||
         row.requester_role === "administrator"
-          ? { verifiedEmail: row.email ? String(row.email) : null }
+          ? {
+              verifiedEmail: row.email ? String(row.email) : null,
+              ...(includeDiscordContact && !row.email && row.discord_username
+                ? { discordUsername: String(row.discord_username) }
+                : {}),
+            }
           : {}),
       }),
     );
@@ -12607,12 +12658,16 @@ export class SharedProjectCatalog {
           suggestionId,
         ],
       );
-      const catalog = await this.loadProjectKeywordCatalog(projectId);
-      const reviewed = catalog.suggestions.find(
-        (entry) => entry.id === suggestionId,
-      )!;
+      const reviewed = await this.loadProjectKeywordSuggestion(
+        projectId,
+        suggestionId,
+      );
+      const catalog =
+        command.action === "approve"
+          ? await this.loadProjectKeywordCatalog(projectId)
+          : undefined;
       const keyword = keywordId
-        ? catalog.keywords.find((entry) => entry.id === keywordId)
+        ? catalog?.keywords.find((entry) => entry.id === keywordId)
         : undefined;
       const response = ReviewProjectKeywordSuggestionResponseSchema.parse({
         projectId,
@@ -12721,12 +12776,12 @@ export class SharedProjectCatalog {
          WHERE id = $4`,
         [actor.userId, now, command.reason ?? null, suggestionId],
       );
-      const catalog = await this.loadProjectKeywordCatalog(projectId);
       const response = WithdrawProjectKeywordSuggestionResponseSchema.parse({
         projectId,
         keywordSetVersion: Number(project.rows[0].keyword_set_version),
-        suggestion: catalog.suggestions.find(
-          (entry) => entry.id === suggestionId,
+        suggestion: await this.loadProjectKeywordSuggestion(
+          projectId,
+          suggestionId,
         ),
       });
       await this.recordProjectKeywordCommand(
@@ -15963,9 +16018,18 @@ export class SharedProjectCatalog {
       }
       let transcriptionGrantId: string | undefined;
       let translationGrantId: string | undefined;
-      if (isPaidBatch(input.options))
+      const hasNewWork =
+        Boolean(input.paidStart) || input.items.some(isNewBatchWork);
+      const options = hasNewWork
+        ? input.options
+        : {
+            ...input.options,
+            transcriptionExecutionPolicy: localTranscriptionPolicy,
+            translationConsent: undefined,
+          };
+      if (isPaidBatch(options))
         await requireConfirmedRightsBasis(tx, input.projectId);
-      const consents = batchProviderConsents(input.options);
+      const consents = batchProviderConsents(options);
       if (
         input.paidStart &&
         (!approvedRequest ||
@@ -15999,7 +16063,8 @@ export class SharedProjectCatalog {
               consent.service,
             );
         }
-        // Only this transaction can mint authority for its actual new batch.
+        // Lock the providers before pricing. A refused estimate rolls back
+        // these grants together with the batch.
         for (const consent of consents) {
           const grantId = await insertBatchProviderAuthority(
             tx,
@@ -16007,6 +16072,9 @@ export class SharedProjectCatalog {
             input.projectId,
             consent,
             this.now(),
+            consent.service === "translation" && !input.paidStart
+              ? input.acceptedEstimateMicros
+              : undefined,
           );
           if (consent.service === "transcription")
             transcriptionGrantId = grantId;
@@ -16034,7 +16102,7 @@ export class SharedProjectCatalog {
         actor.userId,
         input.projectId,
         input.name,
-        input.options,
+        options,
         createdAt,
         "manual",
         undefined,
@@ -16053,7 +16121,7 @@ export class SharedProjectCatalog {
           actor,
           input.projectId,
           batchId,
-          input.options,
+          options,
           item,
           createdAt,
           true,
@@ -22782,6 +22850,121 @@ export class SharedProjectCatalog {
     return result.rows[0];
   }
 
+  private projectKeywordActor(
+    userId: unknown,
+    handle: unknown,
+    displayName: unknown,
+  ) {
+    return {
+      userId: String(userId),
+      handle: handle === null ? "former_member" : String(handle),
+      displayName:
+        displayName === null ? "Former project member" : String(displayName),
+    };
+  }
+
+  private mapProjectKeywordSuggestion(row: DbRow) {
+    return {
+      id: String(row.id),
+      projectId: String(row.project_id),
+      ...(row.keyword_id === null ? {} : { keywordId: String(row.keyword_id) }),
+      ...(row.proposed_label === null
+        ? {}
+        : { proposedLabel: String(row.proposed_label) }),
+      ...(row.proposed_description === null
+        ? {}
+        : { proposedDescription: String(row.proposed_description) }),
+      language: String(row.language),
+      phrase: String(row.phrase),
+      normalizedPhrase: String(row.normalized_phrase),
+      ...(row.rationale === null ? {} : { rationale: String(row.rationale) }),
+      state: String(row.state),
+      version: Number(row.version),
+      proposedBy: this.projectKeywordActor(
+        row.proposed_by,
+        row.proposer_handle,
+        row.proposer_display_name,
+      ),
+      ...(row.reviewed_by === null
+        ? {}
+        : {
+            reviewedBy: this.projectKeywordActor(
+              row.reviewed_by,
+              row.reviewer_handle,
+              row.reviewer_display_name,
+            ),
+            reviewedAt: iso(row.reviewed_at),
+          }),
+      ...(row.review_reason === null
+        ? {}
+        : { reviewReason: String(row.review_reason) }),
+      ...(row.withdrawn_by === null
+        ? {}
+        : {
+            withdrawnBy: this.projectKeywordActor(
+              row.withdrawn_by,
+              row.withdrawer_handle,
+              row.withdrawer_display_name,
+            ),
+            withdrawnAt: iso(row.withdrawn_at),
+          }),
+      ...(row.withdraw_reason === null
+        ? {}
+        : { withdrawReason: String(row.withdraw_reason) }),
+      createdAt: iso(row.created_at),
+      updatedAt: iso(row.updated_at),
+    };
+  }
+
+  private async loadProjectKeywordSuggestionRows(
+    projectId: string,
+    suggestionId?: string,
+  ) {
+    return this.database.query<DbRow>(
+      `SELECT s.*, proposer.handle AS proposer_handle,
+              proposer.display_name AS proposer_display_name,
+              reviewer.handle AS reviewer_handle,
+              reviewer.display_name AS reviewer_display_name,
+              withdrawer.handle AS withdrawer_handle,
+              withdrawer.display_name AS withdrawer_display_name
+       FROM project_keyword_suggestions s
+       LEFT JOIN project_members proposer_member
+         ON proposer_member.project_id = s.project_id
+        AND proposer_member.user_id = s.proposed_by
+       LEFT JOIN users proposer ON proposer.id = proposer_member.user_id
+       LEFT JOIN project_members reviewer_member
+         ON reviewer_member.project_id = s.project_id
+        AND reviewer_member.user_id = s.reviewed_by
+       LEFT JOIN users reviewer ON reviewer.id = reviewer_member.user_id
+       LEFT JOIN project_members withdrawer_member
+         ON withdrawer_member.project_id = s.project_id
+        AND withdrawer_member.user_id = s.withdrawn_by
+       LEFT JOIN users withdrawer ON withdrawer.id = withdrawer_member.user_id
+       WHERE s.project_id = $1
+       ${
+         suggestionId === undefined
+           ? "ORDER BY CASE s.state WHEN 'pending' THEN 0 ELSE 1 END, s.created_at DESC, s.id DESC LIMIT 200"
+           : "AND s.id = $2"
+       }`,
+      suggestionId === undefined ? [projectId] : [projectId, suggestionId],
+    );
+  }
+
+  private async loadProjectKeywordSuggestion(
+    projectId: string,
+    suggestionId: string,
+  ): Promise<ProjectKeywordSuggestion> {
+    const result = await this.loadProjectKeywordSuggestionRows(
+      projectId,
+      suggestionId,
+    );
+    const row = result.rows[0];
+    if (!row) throw new CatalogNotFoundError("Keyword suggestion not found.");
+    return ProjectKeywordSuggestionSchema.parse(
+      this.mapProjectKeywordSuggestion(row),
+    );
+  }
+
   private async loadProjectKeywordCatalog(
     projectId: string,
   ): Promise<ProjectKeywordCatalog> {
@@ -22828,32 +23011,7 @@ export class SharedProjectCatalog {
        LIMIT 20000`,
       [projectId],
     );
-    const suggestions = await this.database.query<DbRow>(
-      `SELECT s.*, proposer.handle AS proposer_handle,
-              proposer.display_name AS proposer_display_name,
-              reviewer.handle AS reviewer_handle,
-              reviewer.display_name AS reviewer_display_name,
-              withdrawer.handle AS withdrawer_handle,
-              withdrawer.display_name AS withdrawer_display_name
-       FROM project_keyword_suggestions s
-       LEFT JOIN project_members proposer_member
-         ON proposer_member.project_id = s.project_id
-        AND proposer_member.user_id = s.proposed_by
-       LEFT JOIN users proposer ON proposer.id = proposer_member.user_id
-       LEFT JOIN project_members reviewer_member
-         ON reviewer_member.project_id = s.project_id
-        AND reviewer_member.user_id = s.reviewed_by
-       LEFT JOIN users reviewer ON reviewer.id = reviewer_member.user_id
-       LEFT JOIN project_members withdrawer_member
-         ON withdrawer_member.project_id = s.project_id
-        AND withdrawer_member.user_id = s.withdrawn_by
-       LEFT JOIN users withdrawer ON withdrawer.id = withdrawer_member.user_id
-       WHERE s.project_id = $1
-       ORDER BY CASE s.state WHEN 'pending' THEN 0 ELSE 1 END,
-                s.created_at DESC, s.id DESC
-       LIMIT 200`,
-      [projectId],
-    );
+    const suggestions = await this.loadProjectKeywordSuggestionRows(projectId);
     const totals = await this.database.query<DbRow>(
       `SELECT counts.entry->>'keywordId' AS keyword_id,
               sum((counts.entry->>'occurrenceCount')::bigint) AS match_count,
@@ -22899,12 +23057,6 @@ export class SharedProjectCatalog {
        ORDER BY normalized_phrase`,
       [projectId],
     );
-    const actor = (userId: unknown, handle: unknown, displayName: unknown) => ({
-      userId: String(userId),
-      handle: handle === null ? "former_member" : String(handle),
-      displayName:
-        displayName === null ? "Former project member" : String(displayName),
-    });
     const mappedAliases = aliases.rows.map((row) => ({
       id: String(row.id),
       projectId: String(row.project_id),
@@ -22914,12 +23066,12 @@ export class SharedProjectCatalog {
       normalizedPhrase: String(row.normalized_phrase),
       enabled: Boolean(row.enabled),
       version: Number(row.version),
-      createdBy: actor(
+      createdBy: this.projectKeywordActor(
         row.created_by,
         row.creator_handle,
         row.creator_display_name,
       ),
-      updatedBy: actor(
+      updatedBy: this.projectKeywordActor(
         row.updated_by,
         row.updater_handle,
         row.updater_display_name,
@@ -22950,12 +23102,12 @@ export class SharedProjectCatalog {
           : { description: String(row.description) }),
         enabled: Boolean(row.enabled),
         version: Number(row.version),
-        createdBy: actor(
+        createdBy: this.projectKeywordActor(
           row.created_by,
           row.creator_handle,
           row.creator_display_name,
         ),
-        updatedBy: actor(
+        updatedBy: this.projectKeywordActor(
           row.updated_by,
           row.updater_handle,
           row.updater_display_name,
@@ -22972,58 +23124,9 @@ export class SharedProjectCatalog {
           (entry) => entry.keywordId === String(row.id),
         ),
       })),
-      suggestions: suggestions.rows.map((row) => ({
-        id: String(row.id),
-        projectId: String(row.project_id),
-        ...(row.keyword_id === null
-          ? {}
-          : { keywordId: String(row.keyword_id) }),
-        ...(row.proposed_label === null
-          ? {}
-          : { proposedLabel: String(row.proposed_label) }),
-        ...(row.proposed_description === null
-          ? {}
-          : { proposedDescription: String(row.proposed_description) }),
-        language: String(row.language),
-        phrase: String(row.phrase),
-        normalizedPhrase: String(row.normalized_phrase),
-        ...(row.rationale === null ? {} : { rationale: String(row.rationale) }),
-        state: String(row.state),
-        version: Number(row.version),
-        proposedBy: actor(
-          row.proposed_by,
-          row.proposer_handle,
-          row.proposer_display_name,
-        ),
-        ...(row.reviewed_by === null
-          ? {}
-          : {
-              reviewedBy: actor(
-                row.reviewed_by,
-                row.reviewer_handle,
-                row.reviewer_display_name,
-              ),
-              reviewedAt: iso(row.reviewed_at),
-            }),
-        ...(row.review_reason === null
-          ? {}
-          : { reviewReason: String(row.review_reason) }),
-        ...(row.withdrawn_by === null
-          ? {}
-          : {
-              withdrawnBy: actor(
-                row.withdrawn_by,
-                row.withdrawer_handle,
-                row.withdrawer_display_name,
-              ),
-              withdrawnAt: iso(row.withdrawn_at),
-            }),
-        ...(row.withdraw_reason === null
-          ? {}
-          : { withdrawReason: String(row.withdraw_reason) }),
-        createdAt: iso(row.created_at),
-        updatedAt: iso(row.updated_at),
-      })),
+      suggestions: suggestions.rows.map((row) =>
+        this.mapProjectKeywordSuggestion(row),
+      ),
     });
   }
 
@@ -23771,6 +23874,11 @@ export class SharedProjectCatalog {
              )
              AND coalesce(payload->'translationConsent', 'null'::jsonb)
                  = $7::jsonb
+             AND (NOT $12::boolean OR payload ? 'paidRequestId' OR EXISTS (
+               SELECT 1 FROM cloud_provider_launch_grants launch
+               WHERE launch.id = (payload->>'translationGrantId')::uuid
+                 AND launch.accepted_estimate_micros IS NOT NULL
+             ))
              AND coalesce(payload->'transcriptionExecutionPolicy',
                           '{"schemaVersion":1,"execution":"local","fallback":"local"}'::jsonb)
                  = $8::jsonb
@@ -23791,6 +23899,7 @@ export class SharedProjectCatalog {
             payload.creatorReportedLanguage ?? "",
             JSON.stringify(payload.languageDecision ?? null),
             allowMixedIntakePolicy,
+            Boolean(translationGrantId && !paidRequestId),
           ],
         );
         if (equivalent.rows[0] && paidRequestId)
@@ -23949,11 +24058,14 @@ export class SharedProjectCatalog {
     const earlier = await this.database.query<DbRow>(
       `SELECT j.id, j.idempotency_key, j.state,
               j.payload->'translationConsent'->>'provider' AS translation_provider,
+              launch.accepted_estimate_micros IS NOT NULL AS translation_estimate_accepted,
               EXISTS (
                 SELECT 1 FROM transcription_batch_items bi
                 WHERE bi.job_id = j.id AND bi.error_code = $4
               ) AS paid_translation_missed
        FROM jobs j
+       LEFT JOIN cloud_provider_launch_grants launch
+         ON launch.id = (j.payload->>'translationGrantId')::uuid
        WHERE j.project_id = $1 AND j.kind = 'transcription'
          AND j.payload->>'catalogVideoId' = $2
          AND (${stored} = ${wanted} OR starts_with(${stored}, ${wanted} || ':start-'))
@@ -23963,7 +24075,9 @@ export class SharedProjectCatalog {
     const newest = earlier.rows[0];
     if (!newest) return key;
     const active = earlier.rows.find(
-      (job) => !["failed", "canceled", "complete"].includes(String(job.state)),
+      (job) =>
+        !["failed", "canceled", "complete"].includes(String(job.state)) &&
+        (!job.translation_provider || job.translation_estimate_accepted),
     );
     if (active) return String(active.idempotency_key);
     const operationIds = (job: DbRow) => [

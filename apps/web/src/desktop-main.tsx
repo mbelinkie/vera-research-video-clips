@@ -804,6 +804,7 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",

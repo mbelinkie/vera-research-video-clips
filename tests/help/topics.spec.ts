@@ -350,6 +350,36 @@ test("the desktop account dialog has Your settings Help", async ({
   await checkTopic(page, "Sources", "source catalog");
 });
 
+test("the browser account dialog has Your settings Help", async ({
+  app,
+  open,
+}) => {
+  const page = await open({ width: 1024 });
+  await page.route("**/cloud-api/api/session", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        discordSignInEnabled: true,
+        ownSignInMethods: { emailPassword: true, discordUsername: null },
+      },
+    });
+  });
+  await openSources(page, app);
+  const menu = page.locator("[data-acct-btn]");
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Your settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Your settings" });
+  await expect(settings.getByRole("button", { name: "Help" })).toBeVisible();
+  await checkTopic(page, "Your settings", "personal preferences");
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(menu).toBeFocused();
+  await checkTopic(page, "Sources", "source catalog");
+});
+
 test("sign-in and invitation entry have no Help button", async ({
   app,
   open,

@@ -47,7 +47,8 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
-import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
+import "./source-screen-styles.ts";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
@@ -77,7 +78,6 @@ import {
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
-import { AddSourceDialog } from "./add-source-dialog.tsx";
 import "./add-source-short-window.css";
 import { useSourceReason, type PendingSourceReason } from "./source-reason.ts";
 import {
@@ -110,6 +110,7 @@ import {
   targetReviewTrack,
 } from "./video-transcript-records.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+import { deferredScreen, retryScreenChunk } from "./deferred-screen.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const AudioWorkspace = lazy(() =>
@@ -122,6 +123,33 @@ const PdfWorkspace = lazy(() =>
     default: PdfWorkspace,
   })),
 );
+
+const WebPageWorkspace = deferredScreen(async (attempt) => {
+  const module =
+    attempt === 0
+      ? await import("./web-page-workspace.tsx")
+      : await retryScreenChunk<typeof import("./web-page-workspace.tsx")>(
+          import.meta.env.DEV
+            ? "./web-page-workspace.tsx"
+            : "__VERA_WEB_PAGE_CHUNK__",
+          import.meta.url,
+          attempt,
+        );
+  return module.WebPageWorkspace;
+}, "web page");
+const AddSourceDialog = deferredScreen(async (attempt) => {
+  const module =
+    attempt === 0
+      ? await import("./add-source-dialog.tsx")
+      : await retryScreenChunk<typeof import("./add-source-dialog.tsx")>(
+          import.meta.env.DEV
+            ? "./add-source-dialog.tsx"
+            : "__VERA_ADD_SOURCE_CHUNK__",
+          import.meta.url,
+          attempt,
+        );
+  return module.AddSourceDialog;
+}, "Add source");
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -950,6 +978,7 @@ export function ResearchProject({
         }}
         renderAddDialog={(close) => (
           <AddSourceDialog
+            onLoadCancel={() => close()}
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
@@ -1228,6 +1257,7 @@ export function ResearchProject({
             )}
           {source?.kind === "web_page" && (
             <WebPageWorkspace
+              recoveryFocus={sourceHeading}
               key={source.id}
               request={request}
               source={source}

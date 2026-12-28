@@ -180,3 +180,42 @@ export async function dismissPlannedDowntime(
   if (!response.ok) throw new Error("Unable to dismiss the notice.");
   return (await response.json()) as PlannedDowntimeProjection;
 }
+
+/** Start an explicitly requested link on the current admitted browser session.
+ * Never follow an API redirect or fetch the provider from JavaScript. */
+export async function startDiscordLink(
+  auth: Parameters<typeof cloudFetch>[2],
+  signal: AbortSignal,
+): Promise<string> {
+  const current = () => !signal.aborted && (auth.isCurrent?.() ?? false);
+  requireCurrent(current);
+  if (!browserMode || !auth.csrfToken)
+    throw new Error("Discord connection is unavailable.");
+  const response = await cloudFetch(
+    "/cloud-api/auth/discord/link",
+    { method: "POST", signal, redirect: "error", cache: "no-store" },
+    { ...auth, isCurrent: current },
+  );
+  const payload: unknown = await response.json().catch(() => undefined);
+  requireCurrentResponse(response);
+  requireCurrent(current);
+  if (response.status === 429)
+    throw new Error("Too many sign-in attempts. Try again later.");
+  if (!response.ok)
+    throw new Error("That Discord account could not be connected.");
+  const parsed = z
+    .object({ authorizeUrl: z.string().url() })
+    .strict()
+    .safeParse(payload);
+  if (!parsed.success) throw new Error("Discord connection is unavailable.");
+  const url = new URL(parsed.data.authorizeUrl);
+  if (
+    url.origin !== "https://discord.com" ||
+    url.pathname !== "/oauth2/authorize" ||
+    url.username ||
+    url.password ||
+    url.hash
+  )
+    throw new Error("Discord connection is unavailable.");
+  return url.href;
+}

@@ -341,6 +341,10 @@ export async function updateMonthlyLimit(
   });
 }
 
+export function isNewBatchWork(item: BatchPreflightItem): boolean {
+  return item.status === "ready" && item.processingNeed === "transcription";
+}
+
 /** Only new, deduplicated work contributes to the advisory estimate. */
 export function estimateBatchPaidWork(
   items: readonly BatchPreflightItem[],
@@ -364,24 +368,31 @@ export function estimateBatchPaidWork(
       unknown = true;
     else total += amount;
   };
-  for (const item of items) {
-    if (item.status !== "ready" || item.processingNeed !== "transcription")
-      continue;
+  const newWork = items.filter(isNewBatchWork);
+  const transcriptionProvider =
+    options.transcriptionExecutionPolicy?.execution === "cloud"
+      ? options.transcriptionExecutionPolicy.providerId
+      : undefined;
+  // A translation grant covers the whole batch. If we can issue one, include
+  // every new item: the source language in metadata can be wrong.
+  const estimateTranslation =
+    transcriptionProvider !== undefined ||
+    newWork.some(
+      (item) =>
+        !item.sourceLanguage ||
+        !languagesEquivalent(item.sourceLanguage, options.targetLanguage),
+    );
+  const translation = estimateTranslation
+    ? options.translationConsent
+    : undefined;
+  for (const item of newWork) {
     const seconds = durationSeconds(item.durationMs);
-    if (options.transcriptionExecutionPolicy?.execution === "cloud")
-      add(
-        "transcription",
-        options.transcriptionExecutionPolicy.providerId,
-        seconds,
-      );
-    if (
-      options.translationConsent &&
-      (!item.sourceLanguage ||
-        !languagesEquivalent(item.sourceLanguage, options.targetLanguage))
-    )
+    if (transcriptionProvider !== undefined)
+      add("transcription", transcriptionProvider, seconds);
+    if (translation)
       add(
         "translation",
-        options.translationConsent.provider,
+        translation.provider,
         seconds === 0
           ? -1
           : // Exact duration, rounded up once: ceil(durationSeconds * 25).

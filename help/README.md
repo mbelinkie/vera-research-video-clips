@@ -44,7 +44,7 @@ The screens are `projects`, `sources`, `sources-empty`, `add-source`, `video`,
 `page` (a web page), `book`, `pdf`, `picture`, `sound`, `source` (other sources),
 `library`, `library-empty`, `library-item`, `settings-members`,
 `settings-keywords`, `settings` (other project settings) and `your-settings`
-(the desktop account and local setup dialog).
+(the browser's Your settings and Desktop's Account and local setup).
 
 ## The text
 

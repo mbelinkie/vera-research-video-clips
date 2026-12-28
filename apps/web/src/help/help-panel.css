@@ -314,6 +314,12 @@
   inset-inline-end: var(--help-width);
   max-width: calc(100% - var(--help-width) - 36px);
 }
+:root[data-help] .discord-settings:has(> [data-help-host]) {
+  padding-inline-end: var(--help-width);
+}
+.discord-settings > [data-help-host] {
+  --help-top: 0px;
+}
 /* At 1024 the transcript keeps the reading width the mockup gives it. */
 :root[data-help="narrow"] .video-source-body:not(.web-page-body) {
   grid-template-columns: minmax(304px, 1fr) minmax(0, 304px);

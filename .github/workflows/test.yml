@@ -161,6 +161,23 @@ jobs:
           path: out/composition
           if-no-files-found: warn
           retention-days: 30
+      - name: Discord sign-in, Members and Your settings pictures (#1045)
+        id: discord-screens
+        timeout-minutes: 5
+        env:
+          VERA1047_BROWSER_DISCORD: "1"
+          PLAYWRIGHT_HTML_REPORT: out/discord-screens-report
+        run: npx --no-install playwright test -c playwright.auth.config.ts --workers=1 --grep '1045 Discord-1, Discord-6 and Discord-7 whole-window evidence' --output=out/discord-screens --reporter=line,html
+      - name: Upload Discord whole-window evidence (#1045)
+        if: ${{ always() && steps.discord-screens.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: research-discord-screens
+          path: |
+            out/discord-screens
+            out/discord-screens-report
+          if-no-files-found: error
+          retention-days: 30
       - name: Concurrent contributor adds and source navigation (#275)
         run: npm run test:source-dedup:browser
       - name: Video transcript states (#794)
