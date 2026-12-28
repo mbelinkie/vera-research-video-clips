@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,6 +10,45 @@ import {
 import { deferredResponse } from "./test-support/render-panel.ts";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("checks a ready original only once on a StrictMode mount", async () => {
+  const { document, window } = parseHTML(
+    "<html><body><div id='root'></div></body></html>",
+  );
+  vi.stubGlobal(
+    "window",
+    Object.create(window, {
+      researchVideoDesktop: { value: { chooseLocalFile: vi.fn() } },
+    }),
+  );
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const request = vi.fn(async () =>
+    Response.json({ status: "relink_required" }),
+  );
+  function Original() {
+    const original = useLocalOriginal(request, "project", "source");
+    return <LocalOriginalStatus original={original} canWrite />;
+  }
+  const root = createRoot(
+    document.getElementById("root")! as unknown as HTMLElement,
+  );
+  try {
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <Original />
+        </StrictMode>,
+      ),
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(
+      "Relink required on this Mac",
+    );
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it.each(["available", "relink_required"] as const)(
   "shows the result of a relink whose reply failed when the new check reports %s",
