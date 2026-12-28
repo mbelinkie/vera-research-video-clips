@@ -13406,7 +13406,7 @@ async function captionsBulkForm(context: BrowserContext, name: string) {
         response.request().method() === method,
     );
   const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
-  const open = async () => {
+  const open = async (inputs = "Captions001\nCaptions002") => {
     await page.reload();
     await openProjectInUi(page, project.id);
     await page
@@ -13415,7 +13415,7 @@ async function captionsBulkForm(context: BrowserContext, name: string) {
     await page.getByRole("button", { name: "Bulk add", exact: true }).click();
     await bulk
       .getByLabel("YouTube URLs or video IDs, one per line")
-      .fill("Captions001\nCaptions002");
+      .fill(inputs);
   };
   const check = async () => {
     const response = responseFor("/videos/preflight");
@@ -13432,6 +13432,7 @@ async function captionsBulkForm(context: BrowserContext, name: string) {
   });
   return {
     page,
+    projectId: project.id,
     base,
     settings,
     turnOff,
@@ -13442,6 +13443,49 @@ async function captionsBulkForm(context: BrowserContext, name: string) {
     create,
   };
 }
+
+test("1119 bulk intake finishes the existing transcript row with the project captions preference off", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Reuse finished captions");
+  const { videoId, transcriptVersionId } = await json<{
+    videoId: string;
+    transcriptVersionId: string;
+  }>(
+    await api(context, `/__fixture/projects/${form.projectId}/transcript`, "POST"),
+  );
+  await form.turnOff();
+  await form.open(`${videoId}\nCaptions001`);
+  await expect(form.bulk.getByLabel("Source policy")).toHaveValue(
+    "force-generate",
+  );
+  const checked = await form.check();
+  expect(await checked.json()).toMatchObject({
+    items: [
+      { youtubeVideoId: videoId, status: "existing-transcript" },
+      { youtubeVideoId: "Captions001", status: "ready" },
+    ],
+  });
+  const creation = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const created = await creation;
+  expect(created.status()).toBe(201);
+  expect(created.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  const result = await created.json();
+  expect(result).toMatchObject({
+    batch: { sourcePolicy: "force-generate" },
+    items: [
+      {
+        youtubeVideoId: videoId,
+        state: "ready_for_review",
+        activeTranscriptVersionId: transcriptVersionId,
+      },
+      { youtubeVideoId: "Captions001" },
+    ],
+  });
+  expect(result.items[0]).not.toHaveProperty("jobId");
+  await expect(form.bulk).toHaveCount(0);
+});
 
 test("1119 asks for a fresh preflight if the inherited captions policy changed", async ({
   context,

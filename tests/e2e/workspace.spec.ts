@@ -4,6 +4,12 @@ import { webOrigin } from "./web-origin.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  authenticateDevBearer,
+  createCloudApi,
+} from "../../apps/cloud-api/src/app.ts";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import {
   CreateClipCandidateRequestSchema,
   CreateClipExportRequestSchema,
   CreateExportOnlyRequestSchema,
@@ -28,6 +34,7 @@ import {
   sourceSnapshotRows,
 } from "../fixtures/catalog-snapshot.ts";
 import { processingWorklistItem } from "../fixtures/batches/source-processing.ts";
+import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import captionFixture from "../fixtures/transcripts/auto-word-timed.json" with { type: "json" };
 import englishFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
@@ -1818,6 +1825,111 @@ test("switching project and video discards late scoped publication responses", a
     ]);
   } finally {
     releaseFirst();
+  }
+});
+
+test("1119 Load video reopens a finished transcript with the project captions preference off", async ({
+  page,
+}) => {
+  const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
+  const actor = { userId: desktopUserId, externalSubject: "fixture:load" };
+  const app = createCloudApi({
+    catalog,
+    authenticate: authenticateDevBearer,
+    videoMetadataProvider: {
+      resolve: async (videoId) => ({
+        videoId,
+        title: "Finished video",
+        sourceLanguage: "en",
+      }),
+    },
+  });
+  try {
+    await catalog.registerUser(actor, "Fixture researcher");
+    const project = await catalog.createProject(actor, { name: "Fixture" });
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "preference-off",
+    });
+    const video = await catalog.addVideo(actor, project.id, {
+      youtubeVideoId: liveVideo,
+      canonicalUrl: `https://www.youtube.com/watch?v=${liveVideo}`,
+      title: "Finished video",
+    });
+    // Batch admission reads the active pointer. The local-agent stub below
+    // serves the matching verified transcript that the loader would open.
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_sha256, finalized_at)
+       VALUES ($1, $2, $3, $1, 1, 1, 'en', 'en', 'cue', $4, $5, now())`,
+      [
+        liveVersion,
+        project.id,
+        video.id,
+        "fixture/manifest.json",
+        "a".repeat(64),
+      ],
+    );
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id=$1
+       WHERE project_id=$2 AND video_id=$3`,
+      [liveVersion, project.id, video.id],
+    );
+    const path = `/api/projects/${project.id}/transcription-batches`;
+    await page.route(`**/cloud-api${path}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const response = await app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+        payload: route.request().postDataJSON(),
+      });
+      await route.fulfill({
+        status: response.statusCode,
+        json: response.json(),
+      });
+    });
+    await page.route(
+      `**/local-agent/api/projects/${project.id}/videos/${video.id}/transcript`,
+      (route) => route.fulfill({ json: verifiedFixture(liveVideo, "asr") }),
+    );
+    await connectFakeProject(page, [project.id]);
+    await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
+    const admission = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/cloud-api" + path &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Load video" }).click();
+    const response = await admission;
+    expect(response.status()).toBe(201);
+    const { items } = CreateTranscriptionBatchResponseSchema.parse(
+      await response.json(),
+    );
+    expect(items[0]).toMatchObject({
+      state: "ready_for_review",
+      activeTranscriptVersionId: liveVersion,
+    });
+    expect(items[0]?.jobId).toBeUndefined();
+    await expect(page.getByTestId("transcript-window-row").first()).toContainText(
+      "This fixture has accurate word timing.",
+    );
+    const jobs = await database.query(
+      "SELECT id FROM jobs WHERE kind='transcription'",
+    );
+    expect(jobs.rows).toEqual([]);
+  } finally {
+    await app.close();
+    await database.close();
   }
 });
 

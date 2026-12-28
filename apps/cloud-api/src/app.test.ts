@@ -7886,7 +7886,27 @@ describe("cloud API", () => {
       batches: [{ batch: { id: before.json().batch.id } }],
     });
     expect(resolve).not.toHaveBeenCalled();
-    await expectPreflight(await preflight(), "force-generate", "ready");
+    const newVideoId = "NewCaptions";
+    const listInputs = [videoId, newVideoId];
+    const listPreflight = await preflight({ inputs: listInputs });
+    expect(listPreflight.statusCode).toBe(200);
+    expect(listPreflight.json()).toMatchObject({
+      options: { sourcePolicy: "force-generate" },
+      items: [{ status: "existing-transcript" }, { status: "ready" }],
+    });
+    const immediate = await create("Immediate review", { priority: "high" });
+    expect(immediate.statusCode).toBe(201);
+    expect(immediate.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate", priority: "high" },
+      items: [
+        {
+          state: "ready_for_review",
+          catalogVideoId: existing.id,
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+      ],
+    });
+    expect(immediate.json().items[0]).not.toHaveProperty("jobId");
     await expectPreflight(
       await preflight({ sourcePolicy: "prefer-existing" }),
       "prefer-existing",
@@ -7909,13 +7929,29 @@ describe("cloud API", () => {
       (await create("Forbidden", {}, project.id, outsider.headers)).statusCode,
     ).toBe(403);
     const forced = await create("Default off", {
+      inputs: listInputs,
       reviewedSourcePolicy: "force-generate",
     });
     expect(forced.statusCode).toBe(201);
     expect(forced.json()).toMatchObject({
       batch: { sourcePolicy: "force-generate" },
-      items: [{ state: "queued", status: "ready" }],
+      items: [
+        {
+          state: "ready_for_review",
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+        { state: "queued", status: "ready" },
+      ],
     });
+    expect(forced.json().items[0]).not.toHaveProperty("jobId");
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ id: forced.json().items[1].jobId }]);
     const override = await create("Explicit reuse", {
       sourcePolicy: "prefer-existing",
       reviewedSourcePolicy: "prefer-existing",
