@@ -148,6 +148,12 @@ const whisperCppLanguageCodes = new Set([
   "zh",
 ]);
 
+/** What whisper.cpp writes for sound without words: [BLANK_AUDIO], (birds), ♪. */
+const soundMarker = /^(?:\s*(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫.…]+))+\s*$/u;
+
+/** A successful Library recognition that heard nothing, or only sound markers. */
+export class WhisperLibraryNoSpeech extends Error {}
+
 export class WhisperCppSpeechToTextProvider
   implements SpeechToTextProvider, SpeechTranslationProvider
 {
@@ -275,6 +281,7 @@ export class WhisperCppSpeechToTextProvider
       inputPath: "-",
       outputDirectory: input.scratchDirectory,
       stdin: input.wav,
+      libraryAudio: true,
     });
   }
 
@@ -285,6 +292,7 @@ export class WhisperCppSpeechToTextProvider
     signal?: AbortSignal;
     outputDirectory?: string;
     stdin?: Uint8Array;
+    libraryAudio?: true;
   }) {
     if (
       input.language &&
@@ -299,6 +307,11 @@ export class WhisperCppSpeechToTextProvider
       language: whisperLanguage(input.language),
     });
     const parsed = parseWhisperJson(json, input.language);
+    if (
+      input.libraryAudio &&
+      parsed.segments.every(({ text }) => soundMarker.test(text))
+    )
+      throw new WhisperLibraryNoSpeech();
     return normalizeGeneratedTranscript({
       videoId: input.videoId,
       language: parsed.language,

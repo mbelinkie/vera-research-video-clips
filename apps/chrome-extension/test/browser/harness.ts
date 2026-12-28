@@ -103,6 +103,17 @@ export async function openLab({
     context.serviceWorkers()[0] ??
     (await context.waitForEvent("serviceworker"));
   const id = new URL(worker.url()).hostname;
+  // A fresh install opens the real welcome page. Finish that startup journey
+  // before choosing a source tab, otherwise it can steal focus mid-capture.
+  const welcomeUrl = `chrome-extension://${id}/welcome.html`;
+  await expect
+    .poll(
+      () => context.pages().filter((page) => page.url() === welcomeUrl).length,
+    )
+    .toBe(1);
+  const welcome = context.pages().find((page) => page.url() === welcomeUrl)!;
+  if (context.pages().length === 1) await context.newPage();
+  await welcome.close();
   return {
     context,
     worker,

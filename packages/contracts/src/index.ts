@@ -163,6 +163,30 @@ export const UserHandleSchema = z
     }
   });
 
+export const DiscordUsernameSchema = z
+  .string()
+  .min(1)
+  .max(160)
+  .refine(
+    (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+  );
+
+/** Only the admitted account's own available methods, never provider IDs. */
+export const OwnSignInMethodsSchema = z
+  .object({
+    emailPassword: z.boolean(),
+    discordUsername: DiscordUsernameSchema.nullable(),
+    verifiedEmail: z.lazy(() => MemberEmailSchema).optional(),
+  })
+  .strict()
+  .refine(
+    (methods) => methods.emailPassword || methods.discordUsername !== null,
+  )
+  .refine(
+    (methods) => methods.emailPassword || methods.verifiedEmail === undefined,
+  );
+export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
+
 /** Server-verified provider observation; never an HTTP-supplied identity. */
 export const DiscordIdentityObservationSchema = z
   .object({
@@ -173,13 +197,7 @@ export const DiscordIdentityObservationSchema = z
         const id = subject.slice("discord:".length);
         return id.length < 20 || id <= "18446744073709551615";
       }),
-    username: z
-      .string()
-      .min(1)
-      .max(160)
-      .refine(
-        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
-      ),
+    username: DiscordUsernameSchema,
     observedAt: z.iso.datetime(),
   })
   .strict();
@@ -281,7 +299,7 @@ const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
 const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2})$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/(?:pages\/[1-9]\d*\/picture|thumbnail)|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2}|sources\/[a-f0-9-]{36}\/article-images\/[1-9]\d*\/[0-7])$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -304,7 +322,7 @@ export function isDesktopAudioPlaybackPath(path: string) {
 }
 
 export function isLocalAudioTranscriptionPath(path: string) {
-  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript$/iu.test(
+  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
     path,
   );
 }
@@ -951,8 +969,22 @@ export const RegisterUserRequestSchema = z.strictObject({
 });
 
 /** One rule for a project's name, whether it is being created or renamed. */
-export const ProjectNameSchema = z.string().trim().min(1).max(160);
-const ProjectDescriptionSchema = z.string().trim().max(2_000);
+export const ProjectNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  // Keep the UTF-16 limit used by the form and its maxlength attribute.
+  .refine(
+    (name) => name.length <= 160,
+    "Enter a name of 160 characters or fewer.",
+  );
+const ProjectDescriptionSchema = z
+  .string()
+  .trim()
+  .refine(
+    (description) => description.length <= 2_000,
+    "Enter a description of 2,000 characters or fewer.",
+  );
 
 export const CreateProjectRequestSchema = z
   .object({
@@ -1032,7 +1064,7 @@ export const TransferProjectOwnershipRequestSchema = z.object({
 const ProjectShape = {
   id: IdSchema,
   name: ProjectNameSchema,
-  description: z.string().trim().max(2_000).default(""),
+  description: ProjectDescriptionSchema.default(""),
   kind: ProjectKindSchema,
   visibility: ProjectVisibilitySchema,
   version: z.number().int().positive(),
@@ -1254,6 +1286,7 @@ export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
 export const ProjectMemberRosterEntrySchema = ProjectMemberDetailsSchema.extend(
   {
     user: ProjectMemberSummarySchema.shape.user,
+    discordUsername: DiscordUsernameSchema.optional(),
   },
 );
 
@@ -3606,6 +3639,61 @@ export const AudioSpeechTranscriptSchema = z
 
 export type AudioSpeechTranscript = z.infer<typeof AudioSpeechTranscriptSchema>;
 
+// Recognition leases are opaque capabilities returned only to the claimant.
+// Renew every 30 seconds; the catalog's lease is valid for two minutes.
+export const AudioTranscriptRenewIntervalMs = 30_000;
+/** A refusal ends the claim; a passing outage does not until it could lapse. */
+export function audioLeaseLost(error: unknown, renewedAt: number) {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return (
+    (typeof status === "number" && [401, 403, 404, 409].includes(status)) ||
+    Date.now() - renewedAt >= 120_000 - AudioTranscriptRenewIntervalMs
+  );
+}
+
+export const AudioTranscriptIdentitySchema = z.strictObject({
+  origin: z.enum(["file", "url"]),
+  audioSha256: Sha256Schema,
+  durationMs: z.number().int().positive().max(MaxAudioDurationMs),
+});
+export type AudioTranscriptIdentity = z.infer<
+  typeof AudioTranscriptIdentitySchema
+>;
+
+export const AudioTranscriptStatusSchema = z.strictObject({
+  state: z.enum(["pending", "ready", "no_speech", "unavailable"]),
+  attempt: z.number().int().nonnegative(),
+  active: z.boolean(),
+});
+export type AudioTranscriptStatus = z.infer<typeof AudioTranscriptStatusSchema>;
+
+export const AudioTranscriptClaimRequestSchema =
+  AudioTranscriptIdentitySchema.extend({
+    retry: z.boolean().default(false),
+  });
+export const AudioTranscriptLeaseSchema = AudioTranscriptIdentitySchema.extend({
+  token: z.uuid(),
+});
+export type AudioTranscriptLease = z.infer<typeof AudioTranscriptLeaseSchema>;
+export const AudioTranscriptClaimSchema = z.strictObject({
+  status: AudioTranscriptStatusSchema,
+  lease: AudioTranscriptLeaseSchema.nullable(),
+});
+export type AudioTranscriptClaim = z.infer<typeof AudioTranscriptClaimSchema>;
+
+export const AudioTranscriptCompletionSchema = z.discriminatedUnion("outcome", [
+  AudioTranscriptLeaseSchema.extend({
+    outcome: z.literal("ready"),
+    transcript: AudioSpeechTranscriptSchema,
+  }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("no_speech") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("unavailable") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("deferred") }),
+]);
+export type AudioTranscriptCompletion = z.infer<
+  typeof AudioTranscriptCompletionSchema
+>;
+
 export const LocalVideoTranscriptSchema = z
   .strictObject({
     original: LocalFileIdentitySchema,
@@ -5410,7 +5498,10 @@ function requireSourceRightsSnapshot(
 }
 
 export const CreateClipExportRequestSchema = createExportRequestBaseSchema
-  .safeExtend({ sourceRights: ExportSourceRightsSnapshotSchema })
+  .safeExtend({
+    sourceRights: ExportSourceRightsSnapshotSchema,
+    targetWorkerId: IdSchema.optional(),
+  })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
 export const ReexportArtifactVersionRequestSchema =
@@ -5918,6 +6009,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     "offered",
     "waiting",
     "translating",
+    /** Translation requested, but no current worker can report progress. */
+    "paused",
     /** Asked to stop; the worker still has the job. */
     "canceling",
     "failed",
@@ -7822,6 +7915,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The resolved policy shown in preflight, independent of an override. */
+    reviewedSourcePolicy: BatchSourcePolicySchema.optional(),
     /** Stable for retries of one explicit batch submission. */
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */

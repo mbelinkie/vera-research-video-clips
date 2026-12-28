@@ -83,6 +83,7 @@ import { PlatformArtifactLauncher } from "./artifact-launcher.ts";
 import { LocalClipLibraryService } from "./clip-library.ts";
 import { createLocalClipOriginalChecker } from "./local-files.ts";
 import {
+  ClipLibraryExportOperationError,
   ClipLibraryExportOperationService,
   createFileSystemStorageCapacityProvider,
   createPostAcquisitionExportStorageGuard,
@@ -95,7 +96,11 @@ import {
 } from "./export-run-once.ts";
 import { LocalLoggedExportSourceGroupCoordinator } from "./shared-source-group.ts";
 import { LocalRuntimeCoordinator } from "./local-runtime.ts";
-import { LocalDesktopSetupService } from "./desktop-setup.ts";
+import {
+  LocalDesktopSetupService,
+  managedExportsFolder,
+  prepareManagedExportsFolder,
+} from "./desktop-setup.ts";
 import {
   captureWorkingFilesRoot,
   type WorkingFilesRoot,
@@ -150,6 +155,12 @@ const bookmarkOutbox = new BookmarkOutboxService(
 );
 let exportSupervisor: LocalExportSupervisor | undefined;
 const desktopSetupRepository = new LocalDesktopSetupRepository(database);
+const artifactLocatorRepository = new LocalArtifactLocatorRepository(database);
+const artifactLocators = new LocalArtifactLocatorService(
+  artifactLocatorRepository,
+  new PlatformArtifactLauncher(),
+);
+const exportRootPlatform = process.platform === "win32" ? "windows" : "posix";
 let workingFilesRoot: WorkingFilesRoot | undefined;
 const desktopSetup = new LocalDesktopSetupService(desktopSetupRepository, {
   get workingFilesRoot() {
@@ -158,6 +169,11 @@ const desktopSetup = new LocalDesktopSetupService(desktopSetupRepository, {
   invalidateWorkingFiles: () => clearVerifiedTranscriptCache(database),
   measuredOperationBytes: (target) =>
     target === "output_root" ? measurePendingExportOutputBytes(exportQueue) : 0,
+  checkManagedExportRoot: (absolutePath) =>
+    artifactLocators.checkRootCompatibility({
+      platform: exportRootPlatform,
+      absolutePath,
+    }),
   exportWorkerStatus: () => {
     const snapshot = exportSupervisor?.snapshot();
     const available =
@@ -212,13 +228,35 @@ const ffprobePath =
 const ytDlpPath =
   trustedDesktopConfig.ytDlp ??
   (isDesktopRuntime ? unconfiguredTool("yt-dlp") : config.ytDlpPath);
-const managedExportRoot = trustedDesktopConfig.outputRoot
-  ? join(trustedDesktopConfig.outputRoot, "Research Video Clips Exports")
-  : join(config.dataDir, "exports");
+const registerExportRoot = (absolutePath: string) =>
+  artifactLocators.configureRoot({
+    label: "Managed exports",
+    platform: exportRootPlatform,
+    absolutePath,
+  });
+const configuredOutputRoot = trustedDesktopConfig.outputRoot;
+// Keep Desktop available so the user can choose a working folder.
+const desktopExportRoot =
+  isDesktopRuntime && configuredOutputRoot
+    ? await prepareManagedExportsFolder(configuredOutputRoot)
+        .then(async (path) => {
+          await registerExportRoot(path);
+          return path;
+        })
+        .catch(() => undefined)
+    : undefined;
+const managedExportRoot =
+  desktopExportRoot ??
+  (!isDesktopRuntime && configuredOutputRoot
+    ? managedExportsFolder(configuredOutputRoot)
+    : join(config.dataDir, "exports"));
 let transcriptCacheRoot = trustedDesktopConfig.cacheRoot
   ? join(trustedDesktopConfig.cacheRoot, "Research Video Clips Cache")
   : join(config.dataDir, "transcript-cache");
-await mkdir(managedExportRoot, { recursive: true });
+if (!desktopExportRoot) {
+  await mkdir(managedExportRoot, { recursive: true });
+  await registerExportRoot(managedExportRoot);
+}
 await mkdir(transcriptCacheRoot, { recursive: true });
 try {
   workingFilesRoot = captureWorkingFilesRoot(transcriptCacheRoot);
@@ -231,20 +269,10 @@ const runtime = new LocalRuntimeCoordinator(() =>
   exportQueue.getRuntimeQuiescenceEvidence(),
 );
 const mediaRunner = runtime.createTrackingMediaCommandRunner();
-const artifactLocatorRepository = new LocalArtifactLocatorRepository(database);
-const artifactLocators = new LocalArtifactLocatorService(
-  artifactLocatorRepository,
-  new PlatformArtifactLauncher(),
-);
 const clipLibrary = new LocalClipLibraryService(
   new LocalClipLibraryCacheRepository(database),
   artifactLocatorRepository,
 );
-await artifactLocators.configureRoot({
-  label: "Managed exports",
-  platform: process.platform === "win32" ? "windows" : "posix",
-  absolutePath: managedExportRoot,
-});
 await runLocalSourceScratchSweep(
   { recoverOrphanedGroups: true },
   { queue: exportQueue, dataRoot: managedExportRoot },
@@ -339,8 +367,11 @@ async function preferredLocalTranslationResolver(authorization: string) {
     cloudClient: new CloudDerivedTranslationClient(cloudApiUrl, authorization),
   });
 }
-const exportStorageCapacity =
-  createFileSystemStorageCapacityProvider(managedExportRoot);
+const exportStorageCapacity = createFileSystemStorageCapacityProvider(
+  isDesktopRuntime ? desktopExportRoot : managedExportRoot,
+  undefined,
+  isDesktopRuntime,
+);
 const exportStorageGuard = createPostAcquisitionExportStorageGuard(
   exportStorageCapacity,
 );
@@ -352,6 +383,19 @@ const localFileCatalog =
         locations: new LocalFileLocations(database),
       }
     : undefined;
+const bindClipLibraryExport = (command: CreateClipExportRequest) => {
+  if (!isDesktopRuntime || command.requestOrigin !== "clip_library")
+    return command;
+  const identity = workerIdentity.get();
+  if (!identity) {
+    throw new ClipLibraryExportOperationError(
+      "The local export worker is unavailable.",
+      "provider_unavailable",
+      503,
+    );
+  }
+  return { ...command, targetWorkerId: identity.workerId };
+};
 const clipLibraryExports = new ClipLibraryExportOperationService({
   // Export calls use the same authorization as getClip. On desktop this is
   // a launch secret for the credential proxy, never a public catalog bearer.
@@ -377,7 +421,12 @@ const clipLibraryExports = new ClipLibraryExportOperationService({
       await capabilityProvider.discover(),
     ),
   createIndividual: ({ projectId, clipId, authorization, command }) =>
-    callCloudClipExport(projectId, clipId, command, authorization),
+    callCloudClipExport(
+      projectId,
+      clipId,
+      bindClipLibraryExport(command),
+      authorization,
+    ),
   createReexport: ({
     projectId,
     clipId,
@@ -389,11 +438,21 @@ const clipLibraryExports = new ClipLibraryExportOperationService({
       projectId,
       clipId,
       artifactVersionId,
-      command,
+      bindClipLibraryExport(command),
       authorization,
     ),
   createBatch: ({ projectId, authorization, command }) =>
-    callCloudExportBatch(projectId, command, authorization),
+    callCloudExportBatch(
+      projectId,
+      {
+        ...command,
+        items: command.items.map((item) => ({
+          ...item,
+          export: bindClipLibraryExport(item.export),
+        })),
+      },
+      authorization,
+    ),
   capacity: exportStorageCapacity,
 });
 const executeLocalExport = (input: {
@@ -420,6 +479,7 @@ let app!: ReturnType<typeof createLocalAgent>;
 if (desktopSessionSecret) {
   exportSupervisor = new LocalExportSupervisor({
     canRun: async () => {
+      if (!desktopExportRoot) return false;
       const snapshot = desktopSetup.getSnapshot();
       if (!snapshot.setup?.workerEnabled) return false;
       const readiness = await desktopSetup.getReadinessReport();
@@ -473,10 +533,15 @@ if (desktopSessionSecret) {
       ),
     nextExportOnlyRequestId: () => exportQueue.getNextRunnableExportOnly()?.id,
     processExportOnly: async (requestId) => {
-      await executeLocalExport({
-        requestId,
-        authorizationConfirmed: true,
-      });
+      const operation = runtime.beginOperation("export");
+      try {
+        await executeLocalExport({
+          requestId,
+          authorizationConfirmed: true,
+        });
+      } finally {
+        operation.finish();
+      }
     },
   });
 }

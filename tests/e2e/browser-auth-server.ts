@@ -42,6 +42,7 @@ import {
   members632Codes,
   peopleFixture,
   role285Codes,
+  settings735Codes,
 } from "./people-fixture.ts";
 import type {
   IdentityProvider,
@@ -124,6 +125,8 @@ const codes = [
   "rights335owner",
   "expiry622owner",
   "expiry622editor",
+  "expiry1025wide",
+  "expiry1025compact",
   "expiry772owner",
   "expiry772other",
   "shell306owner",
@@ -161,6 +164,7 @@ const codes = [
   "guest280",
   "other280",
   ...role285Codes,
+  ...Object.values(settings735Codes),
   ...members632Codes,
 ] as const;
 const subjects = new Map(
@@ -249,7 +253,7 @@ function fakeDiscordToken(
 }
 const fakeDiscord: IdentityProvider<DiscordVerifiedTokens> = {
   authorizeUrl({ state, challenge }) {
-    const url = new URL("https://discord-idp.example/oauth2/authorize");
+    const url = new URL("https://discord.com/oauth2/authorize");
     url.search = new URLSearchParams({
       state,
       scope: "identify",

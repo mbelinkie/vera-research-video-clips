@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { SharedProjectCatalog } from "@research-video/catalog";
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   authenticateDevBearer,
@@ -28,6 +29,23 @@ async function selectText(page: Locator) {
     selection.setBaseAndExtent(first, 0, last, last.textContent!.length);
     return selection.toString();
   });
+}
+
+async function selectAcrossPdfPages(workspace: Locator, reverse: boolean) {
+  await workspace.evaluate((root, backward) => {
+    const first = root.querySelector(
+      '[data-pdf-page="1"] .pdf-text-layer span:last-of-type',
+    );
+    const second = root.querySelector(
+      '[data-pdf-page="2"] .pdf-text-layer span',
+    );
+    const a = first?.firstChild;
+    const b = second?.firstChild;
+    if (!a || !b) throw new Error("Adjacent text layers are not ready");
+    const range = window.getSelection()!;
+    if (backward) range.setBaseAndExtent(b, 7, a, 0);
+    else range.setBaseAndExtent(a, 0, b, 7);
+  }, reverse);
 }
 
 async function highlightsCoverText(page: Locator) {
@@ -64,14 +82,15 @@ async function pdfWorkspaceScenario(
   followup?: "characters" | "rectangles" | "historical" | "restricted",
   viewerCopy = false,
   longReport = false,
-  readerCheck?: "keyboard" | "review",
+  readerCheck?: "keyboard" | "review" | "cross-page" | "preparing",
 ) {
   const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
   const cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(
-      database,
-      new MemoryTranscriptObjectStore(),
-    ),
+    catalog,
     authenticate: authenticateDevBearer,
   });
   const userId = randomUUID();
@@ -251,6 +270,28 @@ async function pdfWorkspaceScenario(
       });
       if (url.endsWith("/quotes") && response.statusCode === 201)
         savedQuotes.push(response.json());
+      if (url.endsWith("/pdfs/from-file") && response.statusCode === 201) {
+        // This inject-only fixture has no runtime pump. Drive the actual
+        // durable catalog claim/finish path before opening the reader.
+        // The 300-page fixture's generated page contents are known; use
+        // a fixture-only metadata adapter for pages after the real thumbnail
+        // so the indexing performance scenario does not benchmark 300 workers.
+        while (
+          readerCheck !== "preparing" &&
+          (await catalog.library.runPdfPreparationOnce(
+            longReport
+              ? (bytes, n) =>
+                  n === 1
+                    ? preparePdfPage(bytes, n)
+                    : Promise.resolve({
+                        hasText: n % 10 !== 0,
+                        label: null,
+                        thumbnail: null,
+                      })
+              : preparePdfPage,
+          ))
+        ) {}
+      }
       await route.fulfill({
         status: response.statusCode,
         body: response.rawPayload,
@@ -316,7 +357,7 @@ async function pdfWorkspaceScenario(
       mimeType: "application/pdf",
       buffer: longReport
         ? longPdfFixture()
-        : readerCheck
+        : readerCheck === "keyboard" || readerCheck === "review"
           ? longPdfFixture(4, readerCheck === "review")
           : followup === "restricted"
             ? restrictedPdfFixture()
@@ -332,6 +373,61 @@ async function pdfWorkspaceScenario(
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    if (readerCheck === "preparing") {
+      const preparing = workspace.getByRole("region", {
+        name: "Preparing PDF pages",
+      });
+      const bar = preparing.getByRole("progressbar");
+      const row = page.locator("[data-srow]", { hasText: "Public record.pdf" });
+      await expect(preparing).toContainText("0 of 3 pages ready");
+      await expect(page1).toHaveCount(0);
+      expect(await catalog.library.runPdfPreparationOnce(preparePdfPage)).toBe(
+        true,
+      );
+      await expect(bar).toHaveAttribute("aria-valuenow", "1");
+      // Leave and come back: the count is the server's, not this page's.
+      await page
+        .getByRole("button", { name: "Back to Sources", exact: true })
+        .click();
+      await expect(row).toContainText("Preparing pages… 1 of 3");
+      await page
+        .getByRole("button", { name: "Public record.pdf", exact: true })
+        .click();
+      await expect(preparing).toContainText("1 of 3 pages ready");
+      // Page 2 fails; page 3 is still prepared.
+      await catalog.library.runPdfPreparationOnce(() =>
+        Promise.reject(new Error("Synthetic renderer failure")),
+      );
+      await catalog.library.runPdfPreparationOnce(preparePdfPage);
+      await expect(preparing.getByRole("alert")).toContainText(
+        "PDF page 2 couldn’t be prepared",
+      );
+      await expect(preparing).toContainText("The other 2 pages are ready.");
+      await preparing
+        .getByRole("button", { name: "Open without page 2" })
+        .click();
+      await expect(page1).toBeVisible();
+      await expect(preparing).toHaveCount(0);
+      const missing = workspace.locator('[data-pdf-page="2"]');
+      await expect(missing).toContainText("This page couldn’t be prepared");
+      await page
+        .getByRole("button", { name: "Back to Sources", exact: true })
+        .click();
+      await expect(row).toContainText("Ready · 1 page unavailable");
+      await page
+        .getByRole("button", { name: "Public record.pdf", exact: true })
+        .click();
+      await missing.getByRole("button", { name: "Try again" }).click();
+      await expect(preparing).toContainText("2 of 3 pages ready");
+      await catalog.library.runPdfPreparationOnce(preparePdfPage);
+      await expect(
+        workspace
+          .getByRole("group", { name: "PDF page 2" })
+          .locator(".pdf-text-layer span")
+          .first(),
+      ).toHaveText("Rotated finding.");
+      return;
+    }
     if (longReport) {
       const progress = workspace.getByRole("status").filter({
         hasText:
@@ -445,7 +541,11 @@ async function pdfWorkspaceScenario(
           const line = [
             ...element.querySelectorAll(".pdf-text-layer span"),
           ].find((span) => {
-            const box = span.getBoundingClientRect();
+            // The first letter's own box: the line's can start a little lower.
+            const letter = document.createRange();
+            letter.setStart(span.firstChild!, 0);
+            letter.setEnd(span.firstChild!, 1);
+            const box = letter.getBoundingClientRect();
             return (
               box.top >= pane.top &&
               box.bottom <= pane.top + element.clientHeight
@@ -764,12 +864,153 @@ async function pdfWorkspaceScenario(
       await expect(
         library.locator('section[aria-label="Library item detail"]'),
       ).toContainText("Committee chair");
+      const passage = library.getByRole("region", {
+        name: "PDF passage picture",
+      });
+      await expect(
+        passage.getByRole("img", { name: "Saved picture of PDF page 2" }),
+      ).toBeVisible();
+      await expect(passage.locator(".pdf-highlight")).not.toHaveCount(0);
+      const larger = passage.getByRole("button", { name: "View larger" });
+      await larger.click();
+      const dialog = page.getByRole("dialog", {
+        name: "p. 2 · as the quote background",
+      });
+      await expect(dialog.getByRole("img")).toBeVisible();
+      // The citation and Close are above the page, and nothing is cut off.
+      const close = dialog.getByRole("button", { name: "Close" });
+      await expect(close).toBeFocused();
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+      ]) {
+        await page.setViewportSize(size);
+        const picture = (await dialog.getByRole("img").boundingBox())!;
+        for (const above of [dialog.getByRole("heading"), close]) {
+          const box = (await above.boundingBox())!;
+          expect(box.y + box.height).toBeLessThanOrEqual(picture.y);
+        }
+        await expect(dialog).toBeInViewport({ ratio: 1 });
+        expect(
+          await dialog.evaluate((el) => el.scrollHeight - el.clientHeight),
+        ).toBe(0);
+      }
+      await expect(dialog.locator(".pdf-highlight")).not.toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(larger).toBeFocused();
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await library
+        .getByRole("button", { name: "Open source at p. 2" })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 2" }),
+      ).toBeVisible();
+      // The words are at the foot of the page, below the window's edge.
+      await expect(
+        workspace.locator(".pdf-saved-page .pdf-highlight").first(),
+      ).toBeInViewport({ ratio: 1 });
+      // The quote is kept, and opens at its words after a reload too.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(research);
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .getByRole("button", { name: /^Library/ })
+        .click();
+      await library.getByRole("option").filter({ hasText: "Storm" }).click();
+      await library
+        .getByRole("button", { name: "Open source at p. 2" })
+        .click();
+      await expect(
+        workspace.locator(".pdf-saved-page .pdf-highlight").first(),
+      ).toBeInViewport({ ratio: 1 });
       return;
     }
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
       firstPdfLine,
       { timeout: 30_000 },
     );
+    if (readerCheck === "cross-page") {
+      const second = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(second.locator(".pdf-text-layer span").first()).toHaveText(
+        "Rotated finding.",
+      );
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      const log = form.getByRole("button", { name: "Log quote · Q" });
+      const confirm = workspace.getByRole("alertdialog", {
+        name: "This selection runs onto page 2",
+      });
+      const scroll = workspace.getByLabel("PDF page reader");
+      await scroll.focus();
+      await selectAcrossPdfPages(workspace, false);
+      await expect(log).toBeEnabled();
+      await page.keyboard.press("q");
+      await expect(confirm).toContainText(secondPdfLine);
+      await expect(
+        confirm.getByRole("button", { name: "Log the page 1 part" }),
+      ).toBeFocused();
+      expect(quotePosts).toBe(0);
+      await page.keyboard.press("Escape");
+      await expect(confirm).toHaveCount(0);
+      expect(await page.evaluate(() => getSelection()?.toString())).toContain(
+        "Rotated",
+      );
+      // Reverse endpoints retain the same earlier-page part.
+      await selectAcrossPdfPages(workspace, true);
+      await log.click();
+      await expect(confirm).toContainText(secondPdfLine);
+      expect(quotePosts).toBe(0);
+      await selectText(second);
+      await expect(confirm).toHaveCount(0);
+      expect(quotePosts).toBe(0);
+      await selectAcrossPdfPages(workspace, true);
+      await page.evaluate(() =>
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (text: string) =>
+              sessionStorage.setItem("fixture-pdf-copy", text),
+          },
+        }),
+      );
+      await scroll.focus();
+      await selectAcrossPdfPages(workspace, true);
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect(
+        confirm.getByRole("button", { name: "Copy the page 1 part" }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => sessionStorage.getItem("fixture-pdf-copy")),
+      ).toBeNull();
+      await confirm.getByRole("button", { name: "Change selection" }).click();
+      await expect(confirm).toHaveCount(0);
+      await page.keyboard.press("q");
+      await expect(confirm).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(quotePosts).toBe(1);
+      expect(savedQuotes).toMatchObject([
+        { content: { text: secondPdfLine, highlight: { page: 1 } } },
+      ]);
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      const strip = workspace.getByRole("slider", { name: "PDF page strip" });
+      await expect(strip.locator('[title="Page 1 · quotes"]')).toBeVisible();
+      await strip.focus();
+      await strip.press("End");
+      await expect(
+        workspace.getByRole("textbox", { name: /PDF page number/ }),
+      ).toHaveValue("3");
+      await expect(
+        strip.locator('[title="Page 3 · image-only"]'),
+      ).toBeVisible();
+      return;
+    }
     if (viewerCopy) {
       await expect(
         workspace.getByText("Page —", { exact: true }),
@@ -838,7 +1079,11 @@ async function pdfWorkspaceScenario(
           name: "finding, 3 mentions. Jump to next",
         });
         await expect(keyword).toBeEnabled({ timeout: 30_000 });
-        await expect(reader.locator(".pdf-search-ink > canvas")).toHaveCount(1);
+        await expect(
+          reader
+            .getByRole("group", { name: "PDF page 1" })
+            .locator(".pdf-search-ink > canvas"),
+        ).toHaveCount(1);
         await expect(
           reader.locator(
             ".pdf-search-ink .pdf-text-layer, .pdf-search-ink span",
@@ -876,7 +1121,11 @@ async function pdfWorkspaceScenario(
           timeout: 30_000,
         });
         await expect(reader.locator(".pdf-find-active")).toHaveCount(1);
-        await expect(reader.locator(".pdf-find-match")).toHaveCount(1);
+        await expect(
+          reader
+            .getByRole("group", { name: "PDF page 1" })
+            .locator(".pdf-find-match"),
+        ).toHaveCount(1);
         await expect(
           reader.getByText("Not searched: 1 image-only page"),
         ).toBeVisible();
@@ -927,6 +1176,44 @@ async function pdfWorkspaceScenario(
           ),
         ).toBe("Rotated finding.\n\n— Public record.pdf, p. v (PDF page 2)");
         expect(quotePosts).toBe(0);
+        const first = reader.getByRole("group", { name: "PDF page 1" });
+        const pageBox = reader.getByRole("textbox", {
+          name: /PDF page number/,
+        });
+        await pageBox.fill("1");
+        await pageBox.press("Enter");
+        await expect(first.locator(".pdf-text-layer span").last()).toHaveText(
+          secondPdfLine,
+        );
+        await expect(
+          rotated.locator(".pdf-text-layer span").first(),
+        ).toHaveText("Rotated finding.");
+        await reader.getByLabel("PDF page reader").focus();
+        await selectAcrossPdfPages(reader, true);
+        await reader
+          .getByRole("button", { name: "Copy with citation" })
+          .click();
+        const confirm = reader.getByRole("alertdialog", {
+          name: "This selection runs onto page 2",
+        });
+        await expect(confirm).toContainText(secondPdfLine);
+        await viewer.keyboard.press("Escape");
+        await expect(confirm).toHaveCount(0);
+        await expect(
+          reader.getByRole("button", { name: "Copy with citation" }),
+        ).toBeEnabled();
+        await reader
+          .getByRole("button", { name: "Copy with citation" })
+          .click();
+        await confirm
+          .getByRole("button", { name: "Copy the page 1 part" })
+          .click();
+        await expect
+          .poll(() =>
+            viewer.evaluate(() => sessionStorage.getItem("fixture-pdf-copy")),
+          )
+          .toBe(secondPdfLine + "\n\n— Public record.pdf, p. iv (PDF page 1)");
+        expect(quotePosts).toBe(0);
       } finally {
         await viewer.close();
       }
@@ -966,9 +1253,7 @@ async function pdfWorkspaceScenario(
           .first(),
       ).toHaveText("Rotated finding.");
       await openPage("3");
-      await expect(
-        workspace.getByText("This page has no selectable text."),
-      ).toBeVisible();
+      await expect(workspace.getByText("Image-only page.")).toBeVisible();
       await page
         .getByRole("button", { name: "Back to Sources", exact: true })
         .click();
@@ -1005,10 +1290,13 @@ async function pdfWorkspaceScenario(
         restrictedPdfFixture("user-password"),
       );
       await expect(
-        page
-          .getByRole("alert")
-          .filter({ hasText: "Password-protected PDFs cannot be imported." }),
+        page.getByRole("alert").filter({
+          hasText:
+            "This PDF is password-protected. Remove the password and add it again.",
+        }),
       ).toBeVisible();
+      await page.getByRole("button", { name: "Choose another file" }).click();
+      await expect(page.getByLabel("PDF file")).toBeFocused();
       expect(await sources()).toHaveLength(1);
       await uploadFile(
         "Oversized scan.pdf",
@@ -1025,6 +1313,140 @@ async function pdfWorkspaceScenario(
         workspace.getByRole("group", { name: "PDF page 1" }),
       ).toBeVisible();
       expect(await sources()).toHaveLength(2);
+      await workspace
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
+        .click();
+      const overlay = workspace.getByRole("group", {
+        name: "Draw a PDF still box",
+      });
+      await expect(overlay).toBeFocused();
+      await overlay.press("Enter");
+      await overlay.press("ArrowRight");
+      await overlay.press("Shift+ArrowDown");
+      await expect(
+        workspace.getByRole("img", { name: "Selected still preview" }),
+      ).toBeVisible();
+      await overlay.press("Enter");
+      await workspace
+        .getByLabel("Caption", { exact: true })
+        .fill("A scan crop");
+      await workspace
+        .getByLabel("Credit", { exact: true })
+        .fill("Fixture archive");
+      await workspace.getByRole("button", { name: "Save still" }).click();
+      await expect(workspace.getByText("Still saved.")).toBeVisible();
+      await workspace
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
+        .click();
+      await overlay.click({ position: { x: 20, y: 20 } });
+      await overlay.click({ position: { x: 80, y: 80 } });
+      await expect(
+        workspace.getByRole("img", { name: "Selected still preview" }),
+      ).toBeVisible();
+      await overlay.press("Escape");
+      await expect(overlay).toHaveCount(0);
+      await workspace
+        .getByRole("button", { name: "Type a quote", exact: true })
+        .click();
+      await workspace
+        .getByLabel("Quote", { exact: true })
+        .fill("Words typed from the scan.");
+      await workspace
+        .getByRole("button", { name: "Log quote", exact: true })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      await expect(
+        workspace.locator(".pdf-saved-page .pdf-highlight"),
+      ).toHaveCount(0);
+
+      // At 150% the page is far taller than the window. The box can still be
+      // taken to its foot, and Page Up and Page Down look around without
+      // moving it.
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      await page
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("1.5");
+      await expect(page1).toBeVisible();
+      await workspace
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
+        .click();
+      await overlay.press("Enter");
+      const reader = workspace.getByLabel("PDF page reader");
+      const outline = overlay.locator(".pdf-box-outline");
+      const footInView = () =>
+        outline.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const pane = element
+            .closest(".pdf-reader-window")!
+            .getBoundingClientRect();
+          return (
+            box.bottom > pane.top &&
+            box.bottom <= Math.min(pane.bottom, window.innerHeight) + 1
+          );
+        });
+      for (let i = 0; i < 26; i++) await overlay.press("ArrowDown");
+      await expect(outline).toHaveAttribute("style", /top: 50%/);
+      await expect.poll(footInView).toBe(true);
+      const placed = await outline.getAttribute("style");
+      const before = await reader.evaluate((element) => element.scrollTop);
+      expect(before).toBeGreaterThan(0);
+      await overlay.press("PageUp");
+      await expect
+        .poll(() => reader.evaluate((element) => element.scrollTop))
+        .toBeLessThan(before);
+      expect(await outline.getAttribute("style")).toBe(placed);
+      await overlay.press("Escape");
+
+      // Shrinking follows the side being moved. At 200% the box is taller
+      // than the window, so following its top would hide the bottom.
+      const { width, height } = page.viewportSize()!;
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("2");
+      await expect(page1).toBeVisible();
+      await workspace
+        .getByRole("group", { name: "Page tool" })
+        .getByRole("button", { name: "Box a still" })
+        .click();
+      await overlay.press("Enter");
+      await expect.poll(footInView).toBe(false);
+      await overlay.press("ArrowDown");
+      await expect.poll(footInView).toBe(true);
+      await overlay.press("Shift+ArrowUp");
+      await expect(outline).toHaveAttribute("style", /height: 49%/);
+      expect(await footInView()).toBe(true);
+      await overlay.press("Escape");
+      await page.setViewportSize({ width, height });
+
+      // The still and the typed quote are kept, and each opens from Library.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(research);
+      const library = page.getByRole("region", { name: "Research library" });
+      for (const words of ["A scan crop", "Words typed from the scan."]) {
+        await page
+          .getByRole("navigation", { name: "Research", exact: true })
+          .getByRole("button", { name: /^Library/ })
+          .click();
+        await library.getByRole("option").filter({ hasText: words }).click();
+        await library.getByRole("button", { name: /^Open source/ }).click();
+        await expect(
+          words === "A scan crop"
+            ? page1
+            : workspace.getByRole("img", {
+                name: "Saved picture of PDF page 1",
+              }),
+        ).toBeVisible();
+      }
       return;
     }
     if (followup) {
@@ -1129,7 +1551,9 @@ async function pdfWorkspaceScenario(
           scroll.evaluate((element) => {
             const selection = window.getSelection()!;
             const last = [
-              ...element.querySelectorAll(".pdf-text-layer span"),
+              ...element.querySelectorAll(
+                '[data-pdf-page="1"] .pdf-text-layer span',
+              ),
             ].at(-1)!;
             if (!last.contains(selection.focusNode) || selection.isCollapsed)
               return { text: selection.toString(), visible: false };
@@ -1371,9 +1795,7 @@ async function pdfWorkspaceScenario(
       await workspace
         .getByRole("textbox", { name: /PDF page number/ })
         .press("Enter");
-      await expect(
-        workspace.getByText("This page has no selectable text."),
-      ).toBeVisible();
+      await expect(workspace.getByText("Image-only page.")).toBeVisible();
       await expect(status).toHaveCount(0);
       await expect(log).toBeDisabled();
       await workspace
@@ -1571,9 +1993,7 @@ async function pdfWorkspaceScenario(
     await workspace
       .getByRole("textbox", { name: /PDF page number/ })
       .press("Enter");
-    await expect(
-      workspace.getByText("This page has no selectable text."),
-    ).toBeVisible();
+    await expect(workspace.getByText("Image-only page.")).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Log quote · Q" }),
     ).toBeDisabled();
@@ -1725,5 +2145,35 @@ test("search hits, light keywords, role-only quotes and zoom from a logged quote
     false,
     false,
     "review",
+  );
+});
+
+test("adjacent PDF ranges require confirmation for Log, Q and native copy, retain cancellation and reject replaced intent", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "cross-page",
+  );
+});
+
+test("a PDF shows real page progress, opens without a failed page and tries that page again", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "preparing",
   );
 });

@@ -31,6 +31,9 @@ export async function gateway(origin, path, body, key) {
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(90_000),
+  }).catch(() => {
+    // Chrome's own words ("Failed to fetch") say nothing a person can use.
+    throw new Error("VERA can’t be reached. Check your connection.");
   });
   if (!response.ok) {
     // Preserve actionable, authorized Why conflicts from the catalog.
@@ -45,8 +48,15 @@ export async function gateway(origin, path, body, key) {
           message === "Reload the saved Why before editing it.")
       )
         throw new Error(message);
+      // An archived project is closed to this save, as a lost one is.
+      if (payload?.error?.code === "project_archived")
+        throw Object.assign(
+          new Error("This project is no longer open. Pick another project."),
+          { status: 403 },
+        );
     }
     const pdf = path.endsWith("/pdf");
+    const audio = body?.kind === "audio";
     const messages = {
       401: "Connect the extension to VERA in Settings.",
       403: "You do not have permission for this action.",
@@ -56,7 +66,9 @@ export async function gateway(origin, path, body, key) {
         : "This capture exceeds the upload size limit.",
       422: pdf
         ? "VERA couldn't open this PDF. Download it, then add the file in Research."
-        : "The video details are unavailable. Try again later.",
+        : audio
+          ? "VERA couldn’t import this public audio. Try again or remove its topics to save just the link."
+          : "The video details are unavailable. Try again later.",
       ...(pdf && {
         400: "VERA couldn't open this PDF. Download it, then add the file in Research.",
         504: "VERA couldn't open this PDF. Download it, then add the file in Research.",
@@ -72,4 +84,96 @@ export async function gateway(origin, path, body, key) {
     );
   }
   return response.json();
+}
+
+// Scope this convenience preference to the paired server and installation key.
+// Never copy the key itself into preferences, and never trust a preference as
+// authorization: callers must resolve the ID in the current writable list.
+export async function preferenceScope(paired) {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(paired.key)),
+  );
+  return (
+    paired.origin +
+    ":" +
+    Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+export async function rememberedProject(paired, list) {
+  try {
+    const scope = await preferenceScope(paired);
+    const { lastCaptureProject } =
+      await chrome.storage.local.get("lastCaptureProject");
+    if (
+      lastCaptureProject?.scope === scope &&
+      list.some((project) => project.id === lastCaptureProject.id)
+    )
+      return lastCaptureProject.id;
+  } catch {
+    // Storage is a convenience only.
+  }
+  return "";
+}
+
+export async function rememberProject(paired, id) {
+  if (!id) return;
+  try {
+    const scope = await preferenceScope(paired);
+    const current = await connection();
+    if (current?.origin === paired.origin && current?.key === paired.key)
+      await chrome.storage.local.set({ lastCaptureProject: { scope, id } });
+  } catch {
+    // Do not prevent a save if preferences cannot be written.
+  }
+}
+
+export async function verifiedConnection(paired) {
+  const info = await gateway(paired.origin, "connection-info", {}, paired.key);
+  if (
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(
+      info?.accountId ?? "",
+    ) ||
+    typeof info.account !== "string" ||
+    !Number.isFinite(Date.parse(info.expiresAt))
+  )
+    throw new Error("The connected account could not be verified.");
+  const current = await connection();
+  if (current?.origin !== paired.origin || current?.key !== paired.key)
+    throw new Error("The connection changed. Try again.");
+  // Preserve the last known verified identity for an expired connection.
+  const updated = {
+    ...paired,
+    accountId: info.accountId,
+    account: info.account,
+    expiresAt: info.expiresAt,
+  };
+  // Do not rewrite the actual credential after an asynchronous response:
+  // disconnect or another pairing may already have replaced it.
+  const scope = await preferenceScope(paired);
+  await chrome.storage.local.set({
+    captureAccount: { scope, accountId: info.accountId },
+  });
+  return updated;
+}
+
+export async function captureBinding(paired) {
+  if (!paired) return null;
+  const keyScope = await preferenceScope(paired);
+  const { captureAccount } = await chrome.storage.local.get("captureAccount");
+  return {
+    origin: paired.origin,
+    keyScope,
+    accountId:
+      paired.accountId ||
+      (captureAccount?.scope === keyScope ? captureAccount.accountId : null),
+  };
+}
+
+export async function sameCaptureAccount(binding, verified) {
+  if (!binding) return true;
+  if (binding.origin !== verified.origin) return false;
+  return binding.accountId
+    ? binding.accountId === verified.accountId
+    : binding.keyScope === (await preferenceScope(verified));
 }

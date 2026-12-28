@@ -33,6 +33,7 @@ import {
   projectPath,
   readResearch,
   researchRequest,
+  setSourceHidden,
   ResearchScopeError,
   ResearchRequestError,
   type ResearchAuth,
@@ -46,13 +47,17 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
-import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
+import "./source-screen-styles.ts";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
-import { AudioWorkspace } from "./audio-workspace.tsx";
+import {
+  useAudioTranscriptController,
+  type AudioTranscriptController,
+} from "./audio-transcript-controller.ts";
 import { desktopBridge } from "./api-client.ts";
 import {
   offlineVideoTarget,
@@ -73,7 +78,6 @@ import {
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
-import { AddSourceDialog } from "./add-source-dialog.tsx";
 import "./add-source-short-window.css";
 import { useSourceReason, type PendingSourceReason } from "./source-reason.ts";
 import {
@@ -83,6 +87,7 @@ import {
   resolvePendingReason,
 } from "./pending-source-reasons.ts";
 import { useHelpScreen } from "./help/help-state.ts";
+import type { HelpScreen } from "./help/help-text.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import {
@@ -105,17 +110,67 @@ import {
   targetReviewTrack,
 } from "./video-transcript-records.ts";
 import { VeraLoading } from "./vera-logo.tsx";
+import { deferredScreen, retryScreenChunk } from "./deferred-screen.tsx";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
+const AudioWorkspace = lazy(() =>
+  import("./audio-workspace.tsx").then(({ AudioWorkspace }) => ({
+    default: AudioWorkspace,
+  })),
+);
 const PdfWorkspace = lazy(() =>
   import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
     default: PdfWorkspace,
   })),
 );
 
+const WebPageWorkspace = deferredScreen(async (attempt) => {
+  const module =
+    attempt === 0
+      ? await import("./web-page-workspace.tsx")
+      : await retryScreenChunk<typeof import("./web-page-workspace.tsx")>(
+          import.meta.env.DEV
+            ? "./web-page-workspace.tsx"
+            : "__VERA_WEB_PAGE_CHUNK__",
+          import.meta.url,
+          attempt,
+        );
+  return module.WebPageWorkspace;
+}, "web page");
+const AddSourceDialog = deferredScreen(async (attempt) => {
+  const module =
+    attempt === 0
+      ? await import("./add-source-dialog.tsx")
+      : await retryScreenChunk<typeof import("./add-source-dialog.tsx")>(
+          import.meta.env.DEV
+            ? "./add-source-dialog.tsx"
+            : "__VERA_ADD_SOURCE_CHUNK__",
+          import.meta.url,
+          attempt,
+        );
+  return module.AddSourceDialog;
+}, "Add source");
+
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
 export type ResearchTab = "sources" | "library";
+
+const sourceHelpScreens = {
+  youtube: "video",
+  provider_video: "video",
+  local_video: "video",
+  web_page: "page",
+  image: "picture",
+  audio: "sound",
+  pdf: "pdf",
+} as const satisfies Partial<Record<LibrarySource["kind"], HelpScreen>>;
+
+function sourceHelpScreen(source: LibrarySource): HelpScreen {
+  if (source.kind !== "offline") return sourceHelpScreens[source.kind];
+  return "subtype" in source.details && source.details.subtype === "book"
+    ? "book"
+    : "source";
+}
 
 export function ResearchProject({
   project,
@@ -126,6 +181,7 @@ export function ResearchProject({
   localImport,
   canWrite,
   viewer = false,
+  audioTranscriptRunner,
   canHide = false,
   tab,
   sourceId,
@@ -146,7 +202,9 @@ export function ResearchProject({
   readAgain = 0,
   keywordSources,
   onClearKeywordSources,
+  viewSettings,
 }: {
+  viewSettings?: { size: number; onSize(size: number): void } | undefined;
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
@@ -158,6 +216,8 @@ export function ResearchProject({
   canWrite: boolean;
   /** The member's role is Viewer, not merely unconfirmed yet. */
   viewer?: boolean;
+  /** The Mac app's own runner, which keeps going while Authoring is open. */
+  audioTranscriptRunner?: AudioTranscriptController | undefined;
   /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
@@ -187,14 +247,29 @@ export function ResearchProject({
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const audioTarget =
+    openTarget?.kind === "audio_selection" ? openTarget : undefined;
   const sourceTarget =
-    openTarget?.kind === "local_clip" ? undefined : openTarget;
+    openTarget?.kind === "local_clip" ||
+    openTarget?.kind === "audio_selection" ||
+    openTarget?.kind === "pdf_page"
+      ? undefined
+      : openTarget;
+  const pdfTarget = openTarget?.kind === "pdf_page" ? openTarget : undefined;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
   );
+  const ownTranscripts = useAudioTranscriptController(
+    request,
+    projectId,
+    userId,
+    canWrite && !audioTranscriptRunner,
+    localImport,
+  );
+  const audioTranscripts = audioTranscriptRunner ?? ownTranscripts;
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
   const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
@@ -207,10 +282,18 @@ export function ResearchProject({
     )
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
-  const [textSize, setTextSize] = useExpiryField(
+  const [localTextSize, setLocalTextSize] = useExpiryField<number | string>(
     "project:text-size",
-    "standard",
+    100,
   );
+  const textSize =
+    viewSettings?.size ??
+    (typeof localTextSize === "number"
+      ? localTextSize
+      : localTextSize === "large"
+        ? 115
+        : 100);
+  const setTextSize = viewSettings?.onSize ?? setLocalTextSize;
   // The typed quote editor below the list: an existing source, or an offline
   // type the window does not offer.
   const [typedQuotes, setTypedQuotes] = useState(false);
@@ -576,13 +659,11 @@ export function ResearchProject({
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
   useHelpScreen(
-    tab !== "sources" || !source
-      ? undefined
-      : video
+    tab === "sources"
+      ? offlineCache
         ? "video"
-        : source.kind === "web_page"
-          ? "page"
-          : "source",
+        : source && sourceHelpScreen(source)
+      : undefined,
     1,
   );
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
@@ -866,11 +947,28 @@ export function ResearchProject({
     <label className="research-text-size">
       Text size
       <select
-        value={textSize}
-        onChange={(event) => setTextSize(event.target.value)}
+        value={
+          textSize === 100
+            ? "standard"
+            : textSize === 115
+              ? "large"
+              : String(textSize)
+        }
+        onChange={(event) =>
+          setTextSize(
+            event.target.value === "standard"
+              ? 100
+              : event.target.value === "large"
+                ? 115
+                : Number(event.target.value),
+          )
+        }
       >
         <option value="standard">Standard</option>
         <option value="large">Large</option>
+        {textSize !== 100 && textSize !== 115 && (
+          <option value={textSize}>{textSize}%</option>
+        )}
       </select>
     </label>
   );
@@ -880,7 +978,8 @@ export function ResearchProject({
       className="research-project"
       style={
         {
-          "--research-text-size": textSize === "large" ? "1.15rem" : "1rem",
+          "--research-text-size": `${textSize / 100}rem`,
+          "--research-text-scale": textSize / 100,
         } as CSSProperties
       }
     >
@@ -910,6 +1009,7 @@ export function ResearchProject({
         }}
         renderAddDialog={(close) => (
           <AddSourceDialog
+            onLoadCancel={() => close()}
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
@@ -1036,7 +1136,9 @@ export function ResearchProject({
           className={
             framed || earlyPlayback
               ? "research-source-workspace research-source-workspace--video"
-              : "research-source-workspace"
+              : source?.kind === "audio"
+                ? "research-source-workspace research-source-workspace--audio"
+                : "research-source-workspace"
           }
           aria-label="Source workspace"
         >
@@ -1074,7 +1176,7 @@ export function ResearchProject({
                 />
               )}
             </>
-          ) : (
+          ) : source?.kind !== "audio" ? (
             <div className="section-heading research-source-heading">
               <button type="button" onClick={onCloseSource}>
                 Back to Sources
@@ -1104,7 +1206,7 @@ export function ResearchProject({
               )}
               {textSizeControl}
             </div>
-          )}
+          ) : null}
           {(sourceState.error || refusedDetails) && (
             <p role="alert">
               {refusedDetails ?? sourceState.error}{" "}
@@ -1186,6 +1288,7 @@ export function ResearchProject({
             )}
           {source?.kind === "web_page" && (
             <WebPageWorkspace
+              recoveryFocus={sourceHeading}
               key={source.id}
               request={request}
               source={source}
@@ -1403,23 +1506,38 @@ export function ResearchProject({
             </>
           )}
           {source?.kind === "audio" && (
-            <AudioWorkspace
-              key={source.id}
-              request={request}
-              source={source}
-              canWrite={canWrite}
-              userId={userId}
-              refreshFromProject={refresh}
-              localSpeech={localImport}
-              file={
-                localAudio?.sourceId === source.id ? localAudio.file : undefined
-              }
-              onRelinked={(file) =>
-                setLocalAudio({ sourceId: source.id, file })
-              }
-              onSourceChange={sourceChanged}
-              onLogged={bump}
-            />
+            <Suspense fallback={<VeraLoading>Loading sound…</VeraLoading>}>
+              <AudioWorkspace
+                key={source.id}
+                onBack={onCloseSource}
+                headingRef={sourceHeading}
+                onHide={
+                  canHide
+                    ? async (signal) => {
+                        await setSourceHidden(request, source, true, signal);
+                        bump();
+                        onCloseSource();
+                      }
+                    : undefined
+                }
+                openSelection={audioTarget}
+                transcriptController={audioTranscripts}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                userId={userId}
+                refreshFromProject={refresh}
+                file={
+                  localAudio?.sourceId === source.id
+                    ? localAudio.file
+                    : undefined
+                }
+                onRelinked={(file) =>
+                  setLocalAudio({ sourceId: source.id, file })
+                }
+                onLogged={bump}
+              />
+            </Suspense>
           )}
           {source &&
             (source.kind === "image" || source.kind === "local_video") &&
@@ -1443,6 +1561,7 @@ export function ResearchProject({
                 source={source}
                 canWrite={canWrite}
                 refresh={refresh}
+                openTarget={pdfTarget}
                 recentQuote={
                   recentQuote?.projectId === projectId &&
                   recentQuote.sourceId === source.id
@@ -1450,6 +1569,10 @@ export function ResearchProject({
                     : undefined
                 }
                 onLogged={bump}
+                onRemoved={() => {
+                  bump();
+                  onCloseSource();
+                }}
                 onEdit={(quote) =>
                   openManualQuote({ sourceId: source.id, quote })
                 }
@@ -1458,7 +1581,7 @@ export function ResearchProject({
                     tab !== "sources" ||
                     item.projectId !== projectId ||
                     item.sourceId !== source.id ||
-                    item.kind !== "quote"
+                    (item.kind !== "quote" && item.kind !== "still")
                   )
                     return;
                   setLibraryTarget({ request, item });

@@ -377,8 +377,8 @@ export class SharedAdmissionGate {
       if (!validFence(state)) throw refuse();
       await durable(async () => {
         await mkdir(this.leases, { mode: 0o700 });
-        await exclusiveJson(this.stateFile, state);
-        await syncDirectory(this.root);
+        // Never half written: unreadable has to mean damaged.
+        await this.replace(state);
       });
       return state;
     });

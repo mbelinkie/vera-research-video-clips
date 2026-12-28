@@ -1,6 +1,12 @@
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import ReactDOM from "react-dom/client";
 import { z } from "zod";
 
@@ -20,6 +26,8 @@ import {
   desktopBridge,
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import { help } from "./help/help-state.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -46,6 +54,7 @@ import {
 } from "./language-service-panels.tsx";
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const recentProjectValidation = useRef<string | undefined>(undefined);
   const explicitHomeUser = useRef<string | undefined>(undefined);
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
@@ -616,6 +625,28 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  useLayoutEffect(() => {
+    if (
+      !authorization ||
+      (projectId && projectsLoaded && !projectsFailed && !activeProject)
+    )
+      help.dismiss();
+  }, [authorization, projectId, projectsLoaded, projectsFailed, activeProject]);
+  // Above Research, which goes away while Authoring is open: a transcript that
+  // has started, and the sounds waiting behind it, carry on.
+  const audioRequest = useMemo(
+    () => researchRequest({ authorization }),
+    [authorization],
+  );
+  const audioTranscripts = useAudioTranscriptController(
+    audioRequest,
+    activeProject?.id ?? "",
+    user?.id,
+    Boolean(
+      user && activeProject && activeProject.currentUserRole !== "viewer",
+    ),
+    true,
+  );
   const { scope: batchScope } = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -753,6 +784,7 @@ function App() {
   const frameHeader =
     activeProject && user && desktopBridge() && authorization ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         key={user.id}
         projectName={activeProject.name}
         projectSwitcher={{
@@ -788,6 +820,7 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
@@ -849,7 +882,7 @@ function App() {
       frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
-      {...(user ? { user } : {})}
+      {...(authorization && user ? { user } : {})}
       unreadCount={unreadActivityCount}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
@@ -870,6 +903,10 @@ function App() {
           {activeProject &&
             (destination === "videos" || destination === "clips") && (
               <ResearchProject
+                viewSettings={{
+                  size: researchTextSize,
+                  onSize: setResearchTextSize,
+                }}
                 key={JSON.stringify([
                   projectId,
                   authorization,
@@ -893,6 +930,7 @@ function App() {
                 openSingleDesktopVideo
                 desktopExportAuthorization={authorization}
                 localImport
+                audioTranscriptRunner={audioTranscripts}
                 canWrite={activeProject.currentUserRole !== "viewer"}
                 viewer={activeProject.currentUserRole === "viewer"}
                 canHide={

@@ -151,7 +151,7 @@ it("renders account-wide permission, protects the Owner, and confirms exact rost
   // Removing somebody names every project first (#944).
   runInContext(
     `fixture.roster.rows[0].removal =
-      { revision: "list-1", takeOver: ["Bridges", "Tides"], leave: ["Example"] };
+      { revision: "list-1", takeOver: [{ name: "Bridges", private: false }, { name: "Tides", private: true }], leave: [{ name: "Example", private: false }] };
      peopleEmail = "guest@example.test";`,
     context,
   );
@@ -164,7 +164,7 @@ it("renders account-wide permission, protects the Owner, and confirms exact rost
   const said = (index: number) =>
     (confirmations[index] as { text: string }).text;
   expect(said(2)).toContain(
-    "You become the owner of 2 projects: “Bridges”, “Tides”. They leave 1 project: “Example”.",
+    "You become the owner of 2 projects: “Bridges”, “Tides” (private). They leave 1 project: “Example”.",
   );
   await runInContext(
     `peopleChange("retry", { goal: "remove", target: {
@@ -177,8 +177,35 @@ it("renders account-wide permission, protects the Owner, and confirms exact rost
     removalRevision: "list-1",
   });
   expect(said(3)).toContain("“Tides”");
+  // #1114: a retry after the projects changed hands.
+  runInContext(
+    `fixture.roster.rows[0].removal =
+      { revision: "list-2", takeOver: [], takenOver: [{ name: "Bridges", private: false }, { name: "Tides", private: true }], leave: [] };`,
+    context,
+  );
+  await runInContext(
+    `peopleChange("retry", { goal: "remove", target: {
+      email: "guest@example.test", role: "viewer", operationId: "op" } })`,
+    context,
+  );
+  expect(said(4)).toContain(
+    "You have already taken over 2 projects: “Bridges”, “Tides” (private). They are in no other projects.",
+  );
+  expect(said(4)).not.toContain("They leave");
+  expect(said(4)).not.toContain("They own no projects");
   runInContext("delete fixture.roster.rows[0].removal", context);
   await runInContext('peopleChange("remove")', context);
-  expect(said(4)).toContain("refresh first");
-  expect(requests[4]).not.toHaveProperty("removalRevision");
+  expect(said(5)).toContain("refresh first");
+  expect(requests[5]).not.toHaveProperty("removalRevision");
+
+  // #1114: refreshing can't help while an invitation is waiting.
+  runInContext("fixture.roster.rows[0].pendingInvitation = true", context);
+  await runInContext('peopleChange("remove")', context);
+  expect(said(6)).toContain(
+    "They have a pending invitation to a project, so nothing is removed. That project’s Producer needs to withdraw it first.",
+  );
+  expect(said(6)).not.toContain("refresh");
+  expect(said(6)).not.toContain("This removes them");
+  expect(requests[6]).not.toHaveProperty("removalRevision");
+  runInContext("delete fixture.roster.rows[0].pendingInvitation", context);
 });

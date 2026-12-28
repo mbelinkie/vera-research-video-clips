@@ -45,12 +45,19 @@ export async function pilotApiIsOrigin(
   publicOrigin: string,
   publicPort: number,
   fetcher: ProbeFetch = fetch,
+  onFetchFailure?: (error: unknown) => void,
 ): Promise<boolean> {
+  let response: Response;
   try {
-    const response = await fetcher(
+    response = await fetcher(
       `http://127.0.0.1:${operatorPort}/__operator/diagnostics`,
       { signal: AbortSignal.timeout(2_000), redirect: "error" },
     );
+  } catch (error) {
+    onFetchFailure?.(error);
+    return false;
+  }
+  try {
     if (!response.ok) return false;
     const body = (await response.json()) as {
       publicOrigin?: unknown;

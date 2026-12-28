@@ -117,3 +117,23 @@ describe("article citation metadata", () => {
     ).toEqual(automatic("Inline publisher"));
   });
 });
+
+it("records only readable article image references without altering article text", () => {
+  const paragraph =
+    "Generated article text for a local metadata fixture. The researchers recorded their observations and checked them against their notes.";
+  const html = page("").replace(
+    "</article>",
+    '<figure><img src="/photo.jpg" alt="Field notes"><figcaption>Field notes</figcaption></figure></article>',
+  );
+  const result = extractArticle(html, base).extraction;
+  expect(result.status).toBe("ready");
+  if (result.status !== "ready") throw new Error("Expected article");
+  expect(result.text).toContain(paragraph);
+  expect(result.images).toEqual([
+    {
+      url: "https://fixture.example/photo.jpg",
+      caption: "Field notes",
+      after: expect.any(Number),
+    },
+  ]);
+});

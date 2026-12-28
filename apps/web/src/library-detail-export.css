@@ -14,10 +14,6 @@
   overflow-wrap: anywhere;
 }
 
-.library-export-review .library-export-note {
-  color: #9aa1ab;
-}
-
 .library-export-review label.library-export-confirmation {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr);

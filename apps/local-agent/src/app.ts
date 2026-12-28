@@ -106,6 +106,7 @@ import {
   MaxWebPageHtmlBytes,
   MaxAudioBytes,
   AudioAssetManifestSchema,
+  AudioSpeechTranscriptSchema,
   LocalOperationFailureSchema,
   LocalRuntimeDrainResultSchema,
   LocalRuntimeQuiescenceSchema,
@@ -131,6 +132,7 @@ import {
   type LocalExportSupervisor,
 } from "./export-supervisor.ts";
 import type { LocalRuntimeCoordinator } from "./local-runtime.ts";
+import type { LocalDesktopSetupService } from "./desktop-setup.ts";
 
 const DesktopModelPinSchema = z
   .object({
@@ -148,7 +150,14 @@ const DesktopModelPinSchema = z
 const DesktopNativeSelectionSchema = z.discriminatedUnion("target", [
   z
     .object({
-      target: z.enum(["output_root", "cache_root"]),
+      target: z.literal("output_root"),
+      path: z.string().min(1).max(4_096),
+      selectionId: z.uuid().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      target: z.literal("cache_root"),
       path: z.string().min(1).max(4_096),
     })
     .strict(),
@@ -208,6 +217,8 @@ import {
   registerLocalFileRoutes,
   type LocalFileDependencies,
 } from "./local-files.ts";
+import { requestLocalFileCloud } from "./local-files.ts";
+import { runAudioTranscriptJob } from "./audio-transcript-job.ts";
 
 import { LocalOriginalRelinkMessage } from "./export-storage-preflight.ts";
 
@@ -238,11 +249,7 @@ export interface LocalAgentDependencies {
       displayName: string;
       byteSize: number;
     }): Promise<RecommendedSetupPlan>;
-    selectRoot(input: {
-      target: "output_root" | "cache_root";
-      absolutePath: string;
-      displayName?: string;
-    }): Promise<SetupSnapshot>;
+    selectRoot: LocalDesktopSetupService["selectRoot"];
     selectTool(input: {
       target: "ffmpeg" | "ffprobe" | "yt_dlp" | "whisper_cli";
       absolutePath: string;
@@ -274,6 +281,8 @@ export interface LocalAgentDependencies {
     | "beginOperation"
     | "isDraining"
     | "beginWorkingFilesClear"
+    | "activateForRestart"
+    | "hasCommittedRestartSelection"
   >;
   authorizeRuntime?(authorization: string): Promise<void>;
   resolveClipLibrary?(input: {
@@ -792,10 +801,16 @@ export function createLocalAgent(
   if (dependencies?.audioSpeech) {
     const { cloudOrigin, transcribe } = dependencies.audioSpeech;
     const { desktopSession } = dependencies;
+    const transcribing = new Set<AbortController>();
+    app.addHook("preClose", async () => {
+      for (const job of transcribing) job.abort();
+    });
     const contexts = new WeakMap<
       FastifyRequest,
       {
         sourceId: string;
+        projectId: string;
+        authorization: string;
         sha256: string;
         durationMs: number;
         origin: "file" | "url";
@@ -862,6 +877,8 @@ export function createLocalAgent(
               );
             contexts.set(request, {
               sourceId,
+              projectId,
+              authorization,
               sha256:
                 manifest.origin.kind === "file"
                   ? manifest.origin.originalSha256
@@ -887,16 +904,72 @@ export function createLocalAgent(
             );
           const abort = new AbortController();
           const cancel = () => abort.abort();
-          reply.raw.once("close", cancel);
+          // The desktop app stops work itself, as at sign-out. A browser page
+          // goes away whenever someone opens Authoring, so there the claim
+          // keeps the work going until it is refused or this agent stops.
+          if (desktopSession) reply.raw.once("close", cancel);
+          transcribing.add(abort);
           try {
             reply.header("Cache-Control", "private, no-store");
-            return await transcribe!(
-              context.sourceId,
-              request.body,
-              context.durationMs,
-              abort.signal,
-            );
+            const bytes = request.body;
+            const path = `/api/projects/${context.projectId}/audio/${context.sourceId}/transcript`;
+            const { retry } = z
+              .object({ retry: z.enum(["true", "false"]).optional() })
+              .parse(request.query);
+            const status = await runAudioTranscriptJob({
+              cloud: (suffix, schema, signal, method, body) =>
+                requestLocalFileCloud(
+                  { cloudOrigin },
+                  fetch,
+                  context.authorization,
+                  path + suffix,
+                  schema,
+                  signal,
+                  method,
+                  body,
+                ),
+              identity: {
+                origin: context.origin,
+                audioSha256: context.sha256,
+                durationMs: context.durationMs,
+              },
+              retry: retry === "true",
+              signal: abort.signal,
+              verify: async (signal) => {
+                signal.throwIfAborted();
+                if (
+                  createHash("sha256").update(bytes).digest("hex") !==
+                  context.sha256
+                )
+                  throw new LibraryAudioSpeechError(
+                    409,
+                    "Audio no longer matches the source.",
+                  );
+              },
+              recognize: (signal) =>
+                transcribe!(
+                  context.sourceId,
+                  bytes,
+                  context.durationMs,
+                  signal,
+                ),
+            });
+            if (status.state === "ready") {
+              const ready = await requestLocalFileCloud(
+                { cloudOrigin },
+                fetch,
+                context.authorization,
+                path,
+                z.object({
+                  transcript: AudioSpeechTranscriptSchema.nullable(),
+                }),
+                abort.signal,
+              );
+              if (ready.transcript) return ready.transcript;
+            }
+            return status;
           } finally {
+            transcribing.delete(abort);
             reply.raw.off("close", cancel);
           }
         },
@@ -990,9 +1063,31 @@ export function createLocalAgent(
     app.post("/api/desktop-setup/native-selection", async (request, reply) => {
       requireDesktopNativeAction(request, dependencies);
       const body = DesktopNativeSelectionSchema.parse(request.body);
+      const setup = dependencies.desktopSetup!;
+      const runtime = dependencies.runtime;
+      if (body.target === "output_root" && runtime) {
+        const committed = () =>
+          runtime.hasCommittedRestartSelection(body.selectionId);
+        let snapshot = setup.getSnapshot();
+        if (!committed()) {
+          try {
+            snapshot = await setup.selectRoot(
+              { target: body.target, absolutePath: body.path },
+              (activate) =>
+                committed()
+                  ? setup.getSnapshot()
+                  : runtime.activateForRestart(activate, body.selectionId),
+            );
+          } catch (error) {
+            if (!committed()) throw error;
+            snapshot = setup.getSnapshot();
+          }
+        }
+        return reply.send(SetupSnapshotSchema.parse(snapshot));
+      }
       const snapshot =
         body.target === "output_root" || body.target === "cache_root"
-          ? await dependencies.desktopSetup!.selectRoot({
+          ? await setup.selectRoot({
               target: body.target,
               absolutePath: body.path,
             })
@@ -2630,6 +2725,8 @@ function localFailureMessage(
     return "Working files are busy. Try again when local work is idle.";
   if (candidateCode === "working_files_unavailable")
     return "Working-files storage is unavailable.";
+  if (candidateCode === "invalid_root" && operation === "clip_library")
+    return "The selected folder is not a canonical writable folder.";
   if (candidateCode === "local_original_relink_required") {
     return LocalOriginalRelinkMessage;
   }

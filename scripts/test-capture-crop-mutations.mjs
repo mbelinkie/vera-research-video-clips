@@ -130,8 +130,8 @@ const cases = [
   [
     "initial transaction check before output storage",
     catalog,
-    "await validateCapture(tx);\n      return replay(tx);",
-    "return replay(tx);",
+    "await validateCapture(tx);\n      const saved = await replay(tx);",
+    "const saved = await replay(tx);",
     "api",
   ],
   [

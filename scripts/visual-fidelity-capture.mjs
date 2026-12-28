@@ -2064,6 +2064,9 @@ export const APP_STATE_OPENERS = {
               activeComponents: [],
             };
           },
+          async chooseSetupTarget() {
+            return this.getSetup();
+          },
           async getReadiness() {
             return {
               schemaVersion: 1,
@@ -2174,8 +2177,8 @@ export const APP_STATE_OPENERS = {
       .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
   },
-  // The design's audio source, the Ortiz interview (r14 #card-audio, RS-DF-18,
-  // #261), open in Sources with its waveform and the selection card shown.
+  // The Ortiz interview, open in the approved Sound workspace (#1006).
+  // Wait for the live logging form, not the retired r14 selection card.
   "source-audio": async (page, app) => {
     await openSources(page, app);
     await page
@@ -2183,7 +2186,7 @@ export const APP_STATE_OPENERS = {
       .click();
     await page
       .getByRole("region", { name: "Audio workspace" })
-      .locator("#card-audio")
+      .locator(".audio-form")
       .waitFor(APP_WAIT);
   },
   // The design's still S-0003 open in Library (r14 jump detail-still): the

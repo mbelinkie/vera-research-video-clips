@@ -70,6 +70,7 @@ function createFixture(
     missingDocumentId?: boolean;
     documentType?: string;
     rejectDocumentType?: boolean;
+    toolbarSelection?: string;
   } = {},
 ) {
   const runtimeOnMessage = event();
@@ -184,6 +185,7 @@ function createFixture(
       onRemoved: tabsOnRemoved,
     },
     windows: {
+      update: vi.fn(async () => undefined),
       create: vi.fn(async ({ url }: { url: string }) => {
         const tab = {
           id: nextConfirmationTabId++,
@@ -199,6 +201,16 @@ function createFixture(
       executeScript: vi.fn(async (input: { func?: Function }) => {
         if (input.func) {
           if (options.rejectDocumentType) throw new Error("Restricted viewer");
+          if (input.func.toString().includes("getSelection"))
+            return [
+              {
+                frameId: 0,
+                result: {
+                  title: "Fixture article",
+                  selection: options.toolbarSelection ?? "",
+                },
+              },
+            ];
           return [{ frameId: 0, result: options.documentType ?? "text/html" }];
         }
         return options.missingDocumentId
@@ -214,6 +226,7 @@ function createFixture(
     commands: { onCommand: event() },
     storage: {
       local: {
+        setAccessLevel: vi.fn(async () => undefined),
         set: vi.fn(async () => undefined),
         get: vi.fn(async () => ({})),
       },
@@ -521,6 +534,70 @@ describe("PDF capture", () => {
       ).toEqual({ ok: true, pdf: false });
     },
   );
+});
+
+describe("toolbar state", () => {
+  it.each([
+    { url: source.url, toolbarSelection: "", kind: "page" },
+    { url: source.url, toolbarSelection: "Exact quote", kind: "quote" },
+    {
+      url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      toolbarSelection: "",
+      kind: "youtube",
+    },
+    { url: "chrome://settings/", toolbarSelection: "", kind: "restricted" },
+    { url: "file:///test.pdf", toolbarSelection: "", kind: "local-pdf" },
+  ])(
+    "classifies $kind without capturing",
+    async ({ url, toolbarSelection, kind }) => {
+      const fixture = createFixture({
+        activeTab: { ...source, url },
+        toolbarSelection,
+      });
+      await loadWorker(fixture.chrome);
+      const message = { type: "vera.capture.toolbar-state" };
+      expect(
+        await runtimeMessage(fixture, message, {
+          url: fixture.chrome.runtime.getURL("popup.html"),
+        }),
+      ).toMatchObject({ ok: true, kind });
+      expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+      expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
+      expect(
+        await runtimeMessage(fixture, message, { url: source.url }),
+      ).toEqual({ ok: false });
+    },
+  );
+  it("does not offer dead buttons on an HTTP page Chrome refuses to read", async () => {
+    const fixture = createFixture({ rejectDocumentType: true });
+    await loadWorker(fixture.chrome);
+    expect(
+      await runtimeMessage(
+        fixture,
+        { type: "vera.capture.toolbar-state" },
+        { url: fixture.chrome.runtime.getURL("popup.html") },
+      ),
+    ).toEqual({ ok: true, kind: "restricted" });
+  });
+  it("opens the ordinary verified YouTube capture in moment mode", async () => {
+    const fixture = createFixture({
+      activeTab: {
+        ...source,
+        url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      },
+    });
+    await loadWorker(fixture.chrome);
+    const result = await runtimeMessage(
+      fixture,
+      { type: "vera.capture.start", kind: "youtube-moment" },
+      { url: fixture.chrome.runtime.getURL("popup.html") },
+    );
+    expect(result.ok).toBe(true);
+    expect(await readDraft(fixture, result, 100)).toMatchObject({
+      kind: "youtube",
+      initialMoment: true,
+    });
+  });
 });
 
 describe("capture worker", () => {
@@ -1024,5 +1101,162 @@ describe("capture worker", () => {
     );
     expect(capture.kind).toBe("audio");
     expect(fixture.chrome.action.setBadgeText).toHaveBeenCalled();
+  });
+});
+
+it("allows picture retry only from the bound confirmation tab for the original active source", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const start = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.start", kind: "page" },
+    { url: fixture.chrome.runtime.getURL("popup.html") },
+  );
+  expect(start.ok).toBe(true);
+  const url = fixture.chrome.runtime.getURL("confirm.html#" + start.requestId);
+  await readDraft(fixture, start, 100);
+  const message = {
+    type: "vera.capture.repair-pictures",
+    requestId: start.requestId,
+  };
+  expect(
+    await runtimeMessage(fixture, message, {
+      url,
+      frameId: 0,
+      tab: { id: 101 },
+      documentId: "doc-1",
+    }),
+  ).toMatchObject({ ok: false });
+  const sender = { url, frameId: 0, tab: { id: 100 }, documentId: "doc-1" };
+  const repaired = await runtimeMessage(fixture, message, sender);
+  expect(repaired).toMatchObject({
+    ok: true,
+    payload: { kind: "page", url: "https://example.test/article?story=7" },
+  });
+  fixture.setActiveTab({ ...source, id: 8 });
+  fixture.chrome.windows.update.mockClear();
+  fixture.chrome.tabs.captureVisibleTab.mockClear();
+  expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
+    ok: false,
+  });
+  // Refusal must precede focusing the source window or reading any pixels.
+  expect(fixture.chrome.windows.update).not.toHaveBeenCalled();
+  expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+});
+
+it("retains a failed action through worker restart but refuses another tab and clears a successful retry", async () => {
+  const sessionStore: Record<string, unknown> = {};
+  const first = createFixture({
+    sessionStore,
+    onContent: (_tab, message) => {
+      if (message.type === "vera.capture.still")
+        return { ok: true, value: { error: "The image could not be copied" } };
+    },
+  });
+  await loadWorker(first.chrome);
+  const popup = { url: first.chrome.runtime.getURL("popup.html") };
+  expect(
+    await runtimeMessage(
+      first,
+      { type: "vera.capture.start", kind: "still" },
+      popup,
+    ),
+  ).toMatchObject({ ok: false });
+  expect(JSON.stringify(sessionStore)).not.toContain("authToken");
+  const second = createFixture({ sessionStore });
+  await loadWorker(second.chrome);
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ retryable: true });
+  second.setActiveTab({ ...source, id: 8 });
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: false });
+  expect(second.chrome.windows.create).not.toHaveBeenCalled();
+  second.setActiveTab({ ...source, url: "https://example.test/other" });
+  second.chrome.tabs.get.mockClear();
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: false });
+  expect(second.chrome.tabs.get).not.toHaveBeenCalled();
+  second.setActiveTab(source);
+  second.chrome.storage.local.get.mockImplementation(async (key: string) =>
+    key === "connection"
+      ? { connection: { origin: "https://vera.example", key: "different" } }
+      : {},
+  );
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: false });
+  expect(second.chrome.windows.create).not.toHaveBeenCalled();
+  second.chrome.storage.local.get.mockImplementation(async () => ({}));
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.retry" }, popup),
+  ).toMatchObject({ ok: true });
+  expect(second.chrome.windows.create).toHaveBeenCalledOnce();
+  expect(
+    await runtimeMessage(second, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ retryable: false });
+});
+
+it("reads and saves the tab in the toolbar menu's own window, not the last window in front", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+  for (const message of [
+    { type: "vera.capture.toolbar-state", windowId: 42 },
+    { type: "vera.capture.start", kind: "page", windowId: 42 },
+  ]) {
+    fixture.chrome.tabs.query.mockClear();
+    expect(await runtimeMessage(fixture, message, popup)).toMatchObject({
+      ok: true,
+    });
+    expect(fixture.chrome.tabs.query.mock.calls[0]).toEqual([
+      { active: true, windowId: 42 },
+    ]);
+  }
+});
+
+it("names the right-click actions as the menu's buttons do", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const { create, removeAll } = fixture.chrome.contextMenus;
+  create.mockClear();
+  removeAll.mock.calls.at(-1)?.[0]?.();
+  expect(
+    new Set(create.mock.calls.map(([{ title }]: [{ title: string }]) => title)),
+  ).toEqual(
+    new Set([
+      "Log quote",
+      "Save page",
+      "Save still",
+      "Save audio",
+      "Save this moment",
+      "Save whole video",
+    ]),
+  );
+});
+
+it("clears the warning badge once the failure has been seen", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  fixture.chrome.action.setBadgeText.mockClear();
+  await runtimeMessage(
+    fixture,
+    { type: "vera.capture.status" },
+    { url: fixture.chrome.runtime.getURL("popup.html") },
+  );
+  expect(fixture.chrome.action.setBadgeText).toHaveBeenCalledWith({ text: "" });
+});
+
+it("starts a quote from its shortcut on a page that is already saved or not", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  fixture.chrome.commands.onCommand.dispatch("log-quote");
+  await vi.waitFor(() =>
+    expect(fixture.chrome.windows.create).toHaveBeenCalledOnce(),
+  );
+  expect(fixture.chrome.tabs.sendMessage).toHaveBeenCalledWith(source.id, {
+    type: "vera.capture.prepare-quote",
   });
 });

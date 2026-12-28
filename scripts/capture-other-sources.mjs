@@ -210,11 +210,11 @@ const walkthroughs = {
     await open(page, app, "audio", desktop);
     const form = page.locator("form.audio-form");
     await page.getByRole("button", { name: "Play selection" }).waitFor(WAIT);
-    await form.getByLabel("Selection name").fill("Cooling centre hours");
-    await form.getByLabel("In (seconds)").fill("2");
-    await form.getByLabel("Out (seconds)").fill("5.5");
-    await form.getByLabel("Selection role").selectOption("speech");
-    await form.getByLabel("Topics (comma-separated)").fill("Canopy");
+    await form.getByLabel("Name").fill("Cooling centre hours");
+    await form.getByLabel("In", { exact: true }).fill("2");
+    await form.getByLabel("Out", { exact: true }).fill("5.5");
+    await absent(form.getByLabel("Selection role"));
+    await form.getByLabel("Topics").fill("Canopy");
     await page.getByRole("button", { name: "Play selection" }).click();
     await page.waitForFunction(
       () => document.querySelector("audio")?.currentTime >= 2,
@@ -222,13 +222,13 @@ const walkthroughs = {
       { timeout: 10_000 },
     );
     await snap("audio-draft");
-    await form.getByRole("button", { name: "Save selection" }).click();
+    await form.getByRole("button", { name: "Log clip · C" }).click();
     const saved = page.getByRole("region", { name: "Saved audio selections" });
     await visible(saved.getByRole("button", { name: "Cooling centre hours" }));
     await page.reload();
     await open(page, app, "audio", desktop);
     await visible(saved.getByRole("button", { name: "Cooling centre hours" }));
-    await visible(saved.getByText(/0:02.*0:05\.5.*Speech/));
+    await visible(saved.getByText(/0:02.*0:05\.5/));
     const detail = await openLibraryItem(page, /Cooling centre hours/);
     await visible(detail.getByText("Canopy"));
     await snap("audio-library");
@@ -471,9 +471,8 @@ const walkthroughs = {
   },
   failed: async ({ page, app, desktop, snap }) => {
     await open(page, app, "failed", desktop);
-    const tip = page.getByRole("tooltip");
-    await page.getByRole("button", { name: "Try reading it again" }).hover();
-    await visible(tip);
+    const retry = page.getByRole("button", { name: "Try reading it again" });
+    await expect(retry).toBeEnabled();
     await snap("failed-tip");
     const why = page.locator('[data-f="why"]');
     await why.click();
@@ -508,7 +507,9 @@ const walkthroughs = {
     assert.equal(await search.inputValue(), "", "Escape clears the search");
     const images = page.locator('[data-f="showimgs"]');
     await images.click({ force: true });
-    assert.equal(await images.isChecked(), false, "Show images stays off");
+    assert.equal(await images.isChecked(), true, "Show images toggles on");
+    await images.click();
+    assert.equal(await images.isChecked(), false, "Show images toggles off");
     const text = page.locator('[data-text="1"]');
     await text.focus();
     for (let n = 0; n < 4; n++) await page.keyboard.press("Shift+ArrowRight");

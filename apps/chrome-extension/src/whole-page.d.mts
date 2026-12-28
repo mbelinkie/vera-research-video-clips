@@ -1,4 +1,20 @@
-export const WORDS: Record<string, [string, string]>;
+import type { Holder } from "./held-page.mjs";
+
+export const WORDS: Record<
+  | "saving"
+  | "sending"
+  | "ready"
+  | "saved"
+  | "switched"
+  | "changed"
+  | "again"
+  | "zoomed"
+  | "mismatch"
+  | "failed"
+  | "unsent"
+  | "refused",
+  [string, string]
+>;
 export const PARTS: [string, string, string][];
 export type Target = {
   tabId: number;
@@ -19,6 +35,7 @@ export class WholePage {
         key: string,
       ) => Promise<unknown>;
       pause?: (ms: number) => Promise<unknown>;
+      held?: Holder;
     },
   );
   result: unknown;
@@ -30,4 +47,9 @@ export class WholePage {
     captureId?: string;
   }): void;
   whenSaved(close: () => void): void;
+  report(words: [string, string]): boolean;
+  stopKeepingQuick(): Promise<void>;
+  keepPart(): Promise<boolean>;
+  capturing?: boolean;
+  opened?: { release(): Promise<void> };
 }

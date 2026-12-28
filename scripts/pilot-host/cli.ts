@@ -111,7 +111,6 @@ import {
 } from "./update.ts";
 
 import {
-  activateShared,
   assertPasswordsAreChecked,
   recoverShared,
   sharedBackup,
@@ -127,6 +126,7 @@ import {
   type LostInput,
   type LostReport,
 } from "./shared-lost.ts";
+import { activateShared } from "./shared-opening.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
@@ -1320,7 +1320,7 @@ const RESTORE_EFFECTS =
 const warnUnknownAccounts = (ids: readonly string[]) => {
   if (ids.length)
     process.stderr.write(
-      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then disable the others in Cognito and reconcile VERA admission.\n`,
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back or is still in another project. Then disable the others in Cognito and reconcile VERA admission.\n`,
     );
 };
 
@@ -1522,7 +1522,7 @@ export async function main(argv: string[]): Promise<number> {
       // Speech tools inherit this, so the website stays responsive beside them.
       setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
-      const ready = async () => {
+      const allowedToClaim = async () => {
         await assertNoPendingUpdate(settings.home);
         // In shared mode prepareStart has already matched release and folder.
         const release = isShared(loaded)
@@ -1535,8 +1535,7 @@ export async function main(argv: string[]): Promise<number> {
         );
         return (
           !pending &&
-          (await pilotPermission(settings.home, "worker")) === "allowed" &&
-          (await exactOrigin(env))
+          (await pilotPermission(settings.home, "worker")) === "allowed"
         );
       };
       const infrastructure = isShared(loaded)
@@ -1551,7 +1550,7 @@ export async function main(argv: string[]): Promise<number> {
           config,
           settings.producerSubject,
           settings.home,
-          ready,
+          allowedToClaim,
           infrastructure,
         );
       } catch {

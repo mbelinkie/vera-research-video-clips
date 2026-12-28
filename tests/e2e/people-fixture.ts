@@ -29,3 +29,13 @@ export const members632Codes = [
   "producer632",
   "editor632",
 ] as const;
+
+// The settings matrix exercises the real invitation rate limit independently.
+export const settings735Codes = {
+  owner: "settings735owner",
+  administrator: "settings735producer",
+  editor: "settings735editor",
+  researcher: "settings735researcher",
+  viewer: "settings735viewer",
+  invitee: "settings735invitee",
+} as const;

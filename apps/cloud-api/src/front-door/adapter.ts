@@ -22,11 +22,12 @@ import type {
 } from "../browser-auth/routes.ts";
 import { isResearchPageFile } from "./web-app.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
+import type { PublicClientKey } from "../public-client-limit.ts";
+import { isSavedPageDownload } from "../saved-pages.ts";
 import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
   isLookup,
   matchAuthoringAddress,
-  type AuthoringAddressKind,
   type MatchedAddress,
 } from "./addresses.ts";
 import { isAuthoringGated } from "./gate.ts";
@@ -142,13 +143,21 @@ const researchOriginals = new Set([
 
 /**
  * Takes a running place before the request reaches the maintenance lock.
- * Memory and the verified Access identity tell us whom to count, never who
- * may enter. The same places serve Research and Authoring (#890, #1052).
+ * Memory, the network address and a legacy Access identity tell us whom to
+ * count, never who may enter. The same places serve Research and Authoring (#890, #1052).
  */
 export function authoringPlaces(
   usage: UsageControl,
   sessions: Pick<FrontDoorSessions, "known"> | undefined,
-  { authoring, shared }: { authoring: boolean; shared: boolean },
+  {
+    authoring,
+    shared,
+    publicClientKey,
+  }: {
+    authoring: boolean;
+    shared: boolean;
+    publicClientKey?: PublicClientKey | undefined;
+  },
 ) {
   const place = (request: FastifyRequest) => {
     const route = request.routeOptions.url ?? "";
@@ -170,11 +179,23 @@ export function authoringPlaces(
     const known = sessions?.known(request);
     const access = shared && !known ? accessIdentity(request) : undefined;
     if (access) return { person: `access:${access}`, scope: "access" } as const;
+    // The public site has no Access identity, so strangers share by network.
+    // A paired Chrome signs in with its own key later and saves for longer, so
+    // it gets a person's places and can't hold up the sign-in page.
+    if (shared && !known && publicClientKey)
+      return {
+        person: publicClientKey(request),
+        scope:
+          route.startsWith("/extension/v1/") && route !== "/extension/v1/pair"
+            ? "person"
+            : "access",
+      } as const;
 
     const read = request.method === "GET" || request.method === "HEAD";
     const download =
       read &&
-      (researchDownloads.has(route) ||
+      (isSavedPageDownload(request) ||
+        researchDownloads.has(route) ||
         (researchOriginals.has(route) &&
           (request.params as { role: string }).role === "original"));
     const researchRoute =
@@ -302,8 +323,18 @@ const csrfMatches = (request: FastifyRequest, expected: string) => {
 };
 
 /** Reads never extend a session by themselves when the page makes them unasked. */
-const countsAsActivity = (kind: AuthoringAddressKind, target: string) =>
-  kind === "page" || (kind === "data" && !/\/access(?:\?|$)/u.test(target));
+const countsAsActivity = (
+  method: string,
+  { kind, path, project }: MatchedAddress,
+  target: string,
+) =>
+  kind === "page" ||
+  (kind === "data" &&
+    !/\/access(?:\?|$)/u.test(target) &&
+    !(
+      method === "GET" &&
+      path === `/authoring/projects/${project}/contributions`
+    ));
 
 async function wholeBody(request: FastifyRequest): Promise<Buffer> {
   const parts: Buffer[] = [];
@@ -456,7 +487,8 @@ export function registerAuthoringFrontDoor(
         "authoring_not_available",
         "Authoring is not available here yet.",
       );
-    const address = matchAuthoringAddress(method, request.raw.url ?? "");
+    const target = request.raw.url ?? "";
+    const address = matchAuthoringAddress(method, target);
     if (!address || (address.kind === "live") !== Boolean(upgrade))
       throw notFound();
     const { origin } = request.headers;
@@ -494,7 +526,7 @@ export function registerAuthoringFrontDoor(
         bytes: Number(request.headers["content-length"] ?? 0),
       });
     }
-    if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
+    if (countsAsActivity(method, address, target)) session.active();
     return { ...address, known: session, session };
   }
 

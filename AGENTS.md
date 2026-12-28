@@ -4,8 +4,7 @@ Read `PROJECT_GUIDE.md` for how this project is built and verified.
 
 ## Supervised implementation
 
-Follow [VERA’s shared division of labor](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/SUPERVISED_ZODEX.md) before assignment or takeover.
-Prefer Zodex for bounded implementation including design fidelity. Check claims and live PRs first. Claude or Codex settles open technical decisions. Zodex owns tests, evidence and review fixes. Claude reviews independently, using fresh Opus for full design work or high risk. Keep Mac and Producer acceptance open until verified. Record a handoff before changing builders.
+Read [VERA’s shared plan](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/SUPERVISED_ZODEX.md) before choosing, starting or taking over work. It says who takes which tickets and who reviews. On Matthew's Mac, run `python3 ~/.local/share/vera/plan/plan.py`; the page explains how to open it anywhere else. If you can't, do only the ticket you were given.
 
 ## Issue policy
 

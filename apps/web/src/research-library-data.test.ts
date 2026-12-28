@@ -6,13 +6,18 @@ import {
 } from "@research-video/contracts";
 import {
   createResearchSource,
-  deleteLibraryQuote,
+  deleteLibraryItem,
   jsonWrite,
   catalogPageReader,
+  catalogPageWithRecoveryReader,
+  lastMatchingLibraryPage,
+  researchPageSize,
   listAllItems,
   readSourceSnapshot,
   readItemSnapshot,
   catalogDetailReader,
+  keptItemReason,
+  ResearchRequestError,
   ResearchScopeError,
   listSources,
   readItemCount,
@@ -236,6 +241,275 @@ describe("scoped paginated reads", () => {
     );
   });
 
+  const matchingIdentities = (count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const { id, projectId, sourceId, version, createdAt, createdBy } =
+        makeItem(index);
+      return {
+        id,
+        projectId,
+        sourceId,
+        version,
+        createdAt,
+        createdBy,
+        hidden: true,
+      };
+    });
+
+  const recoveryScope = {};
+
+  it.each([
+    [1, 0, 0],
+    [1, researchPageSize, 0],
+    [2, researchPageSize * 2, 1],
+    [2, researchPageSize + 1, 1],
+    [3, 1, 0],
+    [1, researchPageSize + 1, undefined],
+    [0, 0, undefined],
+  ] as const)(
+    "only retreats from page %i with %i matches",
+    (page, count, expected) => {
+      expect(lastMatchingLibraryPage(page, count)).toBe(expected);
+    },
+  );
+
+  it.each([
+    [1, 0, 0],
+    [1, researchPageSize, 0],
+    [3, researchPageSize - 1, 0],
+    [2, researchPageSize + 1, 1],
+    [1, researchPageSize + 1, undefined],
+  ] as const)(
+    "reads exact matching identities for empty page %i with %i matches",
+    async (page, count, expected) => {
+      const filter = new URLSearchParams({
+        limit: String(researchPageSize),
+        offset: String(page * researchPageSize),
+        sort: "old",
+        hidden: "only",
+        kind: "quote",
+        topic: "Evidence & notes",
+        q: "some needle",
+        logger: source.id,
+        sourceId: source.id,
+        exportStatus: "exported",
+        updatedSince: "2026-12-01T00:00:00.000Z",
+      });
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json([]))
+        .mockResolvedValueOnce(Response.json(matchingIdentities(count)));
+      const read = catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        filter.toString(),
+        false,
+        () => recoveryScope,
+        page,
+      );
+      expect(await read(signal)).toEqual(
+        expected === undefined
+          ? { rows: [] }
+          : { rows: [], recoveryPage: expected, recoveryScope },
+      );
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenNthCalledWith(
+        1,
+        `/api/projects/${projectId}/items?${filter}&includePages=true&known=`,
+        { signal },
+        undefined,
+      );
+      expect(request).toHaveBeenNthCalledWith(
+        2,
+        `/api/projects/${projectId}/items/snapshot?sort=old&hidden=only&kind=quote&topic=Evidence+%26+notes&q=some+needle&logger=${source.id}&sourceId=${source.id}&exportStatus=exported&updatedSince=2026-12-01T00%3A00%3A00.000Z&includePages=true`,
+        { signal },
+        undefined,
+      );
+    },
+  );
+
+  it.each([
+    [false, true, 0],
+    [false, false, 1],
+    [true, true, 1],
+  ] as const)(
+    "does not probe excluded empty pages (sources=%s, recovery=%s, page=%i)",
+    async (sources, recover, page) => {
+      const request = vi.fn(async () => Response.json([]));
+      const read = catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        `limit=${researchPageSize}&offset=${page * researchPageSize}`,
+        sources,
+        () => (recover ? recoveryScope : undefined),
+        page,
+      );
+      expect(await read(signal)).toEqual({ rows: [] });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps healthy nonfirst pages and their known-revision cache", async () => {
+    const row = makeItem(researchPageSize);
+    const identity = { id: row.id, projectId, revision: "a".repeat(32) };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ ...identity, row }]))
+      .mockResolvedValueOnce(Response.json([identity]));
+    const filter = `limit=${researchPageSize}&offset=${researchPageSize}&hidden=exclude`;
+    const read = catalogPageWithRecoveryReader(
+      request,
+      projectId,
+      filter,
+      false,
+      () => recoveryScope,
+      1,
+    );
+    expect(await read(signal)).toEqual({ rows: [row] });
+    expect(await read(signal)).toEqual({ rows: [row] });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      `/api/projects/${projectId}/items?${filter}&includePages=true&known=${identity.revision}`,
+      { signal },
+      undefined,
+    );
+  });
+
+  it("re-probes a contradictory empty page on the next read", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(
+        Response.json(matchingIdentities(researchPageSize + 1)),
+      )
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(
+        Response.json(matchingIdentities(researchPageSize)),
+      );
+    const read = catalogPageWithRecoveryReader(
+      request,
+      projectId,
+      `offset=${researchPageSize}`,
+      false,
+      () => recoveryScope,
+      1,
+    );
+    expect(await read(signal)).toEqual({ rows: [] });
+    expect(await read(signal)).toEqual({
+      rows: [],
+      recoveryPage: 0,
+      recoveryScope,
+    });
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([401, 403, 404, 503])(
+    "propagates page and snapshot HTTP %i instead of returning a hint",
+    async (status) => {
+      for (const failSnapshot of [false, true]) {
+        const request = vi.fn();
+        if (failSnapshot) request.mockResolvedValueOnce(Response.json([]));
+        request.mockResolvedValueOnce(Response.json({}, { status }));
+        const read = catalogPageWithRecoveryReader(
+          request,
+          projectId,
+          `offset=${researchPageSize}`,
+          false,
+          () => recoveryScope,
+          1,
+        );
+        await expect(read(signal)).rejects.toMatchObject({ status });
+        expect(request).toHaveBeenCalledTimes(failSnapshot ? 2 : 1);
+      }
+    },
+  );
+
+  it("rejects invalid or foreign matching identities instead of retreating", async () => {
+    const identity = matchingIdentities(1)[0]!;
+    for (const rows of [
+      [{ ...identity, projectId: source.id }],
+      [{ ...identity, sourceId: projectId }],
+      [identity, identity],
+    ]) {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json([]))
+        .mockResolvedValueOnce(Response.json(rows));
+      const read = catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        `offset=${researchPageSize}&sourceId=${source.id}`,
+        false,
+        () => recoveryScope,
+        1,
+      );
+      await expect(read(signal)).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json([{}]));
+    await expect(
+      catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        `offset=${researchPageSize}`,
+        false,
+        () => recoveryScope,
+        1,
+      )(signal),
+    ).rejects.toThrow();
+  });
+
+  it.each([1, 2])(
+    "aborts when request %i ignores cancellation",
+    async (abortAt) => {
+      const controller = new AbortController();
+      const request = vi.fn(async () => {
+        if (request.mock.calls.length === abortAt) controller.abort();
+        return Response.json(
+          request.mock.calls.length === 1 ? [] : matchingIdentities(1),
+        );
+      });
+      const read = catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        `offset=${researchPageSize}`,
+        false,
+        () => recoveryScope,
+        1,
+      );
+      await expect(read(controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(request).toHaveBeenCalledTimes(abortAt);
+    },
+  );
+
+  it.each([1, 2])(
+    "drops a recovery hint after eligibility changes during request %i",
+    async (changeAt) => {
+      let scope: object | undefined = recoveryScope;
+      const request = vi.fn(async () => {
+        if (request.mock.calls.length === changeAt) scope = {};
+        return Response.json(
+          request.mock.calls.length === 1 ? [] : matchingIdentities(1),
+        );
+      });
+      const read = catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        `offset=${researchPageSize}`,
+        false,
+        () => scope,
+        1,
+      );
+      expect(await read(signal)).toEqual({ rows: [] });
+      expect(request).toHaveBeenCalledTimes(changeAt);
+    },
+  );
+
   it("pins detail only to the exact project and record requested", async () => {
     const item = makeItem(1);
     const request = vi.fn(async () => Response.json(item));
@@ -421,7 +695,7 @@ describe("Library quote deletion", () => {
     const request = vi
       .fn()
       .mockResolvedValue(new Response(null, { status: 204 }));
-    await deleteLibraryQuote(request, quote, signal);
+    await deleteLibraryItem(request, quote, signal);
     expect(request).toHaveBeenCalledWith(
       `/api/projects/${projectId}/items/${quote.id}`,
       {
@@ -433,8 +707,8 @@ describe("Library quote deletion", () => {
       undefined,
     );
     request.mockResolvedValue(new Response(null, { status: 200 }));
-    await expect(deleteLibraryQuote(request, quote, signal)).rejects.toThrow(
-      "Unexpected quote deletion status",
+    await expect(deleteLibraryItem(request, quote, signal)).rejects.toThrow(
+      "Unexpected item deletion status",
     );
     request.mockResolvedValue(
       Response.json(
@@ -449,24 +723,37 @@ describe("Library quote deletion", () => {
       ),
     );
     await expect(
-      deleteLibraryQuote(request, quote, signal),
+      deleteLibraryItem(request, quote, signal),
     ).rejects.toMatchObject({ status: 409 });
   });
 
-  it("never sends a delete for another item kind or an already aborted intent", async () => {
-    const request = vi.fn();
-    const clip = LibraryItemSchema.parse({
-      ...quote,
-      kind: "clip",
-      content: { startMs: 0, endMs: 1000 },
-    });
-    await expect(deleteLibraryQuote(request, clip, signal)).rejects.toThrow(
-      "Only quotes",
-    );
+  it("sends the same delete for a clip, still or audio item, and nothing once aborted (#1058)", async () => {
+    const request = vi
+      .fn()
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    for (const [kind, content] of [
+      ["clip", { startMs: 0, endMs: 1000 }],
+      ["still", {}],
+      ["audio", { startMs: 0, endMs: 1000 }],
+    ] as const) {
+      const item = LibraryItemSchema.parse({ ...quote, kind, content });
+      await deleteLibraryItem(request, item, signal);
+    }
+    expect(request).toHaveBeenCalledTimes(3);
     await expect(
-      deleteLibraryQuote(request, quote, AbortSignal.abort()),
+      deleteLibraryItem(request, quote, AbortSignal.abort()),
     ).rejects.toThrow();
-    expect(request).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("says why an item was kept only when hiding it would still work (#1058)", () => {
+    const why = (code: string, status = 409) =>
+      keptItemReason(new ResearchRequestError(status, "Server", code), "clip");
+    expect(why("library_item_in_use")).toContain("A script uses this clip");
+    expect(why("library_item_exported")).toContain("has been exported");
+    expect(why("library_item_use_unknown", 503)).toContain("couldn’t check");
+    expect(why("conflict")).toBeUndefined();
+    expect(keptItemReason(new Error("Offline"), "clip")).toBeUndefined();
   });
 });
 

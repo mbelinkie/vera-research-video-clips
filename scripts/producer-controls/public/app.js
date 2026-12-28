@@ -1379,22 +1379,31 @@ async function peopleRequest(input) {
 
 /** Everything an account removal does, by name, before it is confirmed. */
 function removalEffect(row) {
-  const list = (names) =>
-    (names.length === 1 ? "1 project: " : names.length + " projects: ") +
-    names.map((name) => "“" + name + "”").join(", ") +
+  const list = (projects) =>
+    (projects.length === 1 ? "1 project: " : projects.length + " projects: ") +
+    projects
+      .map((p) => "“" + p.name + "”" + (p.private ? " (private)" : ""))
+      .join(", ") +
     ".";
   const ends =
     "This removes them from VERA: sign-in is disabled, they can no longer start projects. Projects and research stay.";
+  if (row?.pendingInvitation)
+    return "They have a pending invitation to a project, so nothing is removed. That project’s Producer needs to withdraw it first.";
   if (!row?.removal)
     return (
       ends +
       " VERA couldn’t list any projects for this person. If they have some, nothing is removed: refresh first."
     );
-  const { takeOver, leave } = row.removal;
+  const { takeOver, takenOver = [], leave } = row.removal;
   return [
-    takeOver.length
-      ? "You become the owner of " + list(takeOver)
-      : "They own no projects.",
+    ...(takenOver.length
+      ? ["You have already taken over " + list(takenOver)]
+      : []),
+    ...(takeOver.length
+      ? ["You become the owner of " + list(takeOver)]
+      : takenOver.length
+        ? []
+        : ["They own no projects."]),
     leave.length
       ? "They leave " + list(leave)
       : "They are in no other projects.",

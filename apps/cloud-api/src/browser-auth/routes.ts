@@ -79,6 +79,7 @@ export interface FrontDoorSessions {
 }
 
 export interface BrowserAuth {
+  readonly discordSignInEnabled: boolean;
   frontDoor: FrontDoorSessions;
   routes(
     app: FastifyInstance,
@@ -361,6 +362,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     return { logoutUrl: provider?.logoutUrl() ?? options.publicOrigin + "/" };
   };
   return {
+    discordSignInEnabled: Boolean(options.discordProvider),
     frontDoor: {
       origin: options.publicOrigin,
       macOnly: false,
@@ -911,12 +913,31 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       app.get("/api/session", async (request, reply) => {
         reply.header("cache-control", "no-store");
         // Background status checks must not turn an idle session into an immortal one.
+        const capability = options.discordProvider
+          ? { discordSignInEnabled: true as const }
+          : {};
+        const signedOut = {
+          authenticated: false,
+          registered: false,
+          ...capability,
+        };
         const session = await admittedSession(request, false);
-        if (!session) return { authenticated: false, registered: false };
+        if (!session) return signedOut;
         const user = await sessionUser(session);
-        if (session.tokens.provider === "discord" && !user)
-          return { authenticated: false, registered: false };
-        return {
+        if (session.tokens.provider === "discord" && !user) return signedOut;
+        let ownSignInMethods;
+        if (options.discordProvider && user) {
+          const id = cookieId(request)!;
+          ownSignInMethods = await options.catalog.readOwnSignInMethods(
+            { userId: user.id, externalSubject: session.subject },
+            session.admissionGeneration,
+            digestSecret(id),
+          );
+          if (!ownSignInMethods) return signedOut;
+        }
+        const projection = {
+          ...capability,
+          ...(ownSignInMethods ? { ownSignInMethods } : {}),
           authenticated: true,
           registered: Boolean(user),
           user: user ? { id: user.id, displayName: user.displayName } : null,
@@ -941,6 +962,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               }
             : {}),
         };
+        // The read and other projections may have awaited storage. Do not
+        // publish own methods after logout, expiry or admission replacement.
+        if (
+          ownSignInMethods &&
+          (await admittedSession(request, false)) !== session
+        )
+          return signedOut;
+        return projection;
       });
       if (downtime) {
         app.put("/api/planned-downtime", async (request) =>

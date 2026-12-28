@@ -108,6 +108,11 @@ async function fixture(others: string[] = []) {
     claim,
     keep,
     advance: (ms: number) => (clock += ms),
+    move: async (command: "archive" | "restore") =>
+      catalog.changeProjectState(worker, project.id, command, {
+        expectedVersion: (await catalog.getProject(worker, project.id)).version,
+        idempotencyKey: randomUUID(),
+      }),
     status: () =>
       catalog.getVideoTranslationStatus(worker, project.id, videoId),
     start: () => catalog.startVideoTranslation(worker, project.id, videoId),
@@ -190,12 +195,160 @@ describe("a foreign video's kept original", () => {
       elapsedMs: 75_000,
     });
     // The worker goes silent and a later attempt takes the job over.
-    f.advance(200_000);
+    f.advance(110_000); // Exactly the expiration boundary.
+    expect(await f.status()).toEqual({
+      language: "ko",
+      languageName: "Korean",
+      state: "paused",
+    });
     const again = await f.claim();
     expect(again.job.id).toBe(job.id);
     expect(again.lease.attempt).toBe(lease.attempt + 1);
     expect((await f.status()).state).toBe("translating");
     expect(await f.status()).not.toHaveProperty("progress");
+  });
+
+  it("pauses an archived translation with a live lease and resumes on reclaim", async () => {
+    const f = await fixture();
+    const jobId = await f.keep();
+    await f.start();
+    const first = await f.claim();
+    const beat = (attempt: number) =>
+      f.catalog.heartbeatTranscriptionJob(
+        f.worker,
+        jobId,
+        attempt,
+        120,
+        "translating",
+        { percent: 25, reachedMs: 60_000, elapsedMs: 65_000 },
+      );
+    const paused = { language: "ko", languageName: "Korean", state: "paused" };
+    await beat(first.lease.attempt);
+    f.advance(10_000);
+    expect(await f.status()).toMatchObject({
+      state: "translating",
+      progress: { percent: 25, reachedMs: 60_000, elapsedMs: 75_000 },
+    });
+    await f.move("archive");
+    expect(await f.status()).toEqual(paused);
+    expect(await f.kept()).toEqual(f.original);
+    await expect(beat(first.lease.attempt)).rejects.toMatchObject({
+      code: "project_archived",
+    });
+    await expect(f.start()).rejects.toMatchObject({ code: "project_archived" });
+    await expect(f.cancel()).rejects.toMatchObject({
+      code: "project_archived",
+    });
+    const subtitles = {
+      format: "srt" as const,
+      text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
+    };
+    await expect(
+      f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, subtitles),
+    ).rejects.toMatchObject({ code: "project_archived" });
+    f.advance(200_000);
+    expect(await f.status()).toEqual(paused);
+    expect(await f.claim()).toBeUndefined();
+    await f.move("restore");
+    expect(await f.status()).toEqual(paused);
+    const jobBefore = await f.database.query(
+      "SELECT * FROM jobs WHERE id = $1",
+      [jobId],
+    );
+    const objectsBefore = await f.store.list(`projects/${f.project.id}/`);
+    expect(await f.start()).toEqual(paused);
+    await expect(
+      f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, subtitles),
+    ).rejects.toThrow("Cancel the translation before adding subtitles.");
+    expect(
+      (await f.database.query("SELECT * FROM jobs WHERE id = $1", [jobId]))
+        .rows,
+    ).toEqual(jobBefore.rows);
+    expect(await f.store.list(`projects/${f.project.id}/`)).toEqual(
+      objectsBefore,
+    );
+    expect(
+      (
+        await f.database.query(
+          "SELECT id FROM transcript_versions WHERE project_id = $1",
+          [f.project.id],
+        )
+      ).rows,
+    ).toEqual([]);
+    const next = await f.claim();
+    expect(next.job.id).toBe(jobId);
+    expect(next.lease.attempt).toBe(first.lease.attempt + 1);
+    expect(await f.status()).toEqual({ ...paused, state: "translating" });
+    await beat(next.lease.attempt);
+    expect((await f.status()).progress).toMatchObject({ percent: 25 });
+    expect(await f.kept()).toEqual(f.original);
+  });
+
+  it("does not revive pre-restore progress until a new heartbeat", async () => {
+    const f = await fixture();
+    const jobId = await f.keep();
+    await f.start();
+    const { lease } = await f.claim();
+    const beat = () =>
+      f.catalog.heartbeatTranscriptionJob(
+        f.worker,
+        jobId,
+        lease.attempt,
+        120,
+        "translating",
+        { percent: 25, reachedMs: 60_000, elapsedMs: 65_000 },
+      );
+    await beat();
+    f.advance(1_000);
+    await f.move("archive");
+    f.advance(1_000);
+    await f.move("restore");
+    expect(await f.status()).toEqual({
+      language: "ko",
+      languageName: "Korean",
+      state: "paused",
+    });
+    expect(await f.claim()).toBeUndefined();
+    f.advance(1_000);
+    await beat();
+    expect(await f.status()).toMatchObject({
+      state: "translating",
+      progress: { percent: 25, elapsedMs: 65_000 },
+    });
+  });
+
+  it("pauses a claimed translation whose lease is missing and keeps the request", async () => {
+    const f = await fixture();
+    const jobId = await f.keep();
+    await f.start();
+    const first = await f.claim();
+    await f.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+      jobId,
+    ]);
+    expect(await f.status()).toEqual({
+      language: "ko",
+      languageName: "Korean",
+      state: "paused",
+    });
+    expect((await f.start()).state).toBe("paused");
+    const next = await f.claim();
+    expect(next.job.id).toBe(jobId);
+    expect(next.lease.attempt).toBe(first.lease.attempt + 1);
+    expect((await f.status()).state).toBe("translating");
+  });
+
+  it("pauses an archived queued request without changing an unrequested offer", async () => {
+    const f = await fixture();
+    await f.keep();
+    await f.move("archive");
+    expect((await f.status()).state).toBe("offered");
+    await f.move("restore");
+    expect((await f.start()).state).toBe("waiting");
+    await f.move("archive");
+    expect((await f.status()).state).toBe("paused");
+    expect(await f.claim()).toBeUndefined();
+    await f.move("restore");
+    expect((await f.status()).state).toBe("waiting");
   });
 
   it.each([1, 2])(

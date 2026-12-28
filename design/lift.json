@@ -481,7 +481,8 @@
         "<div style=\"grid-column:1 / -1;display:flex;align-items:center;gap:8px;flex-wrap:wrap\"><button type=\"button\" data-f=\"export-start\"": "<div data-f=\"export-review-slot\"></div><div style=\"grid-column:1 / -1;display:flex;align-items:center;gap:8px;flex-wrap:wrap\"><button type=\"button\" data-f=\"export-start\"",
         "data-f=\"export-start\" onClick=\"{{ d.exportStart }}\"": "data-f=\"export-start\" disabled=\"{{ d.exStartDisabled }}\" onClick=\"{{ d.exportStart }}\"",
         "data-f=\"ex-preset\" onClick=\"{{ d.exPickPreset }}\"": "data-f=\"ex-preset\" disabled=\"{{ d.exPresetDisabled }}\" onClick=\"{{ d.exPickPreset }}\"",
-        "data-f=\"ex-dest\" onClick=\"{{ d.exPickDest }}\"": "data-f=\"ex-dest\" disabled=\"{{ d.exDestDisabled }}\" title=\"{{ d.exDestReason }}\" onClick=\"{{ d.exPickDest }}\""
+        "aria-expanded=\"{{ d.exDestAttr }}\"": "",
+        "data-f=\"ex-dest\" onClick=\"{{ d.exPickDest }}\"": "data-f=\"ex-dest\" disabled=\"{{ d.exDestDisabled }}\" aria-label=\"Change export destination\" aria-haspopup=\"dialog\" onClick=\"{{ d.exPickDest }}\""
       }
     },
     {
@@ -1043,6 +1044,7 @@
       "start": "<div data-scroll=\"1\" style=\"display:grid;align-content:start;gap:0;padding:12px 14px 14px;overflow:auto;min-width:0\">",
       "component": "LiftedVeraProjectMembers",
       "fills": {
+        ">Turn on</button>": ">{{ otjConfirmLabel }}</button>",
         "They get an email and show here as pending until they accept.": "They show here as pending until they accept."
       }
     },
