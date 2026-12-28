@@ -15851,9 +15851,11 @@ export class SharedProjectCatalog {
     await this.authorize(actor, input.projectId, "write");
     let batchId: string = randomUUID();
     const createdAt = this.now().toISOString();
+    // Only replayed offline saves override the database clock used by
+    // ordinary submissions, moments and author reasons.
     const captureSavedAt = input.chromeRequestId
-      ? (input.captureSavedAt ?? createdAt)
-      : createdAt;
+      ? input.captureSavedAt
+      : undefined;
     const details = input.youtubeDetails;
     let captureReceipt: CreateTranscriptionBatchResponse["captureReceipt"];
     if (
@@ -15893,7 +15895,7 @@ export class SharedProjectCatalog {
       await tx.query(
         `INSERT INTO chrome_video_submissions(
           id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint,source_disposition,created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11::timestamptz,clock_timestamp()))`,
         [
           id,
           input.projectId,
@@ -15905,7 +15907,7 @@ export class SharedProjectCatalog {
           input.timecodeMs ?? null,
           detailsFingerprint,
           sourceDisposition,
-          captureSavedAt,
+          captureSavedAt ?? null,
         ],
       );
       if (details?.kind === "general" && details.reason !== undefined) {
@@ -15932,16 +15934,16 @@ export class SharedProjectCatalog {
           sourceId,
           actor.userId,
           details.reason || null,
-          captureSavedAt,
+          captureSavedAt ?? null,
         ];
         const changed =
           details.expectedReasonVersion === 0
             ? await tx.query(
-                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,$5) ON CONFLICT DO NOTHING RETURNING version",
+                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,COALESCE($5::timestamptz,clock_timestamp())) ON CONFLICT DO NOTHING RETURNING version",
                 args,
               )
             : await tx.query(
-                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=$5 WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$6 RETURNING version",
+                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=COALESCE($5::timestamptz,clock_timestamp()) WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$6 RETURNING version",
                 [...args, details.expectedReasonVersion],
               );
         if (!changed.rows.length)
@@ -15951,7 +15953,7 @@ export class SharedProjectCatalog {
       } else if (details?.kind === "moment") {
         await tx.query(
           `INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,note,created_by,created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+           VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7::timestamptz,clock_timestamp()))`,
           [
             id,
             input.projectId,
@@ -15959,7 +15961,7 @@ export class SharedProjectCatalog {
             details.timecodeMs,
             details.note || null,
             actor.userId,
-            captureSavedAt,
+            captureSavedAt ?? null,
           ],
         );
       }

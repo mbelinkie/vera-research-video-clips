@@ -1646,6 +1646,13 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
         comment.sourceId === items[0].catalogVideoId,
     ),
   ).toBe(true);
+  // The catalog fixture clock is fixed at 1970-01-01T00:00:01Z.
+  // Ordinary (non-offline) submissions retain the database clock.
+  expect(
+    comments.every(
+      (comment: { createdAt: string }) => Date.parse(comment.createdAt) > 1000,
+    ),
+  ).toBe(true);
   expect(await read(commentsPath + "?offset=2")).toEqual(comments.slice(2));
   const videoPath = base + "/videos/" + items[0].catalogVideoId;
   const gate = await read(videoPath + "/language-gate");
