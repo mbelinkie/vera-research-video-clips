@@ -1,10 +1,16 @@
 import { PGlite } from "@electric-sql/pglite";
 import { createHmac, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { prepareStill } from "@research-video/media/still-images";
-import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import {
+  LocalStagedUploadUrlIssuer,
+  LocalTranscriptObjectStore,
+  MemoryTranscriptObjectStore,
+} from "@research-video/storage";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCloudApi } from "./app.ts";
@@ -12,6 +18,7 @@ import { createAuthoringResearchApi } from "./authoring-research.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { MemorySessionStore, SESSION_COOKIE } from "./browser-auth/sessions.ts";
 import type { IdentityProvider } from "./browser-auth/provider.ts";
+import { DiskSpaceMonitor, PilotWriteGate } from "./pilot-operations.ts";
 
 const secret = "synthetic-front-door-secret-for-authoring-research";
 const credentialPath = "/internal/authoring/v1/credential";
@@ -242,6 +249,67 @@ describe("private Research access for Authoring", () => {
     );
   });
 
+  it("keeps reads working while a full disk pauses writes, and still refuses a cut", async () => {
+    const root = await mkdtemp(join(tmpdir(), "authoring-research-disk-"));
+    const paused = createAuthoringResearchApi({
+      database,
+      catalog,
+      secret,
+      now: () => now,
+      localArtifacts: {
+        store: new LocalTranscriptObjectStore(root),
+        issuer: new LocalStagedUploadUrlIssuer(
+          "http://127.0.0.1:43111/",
+          "authoring-research-test-secret-at-least-32-bytes",
+        ),
+        objectRoot: root,
+        gate: new PilotWriteGate(
+          root,
+          new DiskSpaceMonitor(root, 1, Date.now, async () => 0),
+        ),
+      },
+    });
+    try {
+      const body = JSON.stringify(claims());
+      const exchanged = await paused.inject({
+        method: "POST",
+        url: credentialPath,
+        headers: {
+          host: "127.0.0.1",
+          "content-type": "application/json",
+          "x-vera-authoring-proof": sign(body),
+        },
+        payload: body,
+      });
+      expect(exchanged.statusCode, exchanged.body).toBe(204);
+      const headers = {
+        host: "127.0.0.1",
+        authorization: `Bearer ${String(exchanged.headers[credentialHeader])}`,
+      };
+      expect(
+        (await paused.inject({ url: "/api/projects", headers })).statusCode,
+      ).toBe(200);
+      const cut = await paused.inject({
+        method: "POST",
+        url: `/api/projects/${aliceProject}/clips/cut`,
+        headers,
+        payload: {
+          clipIds: [randomUUID()],
+          expectedClipVersion: 1,
+          authorizationConfirmed: true,
+        },
+      });
+      expect(cut.statusCode).toBe(507);
+      expect(cut.json().error.code).toBe("host_disk_low");
+    } finally {
+      await paused.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Opt-in: needs an Authoring checkout. Authoring must send a distinct issuedAt
+  // for each exchange (script-to-timeline #2055) before the parallel case passes
+  // and before this listener is switched on.
   it.skipIf(!process.env.VERA_AUTHORING_CHECKOUT)(
     "serves two parallel reads by the real Authoring client started in one clock tick",
     async () => {
@@ -355,6 +423,7 @@ describe("private Research access for Authoring", () => {
     for (const path of [
       "/api/projects",
       `/api/authoring/projects/${aliceProject}/clip-catalog`,
+      `/api/authoring/projects/${aliceProject}/my-role-changed-by?membershipVersion=1`,
       `${project}/members`,
       `${project}/clips/${id}`,
       `${project}/items?kind=quote`,
@@ -379,7 +448,19 @@ describe("private Research access for Authoring", () => {
       `${project}/videos/${id}/transcript?preferredLanguage=en`,
     ]) {
       expect((await fetch(origin + path)).status, path).toBe(401);
+      if (path === "/api/projects") continue;
+      const theirs = path.replace(aliceProject, bobProject);
+      expect(
+        (await fetch(origin + theirs, { headers: { authorization } })).status,
+        theirs,
+      ).toBe(403);
     }
+    const ownRole = await fetch(
+      `${origin}/api/authoring/projects/${aliceProject}/my-role-changed-by?membershipVersion=1`,
+      { headers: { authorization } },
+    );
+    expect(ownRole.status).toBe(200);
+    expect(await ownRole.json()).toEqual({ roleChangedBy: null });
     const exact = {
       clipIds: [id],
       expectedClipVersion: 1,

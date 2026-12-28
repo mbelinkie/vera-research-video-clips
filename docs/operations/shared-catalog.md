@@ -8,7 +8,10 @@ been run on the Producer's Mac, and nothing here turns it on. One setting will:
 Research's credential listener for Authoring (#2055) is off when
 `AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. The listener binds to
 `127.0.0.1` on its own port and uses the existing `front-door.secret`.
-Authoring's private Research origin is configured separately.
+Authoring's private Research origin is configured separately. Leave this off until
+Authoring sends a distinct `issuedAt` for each credential exchange
+(script-to-timeline #2055): Research refuses a repeated proof, so two reads
+started in the same millisecond would otherwise lose one.
 
 ## What each operation promises
 

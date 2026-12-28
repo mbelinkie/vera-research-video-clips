@@ -38,10 +38,11 @@ const savedPage = `${project}/saved-pages/:savedPageId`;
 const picture = `${project}/library-reference-pictures/:ownerKind/:ownerId`;
 const pictureAsset = `${picture}/:role`;
 // Matched route templates, not path prefixes. Mirrors the read-only client
-// in Script to Timeline #2215, including its exact Page and picture reads.
+// behind Script to Timeline's shared-research.ts, and nothing it does not call.
 const reads = new Set([
   "/api/projects",
   "/api/authoring/projects/:projectId/clip-catalog",
+  "/api/authoring/projects/:projectId/my-role-changed-by",
   `${project}/members`,
   `${project}/clips/:clipId`,
   `${project}/items`,
