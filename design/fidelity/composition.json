@@ -619,26 +619,6 @@
       ]
     },
     {
-      "id": "library-detail.export-destination",
-      "area": "library-detail",
-      "control": "Export on Desktop: Change…, beside the destination",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1059",
-      "sites": [
-        {
-          "file": "lifted/library-detail-values.ts",
-          "text": "The local export location is configured outside this sheet."
-        },
-        {
-          "file": "library-detail-export.tsx",
-          "text": "Destination is configured outside this sheet."
-        },
-        {
-          "file": "lifted/library-detail-values.ts",
-          "text": "exDestDisabled: true"
-        }
-      ]
-    },
-    {
       "id": "settings.svc-asr",
       "area": "settings",
       "control": "Project settings: Online transcription",

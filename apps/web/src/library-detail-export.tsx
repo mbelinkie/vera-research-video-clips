@@ -23,7 +23,7 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { researchError, researchRefreshMs } from "./research-refresh.ts";
-import type { apiFetch } from "./api-client.ts";
+import { desktopBridge, type apiFetch } from "./api-client.ts";
 import {
   clipExportStatusLabel,
   clipLibraryPresetOptions,
@@ -54,6 +54,7 @@ export type LibraryDetailExportScope = {
   unavailable: string;
   presets: readonly ClipLibraryPresetOption[];
   transport?: typeof apiFetch;
+  chooseDestination?: (() => Promise<unknown>) | undefined;
   /** Refresh the authoritative candidate after success or ambiguous submission. */
   refresh(): Promise<void>;
 };
@@ -102,6 +103,7 @@ export function createLibraryDetailExportController(
   let generation = 0;
   let active = true;
   let submitting = false;
+  let choosingDestination = false;
   let refreshRequired = false;
   let abort: AbortController | undefined;
   const canInteract = () =>
@@ -211,14 +213,38 @@ export function createLibraryDetailExportController(
       ...clear,
       open: true,
       pickingPreset: false,
-      busy: false,
+      busy: choosingDestination,
       message: unavailable,
     });
     await prepare();
   }
   function close() {
     invalidate();
-    publish({ ...clear, open: false, pickingPreset: false, busy: submitting });
+    publish({
+      ...clear,
+      open: false,
+      pickingPreset: false,
+      busy: submitting || choosingDestination,
+    });
+  }
+  async function changeDestination() {
+    if (!canInteract() || !scope.chooseDestination) return;
+    choosingDestination = true;
+    publish({ ...clear, busy: true, pickingPreset: false });
+    let message = "";
+    try {
+      await scope.chooseDestination();
+    } catch (error) {
+      message =
+        error instanceof Error
+          ? error.message
+          : "Unable to change the export folder.";
+    } finally {
+      choosingDestination = false;
+    }
+    if (!active) return;
+    publish({ busy: false, message: state.open ? message : "" });
+    if (!message) await prepare();
   }
   async function start() {
     if (!state.canStart || !canInteract() || !candidate || !state.review)
@@ -297,6 +323,7 @@ export function createLibraryDetailExportController(
     open,
     close,
     start,
+    changeDestination: scope.chooseDestination ? changeDestination : undefined,
     togglePreset() {
       if (canInteract()) publish({ pickingPreset: !state.pickingPreset });
     },
@@ -376,6 +403,7 @@ export function LibraryDetailExport({
       else void controller.open();
     },
     onPresetPicker: controller.togglePreset,
+    onDestinationPicker: controller.changeDestination,
     onPreset: (key) => {
       void controller.pickPreset(key);
       focus('[data-f="ex-preset"]');
@@ -405,9 +433,6 @@ export function LibraryDetailExport({
         webActions={null}
         review={
           <div className="library-export-review">
-            <span className="library-export-note">
-              Destination is configured outside this sheet.
-            </span>
             {state.message && (
               <ExportPreflightMessageLine message={state.message} fallback="" />
             )}
@@ -543,6 +568,14 @@ export function DesktopLibraryDetailExport({
   canWrite: boolean;
   authorization: string;
 }) {
+  const bridge = desktopBridge();
+  const chooseDestination = useMemo(
+    () =>
+      typeof bridge?.chooseSetupTarget === "function"
+        ? () => bridge.chooseSetupTarget("output_root")
+        : undefined,
+    [bridge],
+  );
   // The record version, source identity/version, permission and request all
   // define a new lifetime. Never show a previous scope's candidate or review.
   const scope = useMemo(
@@ -651,10 +684,11 @@ export function DesktopLibraryDetailExport({
         candidate: candidate ?? null,
         unavailable,
         presets,
+        chooseDestination,
         refresh,
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }),
-    [scope, fingerprint, refresh],
+    [scope, fingerprint, refresh, chooseDestination],
   );
   return (
     <LibraryDetailExport

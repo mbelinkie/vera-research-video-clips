@@ -160,8 +160,13 @@ async function mount(
   rejectSelection = false,
 ) {
   const requests: DesktopApiRequest[] = [];
+  const setupTargets: string[] = [];
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.exposeFunction("fixtureChooseSetupTarget", (target: string) => {
+    setupTargets.push(target);
+    return { activeComponents: [] };
+  });
   const pages = new Map([
     [projectId, libraryPage(projectId, clipId)],
     [otherProjectId, libraryPage(otherProjectId, otherClipId)],
@@ -283,6 +288,7 @@ await import(${JSON.stringify(fixtureUrl)});
     ).toBeEnabled();
   return {
     requests,
+    setupTargets,
     pageErrors,
     setStatus(status: ClipCandidate["exportStatus"]) {
       const candidate = pages.get(projectId)!.entries[0]!.clip;
@@ -897,7 +903,9 @@ test("desktop Library Export keeps both confirmation labels aligned and keyboard
       expect(geometry.right).toBeLessThanOrEqual(1);
     }
   }
-  await expect(page.locator('[data-f="ex-dest"]')).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Change export destination" }),
+  ).toBeEnabled();
   await unknown.focus();
   await page.keyboard.press("Space");
   await expect(unknown).toBeChecked();
@@ -911,5 +919,41 @@ test("desktop Library Export keeps both confirmation labels aligned and keyboard
   expect(
     requests.filter((r) => r.method === "POST" && r.path.endsWith("/exports")),
   ).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("desktop Library Export recovers from an invalid folder after changing the destination", async ({
+  page,
+}) => {
+  const { requests, setupTargets, pageErrors } = await mount(
+    page,
+    async () =>
+      setupTargets.length
+        ? readyPreflight()
+        : error(
+            400,
+            "invalid_root",
+            "The selected folder is not a canonical writable folder.",
+          ),
+    true,
+  );
+  await page.locator('[data-f="export"]').click();
+  await expect(
+    page.getByText("The selected folder is not a canonical writable folder."),
+  ).toBeVisible();
+  const start = page.getByRole("button", { name: "Start export" });
+  await expect(start).toBeDisabled();
+  await page.getByRole("button", { name: "Change export destination" }).click();
+  const rights = page.getByRole("checkbox", {
+    name: /I confirm I am authorized/,
+  });
+  await expect(rights).toBeVisible();
+  await expect(start).toBeDisabled();
+  await rights.check();
+  await expect(start).toBeEnabled();
+  expect(setupTargets).toEqual(["output_root"]);
+  expect(
+    requests.filter((request) => request.path === preflightPath),
+  ).toHaveLength(2);
   expect(pageErrors).toEqual([]);
 });

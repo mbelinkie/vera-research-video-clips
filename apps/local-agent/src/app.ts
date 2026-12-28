@@ -132,6 +132,7 @@ import {
   type LocalExportSupervisor,
 } from "./export-supervisor.ts";
 import type { LocalRuntimeCoordinator } from "./local-runtime.ts";
+import type { LocalDesktopSetupService } from "./desktop-setup.ts";
 
 const DesktopModelPinSchema = z
   .object({
@@ -149,7 +150,14 @@ const DesktopModelPinSchema = z
 const DesktopNativeSelectionSchema = z.discriminatedUnion("target", [
   z
     .object({
-      target: z.enum(["output_root", "cache_root"]),
+      target: z.literal("output_root"),
+      path: z.string().min(1).max(4_096),
+      selectionId: z.uuid().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      target: z.literal("cache_root"),
       path: z.string().min(1).max(4_096),
     })
     .strict(),
@@ -241,11 +249,7 @@ export interface LocalAgentDependencies {
       displayName: string;
       byteSize: number;
     }): Promise<RecommendedSetupPlan>;
-    selectRoot(input: {
-      target: "output_root" | "cache_root";
-      absolutePath: string;
-      displayName?: string;
-    }): Promise<SetupSnapshot>;
+    selectRoot: LocalDesktopSetupService["selectRoot"];
     selectTool(input: {
       target: "ffmpeg" | "ffprobe" | "yt_dlp" | "whisper_cli";
       absolutePath: string;
@@ -277,6 +281,8 @@ export interface LocalAgentDependencies {
     | "beginOperation"
     | "isDraining"
     | "beginWorkingFilesClear"
+    | "activateForRestart"
+    | "hasCommittedRestartSelection"
   >;
   authorizeRuntime?(authorization: string): Promise<void>;
   resolveClipLibrary?(input: {
@@ -1057,9 +1063,31 @@ export function createLocalAgent(
     app.post("/api/desktop-setup/native-selection", async (request, reply) => {
       requireDesktopNativeAction(request, dependencies);
       const body = DesktopNativeSelectionSchema.parse(request.body);
+      const setup = dependencies.desktopSetup!;
+      const runtime = dependencies.runtime;
+      if (body.target === "output_root" && runtime) {
+        const committed = () =>
+          runtime.hasCommittedRestartSelection(body.selectionId);
+        let snapshot = setup.getSnapshot();
+        if (!committed()) {
+          try {
+            snapshot = await setup.selectRoot(
+              { target: body.target, absolutePath: body.path },
+              (activate) =>
+                committed()
+                  ? setup.getSnapshot()
+                  : runtime.activateForRestart(activate, body.selectionId),
+            );
+          } catch (error) {
+            if (!committed()) throw error;
+            snapshot = setup.getSnapshot();
+          }
+        }
+        return reply.send(SetupSnapshotSchema.parse(snapshot));
+      }
       const snapshot =
         body.target === "output_root" || body.target === "cache_root"
-          ? await dependencies.desktopSetup!.selectRoot({
+          ? await setup.selectRoot({
               target: body.target,
               absolutePath: body.path,
             })
@@ -2697,6 +2725,8 @@ function localFailureMessage(
     return "Working files are busy. Try again when local work is idle.";
   if (candidateCode === "working_files_unavailable")
     return "Working-files storage is unavailable.";
+  if (candidateCode === "invalid_root" && operation === "clip_library")
+    return "The selected folder is not a canonical writable folder.";
   if (candidateCode === "local_original_relink_required") {
     return LocalOriginalRelinkMessage;
   }
