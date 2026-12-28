@@ -1248,3 +1248,15 @@ it("clears the warning badge once the failure has been seen", async () => {
   );
   expect(fixture.chrome.action.setBadgeText).toHaveBeenCalledWith({ text: "" });
 });
+
+it("starts a quote from its shortcut on a page that is already saved or not", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  fixture.chrome.commands.onCommand.dispatch("log-quote");
+  await vi.waitFor(() =>
+    expect(fixture.chrome.windows.create).toHaveBeenCalledOnce(),
+  );
+  expect(fixture.chrome.tabs.sendMessage).toHaveBeenCalledWith(source.id, {
+    type: "vera.capture.prepare-quote",
+  });
+});

@@ -64,6 +64,8 @@ async function runConfirmation(
     accountMatches?: (binding: unknown, verified: unknown) => Promise<boolean>;
     accountBinding?: Record<string, unknown>;
     discard?: boolean;
+    /** Answers to "is an ad playing?", in turn. */
+    ads?: boolean[];
     expectedStatus?: string;
   } = {},
 ) {
@@ -79,6 +81,7 @@ async function runConfirmation(
   const captures: unknown[] = [];
   const formStore = options.formStore ?? new Map<string, string>();
   const close = vi.fn();
+  const wait = vi.fn();
   const confirm = vi.fn(() => options.discard ?? false);
   const document: any = {
     getElementById: (id: string) => byId(id),
@@ -139,6 +142,8 @@ async function runConfirmation(
     if (message.type === "vera.capture.read") return { ...draft };
     if (message.type === "vera.capture.repair-pictures")
       return { ok: true, payload: options.repairPayload };
+    if (message.type === "vera.capture.youtube-ad")
+      return { adPlaying: options.ads?.shift() ?? false };
     if (message.type === "vera.capture.youtube-playhead")
       return { ok: true, playheadMs: 193001 };
     return undefined;
@@ -154,7 +159,7 @@ async function runConfirmation(
     {
       document,
       window: { close, confirm },
-      setTimeout: vi.fn(),
+      setTimeout: wait,
       setInterval: vi.fn(),
       clearInterval: vi.fn(),
       sessionStorage: {
@@ -202,6 +207,7 @@ async function runConfirmation(
     formStore,
     close,
     confirm,
+    wait,
     press: (key: string, modifiers = {}) =>
       document.onkeydown({ key, preventDefault() {}, ...modifiers }),
     rememberProject,
@@ -1033,4 +1039,32 @@ it("carries a typed Why to the project picked after the first one closed", async
   expect(fixture.captures.at(-1)).toMatchObject({
     youtubeDetails: { kind: "author-reason", reason: "Worth a look" },
   });
+});
+
+it("asks before Escape discards a topic name that was typed but not added", async () => {
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "quote",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/article",
+      metadata: {},
+      quote: { text: "Words" },
+    },
+  });
+  fixture.byId("topic-search").value = "Harbor";
+  fixture.press("Escape");
+  expect(fixture.confirm).toHaveBeenCalledOnce();
+  expect(fixture.close).not.toHaveBeenCalled();
+});
+
+it("turns Moment off while an ad plays, says why, and turns it on afterwards", async () => {
+  const fixture = await runConfirmation({ ads: [true, false] });
+  const time = fixture.byId("time");
+  await vi.waitFor(() => expect(time.disabled).toBe(true));
+  expect(fixture.byId("time-text").textContent).toBe(
+    "Moment unavailable while an ad is playing.",
+  );
+  fixture.wait.mock.calls.find(([, ms]) => ms === 1_500)![0]();
+  await vi.waitFor(() => expect(time.disabled).toBe(false));
+  expect(fixture.byId("time-text").textContent).toBe("Moment");
 });

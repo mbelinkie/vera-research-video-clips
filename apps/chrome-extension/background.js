@@ -827,7 +827,6 @@ async function toolbarState(windowId) {
       func: () => ({
         selection: window.getSelection()?.toString().trim().slice(0, 500) ?? "",
         title: document.title.slice(0, 500),
-        canonical: document.querySelector('link[rel="canonical"]')?.href,
         adPlaying: Boolean(
           document.querySelector(".html5-video-player.ad-showing"),
         ),
@@ -851,15 +850,6 @@ async function toolbarState(windowId) {
         textField(main.result.title, 500) || textField(tab.title, 500) || "",
       selection,
       url: safePageUrl(tab.url),
-      canonical:
-        !youtube &&
-        safePageUrl(main.result.canonical) &&
-        new URL(main.result.canonical).hostname
-          .replace(/^www\./u, "")
-          .toLowerCase() ===
-          new URL(tab.url).hostname.replace(/^www\./u, "").toLowerCase()
-          ? safePageUrl(main.result.canonical)
-          : undefined,
       adPlaying: youtube && main.result.adPlaying === true,
     };
   } catch {
@@ -1104,6 +1094,25 @@ function sameYouTubeIdentity(expected, actual) {
   );
 }
 
+const YOUTUBE_AD_PLAYING = "Moment unavailable while an ad is playing.";
+
+/** Only whether an ad plays now, so the save window can say when it ends. */
+async function youtubeAdPlaying(requestIdValue, sender) {
+  await restoreYouTubeRecord(requestIdValue);
+  const context = confirmationRecord(requestIdValue, sender)?.sampleContext;
+  if (!context?.documentId) return false;
+  try {
+    const { value } = await sendContent(
+      context.tabId,
+      { type: "vera.capture.youtube-ad" },
+      context.documentId,
+    );
+    return value === true;
+  } catch {
+    return false;
+  }
+}
+
 async function sampleYouTube(requestIdValue, sender) {
   await restoreYouTubeRecord(requestIdValue);
   const record = confirmationRecord(requestIdValue, sender);
@@ -1116,6 +1125,9 @@ async function sampleYouTube(requestIdValue, sender) {
   if (record.samplePromise) return record.samplePromise;
   record.samplePromise = (async () => {
     const context = record.sampleContext;
+    const ad = { ok: false, adPlaying: true, error: YOUTUBE_AD_PLAYING };
+    // Asked first: an ad that starts later also hides the video's identity.
+    if (await youtubeAdPlaying(requestIdValue, sender)) return ad;
     try {
       await assertContext(context, true, false);
       const response = await sendContent(
@@ -1127,6 +1139,7 @@ async function sampleYouTube(requestIdValue, sender) {
         context.documentId,
       );
       const sample = response?.value;
+      if (sample?.adPlaying) return ad;
       await assertContext(context, true, false);
       const playheadMs =
         typeof sample === "number" ? sample : sample?.playheadMs;
@@ -1151,8 +1164,11 @@ async function sampleYouTube(requestIdValue, sender) {
       };
     }
   })();
-  record.sampleResult = await record.samplePromise;
-  return record.sampleResult;
+  const result = await record.samplePromise;
+  // An ad ends; anything else is final for this window.
+  if (result.adPlaying) record.samplePromise = undefined;
+  else record.sampleResult = result;
+  return result;
 }
 
 chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -1270,6 +1286,12 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "vera.capture.youtube-playhead") {
     void sampleYouTube(message.requestId, sender).then(sendResponse);
+    return true;
+  }
+  if (message.type === "vera.capture.youtube-ad") {
+    void youtubeAdPlaying(message.requestId, sender).then((adPlaying) =>
+      sendResponse({ adPlaying }),
+    );
     return true;
   }
   if (message.type === "vera.capture.repair-pictures") {

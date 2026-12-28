@@ -132,6 +132,7 @@ it.each([
       title: "Fixture article",
       selection: "Selected words",
       url: "https://example.test/article",
+      canonical: "https://example.test/canonical-story",
       adPlaying,
       ...(failure && {
         status: { ok: false, message: failure },
@@ -180,10 +181,11 @@ it.each([
       ),
     );
     if (lookup) {
+      // Looked up at the address a save stores, not the page's canonical link.
       expect(gateway).toHaveBeenCalledWith(
         "https://vera.example",
         `projects/${projectId}/${kind === "youtube" ? "youtube-source" : "capture-source"}`,
-        expect.anything(),
+        expect.objectContaining({ url: "https://example.test/article" }),
         "fixture",
       );
       // Never offer a second page/PDF save while the existing-source lookup is pending.

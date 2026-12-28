@@ -201,9 +201,47 @@ describe("the save window", () => {
     whole.whenSaved(close);
     await vi.advanceTimersByTimeAsync(2000);
     expect(says()).toBe("✓ Part of the page captured");
-    expect(send).toHaveBeenCalledTimes(1);
-    // What was saved can't be replaced, so there is nothing left to try.
-    expect(again.get("whole-page-again").hidden).toBe(true);
+    // A saved page can't be replaced, so nothing is sent while the rest can
+    // still be tried for.
+    expect(send).not.toHaveBeenCalled();
+    expect(again.get("whole-page-again").hidden).toBe(false);
+    expect(again.get("whole-page-detail").textContent).toContain(
+      "Try again, or choose Close to keep this part.",
+    );
     expect(close).not.toHaveBeenCalled();
+    // Closing keeps the part.
+    expect(await whole.keepPart()).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await whole.keepPart()).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when VERA can't take the part, and closes the next time", async () => {
+    const send = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    const { whole, save, says } = setUp(send);
+    whole.result = { warnings: [{ code: "page_covered", y: 0 }] };
+    whole.attach(save);
+    expect(await whole.keepPart()).toBe(false);
+    expect(says()).toBe("Couldn’t send the whole page");
+    expect(await whole.keepPart()).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops on request, keeps the quick picture and closes", async () => {
+    const send = vi.fn(async () => ({}));
+    const { whole, save, says } = setUp(send);
+    whole.result = undefined;
+    const release = vi.fn(async () => {});
+    whole.capturing = true;
+    whole.opened = { release };
+    const close = vi.fn();
+    whole.attach(save);
+    whole.whenSaved(close);
+    await whole.stopKeepingQuick();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(release).toHaveBeenCalledOnce();
+    expect(says()).toBe("✓ Quick picture saved");
+    expect(send).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
   });
 });

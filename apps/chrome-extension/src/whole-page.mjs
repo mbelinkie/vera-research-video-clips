@@ -10,6 +10,8 @@ export const WORDS = {
   sending: ["Adding the whole page…", "Keep this window open."],
   ready: ["✓ Whole page captured", ""],
   saved: ["✓ Whole page captured", ""],
+  /** After saving, while part of the page can still be tried again. */
+  keep: "Try again, or choose Close to keep this part.",
   switched: [
     "The whole page wasn’t saved",
     "You switched tabs or covered the window. Your quick picture is kept.",
@@ -234,7 +236,7 @@ export class WholePage {
     try {
       opened = await this.open(this.target);
       this.opened = opened;
-      if (this.stopped) {
+      if (this.stopped || this.closing) {
         await opened.release();
         return;
       }
@@ -243,17 +245,18 @@ export class WholePage {
         photograph: () => opened.photograph(),
         quote: this.target.quote,
         onProgress: (progress) => {
-          if (!this.stopped)
+          if (!this.stopped && !this.closing)
             this.say(this.save ? WORDS.sending : WORDS.saving, { progress });
         },
         onTimeLimit: () => {
           this.timeLimited = true;
         },
       });
-      if (this.stopped) return;
+      if (this.stopped || this.closing) return;
       this.result = result;
+      if (result.warnings.length) this.part = result;
     } catch (error) {
-      if (this.stopped) return;
+      if (this.stopped || this.closing) return;
       const reason = this.released
         ? "again"
         : error instanceof LongPageStopped
@@ -270,11 +273,8 @@ export class WholePage {
       this.stop.hidden = true;
       opened?.close();
     }
-    if (!this.result || this.stopped) return;
-    // A saved whole page can't be replaced. When part is missing and the quick
-    // picture is already saved, offer one more try before keeping that part.
-    if (!this.report(WORDS.ready) && !(this.save && this.triedAgain)) return;
-    if (this.save) await this.upload();
+    if (!this.result || this.stopped || this.closing) return;
+    if (this.report(WORDS.ready) && this.save) await this.upload();
   }
 
   /** The quick picture is saved: the whole page can be added to it. */
@@ -283,9 +283,29 @@ export class WholePage {
     this.save = save;
     this.stop.hidden = !this.capturing;
     if (this.capturing) this.say(WORDS.sending, { progress: null });
-    // Part of the page is still worth keeping: the person saw what is missing,
-    // with Try again beside it, and chose to save.
-    if (this.result) void this.upload();
+    if (!this.result) return;
+    if (this.report(WORDS.ready)) void this.upload();
+    else this.part = this.result;
+  }
+
+  /**
+   * A saved whole page can't be replaced. So part of one waits here, with Try
+   * again beside it, and is saved only when the person closes the window.
+   * Answers whether the window can close.
+   */
+  async keepPart() {
+    if (this.closing) return false;
+    const whole = this.result && !this.result.warnings.length;
+    if (!this.save || !this.part || whole || this.finished || this.gaveUp)
+      return true;
+    this.closing = true;
+    this.result = this.part;
+    await this.opened?.release();
+    await this.upload();
+    this.closing = false;
+    // If VERA couldn't take it, say so once. Closing again then closes.
+    this.gaveUp = !this.finished;
+    return this.finished === true;
   }
 
   async stopKeepingQuick() {
@@ -310,26 +330,24 @@ export class WholePage {
   }
 
   /** Says what was left out, if anything was. */
-  report([title, detail], canRetry = true) {
+  report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     if (this.timeLimited) codes.delete("page_longer_than_capture");
+    const held = this.save && !this.finished;
     const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited
       ? [null, "Part of the page", notice?.[2] ?? ""]
       : notice;
     this.say(
       part
-        ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]
+        ? [
+            title.replace("Whole page", part[1]),
+            [part[2], held ? WORDS.keep : detail].join(" ").trim(),
+          ]
         : [title, detail],
       {
         careful: part !== undefined,
-        again:
-          part && canRetry
-            ? () => {
-                this.triedAgain = Boolean(this.save);
-                void this.capture();
-              }
-            : undefined,
+        again: part && !this.finished ? () => void this.capture() : undefined,
       },
     );
     return part === undefined;
@@ -362,9 +380,9 @@ export class WholePage {
     } finally {
       this.uploading = false;
     }
-    if (this.report(WORDS.saved, false)) {
-      this.finished = true;
-      if (this.closers.length) this.closeSoon();
-    }
+    this.finished = true;
+    if (this.closing) return;
+    this.report(WORDS.saved);
+    if (this.closers.length) this.closeSoon();
   }
 }

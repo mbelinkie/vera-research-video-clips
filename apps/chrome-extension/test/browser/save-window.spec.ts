@@ -182,16 +182,10 @@ test("the whole-capture deadline keeps the checked picture and reports a partial
       "✓ Part of the page captured",
       { timeout: 15_000 },
     );
-    await window.locator("#submit").click();
-    await expect
-      .poll(() => real.server.sent.at(-1)!.path)
-      .toMatch(/\/saved-page$/u);
-    await expect(window.locator("#whole-page-title")).toHaveText(
-      "✓ Part of the page captured",
-    );
     await expect(window.locator("#whole-page-detail")).not.toContainText(
       "The rest is too long.",
     );
+    await keepPart(real, window);
     const saved = accepted({
       page: real.server.sent.at(-1)!.body as never,
       ms: 0,
@@ -341,32 +335,78 @@ test("VERA refuses the whole page: the quick picture stays saved", async ({
   expect(window.isClosed()).toBe(false);
 });
 
-test("a covered page says what is missing, offers another try, and keeps that part when saved", async ({
+/** After a save, part of a page waits for Try again. Close keeps it. */
+async function keepPart(lab: Lab, window: Page) {
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    "Try again, or choose Close to keep this part.",
+  );
+  expect(lab.server.sent.at(-1)!.path).toMatch(/\/captures$/u);
+  const closed = window.waitForEvent("close");
+  await window.getByRole("button", { name: "Close" }).click();
+  await closed;
+  expect(lab.server.sent.at(-1)!.path).toMatch(/\/saved-page$/u);
+}
+
+test("a covered page says what is missing, and Close keeps that part", async ({
   real,
 }) => {
   await connect(real, true);
   const page = await openPage(real.context, real.server.url("paywall"));
   const window = await press(real, page, "page");
-  const again = window.locator("#whole-page-again");
   await expect(window.locator("#whole-page-title")).toHaveText(
     "✓ Part of the page captured",
   );
   await expect(window.locator("#whole-page-detail")).toContainText(
     "A box covers the page",
   );
-  await expect(again).toBeVisible();
+  await expect(window.locator("#whole-page-again")).toBeVisible();
+  await keepPart(real, window);
+  const captures = real.server.sent.filter(({ path }) =>
+    path.includes("/captures"),
+  );
+  expect(captures).toHaveLength(2);
+  expect(captures[0]!.body).toHaveProperty("top.data");
+  expect(captures[0]!.body).not.toHaveProperty("longPage");
+  expect(codes(captures[1]!.body as never)).toContain("page_covered");
+});
+
+test("a covered page can be tried again after saving, once the box is gone", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("zoom"));
+  await page.evaluate(() => {
+    const box = document.createElement("div");
+    box.id = "cover";
+    box.style.cssText = "position:fixed;inset:0;background:#fff;z-index:9";
+    document.body.append(box);
+    document.body.style.overflow = "hidden";
+  });
+  const window = await press(real, page, "page");
+  const again = window.locator("#whole-page-again");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
   await window.locator("#submit").click();
   await expect(window.locator("#status")).toContainText("Saved to");
-  const captures = () =>
-    real.server.sent.filter(({ path }) => path.includes("/captures"));
-  await expect.poll(() => captures().length).toBe(2);
-  await expect(again).toBeHidden();
-  const [quick, whole] = captures();
-  expect(quick!.body).toHaveProperty("top.data");
-  expect(quick!.body).not.toHaveProperty("longPage");
-  expect(whole!.path).toMatch(/\/saved-page$/u);
-  expect(codes(whole!.body as never)).toContain("page_covered");
-  expect(window.isClosed()).toBe(false);
+  await page.evaluate(() => {
+    document.querySelector("#cover")!.remove();
+    document.body.style.overflow = "";
+  });
+  await page.bringToFront();
+  const closed = window.waitForEvent("close", { timeout: 30_000 });
+  await again.click();
+  await closed;
+  const pages = real.server.sent.filter(({ path }) =>
+    path.endsWith("/saved-page"),
+  );
+  expect(pages).toHaveLength(1);
+  expect(codes(accepted({ page: pages[0]!.body as never, ms: 0 }))).toEqual([]);
 });
 
 for (const wait of [0, 500, 1000])
@@ -510,14 +550,8 @@ test("deadline expires with a page call in flight", async () => {
       "✓ Part of the page captured",
       { timeout: 15_000 },
     );
-    await window.locator("#submit").click();
-    await expect
-      .poll(() => real.server.sent.at(-1)!.path)
-      .toMatch(/\/saved-page$/u);
-    await expect(window.locator("#whole-page-title")).toHaveText(
-      "✓ Part of the page captured",
-    );
     await expect(window.locator("#whole-page-detail")).toBeEmpty();
+    await keepPart(real, window);
     const saved = accepted({
       page: real.server.sent.at(-1)!.body as never,
       ms: 0,
@@ -559,21 +593,15 @@ test("deadline still reports the quote below the saved picture", async () => {
       "✓ Part of the page captured",
       { timeout: 15_000 },
     );
-    await window.locator("#submit").click();
-    await expect
-      .poll(() => real.server.sent.at(-1)!.path)
-      .toMatch(/\/saved-page$/u);
-    await expect(window.locator("#whole-page-title")).toHaveText(
-      "✓ Part of the page captured",
+    await expect(window.locator("#whole-page-detail")).toContainText(
+      "Your quote is further down. It’s in the quick picture.",
     );
+    await keepPart(real, window);
     const saved = accepted({
       page: real.server.sent.at(-1)!.body as never,
       ms: 0,
     });
     expect(codes(saved)).toContain("quote_below_capture");
-    await expect(window.locator("#whole-page-detail")).toContainText(
-      "Your quote is further down. It’s in the quick picture.",
-    );
   } finally {
     await real.close();
   }

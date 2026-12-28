@@ -46,4 +46,7 @@ export class WholePage {
   whenSaved(close: () => void): void;
   report(words: [string, string]): boolean;
   stopKeepingQuick(): Promise<void>;
+  keepPart(): Promise<boolean>;
+  capturing?: boolean;
+  opened?: { release(): Promise<void> };
 }

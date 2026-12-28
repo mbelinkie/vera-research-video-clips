@@ -286,6 +286,7 @@ byId("add-topic").onclick = () => {
   renderTopics();
 };
 byId("cancel").onclick = async () => {
+  if (complete && wholePage && !(await wholePage.keepPart())) return;
   await releaseCapture();
   window.close();
 };
@@ -448,6 +449,36 @@ async function prefillYouTubeReason(projectId) {
   }
 }
 
+/** Turns Moment off, with the reason, for as long as an ad plays. */
+async function waitForAd() {
+  let waited = false;
+  while (draft?.kind === "youtube" && !complete && !timeProbeAttempted) {
+    let ad = false;
+    try {
+      const answer = await chrome.runtime.sendMessage({
+        type: "vera.capture.youtube-ad",
+        requestId,
+      });
+      ad = answer?.adPlaying === true;
+    } catch {
+      // Choosing Moment explains what is wrong.
+    }
+    if (!ad) break;
+    if (!waited) {
+      waited = true;
+      time.checked = false;
+      time.disabled = true;
+      timeText.textContent = "Moment unavailable while an ad is playing.";
+      youtubeMode(false);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+  }
+  if (waited && !complete) {
+    time.disabled = false;
+    timeText.textContent = "Moment";
+  }
+}
+
 async function probeYouTubeTime() {
   if (timeProbeAttempted) {
     if (Number.isSafeInteger(sampledPlayheadMs)) youtubeMode(true);
@@ -472,8 +503,12 @@ async function probeYouTubeTime() {
           "Time unavailable. Reopen the capture once the source video can be verified.",
       };
     }
-    timeProbeAttempted = true;
     timeProbePromise = undefined;
+    if (result?.adPlaying) {
+      void waitForAd();
+      return;
+    }
+    timeProbeAttempted = true;
     const playheadMs = result?.ok ? result.playheadMs : undefined;
     if (Number.isSafeInteger(playheadMs) && playheadMs >= 0) {
       sampledPlayheadMs = playheadMs;
@@ -595,7 +630,7 @@ async function load() {
         if (draft.initialMoment) {
           time.checked = true;
           void probeYouTubeTime();
-        }
+        } else void waitForAd();
       }
       if (["quote", "still", "audio"].includes(draft.kind))
         byId("topic-fields").hidden = false;
@@ -1039,6 +1074,7 @@ byId("repair-pictures").onclick = async () => {
 };
 function hasTypedText() {
   return (
+    byId("topic-search").value.trim() ||
     formFields.some((id) => {
       const value = byId(id).value.trim();
       // A credit the page supplied is not something the person typed.

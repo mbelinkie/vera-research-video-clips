@@ -89,6 +89,30 @@ function textField(page: Page, selector: "#reason" | "#note"): Locator {
   return page.locator(`${selector}:visible`).first();
 }
 
+/** What the window says once saved, read before it closes by itself. */
+function shownWhenSaved(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<{ status: string; href: string | null }>((resolve) => {
+        const status = document.querySelector("#status")!;
+        const link = document.querySelector<HTMLAnchorElement>("#open-source")!;
+        const read = () => {
+          const text = status.textContent ?? "";
+          if (link.hidden || !text || text.startsWith("Saving")) return;
+          observer.disconnect();
+          resolve({ status: text, href: link.href });
+        };
+        const observer = new MutationObserver(() => queueMicrotask(read));
+        observer.observe(document.body, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+        });
+      }),
+  );
+}
+
 async function saveYouTubeConfirmation(
   page: Page,
   project: string,
@@ -105,6 +129,7 @@ async function saveYouTubeConfirmation(
       request.url().endsWith("/captures"),
     { timeout: 5_000 },
   );
+  const shown = shownWhenSaved(page);
   await page.locator("#submit").click();
   const request = await requestPromise.catch(async () => {
     throw new Error(
@@ -114,22 +139,16 @@ async function saveYouTubeConfirmation(
   const response = await request.response();
   expect(response?.status()).toBe(201);
   const receipt = youtubeReceipt(await response!.json(), origin);
+  const { status, href } = await shown;
+  if (receipt.sourceDisposition === "reused")
+    expect(status).toContain("Already in this project");
+  if (receipt.status === "queued") expect(status).toContain("queue");
+  expect(href).toBe(new URL(receipt.sourcePath, origin).href);
   if (
     ["needs_language_confirmation", "blocked", "canceled"].includes(
       receipt.status,
     )
   ) {
-    await expect(page.locator("#status")).not.toContainText("Saving", {
-      timeout: 10_000,
-    });
-    if (receipt.sourceDisposition === "reused")
-      await expect(page.locator("#status")).toContainText(
-        "Already in this project",
-      );
-    await expect(page.locator("#open-source")).toHaveAttribute(
-      "href",
-      new URL(receipt.sourcePath, origin).href,
-    );
     await page.close();
   } else {
     await expect.poll(() => page.isClosed()).toBe(true);
@@ -884,6 +903,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
           result.request().method() === "POST" &&
           result.url().endsWith("/captures"),
       );
+      const pageShown = shownWhenSaved(pageConfirmation);
       await pageConfirmation
         .getByRole("button", { name: "Save page", exact: true })
         .click();
@@ -892,6 +912,11 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       const pageReceipt = await pageResponse.json();
       expect(pageReceipt.sourceId).toBe(receipt.sourceId);
       expect(pageReceipt.sourceDisposition).toBe("reused");
+      const { status: pageStatus, href: pageHref } = await pageShown;
+      expect(pageStatus).toContain("existing source citation retained");
+      expect(pageHref).toBe(
+        `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
+      );
       expect(pageReceipt.itemId).toBeUndefined();
       expect(
         pageReceipt.assets.map((asset: { role: string }) => asset.role).sort(),
@@ -953,9 +978,10 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         projectName,
       );
       const adTime = adConfirmation.locator("#time");
-      await expect(adTime).toBeEnabled();
-      await adTime.check();
       await expect(adTime).toBeDisabled();
+      await expect(adConfirmation.locator("#time-text")).toHaveText(
+        "Moment unavailable while an ad is playing.",
+      );
     } finally {
       await context.close();
       if (cleanupProfile) await rm(profile, { recursive: true, force: true });
@@ -1224,11 +1250,18 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         primaryProjectName,
       );
       const adTime = adConfirmation.locator("#time");
+      await expect(adTime).toBeDisabled();
+      await expect(adConfirmation.locator("#time-text")).toHaveText(
+        "Moment unavailable while an ad is playing.",
+      );
+      // It comes back by itself when the ad ends.
+      await watch.locator(".html5-video-player").evaluate((element) => {
+        element.classList.remove("ad-showing");
+      });
       await expect(adTime).toBeEnabled();
       await adTime.check();
-      await expect(adTime).toBeDisabled();
       await expect(adConfirmation.locator("#time-text")).toContainText(
-        /unavailable|ad|playing|read/iu,
+        "Moment at",
       );
       await cancelConfirmation(adConfirmation);
       await expect.poll(() => adConfirmation.isClosed()).toBe(true);

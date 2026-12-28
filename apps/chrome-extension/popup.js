@@ -45,7 +45,8 @@ async function refreshSource() {
         ? { url: tabState.url, reasonScope: "author" }
         : {
             kind: tabState.kind === "pdf" ? "pdf" : "page",
-            url: tabState.canonical || tabState.url,
+            // The address a save stores, never the page's canonical link.
+            url: tabState.url,
           },
       paired.key,
     );
