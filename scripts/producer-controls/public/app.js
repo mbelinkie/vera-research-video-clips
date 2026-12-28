@@ -1386,7 +1386,7 @@ function removalEffect(row) {
       .join(", ") +
     ".";
   const ends =
-    "This removes them from VERA: sign-in is disabled, they can no longer start projects. Projects and research stay.";
+    "This removes them from VERA: sign-in is disabled and they can no longer start projects. Projects and research stay.";
   if (row?.pendingInvitation)
     return "They have a pending invitation to a project, so nothing is removed. That project’s Producer needs to withdraw it first.";
   if (!row?.removal)
