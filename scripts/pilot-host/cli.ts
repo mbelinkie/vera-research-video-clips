@@ -1525,7 +1525,7 @@ export async function main(argv: string[]): Promise<number> {
       // Speech tools inherit this, so the website stays responsive beside them.
       setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
-      const ready = async () => {
+      const allowedToClaim = async () => {
         await assertNoPendingUpdate(settings.home);
         // In shared mode prepareStart has already matched release and folder.
         const release = isShared(loaded)
@@ -1538,8 +1538,7 @@ export async function main(argv: string[]): Promise<number> {
         );
         return (
           !pending &&
-          (await pilotPermission(settings.home, "worker")) === "allowed" &&
-          (await exactOrigin(env))
+          (await pilotPermission(settings.home, "worker")) === "allowed"
         );
       };
       const infrastructure = isShared(loaded)
@@ -1554,7 +1553,7 @@ export async function main(argv: string[]): Promise<number> {
           config,
           settings.producerSubject,
           settings.home,
-          ready,
+          allowedToClaim,
           infrastructure,
         );
       } catch {
