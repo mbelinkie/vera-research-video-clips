@@ -421,6 +421,9 @@ test("the keyboard and a screen reader reach the words", async ({
   await expect(text("السفينة")).toHaveCount(1);
   await expect(text("הספינה")).toHaveCount(1);
 
+  // A strip still on its way says so in a status of its own.
+  await expect(page.getByText("Loading picture…")).toHaveCount(0);
+
   // Tab from the controls, then type nothing but arrows.
   await page.getByLabel("Zoom").focus();
   await page.keyboard.press("Tab");
@@ -580,6 +583,161 @@ async function refreshSource(page: Page) {
   await dialog.getByRole("button", { name: /close/i }).first().click();
 }
 
+/** Observe a word without scrolling it into view (unlike middle()). */
+async function firstWordVisible(
+  sheet: Locator,
+  article: SavedPageRequest,
+  at: number,
+) {
+  const word = article.words[at]!;
+  return sheet.evaluate(
+    (element, { x, y, width }) => {
+      const rect = element.getBoundingClientRect();
+      const scroll = element.parentElement!;
+      const pane = scroll.getBoundingClientRect();
+      const scale = rect.width / width;
+      const left = rect.left + x * scale;
+      const top = rect.top + y * scale;
+      return (
+        scale > 0 &&
+        left >= pane.left + scroll.clientLeft &&
+        left < pane.left + scroll.clientLeft + scroll.clientWidth &&
+        top >= pane.top + scroll.clientTop &&
+        top < pane.top + scroll.clientTop + scroll.clientHeight
+      );
+    },
+    {
+      x: word.x + word.width / 2,
+      y: word.y + word.height / 2,
+      width: article.raster.width / article.scale,
+    },
+  );
+}
+
+async function zoomAndScrollAway(
+  sheet: Locator,
+  article: SavedPageRequest,
+  at: number,
+  page: Page,
+) {
+  await page.getByLabel("Zoom").selectOption("2");
+  await expect
+    .poll(() =>
+      sheet.evaluate(
+        (el) =>
+          el.getBoundingClientRect().width / el.parentElement!.clientWidth,
+      ),
+    )
+    .toBeCloseTo(2, 1);
+  await sheet.evaluate((element) => {
+    const scroll = element.parentElement!;
+    scroll.scrollTop = scroll.scrollHeight;
+  });
+  await expect.poll(() => firstWordVisible(sheet, article, at)).toBe(false);
+}
+
+for (const sameQuote of [true, false]) {
+  test(`explicit saved quote opens reveal again: ${sameQuote ? "same quote" : "same first word"}`, async ({
+    page,
+    shared: { article },
+    sources,
+  }) => {
+    const { savedPageId } = await sources.add("Harbor", article);
+    const a = find(article, passages.first);
+    const b = { start: a.start, end: a.end - 2 };
+    for (const words of [a, b]) {
+      await sources.send(
+        "POST",
+        `${sources.api}/saved-pages/${savedPageId}/quotes`,
+        {
+          idempotencyKey: randomUUID(),
+          words,
+        },
+      );
+    }
+    const sheet = await sources.open("Harbor");
+    const quotes = page.getByRole("region", { name: "Saved quotes" });
+    const first = quotes.getByRole("button", {
+      name: savedPageExcerpt(article.words, a),
+      exact: true,
+    });
+    const next = sameQuote
+      ? first
+      : quotes.getByRole("button", {
+          name: savedPageExcerpt(article.words, b),
+          exact: true,
+        });
+    await first.click();
+    await expect(chosen(sheet)).toHaveAttribute("data-words", range(a));
+    await expect
+      .poll(() => firstWordVisible(sheet, article, a.start))
+      .toBe(true);
+    await zoomAndScrollAway(sheet, article, a.start, page);
+    await next.click();
+    await expect(next).toHaveAttribute("aria-pressed", "true");
+    await expect(chosen(sheet)).toHaveAttribute(
+      "data-words",
+      range(sameQuote ? a : b),
+    );
+    await expect
+      .poll(() => firstWordVisible(sheet, article, a.start))
+      .toBe(true);
+    await expect(next).toBeFocused();
+  });
+}
+
+test("a refresh of an open saved quote does not scroll even when its words move", async ({
+  page,
+  shared: { article },
+  sources,
+}) => {
+  const { savedPageId } = await sources.add("Harbor", article);
+  const a = find(article, passages.first);
+  const moved = find(article, passages.left);
+  const quote = await sources.send(
+    "POST",
+    `${sources.api}/saved-pages/${savedPageId}/quotes`,
+    {
+      idempotencyKey: randomUUID(),
+      words: a,
+    },
+  );
+  const sheet = await sources.open("Harbor");
+  await saved(page).click();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(a));
+  await zoomAndScrollAway(sheet, article, a.start, page);
+  expect(await firstWordVisible(sheet, article, moved.start)).toBe(false);
+  const offset = () =>
+    sheet.evaluate((el) => ({
+      x: el.parentElement!.scrollLeft,
+      y: el.parentElement!.scrollTop,
+    }));
+  const before = await offset();
+  const receiptPath = `${sources.api}/saved-page-quotes/${quote.id}`;
+  const refreshReceipt = async () => {
+    const response = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname.endsWith(receiptPath) &&
+        response.request().method() === "GET" &&
+        response.ok(),
+    );
+    await refreshSource(page);
+    await response;
+  };
+  await refreshReceipt();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(a));
+  expect(await offset()).toEqual(before);
+  await sources.send("PATCH", receiptPath, {
+    expectedVersion: quote.version,
+    words: moved,
+  });
+  await refreshReceipt();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(moved));
+  await expect.poll(() => covers(sheet, article, moved)).toBe(true);
+  expect(await offset()).toEqual(before);
+  expect(await firstWordVisible(sheet, article, moved.start)).toBe(false);
+});
+
 test("a newer save waits until the words being logged are done with", async ({
   page,
   shared: { article },
@@ -604,10 +762,40 @@ test("a newer save waits until the words being logged are done with", async ({
   ).toHaveCount(0);
 
   // Another tab and back: the form and its note are still there.
-  const views = page.getByRole("navigation", { name: "Article views" });
-  await views.getByRole("button", { name: "Text" }).click();
+  const views = page.getByRole("group", { name: "Source view" });
+  const textView = views.getByRole("button", { name: "Text", exact: true });
+  const pictureView = views.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  const header = page.getByRole("navigation", {
+    name: "Research",
+    exact: true,
+  });
+  await expect(header).toBeInViewport({ ratio: 1 });
+  await expect(views).toBeInViewport({ ratio: 1 });
+  const scroller = sheet.locator("..");
+  const before = await scroller.evaluate((el) => ({
+    x: el.scrollLeft,
+    y: el.scrollTop,
+  }));
+  const outerY = await page.evaluate(() => window.scrollY);
+  await textView.focus();
+  await page.keyboard.press("Enter");
+  await expect(textView).toBeFocused();
   await expect(form).toBeHidden();
-  await views.getByRole("button", { name: "Page picture" }).click();
+  await expect(sheet).toBeHidden();
+  await pictureView.focus();
+  await page.keyboard.press("Space");
+  await expect(pictureView).toBeFocused();
+  await expect(sheet).toBeVisible();
+  await expect
+    .poll(() =>
+      scroller.evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop })),
+    )
+    .toEqual(before);
+  await expect(header).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(outerY);
   await expect(form.getByLabel("Note")).toHaveValue("Keep me");
   await form.getByRole("button", { name: "Save quote" }).click();
   await expect(form).toHaveCount(0);

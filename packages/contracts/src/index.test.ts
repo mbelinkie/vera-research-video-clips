@@ -188,6 +188,7 @@ import {
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
+  UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordAliasRequestSchema,
   ProjectKeywordMatchArtifactSchema,
   ProjectKeywordScanSummarySchema,
@@ -1301,6 +1302,55 @@ describe("shared contracts", () => {
     ]) {
       expect(YouTubeSearchBudgetSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it("validates complete strict keyword details snapshots", () => {
+    const alias = {
+      id: "00000000-0000-4000-8000-000000000001",
+      expectedAliasVersion: 1,
+      language: "EN_us",
+      phrase: " water ",
+      enabled: true,
+    };
+    const command = {
+      label: " Ocean ",
+      description: null,
+      expectedKeywordVersion: 1,
+      aliases: [alias],
+      idempotencyKey: " details ",
+    };
+    expect(UpdateProjectKeywordDetailsRequestSchema.parse(command)).toEqual({
+      ...command,
+      label: "Ocean",
+      idempotencyKey: "details",
+      aliases: [{ ...alias, language: "en-US", phrase: "water" }],
+    });
+    for (const invalid of [
+      { ...command, enabled: false },
+      { ...command, label: "ﬃ".repeat(41) },
+      { ...command, aliases: [] },
+      { ...command, aliases: [alias, alias] },
+      { ...command, aliases: [{ ...alias, expectedAliasVersion: undefined }] },
+      {
+        ...command,
+        aliases: [{ language: "en", phrase: "water", enabled: false }],
+      },
+      {
+        ...command,
+        aliases: [{ language: "en", phrase: "ﬃ".repeat(54), enabled: true }],
+      },
+      {
+        ...command,
+        aliases: Array(21).fill({
+          language: "en",
+          phrase: "water",
+          enabled: true,
+        }),
+      },
+    ])
+      expect(
+        UpdateProjectKeywordDetailsRequestSchema.safeParse(invalid).success,
+      ).toBe(false);
   });
 
   it("validates strict Producer keyword create and rescan contracts", () => {
@@ -3732,7 +3782,10 @@ describe("shared contracts", () => {
         handle: "@Case_Equivalent",
       }),
     ).toEqual({ displayName: "Researcher", handle: "case_equivalent" });
-    for (const handle of ["ab", "1researcher", "research-er", "a".repeat(33)]) {
+    for (const handle of ["ab", "1researcher", "jordan.okafor", "_a", ".a"]) {
+      expect(UserHandleSchema.parse(handle)).toBe(handle);
+    }
+    for (const handle of ["a", "a..b", "research-er", "a".repeat(33)]) {
       expect(UserHandleSchema.safeParse(handle).success).toBe(false);
     }
   });
@@ -4018,7 +4071,7 @@ describe("shared contracts", () => {
       { displayName: undefined },
       { displayName: " " },
       { displayName: "x".repeat(161) },
-      { handle: "ab" },
+      { handle: "a" },
       { handle: "a".repeat(34) },
       { handle: "bad-name" },
       { handle: null },
@@ -4307,6 +4360,13 @@ describe("shared contracts", () => {
       priority: "normal",
     });
     expect(request.sourcePolicy).toBeUndefined();
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse({
+        name: "Reviewed default",
+        inputs,
+        reviewedSourcePolicy: "force-generate",
+      }),
+    ).toMatchObject({ reviewedSourcePolicy: "force-generate" });
     expect(
       BatchPreflightRequestSchema.parse({ inputs }).sourcePolicy,
     ).toBeUndefined();

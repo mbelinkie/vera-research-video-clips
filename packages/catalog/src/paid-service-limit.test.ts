@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { SharedProjectCatalog } from "./index.ts";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import {
   deterministicProviderOperationId,
   LanguageServiceControlPlane,
@@ -177,7 +180,16 @@ describe("monthly project spending", () => {
         options,
         providers,
       ),
-    ).toEqual({ estimateMicros: 4 });
+    ).toEqual({ estimateMicros: 82 });
+    expect(
+      estimateBatchPaidWork(
+        [ready, { ...ready, inputIndex: 1, sourceLanguage: "en-US" }],
+        BatchOptionsSchema.parse({
+          translationConsent: options.translationConsent,
+        }),
+        providers,
+      ),
+    ).toEqual({ estimateMicros: 156 });
     expect(
       estimateBatchPaidWork([reuse, duplicate], options, providers),
     ).toBeNull();
@@ -746,6 +758,11 @@ async function withTwoServers(
       "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'owner')",
       [projectId, user],
     );
+    await confirmRightsBasis(
+      new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+      { userId: user, externalSubject: "fixture:calls" },
+      projectId,
+    );
     for (const service of ["translation", "transcription"] as const) {
       await db.query(
         `INSERT INTO language_service_providers
@@ -779,13 +796,29 @@ async function withTwoServers(
           randomUUID(),
         ];
         const providerId = `fixture-${service}`;
+        const estimatedQuantity = 100;
         await db.query(
           `INSERT INTO cloud_provider_launch_grants
              (id,account_id,provider_id,service,project_id,project_disclosure_version,
-              grant_reference_sha256,project_consent_accepted_at,issued_at,expires_at)
+              grant_reference_sha256,project_consent_accepted_at,issued_at,expires_at,
+              accepted_estimate_micros)
            VALUES ($1,$2,$3,$4,$5,1,$6,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z',
-                   '2027-01-01T00:00:00Z')`,
-          [grantId, user, providerId, service, projectId, "a".repeat(64)],
+                   '2027-01-01T00:00:00Z',$7)`,
+          [
+            grantId,
+            user,
+            providerId,
+            service,
+            projectId,
+            "a".repeat(64),
+            service === "translation"
+              ? estimateMicros(
+                  { ...price, unit: "characters" },
+                  estimatedQuantity,
+                  service,
+                )
+              : null,
+          ],
         );
         await db.query(
           `INSERT INTO transcription_batches
@@ -821,7 +854,7 @@ async function withTwoServers(
             policySnapshot: {},
             inputMode:
               service === "translation" ? "text_segments" : "direct_upload",
-            estimatedQuantity: 100,
+            estimatedQuantity,
             quantityMeasured: true,
           },
           usage: async () =>

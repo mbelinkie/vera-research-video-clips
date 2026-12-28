@@ -1,8 +1,72 @@
-import type { IpcMainInvokeEvent } from "electron";
+import { randomUUID } from "node:crypto";
+import type { IpcMainInvokeEvent, OpenDialogReturnValue } from "electron";
 import {
   LocalFileNativeSelectionPath,
   LocalFileOriginalPath,
+  SetupSnapshotSchema,
+  type SetupSnapshot,
 } from "@research-video/contracts";
+
+export async function completeSetupSelection(
+  selected: OpenDialogReturnValue,
+  readSetup: () => Promise<SetupSnapshot>,
+  apply: (path: string) => Promise<unknown>,
+  restart: () => Promise<void>,
+): Promise<SetupSnapshot> {
+  if (selected.canceled || selected.filePaths.length !== 1) return readSetup();
+  const snapshot = SetupSnapshotSchema.parse(
+    await apply(selected.filePaths[0]!),
+  );
+  await restart();
+  return snapshot;
+}
+
+export class DesktopSetupActionError extends Error {}
+
+export function createOutputRootPicker(
+  readSetup: () => Promise<SetupSnapshot>,
+  apply: (path: string, selectionId: string) => Promise<unknown>,
+  restart: () => Promise<void>,
+) {
+  let pending:
+    { path: string; id: string; snapshot?: SetupSnapshot } | undefined;
+  let inFlight: Promise<SetupSnapshot> | undefined;
+
+  const choose = async (open: () => Promise<OpenDialogReturnValue>) => {
+    if (!pending) {
+      const selected = await open();
+      if (selected.canceled || selected.filePaths.length !== 1)
+        return readSetup();
+      pending = { path: selected.filePaths[0]!, id: randomUUID() };
+    }
+    const selection = pending;
+    if (!selection.snapshot) {
+      const readSelection = async () =>
+        SetupSnapshotSchema.parse(await apply(selection.path, selection.id));
+      try {
+        selection.snapshot = await readSelection().catch((error) => {
+          if (error instanceof DesktopSetupActionError) throw error;
+          // The first request may have committed before its reply was lost.
+          return readSelection();
+        });
+      } catch (error) {
+        if (error instanceof DesktopSetupActionError) {
+          pending = undefined;
+          throw error;
+        }
+        throw new Error("Desktop setup action failed.");
+      }
+    }
+    await restart();
+    pending = undefined;
+    return selection.snapshot;
+  };
+
+  return (open: () => Promise<OpenDialogReturnValue>) =>
+    (inFlight ??= choose(open).finally(() => {
+      inFlight = undefined;
+    }));
+}
 
 const LocalFilePlayablePath =
   /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/playable$/iu;
@@ -26,6 +90,7 @@ export const desktopIpcChannels = {
   getNotificationSupport: "desktop:get-notification-support",
   notificationNavigation: "desktop:notification-navigation",
   request: "desktop:request",
+  cancelAudioTranscript: "desktop:cancel-audio-transcript",
   openYouTubeVideo: "desktop:open-youtube-video",
   chooseLocalFile: "desktop:choose-local-file",
   pickLocalFile: "desktop:pick-local-file",
@@ -69,6 +134,24 @@ export function desktopLocalMediaTarget(url: string, method: string) {
   return path;
 }
 
+export function isCancelableAudioTranscriptRequest(input: {
+  target: string;
+  method: string;
+  path: string;
+}) {
+  return (
+    input.method === "POST" &&
+    ((input.target === "local" &&
+      /^\/api\/projects\/[a-f0-9-]{36}\/(?:audio|local-files)\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
+        input.path,
+      )) ||
+      (input.target === "cloud" &&
+        /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript$/iu.test(
+          input.path,
+        )))
+  );
+}
+
 export function isLocalFileProjectRequest(input: {
   target: string;
   method: string;
@@ -76,12 +159,12 @@ export function isLocalFileProjectRequest(input: {
 }) {
   if (input.target !== "local") return false;
   const match =
-    /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/(availability|transcript)$/iu.exec(
+    /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/(availability|transcript(?:\?retry=true)?)$/iu.exec(
       input.path,
     );
   return (
     (match?.[1] === "availability" && input.method === "GET") ||
-    (match?.[1] === "transcript" && input.method === "POST")
+    (match?.[1]?.startsWith("transcript") === true && input.method === "POST")
   );
 }
 

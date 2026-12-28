@@ -3,49 +3,61 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>VERA Research Capture</title>
-    <style>
-      :root {
-        color-scheme: light dark;
-        font:
-          14px system-ui,
-          sans-serif;
-      }
-      body {
-        width: 280px;
-        margin: 0;
-        padding: 16px;
-      }
-      h1 {
-        font-size: 16px;
-        margin: 0 0 12px;
-      }
-      button {
-        width: 100%;
-        margin: 4px 0;
-        padding: 8px 10px;
-        text-align: left;
-      }
-      #status {
-        min-height: 2.5em;
-        margin-top: 10px;
-        white-space: pre-wrap;
-      }
-      a {
-        display: inline-block;
-        margin-top: 8px;
-      }
-    </style>
+    <title>VERA</title>
+    <link rel="stylesheet" href="popup.css" />
   </head>
-  <body>
-    <h1>Send to VERA Research</h1>
-    <button type="button" data-kind="quote">Log selected quote</button>
-    <button type="button" data-kind="page">Save current page</button>
-    <button type="button" data-kind="youtube">Send YouTube video</button>
-    <p id="status" role="status" aria-live="polite">
-      Only the current tab is read after you choose an action.
-    </p>
-    <a href="options.html" target="_blank">Connection and privacy settings</a>
-    <script src="popup.js"></script>
+  <body class="toolbar">
+    <header class="toolbar-header">
+      <h1><img src="icons/vera-32.png" alt="" width="18" height="18" />VERA</h1>
+      <label id="project-field" hidden
+        ><span class="sr-only">Project</span
+        ><select id="project"></select
+      ></label>
+    </header>
+    <main>
+      <p id="source-title"></p>
+      <p id="source-host"></p>
+      <p id="selected-words" hidden></p>
+      <p id="saved-source" role="status" hidden></p>
+      <button type="button" data-kind="quote" hidden disabled>Log quote</button>
+      <button type="button" data-kind="page" hidden disabled>Save page</button>
+      <button type="button" data-kind="youtube-moment" hidden disabled>
+        Save this moment
+      </button>
+      <button type="button" data-kind="youtube" hidden disabled>
+        Save whole video
+      </button>
+      <button type="button" data-kind="pdf" hidden disabled>Save PDF</button>
+      <a
+        id="open-source"
+        class="primary-link"
+        target="_blank"
+        rel="noopener"
+        hidden
+        >Open in Research</a
+      >
+      <p id="status" role="status" aria-live="polite">
+        Reading the current tab…
+      </p>
+      <a id="new-project" target="_blank" hidden rel="noopener">New project…</a>
+      <a
+        id="connect-link"
+        class="primary-link"
+        href="options.html?welcome"
+        target="_blank"
+        hidden
+        >Connect…</a
+      >
+      <section id="last-failure" hidden>
+        <p id="failure-message" role="alert"></p>
+        <button type="button" id="retry-capture">Try again</button>
+      </section>
+      <p id="shortcuts"></p>
+    </main>
+    <footer>
+      <a id="open-vera" target="_blank" rel="noopener" hidden>Open VERA</a
+      ><a href="options.html" target="_blank">Settings</a>
+    </footer>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

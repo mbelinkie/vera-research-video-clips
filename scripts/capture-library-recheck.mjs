@@ -1120,7 +1120,7 @@ async function desktop(browser) {
             await shot(page, `desktop-export-${profile}`);
             const start = sheet.getByRole("button", { name: "Start export" });
             assert.ok(await start.isDisabled());
-            assert.ok(await library.locator('[data-f="ex-dest"]').isDisabled());
+            assert.ok(await library.locator('[data-f="ex-dest"]').isEnabled());
             await sheet
               .getByRole("button", { name: "Cancel", exact: true })
               .click();

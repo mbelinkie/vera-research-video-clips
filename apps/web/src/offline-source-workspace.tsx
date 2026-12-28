@@ -13,7 +13,7 @@ import {
 } from "./research-library-data.ts";
 import { useMemberNames } from "./video-rail-records.ts";
 import { useResearchImage, useResearchRead } from "./research-catalog.tsx";
-import { CitationEditor } from "./web-page-workspace.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { LiftedOfflineSourceBody } from "./lifted/offline-source-body.generated.tsx";

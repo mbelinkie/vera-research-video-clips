@@ -42,6 +42,7 @@ import {
   HttpTranscriptionWorkerControlPlane,
 } from "../../worker/src/worker.ts";
 import { readSpending } from "../../../packages/catalog/src/paid-service-limit.ts";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createCloudApi } from "./app.ts";
 
 // Paid work cut off partway (#1021, #1022, #1023): the real API, catalog and
@@ -56,6 +57,10 @@ const control = new LanguageServiceControlPlane(db, now);
 const owner: AuthenticatedActor = {
   userId: randomUUID(),
   externalSubject: "fixture:owner",
+};
+const editor: AuthenticatedActor = {
+  userId: randomUUID(),
+  externalSubject: "fixture:editor",
 };
 const savedResults = new DatabaseAwsTranscribeOperationStore(db);
 const paid = { transcription: 0, translation: 0 };
@@ -77,7 +82,8 @@ const translator = (
 const app = createCloudApi({
   catalog,
   languageServices: control,
-  authenticate: async () => owner,
+  authenticate: async (request) =>
+    request.headers.authorization === "fixture-editor" ? editor : owner,
   translationProvider: translator("fixture-translation", () => {
     paid.translation += 1;
     return duringTranslation?.();
@@ -87,12 +93,13 @@ const app = createCloudApi({
       videoId,
       title: "Waiting fixture",
       channel: "Fixture channel",
-      sourceLanguage: "fr",
+      sourceLanguage: reportedLanguage,
       durationMs: 60_000,
     }),
   },
 });
 /** What happens while the paid translator works. */
+let reportedLanguage: "en" | "fr" = "fr";
 let duringTranslation: (() => unknown) | undefined;
 const services = ["transcription", "translation"] as const;
 type Service = (typeof services)[number];
@@ -122,25 +129,22 @@ const newSource = async (language: "en" | "fr" = "fr") => {
   return youtubeVideoId;
 };
 
-const post = async (path: string, payload: object) => {
+const post = async (path: string, payload: object, asEditor = false) => {
   const response = await app.inject({
     method: "POST",
     url: `/api/projects/${projectId}/${path}`,
     payload,
+    ...(asEditor ? { headers: { authorization: "fixture-editor" } } : {}),
   });
   return { status: response.statusCode, body: response.json() };
 };
-const start = async (
-  input: string,
+const batchOptions = (
   using: readonly Service[],
   disclosure: number | Record<Service, number> = 1,
 ) => {
   const accepted = (service: Service) =>
     typeof disclosure === "number" ? disclosure : disclosure[service];
-  const response = await post("transcription-batches", {
-    name: "Waiting fixture",
-    inputs: [input],
-    acceptedEstimateMicros: 1_000_000,
+  return {
     sourcePolicy: "force-generate",
     ...(using.includes("transcription")
       ? {
@@ -167,6 +171,18 @@ const start = async (
           },
         }
       : {}),
+  };
+};
+const start = async (
+  input: string,
+  using: readonly Service[],
+  disclosure?: number | Record<Service, number>,
+) => {
+  const response = await post("transcription-batches", {
+    name: "Waiting fixture",
+    inputs: [input],
+    acceptedEstimateMicros: 1_000_000,
+    ...batchOptions(using, disclosure),
   });
   expect(response.status).toBe(201);
   return one(response.body);
@@ -322,6 +338,12 @@ beforeAll(async () => {
   await runCloudMigrations(db);
   await catalog.registerUser(owner, "Owner", "fixture_owner");
   projectId = (await catalog.createProject(owner, { name: "Harbor" })).id;
+  await confirmRightsBasis(catalog, owner, projectId);
+  await catalog.registerUser(editor, "Editor", "fixture_editor");
+  await db.query(
+    "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'editor')",
+    [projectId, editor.userId],
+  );
   await control.synchronizeDeployedProviders(
     services.map((service) => ({
       id: `fixture-${service}`,
@@ -420,6 +442,7 @@ const aborted = (signal: AbortSignal) =>
     else signal.addEventListener("abort", stop, { once: true });
   });
 beforeEach(async () => {
+  reportedLanguage = "fr";
   duringTranslation = undefined;
   paid.transcription = 0;
   paid.translation = 0;
@@ -440,6 +463,134 @@ const translationMicros = 80;
 const transcriptionMicros = 600;
 const plain = { freeTranslator: false } as const;
 
+const clearTranslationEstimate = (item: Item) =>
+  db.query(
+    `UPDATE cloud_provider_launch_grants SET accepted_estimate_micros = NULL
+     WHERE id = (SELECT translation_grant_id FROM transcription_batches WHERE id = $1)`,
+    [item.batchId],
+  );
+
+describe("accepting a direct translation estimate", () => {
+  it("cannot pay for translation alone when no estimate was available", async () => {
+    reportedLanguage = "en";
+    const input = await newSource();
+    const request = { inputs: [input], ...batchOptions(["translation"]) };
+    const review = await post("videos/preflight", request);
+    expect(review.status).toBe(200);
+    expect(review.body.paidEstimate).toBeNull();
+    const refused = await post("transcription-batches", {
+      ...request,
+      name: "Translation only",
+      reviewId: review.body.reviewId,
+    });
+    if (refused.status === 201) await work();
+    expect(paid.translation).toBe(0);
+    expect(refused).toMatchObject({
+      status: 409,
+      body: { error: { code: "paid_estimate_unavailable" } },
+    });
+  });
+
+  it("withholds a first paid call from an old queued job until a fresh Start", async () => {
+    const input = await newSource();
+    const old = await start(input, ["translation"]);
+    await clearTranslationEstimate(old);
+
+    // Start again before the old job runs. The new acceptance belongs to
+    // new work, so it cannot authorize the old job or any of its batch mates.
+    wait(1);
+    const fresh = await start(input, ["translation"]);
+    expect(fresh.jobId).not.toBe(old.jobId);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(0);
+    expect(await operationState(old, "translation")).toBeUndefined();
+    expect((await read(old)).error).toMatchObject({
+      code: "paid_translation_missed",
+      message: expect.stringContaining(
+        "Paid translation did not run because its cost could not be estimated.",
+      ),
+    });
+
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(1);
+    expect(await englishProvider(fresh)).toBe("fixture-translation");
+  });
+  it("cannot use a transcription-only estimate for both paid services", async () => {
+    reportedLanguage = "en";
+    const input = await newSource();
+    const request = { inputs: [input], ...batchOptions(services) };
+    const review = await post("videos/preflight", request);
+    expect(review.status).toBe(200);
+    const create = (acceptedEstimateMicros: number) =>
+      post("transcription-batches", {
+        ...request,
+        name: "Both services",
+        reviewId: review.body.reviewId,
+        acceptedEstimateMicros,
+      });
+    const refused = await create(transcriptionMicros);
+    if (refused.status === 201) await work();
+    expect(paid.translation).toBe(0);
+    expect(refused).toMatchObject({
+      status: 409,
+      body: { error: { code: "paid_estimate_changed" } },
+    });
+    expect(review.body.paidEstimate.estimateMicros).toBe(15_600);
+    expect((await create(15_600)).status).toBe(201);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid).toEqual({ transcription: 1, translation: 1 });
+  });
+
+  it.each([["translation"], ["transcription", "translation"]] as const)(
+    "reuses a transcript another member published after preflight with %s selected",
+    async (...using) => {
+      for (const service of using)
+        await setPolicy(service, "producers_and_editors");
+      const input = await newSource("en");
+      const request = {
+        inputs: [input],
+        ...batchOptions(using),
+        sourcePolicy: "prefer-existing",
+      };
+      const review = await post("videos/preflight", request, true);
+      expect(review.status).toBe(200);
+      expect(review.body.paidEstimate.estimateMicros).toBe(
+        using.length === 1 ? 15_000 : 15_600,
+      );
+      const free = await start(input, []);
+      await expect(work()).resolves.toBe("processed");
+      const reused = await post(
+        "transcription-batches",
+        {
+          ...request,
+          name: "Reuse a published transcript",
+          acceptedEstimateMicros: review.body.paidEstimate.estimateMicros,
+          reviewId: review.body.reviewId,
+        },
+        true,
+      );
+      expect(reused.status).toBe(201);
+      expect(one(reused.body)).toMatchObject({
+        state: "ready_for_review",
+        activeTranscriptVersionId: (await read(free)).activeTranscriptVersionId,
+      });
+      expect(
+        (
+          await db.query(
+            "SELECT transcription_grant_id, translation_grant_id FROM transcription_batches WHERE id=$1",
+            [reused.body.batch.id],
+          )
+        ).rows[0],
+      ).toEqual({
+        transcription_grant_id: null,
+        translation_grant_id: null,
+      });
+      await expect(work()).resolves.toBe("idle");
+      expect(paid.translation).toBe(0);
+    },
+  );
+});
+
 describe("a paid translation whose worker is cut off (#1021)", () => {
   it("is called once, and the second attempt gets the first one's result", async () => {
     const provider = gate();
@@ -450,6 +601,7 @@ describe("a paid translation whose worker is cut off (#1021)", () => {
       "lease-lost",
     );
     expect(paid.translation).toBe(1);
+    await clearTranslationEstimate(item);
 
     // The worker's hold ends while the provider is still working.
     wait(3);
@@ -631,6 +783,47 @@ describe("a finished paid translation that was not saved (#1022)", () => {
     expect(paid.translation).toBe(1);
     expect(await charged(item, "translation")).toEqual([translationMicros]);
     expect(await englishProvider(item)).toBe("fixture-translation");
+  });
+
+  it("settles and recovers an already-started translation without a confirmed basis", async () => {
+    const item = await start(await newSource(), ["translation"]);
+    const put = objects.put.bind(objects);
+    const store = vi.spyOn(objects, "put").mockImplementation((input) => {
+      if (input.key.includes("english")) throw new Error("Storage is down.");
+      return put(input);
+    });
+    const setVersion = (version: number) =>
+      db.query("UPDATE projects SET rights_basis_version = $1 WHERE id = $2", [
+        version,
+        projectId,
+      ]);
+    // Simulate a provider call started before the rights migration. The
+    // current schema requires confirmation to start a call through the API.
+    duringTranslation = () => setVersion(0);
+    try {
+      await expect(work()).resolves.toBe("failed");
+      expect(
+        await catalog.getProjectRightsBasis(owner, projectId),
+      ).toMatchObject({
+        state: "not_confirmed",
+        version: 0,
+      });
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      store.mockRestore();
+      const failed = await read(item);
+      const retried = await post(
+        `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+        { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+      );
+      expect(retried.status).toBe(200);
+      await expect(work()).resolves.toBe("processed");
+      expect(paid.translation).toBe(1);
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      expect(await englishProvider(item)).toBe("fixture-translation");
+    } finally {
+      store.mockRestore();
+      await setVersion(1);
+    }
   });
 
   /** What Research would hand this worker for the job it holds. */

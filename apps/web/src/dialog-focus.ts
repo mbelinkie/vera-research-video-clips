@@ -34,6 +34,14 @@ export function wrapDialogTab(
   const stops = dialogTabStops(root);
   const active = root.ownerDocument.activeElement;
   const index = stops.indexOf(active as HTMLElement);
+  if (index < 0 && active && root.contains(active)) {
+    // A heading focused by script still has a place in sequential navigation.
+    const direction = event.shiftKey
+      ? Node.DOCUMENT_POSITION_PRECEDING
+      : Node.DOCUMENT_POSITION_FOLLOWING;
+    if (stops.some((stop) => active.compareDocumentPosition(stop) & direction))
+      return;
+  }
   const destination = event.shiftKey
     ? index <= 0
       ? stops.at(-1)

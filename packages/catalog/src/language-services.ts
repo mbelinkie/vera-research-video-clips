@@ -76,6 +76,7 @@ import {
   pricedQuantityMicros,
   readSpending,
 } from "./paid-service-limit.ts";
+import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 export {
   durationSeconds,
   MonthlyLimitReachedError,
@@ -261,6 +262,7 @@ export async function insertBatchProviderAuthority(
   projectId: string,
   consent: ProjectProviderConsent,
   now: Date,
+  acceptedEstimateMicros?: number,
 ): Promise<string> {
   const evidence = await readProjectProviderConsentEvidence(
     database,
@@ -279,8 +281,9 @@ export async function insertBatchProviderAuthority(
   await database.query(
     `INSERT INTO cloud_provider_launch_grants
        (id, provider_id, service, account_id, grant_reference_sha256, issued_at,
-        expires_at, project_id, project_disclosure_version, project_consent_accepted_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        expires_at, project_id, project_disclosure_version, project_consent_accepted_at,
+        accepted_estimate_micros)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [
       grant.id,
       grant.providerId,
@@ -292,6 +295,7 @@ export async function insertBatchProviderAuthority(
       grant.projectId,
       grant.disclosureVersion,
       grant.consentAcceptedAt,
+      acceptedEstimateMicros ?? null,
     ],
   );
   return grant.id;
@@ -1213,6 +1217,7 @@ export class LanguageServiceControlPlane {
           ? await this.#database.query<Row>(
               `SELECT launch_grant.account_id, provider.configuration_revision,
                   provider.capability_revision, provider.pricing,
+                  launch_grant.accepted_estimate_micros,
                   true AS unexpired,
                   (launch_grant.revoked_at IS NULL AND provider.state = 'enabled'
                    AND launch_grant.project_disclosure_version = (provider.disclosure->>'version')::integer) AS active
@@ -1334,6 +1339,9 @@ export class LanguageServiceControlPlane {
       const activeRetry =
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
+      // Work queued before a basis was confirmed must not start spending.
+      if (!existing)
+        await requireConfirmedRightsBasis(this.#database, input.projectId);
       let holdMicros: number | null = null;
       let approval: JobPaidRequest | undefined;
       if (!activeRetry) {
@@ -1364,6 +1372,17 @@ export class LanguageServiceControlPlane {
             "The provider operation is already terminal.",
           );
         if (start) {
+          // A legacy grant proves consent to transfer text, but cannot prove
+          // acceptance of a translation estimate. Keep recovery for active calls.
+          if (
+            input.service === "translation" &&
+            !approval &&
+            scoped?.rows[0]?.accepted_estimate_micros == null
+          )
+            throw new MonthlyLimitReachedError(
+              "paid_estimate_unavailable",
+              null,
+            );
           holdMicros = estimateMicros(
             json(row.pricing),
             input.estimatedQuantity,

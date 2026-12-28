@@ -366,3 +366,67 @@ describe("an unconfirmed sign-in", () => {
       expect(signInUnconfirmed(status, payload)).toBe(false);
   });
 });
+
+describe("1045 Discord link navigation", () => {
+  const target = "https://discord.com/oauth2/authorize?scope=identify";
+  const auth = { authorization: "session", csrfToken, isCurrent: () => true };
+  it("uses a scoped same-origin CSRF POST and validates the provider destination", async () => {
+    vi.stubEnv("PROD", true);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ authorizeUrl: target })),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const { startDiscordLink } = await import("./browser-api.ts");
+    const signal = new AbortController().signal;
+    expect(await startDiscordLink(auth, signal)).toBe(target);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [path, init] = fetchMock.mock.calls[0]!;
+    expect(path).toBe("/cloud-api/auth/discord/link");
+    expect(init).toMatchObject({
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      signal,
+    });
+    expect(new Headers(init.headers).get("x-vera-csrf")).toBe(csrfToken);
+    expect(new Headers(init.headers).has("authorization")).toBe(false);
+    for (const url of [
+      "https://discord.com.evil.test/oauth2/authorize",
+      "http://discord.com/oauth2/authorize",
+      "https://discord.com/other",
+      "https://user@discord.com/oauth2/authorize",
+    ]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ authorizeUrl: url })),
+      );
+      await expect(startDiscordLink(auth, signal)).rejects.toThrow(
+        "unavailable",
+      );
+    }
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    await expect(startDiscordLink(auth, signal)).rejects.toThrow(
+      "could not be connected",
+    );
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 429 }));
+    await expect(startDiscordLink(auth, signal)).rejects.toThrow("Too many");
+  });
+  it("rejects a body that resolves after account scope changes", async () => {
+    vi.stubEnv("PROD", true);
+    let current = true;
+    const response = new Response("{}");
+    vi.spyOn(response, "json").mockImplementation(async () => {
+      current = false;
+      return { authorizeUrl: target };
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const { startDiscordLink } = await import("./browser-api.ts");
+    await expect(
+      startDiscordLink(
+        { ...auth, isCurrent: () => current },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});

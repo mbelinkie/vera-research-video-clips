@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   compositionReviewCoverageFailures,
   requiredCompositionReviewAreas,
@@ -398,6 +403,8 @@ test("incomplete or malformed changed-file lists fail classification", () => {
   );
 });
 
+const prAuthor = "pr-author";
+
 function reviewEvidence(ids) {
   const sha = "a".repeat(40);
   const records = reportRecords()
@@ -456,14 +463,14 @@ test("a receipt omitting a changed area cannot narrow the derived scope", () => 
   assert.deepEqual(affected, ["library-detail", "add-source"]);
   const { sha, report, receipt } = reviewEvidence(affected);
   assert.deepEqual(
-    reviewFailures(manifest, report, affected, receipt, sha),
+    reviewFailures(manifest, report, affected, receipt, sha, prAuthor),
     [],
   );
   receipt.cases = receipt.cases.filter(
     (review) => review.area !== "add-source",
   );
   assert.deepEqual(
-    reviewFailures(manifest, report, affected, receipt, sha),
+    reviewFailures(manifest, report, affected, receipt, sha, prAuthor),
     area("add-source").profiles.map(
       (profile) => `add-source/${profile}: missing or duplicate capture/review`,
     ),
@@ -478,7 +485,7 @@ test("a receipt covering the main report cannot omit a derived separate capture"
   const mainAreas = affected.filter((id) => area(id));
   const { sha, report, receipt } = reviewEvidence(mainAreas);
   assert.deepEqual(
-    reviewFailures(manifest, report, mainAreas, receipt, sha),
+    reviewFailures(manifest, report, mainAreas, receipt, sha, prAuthor),
     [],
   );
   assert.deepEqual(compositionReviewCoverageFailures(changes, receipt), [
@@ -503,16 +510,89 @@ test("a receipt covering the main report cannot omit a derived separate capture"
   );
 });
 
+test("receipt requires distinct, valid GitHub logins for the author and reviewer", () => {
+  const affected = ["header"];
+  const { sha, report, receipt } = reviewEvidence(affected);
+  const check = (author, reviewer) =>
+    reviewFailures(
+      manifest,
+      report,
+      affected,
+      { ...receipt, reviewer, prAuthor: "someone-else" },
+      sha,
+      author,
+    ).join(" ");
+  assert.equal(check(prAuthor, receipt.reviewer), "");
+  for (const reviewer of [prAuthor, prAuthor.toUpperCase()]) {
+    assert.match(check(prAuthor, reviewer), /must differ from the PR author/);
+  }
+  for (const invalid of [
+    undefined,
+    "",
+    "  ",
+    "pr-author ",
+    "@pr-author",
+    "pr-author[app]",
+    "[bot]",
+    "pr-author[bot][bot]",
+    {},
+    42,
+  ]) {
+    assert.match(
+      check(invalid, receipt.reviewer),
+      /valid PR author GitHub login/,
+    );
+    assert.match(
+      check(prAuthor, invalid),
+      /reviewer with a valid GitHub login/,
+    );
+  }
+});
+
+test("composition verifier CLI requires the caller to supply the PR author", (t) => {
+  const { sha, report, receipt } = reviewEvidence(["header"]);
+  const dir = mkdtempSync(join(tmpdir(), "vera-composition-receipt-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const reportPath = join(dir, "report.json");
+  const receiptPath = join(dir, "receipt.json");
+  writeFileSync(reportPath, JSON.stringify(report));
+  writeFileSync(receiptPath, JSON.stringify({ ...receipt, prAuthor }));
+  const script = fileURLToPath(
+    new URL("./verify-composition-review.mjs", import.meta.url),
+  );
+  const run = (...args) =>
+    spawnSync(
+      process.execPath,
+      [script, sha, reportPath, receiptPath, ...args, "header"],
+      {
+        encoding: "utf8",
+      },
+    );
+  const missing = run();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /usage: .*--pr-author/);
+  const selfReview = run("--pr-author", receipt.reviewer.toUpperCase());
+  assert.equal(selfReview.status, 1);
+  assert.match(selfReview.stderr, /must differ from the PR author/);
+  const independent = run("--pr-author", prAuthor);
+  assert.equal(independent.status, 0, independent.stderr);
+  for (const author of [
+    "github-actions[bot]",
+    "DEPENDABOT[BOT]",
+    "independent[bot]",
+  ]) {
+    const botAuthored = run("--pr-author", author);
+    assert.equal(botAuthored.status, 0, botAuthored.stderr);
+  }
+});
+
 test("finish-lane receipt requires exact SHA, images, every control and workflow", () => {
   const { sha, report, receipt } = reviewEvidence(["header"]);
-  assert.deepEqual(
-    reviewFailures(manifest, report, ["header"], receipt, sha),
-    [],
-  );
+  const checkDirect = (review, expectedSha = sha) =>
+    reviewFailures(manifest, report, ["header"], review, expectedSha, prAuthor);
+  assert.deepEqual(checkDirect(receipt), []);
   assert.match(
-    reviewFailures(manifest, report, ["header"], receipt, "c".repeat(40)).join(
-      " ",
-    ),
+    checkDirect(receipt, "c".repeat(40)).join(" "),
     /exact checkout SHA/,
   );
   const checkoutSha = "d".repeat(40);
@@ -527,6 +607,7 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
       ["header"],
       mergeReceipt,
       sha,
+      prAuthor,
       trusted,
     ),
     [],
@@ -550,6 +631,7 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
         ["header"],
         candidateReceipt,
         sha,
+        prAuthor,
         linkage,
       ).join(" "),
       /exact checkout SHA/,
@@ -557,40 +639,22 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
   }
   const missing = structuredClone(receipt);
   missing.cases[0].controls = [];
-  assert.match(
-    reviewFailures(manifest, report, ["header"], missing, sha).join(" "),
-    /control 0/,
-  );
+  assert.match(checkDirect(missing).join(" "), /control 0/);
   const failedControl = structuredClone(receipt);
   failedControl.cases[0].controls[0].status = "FAIL";
-  assert.match(
-    reviewFailures(manifest, report, ["header"], failedControl, sha).join(" "),
-    /control 0/,
-  );
+  assert.match(checkDirect(failedControl).join(" "), /control 0/);
   const waived = structuredClone(receipt);
   waived.imageCapable = false;
-  assert.match(
-    reviewFailures(manifest, report, ["header"], waived, sha).join(" "),
-    /image-capable/,
-  );
+  assert.match(checkDirect(waived).join(" "), /image-capable/);
   const uninspected = structuredClone(receipt);
   uninspected.cases[0].visual = "DEFERRED";
-  assert.match(
-    reviewFailures(manifest, report, ["header"], uninspected, sha).join(" "),
-    /visual inspection/,
-  );
+  assert.match(checkDirect(uninspected).join(" "), /visual inspection/);
   const unexercised = structuredClone(receipt);
   delete unexercised.cases[0].workflow;
-  assert.match(
-    reviewFailures(manifest, report, ["header"], unexercised, sha).join(" "),
-    /workflow \/ persistence/,
-  );
+  assert.match(checkDirect(unexercised).join(" "), /workflow \/ persistence/);
   const stale = structuredClone(receipt);
   stale.cases[0].imageSha256 = "c".repeat(64);
-  assert.match(
-    reviewFailures(manifest, report, ["header"], stale, sha).join(" "),
-    /visual inspection/,
-  );
+  assert.match(checkDirect(stale).join(" "), /visual inspection/);
 });
 
 // Incomplete machine evidence cannot be converted into a passing receipt.
@@ -639,7 +703,7 @@ test("receipt rejects missing role, invalid image digest and omitted geometry", 
     })),
   };
   assert.deepEqual(
-    reviewFailures(manifest, report, [area.id], receipt, sha),
+    reviewFailures(manifest, report, [area.id], receipt, sha, prAuthor),
     [],
   );
   for (const field of ["role", "imageSha256", "findings", "geometry"]) {
@@ -648,7 +712,8 @@ test("receipt rejects missing role, invalid image digest and omitted geometry", 
     delete badReport.records[0][field];
     delete badReceipt.cases[0][field];
     assert.ok(
-      reviewFailures(manifest, badReport, [area.id], badReceipt, sha).length,
+      reviewFailures(manifest, badReport, [area.id], badReceipt, sha, prAuthor)
+        .length,
       field,
     );
   }
@@ -720,6 +785,7 @@ test("a receipt must name each known defect and accepts nothing beyond them", ()
       [settings.id],
       next.receipt,
       sha,
+      prAuthor,
     );
   };
   assert.deepEqual(check(), []);

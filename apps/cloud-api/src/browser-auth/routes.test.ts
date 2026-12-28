@@ -28,7 +28,11 @@ import { createCloudApi } from "../app.ts";
 import { createOwnerEntry } from "./owner.ts";
 import { createBrowserAuth } from "./routes.ts";
 import { loginCookieName, SESSION_COOKIE } from "./sessions.ts";
-import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
+import type {
+  IdentityProvider,
+  CognitoVerifiedTokens,
+  DiscordVerifiedTokens,
+} from "./provider.ts";
 
 const apps: ReturnType<typeof createCloudApi>[] = [];
 const dbs: PGlite[] = [];
@@ -46,7 +50,7 @@ function identityProvider(
   now: () => number,
   emails: Record<TestIdentity, string | null>,
 ): IdentityProvider {
-  const tokens = (code: TestIdentity): VerifiedTokens => ({
+  const tokens = (code: TestIdentity): CognitoVerifiedTokens => ({
     ...(emails[code] ? { verifiedEmail: emails[code] } : {}),
     subject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[codes.indexOf(code)]}`,
     accessToken: "hidden",
@@ -76,6 +80,7 @@ async function setup(
   pilotQuota = false,
   sourceLanguage?: string,
   accountCreator = false,
+  discordEnabled = false,
 ) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
@@ -110,6 +115,35 @@ async function setup(
     trustedProxyPeers: ["127.0.0.1"],
     catalog,
     provider: identityProvider(() => now, emails),
+    ...(discordEnabled
+      ? {
+          discordProvider: {
+            authorizeUrl: ({ state }) =>
+              "https://discord.example/?state=" + state,
+            logoutUrl: () => origin + "/",
+            exchange: async (code): Promise<DiscordVerifiedTokens> => ({
+              provider: "discord",
+              subject: `discord:${code}`,
+              username: "test.discord",
+              accessToken: "synthetic",
+              refreshToken: "synthetic",
+              expiresAtMs: now + 300_000,
+            }),
+            refresh: async (
+              _token,
+              subject,
+            ): Promise<DiscordVerifiedTokens> => ({
+              provider: "discord",
+              subject: subject as `discord:${string}`,
+              username: "test.discord",
+              accessToken: "synthetic",
+              refreshToken: "synthetic",
+              expiresAtMs: now + 300_000,
+            }),
+            revoke: async () => {},
+          },
+        }
+      : {}),
     now: () => now,
     sessionIdleMs: 1_800_000,
     sessionAbsoluteMs: 28_800_000,
@@ -719,6 +753,35 @@ describe("browser BFF and catalog authorization", () => {
     const producerList = await call(alice, "GET", list);
     expect(producerList.body).not.toContain("bob@example.com");
     expect(producerList.body).not.toContain("carol@example.com");
+
+    // Existing names=1 clients parse a strict nested invitee shape.
+    expect(producerList.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id,
+          invitee: expect.not.objectContaining({
+            displayName: expect.anything(),
+          }),
+        }),
+      ]),
+    );
+    const expanded = list + "&inviteeNames=1";
+    const named = await call(alice, "GET", expanded);
+    expect(named.statusCode).toBe(200);
+    expect(named.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id,
+          invitee: expect.objectContaining({ displayName: "Dana Evans" }),
+          invitedEmail: "dana@example.com",
+        }),
+      ]),
+    );
+    expect((await call(carol, "GET", expanded)).statusCode).toBe(403);
+    expect((await call(dana, "GET", expanded)).statusCode).toBe(403);
+    expect(
+      (await call(alice, "GET", base + "/invitations?inviteeNames=1")).body,
+    ).not.toContain("displayName");
 
     // The person invited reads the inviter's name, and nobody's address.
     const mine = await call(dana, "GET", "/project-invitations?names=1");
@@ -3454,3 +3517,162 @@ it("owner session logs a published English clip and reads the same Library item 
     ).rows,
   ).toEqual([]);
 }, 45_000);
+
+it("denies an unknown Discord identity at real catalog endpoints and fences approved sessions across removal and regrant", async () => {
+  const { db, catalog, inject } = await setup(
+    undefined,
+    false,
+    undefined,
+    false,
+    true,
+  );
+  const id = "9007199254740993";
+  const owner = {
+    userId: randomUUID(),
+    externalSubject: "cognito:discord-route-owner",
+  };
+  await catalog.registerUser(owner, "Owner");
+  const ownProject = await catalog.createProject(owner, { name: "Private" });
+  async function discordLogin() {
+    const begin = await inject({
+      method: "GET",
+      url: "/cloud-api/auth/discord/login",
+    });
+    expect(begin.statusCode).toBe(303);
+    const state = new URL(String(begin.headers.location)).searchParams.get(
+      "state",
+    );
+    const bindingName = loginCookieName(state!);
+    const binding = begin.cookies.find((c) => c.name === bindingName)!.value;
+    return inject({
+      method: "GET",
+      url: `/cloud-api/auth/discord/callback?state=${state}&code=${id}`,
+      headers: { cookie: bindingName + "=" + binding },
+    });
+  }
+  const denied = await discordLogin();
+  expect(denied.statusCode).toBe(403);
+  expect(denied.cookies.some((c) => c.name === SESSION_COOKIE && c.value)).toBe(
+    false,
+  );
+  const headers = { origin, cookie: SESSION_COOKIE + "=" + "x".repeat(43) };
+  for (const path of [
+    "/api/projects",
+    "/api/projects/discover",
+    "/api/project-invitations",
+    `/api/projects/${ownProject.id}/members`,
+    `/api/projects/${ownProject.id}/sources`,
+  ]) {
+    expect(
+      (await inject({ method: "GET", url: path, headers })).statusCode,
+    ).toBe(401);
+  }
+  expect(
+    (
+      await inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers,
+        payload: { displayName: "Unapproved" },
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await inject({
+        method: "POST",
+        url: "/api/projects",
+        headers,
+        payload: { name: "Unauthorized" },
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await db.query(
+        "SELECT (SELECT count(*)::int FROM users) AS users,(SELECT count(*)::int FROM projects) AS projects,(SELECT count(*)::int FROM discord_account_identities) AS mappings",
+      )
+    ).rows,
+  ).toEqual([{ users: 1, projects: 1, mappings: 0 }]);
+  const account = { userId: randomUUID(), externalSubject: "discord:" + id };
+  const handle = "user_" + account.userId.replaceAll("-", "").slice(0, 20);
+  await db.query(
+    "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle,profile_pending) VALUES($1,$2,'Invited',$3,$3,true)",
+    [account.userId, account.externalSubject, handle],
+  );
+  await db.query(
+    "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES($1,$2,'test.discord','1970-01-01T00:00:00Z')",
+    [id, account.userId],
+  );
+  const granted = await discordLogin();
+  expect(granted.statusCode).toBe(303);
+  const cookie =
+    SESSION_COOKIE +
+    "=" +
+    granted.cookies.find((c) => c.name === SESSION_COOKIE)!.value;
+  const session = (
+    await inject({ method: "GET", url: "/api/session", headers: { cookie } })
+  ).json();
+  expect(session.user).toEqual({
+    id: account.userId,
+    displayName: "test.discord",
+  });
+  const profile = await inject({
+    method: "GET",
+    url: "/api/session/profile",
+    headers: { cookie },
+  });
+  expect(profile.statusCode).toBe(200);
+  expect(profile.json()).toMatchObject({
+    id: account.userId,
+    externalSubject: "account:" + account.userId,
+    handle: "test.discord",
+  });
+  expect(profile.body).not.toContain(id);
+
+  expect(
+    (
+      await inject({ method: "GET", url: "/api/projects", headers: { cookie } })
+    ).json(),
+  ).toEqual([]);
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: `/api/projects/${ownProject.id}/members`,
+        headers: { cookie },
+      })
+    ).statusCode,
+  ).toBe(403);
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    ownProject.id,
+    account.userId,
+    "researcher",
+  );
+  expect(
+    (
+      await inject({ method: "GET", url: "/api/projects", headers: { cookie } })
+    ).json(),
+  ).toEqual([expect.objectContaining({ id: ownProject.id })]);
+  expect((await db.query("SELECT * FROM verified_member_emails")).rows).toEqual(
+    [],
+  );
+  await db.query(
+    "UPDATE users SET admission_generation=1,admission_disabled=true WHERE id=$1",
+    [account.userId],
+  );
+  expect(
+    (await inject({ method: "GET", url: "/api/projects", headers: { cookie } }))
+      .statusCode,
+  ).toBe(401);
+  await db.query(
+    "UPDATE users SET admission_generation=2,admission_disabled=false WHERE id=$1",
+    [account.userId],
+  );
+  expect(
+    (await inject({ method: "GET", url: "/api/projects", headers: { cookie } }))
+      .statusCode,
+  ).toBe(401);
+});

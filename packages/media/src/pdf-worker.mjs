@@ -16,6 +16,7 @@ import {
 const { bytes, page, inspection } = workerData;
 const inspectOnly = inspection === "native-page";
 const inspectCapture = inspection === "capture";
+const prepare = inspection === "prepare";
 // PDF.js may transfer the backing buffer. Preserve exact bytes for the
 // independent page-box and import image-dictionary readers.
 const validateImport = page === undefined && !inspectCapture;
@@ -44,43 +45,50 @@ const loading = getDocument({
 async function findOversizedImagePage(original, pageCount) {
   const { PDFDocument, PDFDict, PDFName, PDFNumber, PDFStream } =
     await import("pdf-lib");
-  const inspected = await PDFDocument.load(original, {
-    updateMetadata: false,
-    throwOnInvalidObject: true,
-  });
-  if (inspected.getPageCount() !== pageCount)
-    throw new Error("PDF page counts disagree.");
-  const name = (value) => PDFName.of(value);
-  const checked = new Set();
-  for (const [index, page] of inspected.getPages().entries()) {
-    const pending = [page.node.Resources()];
-    while (pending.length) {
-      const resources = pending.pop();
-      if (!(resources instanceof PDFDict) || checked.has(resources)) continue;
-      checked.add(resources);
-      const xobjects = resources.lookup(name("XObject"));
-      if (!(xobjects instanceof PDFDict)) continue;
-      for (const key of xobjects.keys()) {
-        const object = xobjects.lookup(key);
-        if (!(object instanceof PDFStream) || checked.has(object)) continue;
-        checked.add(object);
-        const subtype = object.dict.lookup(name("Subtype"));
-        if (subtype === name("Image")) {
-          const width = object.dict.lookup(name("Width"));
-          const height = object.dict.lookup(name("Height"));
-          if (
-            width instanceof PDFNumber &&
-            height instanceof PDFNumber &&
-            width.asNumber() * height.asNumber() > maxPdfImagePixels
-          )
-            return index + 1;
-        } else if (subtype === name("Form")) {
-          pending.push(object.dict.lookup(name("Resources")));
+  try {
+    const inspected = await PDFDocument.load(original, {
+      updateMetadata: false,
+      throwOnInvalidObject: true,
+    });
+    if (inspected.getPageCount() !== pageCount)
+      throw new Error("PDF page counts disagree.");
+    const name = (value) => PDFName.of(value);
+    const checked = new Set();
+    for (const [index, page] of inspected.getPages().entries()) {
+      const pending = [page.node.Resources()];
+      while (pending.length) {
+        const resources = pending.pop();
+        if (!(resources instanceof PDFDict) || checked.has(resources)) continue;
+        checked.add(resources);
+        const xobjects = resources.lookup(name("XObject"));
+        if (!(xobjects instanceof PDFDict)) continue;
+        for (const key of xobjects.keys()) {
+          const object = xobjects.lookup(key);
+          if (!(object instanceof PDFStream) || checked.has(object)) continue;
+          checked.add(object);
+          const subtype = object.dict.lookup(name("Subtype"));
+          if (subtype === name("Image")) {
+            const width = object.dict.lookup(name("Width"));
+            const height = object.dict.lookup(name("Height"));
+            if (
+              width instanceof PDFNumber &&
+              height instanceof PDFNumber &&
+              width.asNumber() * height.asNumber() > maxPdfImagePixels
+            )
+              return index + 1;
+          } else if (subtype === name("Form")) {
+            pending.push(object.dict.lookup(name("Resources")));
+          }
         }
       }
     }
+    return null;
+  } catch {
+    // PDF.js has already opened the file and resolved every declared page.
+    // pdf-lib cannot decrypt permission-restricted PDFs and may fail to
+    // inspect other readable files. Only this supplementary check is optional.
+    return null;
   }
-  return null;
 }
 
 async function process() {
@@ -201,6 +209,56 @@ async function process() {
     transform: [width / viewport.width, 0, 0, height / viewport.height, 0, 0],
     annotationMode: AnnotationMode.DISABLE,
   }).promise;
+  if (prepare) {
+    // Stream text; no full-document text index or retained full-size raster.
+    const reader = selected
+      .streamTextContent({ disableNormalization: true })
+      .getReader();
+    let hasText = false;
+    let itemsRead = 0;
+    let streamFinished = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          streamFinished = true;
+          break;
+        }
+        itemsRead += value.items.length;
+        if (itemsRead > 200_000)
+          return { error: "PDF page text exceeds its preparation limit." };
+        if (
+          value.items.some(
+            (item) => typeof item.str === "string" && /\S/u.test(item.str),
+          )
+        ) {
+          hasText = true;
+          break;
+        }
+      }
+    } finally {
+      // PDF.js requires an Error reason for early stream cancellation.
+      if (!streamFinished)
+        await reader.cancel(new Error("PDF preparation text probe finished."));
+    }
+    const labels = await document.getPageLabels();
+    const label = labels?.[page - 1]?.slice(0, 256) ?? null;
+    let thumbnail = null;
+    if (page === 1) {
+      const ratio = Math.min(1, 192 / Math.max(width, height));
+      const preview = createCanvas(
+        Math.max(1, Math.round(width * ratio)),
+        Math.max(1, Math.round(height * ratio)),
+      );
+      preview
+        .getContext("2d")
+        .drawImage(canvas, 0, 0, preview.width, preview.height);
+      thumbnail = preview.toBuffer("image/png");
+      if (thumbnail.byteLength > 256 * 1024)
+        return { error: "PDF thumbnail exceeds its bound." };
+    }
+    return { preparation: { hasText, label, thumbnail } };
+  }
   return { picture: canvas.toBuffer("image/png") };
 }
 

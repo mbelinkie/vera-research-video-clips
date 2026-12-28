@@ -19,6 +19,10 @@ import {
   type RefObject,
 } from "react";
 import type { SavedPage, SavedPageWordRange } from "@research-video/contracts";
+import {
+  canRevealSavedPage,
+  type SavedPageRevealTarget,
+} from "./saved-page-reveal.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { useResearchImage } from "./research-catalog.tsx";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
@@ -193,6 +197,9 @@ export function SavedPageView({
   mark,
   locked,
   focusTurn,
+  hidden = false,
+  revealTarget,
+  onRevealConsumed,
   onSelect,
 }: {
   request: ResearchRequest;
@@ -207,12 +214,17 @@ export function SavedPageView({
   locked: boolean;
   /** Goes up when the page should take the keyboard back from a closed form. */
   focusTurn: number;
+  hidden?: boolean;
+  /** Explicit quote navigation, consumed once by the reader. */
+  revealTarget: SavedPageRevealTarget | undefined;
+  onRevealConsumed(target: SavedPageRevealTarget): void;
   onSelect(selection: WordSelection | undefined): void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const { width } = viewport;
   const [caret, setCaret] = useState<number>();
   const [focused, setFocused] = useState(false);
   const [said, setSaid] = useState("");
@@ -227,7 +239,15 @@ export function SavedPageView({
 
   useLayoutEffect(() => {
     const element = scroller.current!;
-    const measure = () => element.clientWidth && setWidth(element.clientWidth);
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = element;
+      setViewport((current) =>
+        current.width === (width || current.width) && current.height === height
+          ? current
+          : // Keep the last fitted width while hidden; do not reset the zoom/place.
+            { width: width || current.width, height },
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -240,6 +260,7 @@ export function SavedPageView({
   useLayoutEffect(() => {
     const element = scroller.current!;
     const by = scale / drawn.current;
+    if (hidden) return;
     if (scale && drawn.current && by !== 1) {
       const { clientHeight, clientWidth } = element;
       const top = (element.scrollTop + clientHeight / 2) * by;
@@ -248,10 +269,10 @@ export function SavedPageView({
       element.scrollLeft = left - clientWidth / 2;
     }
     if (scale) drawn.current = scale;
-  }, [scale]);
+  }, [scale, hidden]);
 
   useEffect(() => {
-    if (focusTurn) surface.current?.focus({ preventScroll: true });
+    if (focusTurn && !hidden) surface.current?.focus({ preventScroll: true });
   }, [focusTurn]);
   // The selection stays when focus moves to a control, so copying does too.
   useEffect(() => {
@@ -260,6 +281,7 @@ export function SavedPageView({
       const native = window.getSelection();
       const target = event.target instanceof Element ? event.target : null;
       if (
+        hidden ||
         !now ||
         !surface.current?.offsetParent ||
         target?.closest("input, textarea, [contenteditable]") ||
@@ -276,7 +298,7 @@ export function SavedPageView({
     };
     document.addEventListener("copy", copy);
     return () => document.removeEventListener("copy", copy);
-  }, [index]);
+  }, [index, hidden]);
 
   const reveal = useCallback(
     (at: number, margin = 24) => {
@@ -297,17 +319,45 @@ export function SavedPageView({
     },
     [index, scale],
   );
-  // Show a saved quote when it opens, not each time the zoom changes.
-  const markStart = mark?.start;
-  const shown = useRef<number | undefined>(undefined);
+  // A new mark is not navigation: refreshes can move it while someone reads.
+  // The owner clears the request after a visible, measured reveal. Remember
+  // handled turns here too, including repeated layout effects before that clear.
+  const handled = useRef<
+    Partial<Record<SavedPageRevealTarget["kind"], number>>
+  >({});
   useLayoutEffect(() => {
-    if (markStart === shown.current || !scale) return;
-    shown.current = markStart;
-    if (markStart === undefined) return;
-    reveal(markStart, scroller.current!.clientHeight / 4);
-    // The list it was opened from is below the page.
-    scroller.current!.scrollIntoView({ block: "nearest" });
-  }, [markStart, reveal, scale]);
+    const element = scroller.current;
+    if (
+      !element ||
+      !canRevealSavedPage(
+        revealTarget,
+        page.id,
+        index.words.length,
+        {
+          hidden,
+          scale,
+          measuredWidth: width,
+          width: element.clientWidth,
+          height: element.clientHeight,
+        },
+        handled.current,
+      )
+    )
+      return;
+    reveal(revealTarget.start, element.clientHeight / 4);
+    handled.current[revealTarget.kind] = revealTarget.sequence;
+    onRevealConsumed(revealTarget);
+  }, [
+    hidden,
+    revealTarget,
+    page.id,
+    index,
+    reveal,
+    scale,
+    width,
+    viewport.height,
+    onRevealConsumed,
+  ]);
 
   const lines = useMemo(() => textLines(index), [index]);
   /** The browser's own selection follows, for its menu and screen readers. */
@@ -344,7 +394,7 @@ export function SavedPageView({
   // A selection made by touch, a screen reader or the browser's menu.
   const dragging = useRef(false);
   useEffect(() => {
-    if (locked) return;
+    if (locked || hidden) return;
     const adopt = () => {
       const native = window.getSelection();
       const root = layer.current;
@@ -381,7 +431,7 @@ export function SavedPageView({
     };
     document.addEventListener("selectionchange", adopt);
     return () => document.removeEventListener("selectionchange", adopt);
-  }, [index, lines, locked, onSelect]);
+  }, [index, lines, locked, hidden, onSelect]);
 
   const pointed = (clientX: number, clientY: number) => {
     const box = surface.current!.getBoundingClientRect();
@@ -394,8 +444,8 @@ export function SavedPageView({
   const stopDrag = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stopDrag.current?.(), []);
   useEffect(() => {
-    if (locked) stopDrag.current?.();
-  }, [locked]);
+    if (locked || hidden) stopDrag.current?.();
+  }, [locked, hidden]);
 
   function press(event: MouseEvent<HTMLDivElement>) {
     if (event.button !== 0 || event.ctrlKey) return;

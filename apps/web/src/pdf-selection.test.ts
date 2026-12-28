@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import {
   pdfQuoteFromSelection,
   readPdfSelection,
+  readPdfReaderSelection,
+  pdfEarlierPageText,
   updatePdfSelection,
   initialPdfSelection,
 } from "./pdf-selection.ts";
@@ -305,5 +307,90 @@ it.each(["too-long", "too-many-rectangles"] as const)(
       outside: false,
       problem: other,
     });
+  },
+);
+
+it("keeps native line breaks from the earlier-page intersection only", () => {
+  expect(pdfEarlierPageText("firstsecond", "first\nsecond\n\nnext page")).toBe(
+    "first\nsecond",
+  );
+  expect(
+    pdfEarlierPageText("part of a word", "part of a word\nnext page"),
+  ).toBe("part of a word");
+  expect(pdfEarlierPageText("not this", "different")).toBeUndefined();
+});
+
+it.each([false, true])(
+  "resolves actual adjacent native endpoints in reading order (reverse=%s)",
+  (reverse) => {
+    const earlier = { textContent: "prefix ending" };
+    const later = { textContent: "later page" };
+    const clipped = {
+      startContainer: earlier,
+      startOffset: 7,
+      endContainer: later,
+      endOffset: 5,
+      setEnd: vi.fn(),
+      intersectsNode: (node: unknown) => node === earlier,
+      toString: () => "ending",
+    };
+    const selection = {
+      anchorNode: reverse ? later : earlier,
+      focusNode: reverse ? earlier : later,
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "ending\n\nlater",
+      getRangeAt: () => ({ cloneRange: () => clipped }),
+    };
+    const fragment = {
+      setStart: vi.fn(),
+      setEnd: vi.fn(),
+      getClientRects: () => [{ left: 140, top: 240, right: 200, bottom: 260 }],
+    };
+    const doc = {
+      getSelection: () => selection,
+      createTreeWalker: () => ({
+        nextNode: vi.fn().mockReturnValueOnce(earlier).mockReturnValue(null),
+      }),
+      createRange: () => fragment,
+    };
+    const a = {
+      ownerDocument: doc,
+      childNodes: [earlier],
+      contains: (node: unknown) => node === earlier,
+    };
+    const b = {
+      ownerDocument: doc,
+      childNodes: [later],
+      contains: (node: unknown) => node === later,
+    };
+    const wrapper = (n: number, layer: typeof a) => ({
+      dataset: { pdfPage: String(n) },
+      querySelector: () => layer,
+      getBoundingClientRect: () => page,
+    });
+    const reader = {
+      ownerDocument: doc,
+      querySelectorAll: () => [wrapper(7, a), wrapper(8, b)],
+    } as unknown as HTMLElement;
+    const result = readPdfReaderSelection(reader);
+    expect(result).toMatchObject({
+      kind: "cross-page",
+      lastPage: 8,
+      content: { text: "ending", highlight: { page: 7 } },
+    });
+    expect(clipped.setEnd).toHaveBeenCalledExactlyOnceWith(a, 1);
+    expect(fragment.setStart).toHaveBeenCalledExactlyOnceWith(earlier, 7);
+    const state = updatePdfSelection(initialPdfSelection, result);
+    expect(state.lastPage).toBe(8);
+    expect(updatePdfSelection(state, { kind: "empty" })).toEqual(
+      initialPdfSelection,
+    );
+    expect(
+      readPdfReaderSelection({
+        ...reader,
+        querySelectorAll: () => [wrapper(7, a), wrapper(9, b)],
+      } as unknown as HTMLElement),
+    ).toEqual({ kind: "outside" });
   },
 );

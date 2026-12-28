@@ -14,14 +14,13 @@ import {
   StillUploadSchema,
   StillUrlImportSchema,
 } from "@research-video/contracts";
-import type { AudioRole } from "./audio-player.tsx";
-import { originalChecksum } from "./audio-workspace.tsx";
-import { prepareLocalAudio } from "./audio-waveform.ts";
+import { originalChecksum } from "./audio-original.ts";
 import {
   createResearchSource,
   jsonWrite,
   projectPath,
   readResearch,
+  ResearchRequestError,
   verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -51,7 +50,6 @@ export type AddedSource = {
 
 export type AddDetails = {
   title: string;
-  role: AudioRole | "";
   topics: string;
   credit: string;
   licence: string;
@@ -64,7 +62,6 @@ export type AddDetails = {
 export function emptyAddDetails(): AddDetails {
   return {
     title: "",
-    role: "",
     topics: "",
     credit: "",
     licence: "",
@@ -155,6 +152,36 @@ export async function addWebPage(
   return { id: source.id, note, reusedUrl: reused ? url : undefined };
 }
 
+const pdfTooLarge = "This PDF is too large. VERA takes PDFs up to 20 MB.";
+
+/** The refusals another file can put right. */
+export const needsAnotherPdf = (error: string) =>
+  /^(?:This PDF is too large|Too many pages|This PDF is password-protected|This PDF can’t be opened)\./u.test(
+    error,
+  );
+
+/** Translate only known bounded importer refusals, not arbitrary parser output. */
+export function pdfImportRefusal(error: unknown): string | undefined {
+  if (!(error instanceof ResearchRequestError)) return undefined;
+  if (error.status === 413) return pdfTooLarge;
+  if (error.code === "invalid_pdf") {
+    switch (error.message) {
+      case "Password-protected PDFs cannot be imported.":
+        return "This PDF is password-protected. Remove the password and add it again.";
+      case "Choose a PDF with 1 to 1,000 pages.":
+        return "Too many pages. VERA takes PDFs of 1 to 1,000 pages.";
+      case "This PDF is damaged or could not be read.":
+        return "This PDF can’t be opened. The file is damaged or incomplete. Save it again from where it came from, then choose it here.";
+    }
+  }
+  if (
+    error.code === "pdf_request_failed" &&
+    error.message === "Choose a valid PDF file."
+  )
+    return "This is not a PDF. Choose a PDF file or edit the link.";
+  return undefined;
+}
+
 export async function addPdf(
   { request, projectId, key, signal }: AddWrite,
   pdf: File | string,
@@ -169,7 +196,9 @@ export async function addPdf(
     init = jsonWrite("POST", body.data);
   } else {
     if (pdf.size > MaxPdfBytes)
-      throw new Error("Choose a PDF file up to 20 MiB.");
+      throw new Error(
+        `${pdfTooLarge} This one is ${(pdf.size / 1024 / 1024).toFixed(1)} MB.`,
+      );
     const metadata = PdfFileImportSchema.safeParse({
       title: pdf.name,
       idempotencyKey: key,
@@ -181,16 +210,22 @@ export async function addPdf(
     body.append("pdf", pdf);
     init = { method: "POST", body };
   }
-  const source = verifySource(
-    await readResearch(
-      request,
-      `${projectPath(projectId)}/pdfs/from-${typeof pdf === "string" ? "url" : "file"}`,
-      LibrarySourceSchema,
-      { ...init, signal },
-    ),
-    projectId,
-  );
-  return { id: source.id };
+  try {
+    const source = verifySource(
+      await readResearch(
+        request,
+        `${projectPath(projectId)}/pdfs/from-${typeof pdf === "string" ? "url" : "file"}`,
+        LibrarySourceSchema,
+        { ...init, signal },
+      ),
+      projectId,
+    );
+    return { id: source.id };
+  } catch (error) {
+    const refusal = pdfImportRefusal(error);
+    if (refusal) throw new Error(refusal);
+    throw error;
+  }
 }
 
 function previewBase64(blob: Blob): Promise<string> {
@@ -210,7 +245,6 @@ export async function addAudio(
 ): Promise<AddedSource> {
   const fields = {
     title: details.title.trim(),
-    role: details.role || undefined,
     idempotencyKey: key,
   };
   let input;
@@ -226,6 +260,8 @@ export async function addAudio(
     input = body.data;
   } else {
     const originalSha256 = await originalChecksum(audio);
+    // Only adding a sound file needs the decoder, so it loads then.
+    const { prepareLocalAudio } = await import("./audio-waveform.ts");
     const { preview, ...analysis } = await prepareLocalAudio(audio);
     input = AudioFileImportSchema.parse({
       ...fields,

@@ -1,6 +1,8 @@
+import { validAudioRange } from "./audio-range.ts";
 import {
   ClipSelectionSchema,
   LibrarySourceSchema,
+  type LibraryEntry,
   type LibrarySource,
   type ClipSelection,
   type NormalizedTranscript,
@@ -111,8 +113,54 @@ export type LocalClipTarget = Readonly<{
   endMs: number;
 }>;
 
+export type AudioSelectionTarget = Readonly<{
+  kind: "audio_selection";
+  intentId: string;
+  projectId: string;
+  sourceId: string;
+  itemId: string;
+  startMs: number;
+  endMs: number;
+}>;
+
+export function matchesAudioTarget(
+  target: AudioSelectionTarget,
+  source: LibrarySource,
+  durationMs: number,
+) {
+  return (
+    source.kind === "audio" &&
+    source.id === target.sourceId &&
+    source.projectId === target.projectId &&
+    validAudioRange(target, durationMs)
+  );
+}
+
 /** Where opening a source from elsewhere in the project should go. */
-export type SourceOpenTarget = RebuiltSourceTarget | LocalClipTarget;
+export type PdfSourceTarget = Readonly<{
+  kind: "pdf_page";
+  intentId: string;
+  projectId: string;
+  sourceId: string;
+  sourceVersion: number;
+  itemId: string;
+  itemVersion: number;
+  itemKind: "quote" | "still";
+  page: number;
+  documentSha256: string;
+}>;
+
+export type SourceOpenTarget =
+  | RebuiltSourceTarget
+  | LocalClipTarget
+  | AudioSelectionTarget
+  | PdfSourceTarget;
+
+export function pdfQuotePage(item: LibraryEntry): number | undefined {
+  return item.kind === "quote"
+    ? (item.content.highlight?.page ?? item.content.pdfTypedPage?.page)
+    : undefined;
+}
 
 /** What a source says when a saved range cannot be opened in it. */
 export const savedRangeOutside =

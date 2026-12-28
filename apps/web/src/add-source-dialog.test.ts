@@ -15,19 +15,24 @@ import {
   admittedSingleVideoInput,
   canOpenQuoteSourceChooser,
   dispatchAddAction,
-  emptyOfflineDraft,
   linkAction,
   linkHandoffUrl,
   openSingleYouTube,
   resolveAddedVideo,
   verifyAdmittedYouTubeIdentity,
-  saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
 import { SourceBulkIntakePanel } from "./source-bulk-intake-panel.tsx";
-import { emptyTypedQuoteDraft } from "./typed-quote-model.ts";
+import {
+  emptyOfflineDraft,
+  emptyTypedQuoteDraft,
+} from "./typed-quote-model.ts";
+import { saveAddTyped } from "./typed-quote-write.ts";
 import type { CreateTranscriptionBatchResponse } from "@research-video/contracts";
-import type { ResearchRequest } from "./research-library-data.ts";
+import {
+  ResearchScopeError,
+  type ResearchRequest,
+} from "./research-library-data.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const otherProject = "019fbb95-cd76-7920-93fa-e23ba755ee42";
@@ -952,9 +957,50 @@ describe("direct Link admission and recovery", () => {
     expect(input.singleAdmission.current?.receipt).toBeUndefined();
     expect(request).toHaveBeenCalledTimes(2);
   });
-  it("lets a link YouTube did not recognize be added again", async () => {
+  const typedRefusal = {
+    error: {
+      code: "direct_youtube_metadata_unavailable",
+      message: "Video details are unavailable.",
+      retryable: false,
+    },
+  };
+  it("lets a typed atomic metadata refusal retry with the original Why", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(typedRefusal, { status: 422 }))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt))
+      .mockResolvedValueOnce(Response.json(video))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    const input = { ...direct(request), why: "Keep this draft" };
+    await expect(openSingleYouTube(input)).rejects.toThrow(
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
+    );
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      identity: { sourceId },
+      pending: { draft: "Keep this draft" },
+    });
+    expect(input.onBatchCreated).toHaveBeenCalledTimes(1);
+    const posts = request.mock.calls.filter(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(posts).toHaveLength(2);
+    expect(posts.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      expect.objectContaining({ directAdd: true, inputs: [url] }),
+      expect.objectContaining({ directAdd: true, inputs: [url] }),
+    ]);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(
+      `/api/projects/${projectId}/sources/${sourceId}/reason`,
+    );
+  });
+  it("does not retry a legacy successful receipt containing a failed item", async () => {
     const { catalogVideoId: _none, ...item } = receipt.items[0]!;
-    const refused = {
+    const failedReceipt = {
       ...receipt,
       items: [
         {
@@ -971,20 +1017,62 @@ describe("direct Link admission and recovery", () => {
     const request = vi
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json([]))
-      .mockResolvedValueOnce(Response.json(refused))
-      .mockResolvedValueOnce(Response.json([]))
-      .mockResolvedValueOnce(Response.json(receipt));
+      .mockResolvedValueOnce(Response.json(failedReceipt, { status: 201 }))
+      .mockResolvedValueOnce(Response.json([]));
     const input = direct(request);
-    await expect(openSingleYouTube(input)).rejects.toThrow(
-      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
+    await expect(openSingleYouTube(input)).rejects.toBeInstanceOf(
+      ResearchScopeError,
     );
-    // Nothing was admitted, so the link stays editable and can be sent again.
-    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.singleAdmission.current).toBeDefined();
+    expect(input.singleAdmission.current?.receipt).toBeUndefined();
+    await expect(openSingleYouTube(input)).rejects.toThrow("unconfirmed");
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
     expect(input.onBatchCreated).not.toHaveBeenCalled();
-    await expect(openSingleYouTube(input)).resolves.toMatchObject({
-      kind: "source",
-      identity: { sourceId },
+  });
+  it.each([
+    [422, { error: { ...typedRefusal.error, code: "metadata_lookup_failed" } }],
+    [422, { error: { code: typedRefusal.error.code } }],
+    [503, typedRefusal],
+  ] as const)(
+    "keeps uncertain admission for other refusal (%s, %#)",
+    async (status, payload) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValueOnce(Response.json([]))
+        .mockResolvedValueOnce(Response.json(payload, { status }))
+        .mockResolvedValueOnce(Response.json([]));
+      const input = direct(request);
+      await expect(openSingleYouTube(input)).rejects.not.toThrow(
+        "YouTube did not return this video",
+      );
+      expect(input.singleAdmission.current).toBeDefined();
+      expect(input.singleAdmission.current?.receipt).toBeUndefined();
+      await expect(openSingleYouTube(input)).rejects.toThrow("unconfirmed");
+      expect(
+        request.mock.calls.filter(([, init]) => init?.method === "POST"),
+      ).toHaveLength(1);
+      expect(input.onBatchCreated).not.toHaveBeenCalled();
+    },
+  );
+  it("does not clear the latch on a typed refusal arriving after cancellation", async () => {
+    const controller = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return Response.json(typedRefusal, { status: 422 });
+      });
+    const input = { ...direct(request), signal: controller.signal };
+    await expect(openSingleYouTube(input)).rejects.toMatchObject({
+      name: "AbortError",
     });
+    expect(input.singleAdmission.current).toBeDefined();
+    expect(input.singleAdmission.current?.receipt).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
   });
   it("allows an explicit retry only after a typed atomic quota refusal", async () => {
     const request = vi
