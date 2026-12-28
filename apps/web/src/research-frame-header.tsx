@@ -1,7 +1,5 @@
-import {
-  DiscordSettings,
-  type DiscordSettingsSource,
-} from "./discord-settings.tsx";
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import "./discord-settings.css";
 import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
@@ -10,6 +8,8 @@ import { moveMenuFocus } from "./dialog-focus.ts";
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
 import {
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -44,6 +44,12 @@ import { HelpButton } from "./help/help-button.tsx";
 import { useHelpScreen } from "./help/help-state.ts";
 import { useMedia } from "./help/work-width.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+
+const DiscordSettings = lazy(() =>
+  import("./discord-settings.tsx").then(({ DiscordSettings }) => ({
+    default: DiscordSettings,
+  })),
+);
 
 /** Header controls that may be unavailable. */
 const HEADER_CONTROLS =
@@ -488,19 +494,21 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       <HelpButton header={root} />
       {props.discordSettings &&
         accountSettingsScope === props.discordSettings.scopeKey && (
-          <DiscordSettings
-            key={accountSettingsScope}
-            source={props.discordSettings}
-            name={props.account.name}
-            onClose={() => {
-              setAccountSettingsScope(undefined);
-              requestAnimationFrame(() =>
-                root.current
-                  ?.querySelector<HTMLElement>("[data-acct-btn]")
-                  ?.focus(),
-              );
-            }}
-          />
+          <Suspense fallback={null}>
+            <DiscordSettings
+              key={accountSettingsScope}
+              source={props.discordSettings}
+              name={props.account.name}
+              onClose={() => {
+                setAccountSettingsScope(undefined);
+                requestAnimationFrame(() =>
+                  root.current
+                    ?.querySelector<HTMLElement>("[data-acct-btn]")
+                    ?.focus(),
+                );
+              }}
+            />
+          </Suspense>
         )}
       {props.nativeAccount && (
         <dialog

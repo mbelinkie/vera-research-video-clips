@@ -54,6 +54,7 @@ describe("1045 hosted Discord sign-in", () => {
       />,
     );
     try {
+      await act(async () => vi.dynamicImportSettled());
       expect(ui.host.textContent).toContain("Sign in to VERA");
       expect(ui.host.textContent).not.toContain("Ask for an account");
       expect(ui.host.querySelector("a")).toBeNull();
@@ -120,6 +121,7 @@ describe("1045 hosted Discord sign-in", () => {
       />,
     );
     try {
+      await act(async () => vi.dynamicImportSettled());
       for (const code of failures) {
         const notice = discordResultNotice(signedOut, false, code, undefined);
         await ui.rerender(
