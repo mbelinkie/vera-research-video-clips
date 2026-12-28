@@ -73,7 +73,11 @@ export function webConfig(
     // Hosted pages live below `/p/<project>/`, so their files need the root.
     base: target === "hosted" ? "/" : "./",
     // The approved help text, or null: the app never holds a placeholder.
-    define: { __VERA_HELP__: JSON.stringify(help) },
+    define: {
+      __VERA_HELP__: JSON.stringify(help),
+      // Let the build discard the panel import and its styles when Help is off.
+      "import.meta.env.VERA_HELP_ENABLED": JSON.stringify(help !== null),
+    },
     plugins: [
       react(),
       deferredScreenUrls(),
@@ -148,6 +152,8 @@ export function webConfig(
     build: {
       outDir: target === "hosted" ? "../../dist/web" : "../../dist/desktop-web",
       emptyOutDir: true,
+      // A single hosted stylesheet lets gzip compress across feature styles.
+      cssCodeSplit: target === "desktop",
       // The performance runner opts in with --manifest; release builds omit it.
       manifest: false,
       rolldownOptions: {

@@ -53,6 +53,7 @@ import {
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
 import {
   useHomeRosters,
@@ -233,6 +234,7 @@ type ExpiredClipDraft = MembershipAdmission & {
 };
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
   const [tabCounts, setTabCounts] = useState<{
     projectId: string;
@@ -579,6 +581,7 @@ function App() {
       failedSessionCheckAt?: number,
       keepDraft = true,
     ) => {
+      help.dismiss();
       readmittedProjectExpiry.current = undefined;
       if (keepDraft) {
         const previous = previousSession.current;
@@ -1076,6 +1079,7 @@ function App() {
         failAccount,
         discardDrafts,
         confirmed: (logoutUrl) => {
+          help.dismiss();
           signOutUnconfirmed.current = false;
           knownSession.current = false;
           keepReloadPlace(undefined);
@@ -1788,6 +1792,9 @@ function App() {
         projects.some((project) => project.id === linkedScope.projectId),
       )
     : "unknown";
+  useLayoutEffect(() => {
+    if (projectAccess === "denied") help.dismiss();
+  }, [projectAccess]);
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
@@ -3118,6 +3125,7 @@ function App() {
       currentSettingsProject.current !== id
     )
       return;
+    help.dismiss();
     setResearchTab("sources");
     openFreshProject("");
     for (const ref of [bulkDraft, modalBulkDraft])
@@ -3309,6 +3317,7 @@ function App() {
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         projectName={activeProject.name}
         projectSwitcher={{
           currentId: activeProject.id,
@@ -4000,6 +4009,10 @@ function App() {
       {activeProject && (!hosted || activeAdmission) && (
         <ProjectDraftContext.Provider value={projectDraftRegistry}>
           <ResearchProject
+            viewSettings={{
+              size: researchTextSize,
+              onSize: setResearchTextSize,
+            }}
             key={JSON.stringify([
               generation,
               projectId,

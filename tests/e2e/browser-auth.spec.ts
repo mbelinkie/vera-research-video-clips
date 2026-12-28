@@ -41,6 +41,7 @@ import { requestPeopleCatalog } from "../../scripts/producer-controls/people-pro
 import { startControls } from "../../scripts/producer-controls/server.ts";
 import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
+import { immediateBatchRequest } from "../../apps/web/src/immediate-transcript.ts";
 
 type FakeCode =
   | "alice"
@@ -13357,6 +13358,296 @@ for (const scenario of [
     }
   });
 }
+
+for (const [state, preferred] of [
+  ["never set", undefined],
+  ["on", true],
+  ["off", false],
+] as const) {
+  test(`1119 applies the project captions preference (${state}) to new requests`, async ({
+    context,
+  }) => {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Captions preference " + state,
+      }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const settings = base + "/settings/source-captions";
+    const batchPath = base + "/transcription-batches";
+    if (preferred !== undefined) {
+      expect(
+        (
+          await api(context, settings, "PATCH", {
+            preferred,
+            expectedVersion: 1,
+            idempotencyKey: randomUUID(),
+          })
+        ).ok(),
+      ).toBe(true);
+    }
+    const policy = preferred === false ? "force-generate" : "prefer-existing";
+    const responseFor = (path: string, method: string) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === path &&
+          response.request().method() === method,
+      );
+    const openAdd = () =>
+      page.getByRole("button", { name: "+ Add source", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await openAdd();
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/VERA275fake");
+    const direct = responseFor(batchPath, "POST");
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const added = await direct;
+    expect(added.status()).toBe(201);
+    expect(added.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+    expect(await added.json()).toMatchObject({
+      batch: { sourcePolicy: policy },
+    });
+
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .locator('[data-f="back"]')
+      .click();
+    const addList = async (inputs: string, override?: "prefer-existing") => {
+      await openAdd();
+      const settingRead = responseFor(settings, "GET");
+      await add.getByRole("button", { name: "Bulk add", exact: true }).click();
+      expect(await (await settingRead).json()).toMatchObject({
+        preferred: preferred ?? true,
+        version: preferred === undefined ? 1 : 2,
+      });
+      const field = bulk.getByLabel("Source policy");
+      await expect(field).toHaveValue(policy);
+      if (override) await field.selectOption(override);
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill(inputs);
+      const create = bulk.getByRole("button", {
+        name: "Create batch",
+        exact: true,
+      });
+      await expect(create).toBeDisabled();
+      const preflight = responseFor(base + "/videos/preflight", "POST");
+      await bulk
+        .getByRole("button", { name: "Preflight 2", exact: true })
+        .click();
+      const checked = await preflight;
+      expect(checked.ok()).toBe(true);
+      expect(checked.request().postDataJSON().sourcePolicy).toBe(override);
+      expect(await checked.json()).toMatchObject({
+        options: { sourcePolicy: override ?? policy },
+      });
+      const creation = responseFor(batchPath, "POST");
+      await create.click();
+      const created = await creation;
+      expect(created.status()).toBe(201);
+      expect(created.request().postDataJSON().sourcePolicy).toBe(override);
+      expect(created.request().postDataJSON().reviewedSourcePolicy).toBe(
+        override ?? policy,
+      );
+      expect(await created.json()).toMatchObject({
+        batch: { sourcePolicy: override ?? policy },
+      });
+      await expect(bulk).toHaveCount(0);
+    };
+    await addList("Captions001\nCaptions002");
+    if (preferred === false)
+      await addList("Captions003\nCaptions004", "prefer-existing");
+
+    const immediate = immediateBatchRequest("https://youtu.be/Captions005");
+    expect(immediate).not.toHaveProperty("sourcePolicy");
+    expect(
+      await json(await api(context, batchPath, "POST", immediate)),
+    ).toMatchObject({
+      batch: { sourcePolicy: policy, priority: "high" },
+    });
+  });
+}
+
+async function captionsBulkForm(context: BrowserContext, name: string) {
+  const page = await signIn(context, "alice");
+  const project = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  const base = "/cloud-api/api/projects/" + project.id;
+  const settings = base + "/settings/source-captions";
+  const turnOff = async () =>
+    expect(
+      (
+        await api(context, settings, "PATCH", {
+          preferred: false,
+          expectedVersion: 1,
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(200);
+  const responseFor = (suffix: string, method = "POST") =>
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === base + suffix &&
+        response.request().method() === method,
+    );
+  const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
+  const open = async (inputs = "Captions001\nCaptions002") => {
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Bulk add", exact: true }).click();
+    await bulk
+      .getByLabel("YouTube URLs or video IDs, one per line")
+      .fill(inputs);
+  };
+  const check = async () => {
+    const response = responseFor("/videos/preflight");
+    await bulk
+      .getByRole("button", { name: "Preflight 2", exact: true })
+      .click();
+    const checked = await response;
+    expect(checked.ok()).toBe(true);
+    return checked;
+  };
+  const create = bulk.getByRole("button", {
+    name: "Create batch",
+    exact: true,
+  });
+  return {
+    page,
+    projectId: project.id,
+    base,
+    settings,
+    turnOff,
+    responseFor,
+    bulk,
+    open,
+    check,
+    create,
+  };
+}
+
+test("1119 bulk intake finishes the existing transcript row with the project captions preference off", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Reuse finished captions");
+  const { videoId, transcriptVersionId } = await json<{
+    videoId: string;
+    transcriptVersionId: string;
+  }>(
+    await api(
+      context,
+      `/__fixture/projects/${form.projectId}/transcript`,
+      "POST",
+    ),
+  );
+  await form.turnOff();
+  await form.open(`${videoId}\nCaptions001`);
+  await expect(form.bulk.getByLabel("Source policy")).toHaveValue(
+    "force-generate",
+  );
+  const checked = await form.check();
+  expect(await checked.json()).toMatchObject({
+    items: [
+      { youtubeVideoId: videoId, status: "existing-transcript" },
+      { youtubeVideoId: "Captions001", status: "ready" },
+    ],
+  });
+  const creation = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const created = await creation;
+  expect(created.status()).toBe(201);
+  expect(created.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  const result = await created.json();
+  expect(result).toMatchObject({
+    batch: { sourcePolicy: "force-generate" },
+    items: [
+      {
+        youtubeVideoId: videoId,
+        state: "ready_for_review",
+        activeTranscriptVersionId: transcriptVersionId,
+      },
+      { youtubeVideoId: "Captions001" },
+    ],
+  });
+  expect(result.items[0]).not.toHaveProperty("jobId");
+  await expect(form.bulk).toHaveCount(0);
+});
+
+test("1119 asks for a fresh preflight if the inherited captions policy changed", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Captions review changed");
+  await form.open();
+  const field = form.bulk.getByLabel("Source policy");
+  await expect(field).toHaveValue("prefer-existing");
+  expect(await (await form.check()).json()).toMatchObject({
+    options: { sourcePolicy: "prefer-existing" },
+  });
+  await form.turnOff();
+  const refused = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const stale = await refused;
+  expect(stale.status()).toBe(409);
+  expect(stale.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  expect(stale.request().postDataJSON().reviewedSourcePolicy).toBe(
+    "prefer-existing",
+  );
+  expect(await stale.json()).toMatchObject({
+    error: { code: "batch_source_policy_changed" },
+  });
+  expect(
+    await json(await api(context, form.base + "/transcription-batches")),
+  ).toMatchObject({ batches: [] });
+  await expect(form.create).toBeDisabled();
+  expect(await (await form.check()).json()).toMatchObject({
+    options: { sourcePolicy: "force-generate" },
+  });
+  await expect(field).toHaveValue("force-generate");
+  const retried = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const created = await retried;
+  expect(created.status()).toBe(201);
+  expect(created.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  expect(created.request().postDataJSON().reviewedSourcePolicy).toBe(
+    "force-generate",
+  );
+});
+
+test("1119 leaves the policy unselected when the captions settings read fails", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Captions setting unavailable");
+  await form.turnOff();
+  await form.page.route("**" + form.settings, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  const failed = form.responseFor("/settings/source-captions", "GET");
+  await form.open();
+  expect((await failed).status()).toBe(503);
+  const field = form.bulk.getByLabel("Source policy");
+  await expect(field).toHaveValue("");
+  await field.selectOption("prefer-existing");
+  const explicit = await form.check();
+  expect(explicit.request().postDataJSON().sourcePolicy).toBe(
+    "prefer-existing",
+  );
+  expect(await explicit.json()).toMatchObject({
+    options: { sourcePolicy: "prefer-existing" },
+  });
+});
 
 async function createReaderFixture(context: BrowserContext) {
   const title = "Web reader startup fixture";

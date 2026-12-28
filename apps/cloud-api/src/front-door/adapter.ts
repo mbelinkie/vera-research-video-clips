@@ -22,6 +22,7 @@ import type {
 } from "../browser-auth/routes.ts";
 import { isResearchPageFile } from "./web-app.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
+import { isSavedPageDownload } from "../saved-pages.ts";
 import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
   isLookup,
@@ -173,7 +174,8 @@ export function authoringPlaces(
     const read = request.method === "GET" || request.method === "HEAD";
     const download =
       read &&
-      (researchDownloads.has(route) ||
+      (isSavedPageDownload(request) ||
+        researchDownloads.has(route) ||
         (researchOriginals.has(route) &&
           (request.params as { role: string }).role === "original"));
     const researchRoute =

@@ -43,6 +43,7 @@ export type RailMoment = {
   id: string;
   timecodeMs: number;
   note: string | null;
+  topics?: string[] | undefined;
   authorId: string;
   authorName: string;
   createdAt: string;
@@ -183,7 +184,9 @@ export function videoRailListValues(
         id: moment.id,
         time,
         note: moment.note || "No note",
-        meta: `${by} · ${shortDate(moment.createdAt)}`,
+        meta: [by, shortDate(moment.createdAt), ...(moment.topics ?? [])].join(
+          " · ",
+        ),
         noteStyle: design.noteStyle(moment),
         rowStyle: design.rowStyle(data.activeMomentId === moment.id),
         cueAria: `Cue the player to ${time}${moment.note ? `, ${moment.note}` : ", no note"}. Stays paused`,

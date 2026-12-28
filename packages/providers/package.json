@@ -20,7 +20,9 @@
     "./local-argos-model-manager": "./src/local-argos-model-manager.ts",
     "./local-argos-model-store-sqlite": "./src/local-argos-model-store-sqlite.ts",
     "./translation-argos-local": "./src/translation-argos-local.ts",
-    "./translation-argos-cloud-managed": "./src/translation-argos-cloud-managed.ts"
+    "./translation-argos-cloud-managed": "./src/translation-argos-cloud-managed.ts",
+    "./web-page-reader": "./src/web-page-reader.ts",
+    "./web-page-extract": "./src/web-page-extract.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1119.0",
@@ -30,6 +32,8 @@
     "@research-video/media": "*",
     "@research-video/transcript": "*",
     "@research-video/db-local": "*",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7",
+    "@mozilla/readability": "0.6.0",
+    "linkedom": "0.18.15"
   }
 }

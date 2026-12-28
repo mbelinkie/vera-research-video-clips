@@ -73,6 +73,7 @@ beforeAll(async () => {
       new MemoryTranscriptObjectStore(),
     ),
     authenticate: authenticateDevBearer,
+    publicPageReader: reader,
   });
   local = createLocalAgent({
     importWebPage: createWebPageImporter(
@@ -312,4 +313,61 @@ describe("web page imports through the Mac agent and project catalog", () => {
     }
     expect(reader).not.toHaveBeenCalled();
   });
+});
+
+it("re-reads a failed source in place, retaining its confirmed citation and rejecting stale writes", async () => {
+  reader.mockImplementationOnce(async (url) => ({
+    ...(await reader(url)),
+    status: 403,
+  }));
+  const added = await add({ mode: "public_url", url: address });
+  expect(added.statusCode).toBe(201);
+  const source = added.json();
+  const patch = await cloud.inject({
+    method: "PATCH",
+    url: `${project}/sources/${source.id}`,
+    headers: headers(owner),
+    payload: {
+      expectedVersion: source.version,
+      bibliography: {
+        title: { value: "Confirmed citation", state: "confirmed" },
+      },
+    },
+  });
+  expect(patch.statusCode).toBe(200);
+  const edited = patch.json();
+  const endpoint = `${project}/sources/${source.id}/retry-reading`;
+  const attempt = (version: number, actor = owner) =>
+    cloud.inject({
+      method: "POST",
+      url: endpoint,
+      headers: headers(actor),
+      payload: { expectedVersion: version },
+    });
+  const count = reader.mock.calls.length;
+  expect((await attempt(source.version)).statusCode).toBe(409);
+  expect((await attempt(edited.version, await register())).statusCode).toBe(
+    403,
+  );
+  expect(reader.mock.calls.length).toBe(count);
+  const result = await attempt(edited.version);
+  expect(result.statusCode).toBe(200);
+  expect(result.json()).toMatchObject({
+    id: source.id,
+    version: edited.version + 1,
+    bibliography: edited.bibliography,
+    details: {
+      extraction: {
+        status: "ready",
+        text: expect.stringContaining("same pattern"),
+      },
+    },
+  });
+  const loaded = await cloud.inject({
+    method: "GET",
+    url: `${project}/sources/${source.id}`,
+    headers: headers(owner),
+  });
+  expect(loaded.json()).toEqual(result.json());
+  expect((await attempt(edited.version + 1)).statusCode).toBe(409);
 });

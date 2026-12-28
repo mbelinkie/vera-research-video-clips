@@ -52,7 +52,6 @@ import {
   type DesktopServiceStatus,
   type ModelDownloadProgress,
   type SetupSelectionTarget,
-  type SetupSnapshot,
 } from "@research-video/contracts";
 
 import { DesktopAuthenticationBroker } from "./auth/broker.ts";
@@ -69,6 +68,9 @@ import {
   managedLoginBrowser,
 } from "./electron-auth-adapters.ts";
 import {
+  completeSetupSelection,
+  createOutputRootPicker,
+  DesktopSetupActionError,
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
@@ -698,7 +700,10 @@ function installIpcHandlers(options: {
             ? "The selected executable is missing required capabilities or changed during validation."
             : code === "invalid_model" || code === "model_pin_invalid"
               ? "The selected Whisper model does not match the configured size and SHA-256."
-              : "Desktop setup action failed.";
+              : code === "runtime_operation_conflict"
+                ? "Local work is still active. Try again when it finishes."
+                : "Desktop setup action failed.";
+      if (response.status < 500) throw new DesktopSetupActionError(message);
       throw new Error(message);
     }
     return response.json();
@@ -791,6 +796,16 @@ function installIpcHandlers(options: {
     await supervisor.start("local-agent");
     await reconcileLocalWorkers();
   };
+  const chooseOutputRoot = createOutputRootPicker(
+    readSetup,
+    (path, selectionId) =>
+      requestSetup("/api/desktop-setup/native-selection", {
+        method: "POST",
+        native: true,
+        body: { target: "output_root", path, selectionId },
+      }),
+    restartConfiguredRuntime,
+  );
   const readReadiness = async () => {
     const localReport = await readLocalReadiness();
     const checkedAt = new Date().toISOString();
@@ -943,33 +958,36 @@ function installIpcHandlers(options: {
             : ["openFile", "noResolveAliases"],
       };
       const parent = options.getMainWindow();
-      const selected = parent
-        ? await dialog.showOpenDialog(parent, dialogOptions)
-        : await dialog.showOpenDialog(dialogOptions);
-      if (selected.canceled || selected.filePaths.length !== 1)
-        return readSetup();
+      const open = () =>
+        parent
+          ? dialog.showOpenDialog(parent, dialogOptions)
+          : dialog.showOpenDialog(dialogOptions);
+      if (target === "output_root") return chooseOutputRoot(open);
       // The dialog result is intentionally sent only over the authenticated
       // main-to-local-agent native action boundary. It never crosses IPC back
       // to the renderer, including on validation failure.
-      const pin = options.getWhisperModelPin();
-      if (target === "whisper_model" && !pin) {
-        throw new Error("Whisper model selection is not configured.");
-      }
-      const snapshot = SetupSnapshotSchema.parse(
-        await requestSetup("/api/desktop-setup/native-selection", {
-          method: "POST",
-          native: true,
-          body: {
-            target,
-            path: selected.filePaths[0],
-            ...(target === "whisper_model" && pin
-              ? { pin: localModelPin(pin) }
-              : {}),
-          },
-        }),
+      return completeSetupSelection(
+        await open(),
+        readSetup,
+        (path) => {
+          const pin = options.getWhisperModelPin();
+          if (target === "whisper_model" && !pin) {
+            throw new Error("Whisper model selection is not configured.");
+          }
+          return requestSetup("/api/desktop-setup/native-selection", {
+            method: "POST",
+            native: true,
+            body: {
+              target,
+              path,
+              ...(target === "whisper_model" && pin
+                ? { pin: localModelPin(pin) }
+                : {}),
+            },
+          });
+        },
+        restartConfiguredRuntime,
       );
-      await restartConfiguredRuntime();
-      return snapshot;
     },
   );
   ipcMain.handle(desktopIpcChannels.startModelDownload, async (event) => {

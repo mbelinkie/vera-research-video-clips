@@ -262,11 +262,12 @@ describe("video rail list model", () => {
   });
 
   it("starts the exact moment and highlights only the active draft moment without claiming a linked clip", () => {
-    const exact = moment({ timecodeMs: 103123 });
+    const exact = moment({ timecodeMs: 103123, topics: ["Climate", "Cities"] });
     const { values: list, actions } = values({
       moments: [exact, moment({ id: "m2", timecodeMs: exact.timecodeMs })],
       activeMomentId: exact.id,
     });
+    expect(list.moments[0]?.meta).toContain("Climate · Cities");
     list.moments[0]?.start?.({} as never);
     expect(actions.start).toHaveBeenCalledWith(exact);
     expect(actions.cue).not.toHaveBeenCalled();

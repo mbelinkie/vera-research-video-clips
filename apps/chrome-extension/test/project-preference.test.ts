@@ -1,0 +1,95 @@
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  gateway,
+  rememberedProject,
+  rememberProject,
+  captureBinding,
+  sameCaptureAccount,
+  // @ts-expect-error Extension modules are plain JavaScript.
+} from "../connect.js";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("remembers only a still-writable project within the same pairing", async () => {
+  const paired = { origin: "https://vera.example", key: "fixture-key" };
+  const store: Record<string, unknown> = { connection: paired };
+  vi.stubGlobal("chrome", {
+    storage: {
+      local: {
+        setAccessLevel: async () => {},
+        get: async (key: string) => ({ [key]: store[key] }),
+        set: async (values: Record<string, unknown>) =>
+          Object.assign(store, values),
+      },
+    },
+  });
+  const list = [{ id: "one" }, { id: "two" }];
+  await rememberProject(paired, "two");
+  expect(await rememberedProject(paired, list)).toBe("two");
+  expect(await rememberedProject(paired, [{ id: "one" }])).toBe("");
+  expect(await rememberedProject({ ...paired, key: "other" }, list)).toBe("");
+  expect(
+    await rememberedProject(
+      { ...paired, origin: "https://other.example" },
+      list,
+    ),
+  ).toBe("");
+  expect(JSON.stringify(store.lastCaptureProject)).not.toContain(paired.key);
+  store.connection = { ...paired, key: "other" };
+  await rememberProject(paired, "one");
+  expect(await rememberedProject(paired, list)).toBe("two");
+});
+
+it("only permits reconnecting a capture to its original verified account and origin", async () => {
+  const paired = {
+    origin: "https://vera.example",
+    key: "first-key",
+    accountId: "account-a",
+  };
+  vi.stubGlobal("chrome", {
+    storage: { local: { get: async () => ({}) } },
+  });
+  const bound = await captureBinding(paired);
+  expect(JSON.stringify(bound)).not.toContain(paired.key);
+  expect(
+    await sameCaptureAccount(bound, { ...paired, key: "second-key" }),
+  ).toBe(true);
+  expect(
+    await sameCaptureAccount(bound, {
+      ...paired,
+      key: "second-key",
+      accountId: "account-b",
+    }),
+  ).toBe(false);
+  expect(
+    await sameCaptureAccount(bound, {
+      ...paired,
+      origin: "https://other.example",
+    }),
+  ).toBe(false);
+  const old = await captureBinding({ origin: paired.origin, key: paired.key });
+  expect(await sameCaptureAccount(old, paired)).toBe(true);
+  expect(await sameCaptureAccount(old, { ...paired, key: "second-key" })).toBe(
+    false,
+  );
+});
+
+it("says plainly when VERA can't be reached or the project is closed", async () => {
+  const save = () =>
+    gateway("https://vera.example", "projects/one/captures", {}, "key");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+  );
+  await expect(save()).rejects.toThrow(
+    "VERA can’t be reached. Check your connection.",
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: { code: "project_archived" } }, { status: 409 }),
+    ),
+  );
+  // Handled as a lost project: the save window asks for another one.
+  await expect(save()).rejects.toMatchObject({ status: 403 });
+});

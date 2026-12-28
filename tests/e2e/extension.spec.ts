@@ -89,6 +89,30 @@ function textField(page: Page, selector: "#reason" | "#note"): Locator {
   return page.locator(`${selector}:visible`).first();
 }
 
+/** What the window says once saved, read before it closes by itself. */
+function shownWhenSaved(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<{ status: string; href: string | null }>((resolve) => {
+        const status = document.querySelector("#status")!;
+        const link = document.querySelector<HTMLAnchorElement>("#open-source")!;
+        const read = () => {
+          const text = status.textContent ?? "";
+          if (link.hidden || !text || text.startsWith("Saving")) return;
+          observer.disconnect();
+          resolve({ status: text, href: link.href });
+        };
+        const observer = new MutationObserver(() => queueMicrotask(read));
+        observer.observe(document.body, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+        });
+      }),
+  );
+}
+
 async function saveYouTubeConfirmation(
   page: Page,
   project: string,
@@ -105,6 +129,7 @@ async function saveYouTubeConfirmation(
       request.url().endsWith("/captures"),
     { timeout: 5_000 },
   );
+  const shown = shownWhenSaved(page);
   await page.locator("#submit").click();
   const request = await requestPromise.catch(async () => {
     throw new Error(
@@ -114,21 +139,19 @@ async function saveYouTubeConfirmation(
   const response = await request.response();
   expect(response?.status()).toBe(201);
   const receipt = youtubeReceipt(await response!.json(), origin);
-  if (!(await page.isClosed())) {
-    await expect(page.locator("#status")).not.toContainText("Saving", {
-      timeout: 10_000,
-    });
-    if (receipt.sourceDisposition === "reused")
-      await expect(page.locator("#status")).toContainText(
-        "Already in this project",
-      );
-    if (receipt.status === "queued")
-      await expect(page.locator("#status")).toContainText("queue");
-    await expect(page.locator("#open-source")).toHaveAttribute(
-      "href",
-      new URL(receipt.sourcePath, origin).href,
-    );
+  const { status, href } = await shown;
+  if (receipt.sourceDisposition === "reused")
+    expect(status).toContain("Already in this project");
+  if (receipt.status === "queued") expect(status).toContain("queue");
+  expect(href).toBe(new URL(receipt.sourcePath, origin).href);
+  if (
+    ["needs_language_confirmation", "blocked", "canceled"].includes(
+      receipt.status,
+    )
+  ) {
     await page.close();
+  } else {
+    await expect.poll(() => page.isClosed()).toBe(true);
   }
   return { receipt, request };
 }
@@ -319,6 +342,8 @@ async function triggerPopupCapture(
   context: BrowserContext,
   id: string,
   kind: "quote" | "page" | "youtube" = "quote",
+  projectName?: string,
+  savedPageHref?: string,
 ) {
   const helper = await context.newPage();
   const browserCdp = await context.browser()!.newBrowserCDPSession();
@@ -337,25 +362,67 @@ async function triggerPopupCapture(
       id,
       targetId: targetInfo.targetId,
     });
-    await helper.waitForFunction((captureKind) => {
-      const extension = (
-        window as unknown as {
-          chrome: {
-            extension: { getViews(options: { type: string }): Window[] };
-          };
+    await helper.waitForFunction(
+      ({ captureKind, projectName, savedPageHref }) => {
+        const extension = (
+          window as unknown as {
+            chrome: {
+              extension: { getViews(options: { type: string }): Window[] };
+            };
+          }
+        ).chrome.extension;
+        const popup = extension.getViews({ type: "popup" })[0];
+        if (popup?.document.readyState !== "complete") return false;
+        if (projectName) {
+          const selector =
+            popup.document.querySelector<HTMLSelectElement>("#project");
+          const option = Array.from(selector?.options ?? []).find(
+            (entry) => entry.textContent === projectName,
+          );
+          if (!selector || !option) return false;
+          if (selector.value !== option.value) {
+            selector.value = option.value;
+            selector.dispatchEvent(new Event("change", { bubbles: true }));
+            return false;
+          }
         }
-      ).chrome.extension;
-      const popup = extension.getViews({ type: "popup" })[0];
-      if (popup?.document.readyState !== "complete") return false;
-      const button = popup.document.querySelector<HTMLButtonElement>(
-        `button[data-kind="${captureKind}"]`,
-      );
-      // The toolbar classifies the active tab asynchronously before enabling
-      // its actions. A DOM click on a disabled button is silently ignored.
-      if (!button || button.hidden || button.disabled) return false;
-      button.click();
-      return true;
-    }, kind);
+        const button = popup.document.querySelector<HTMLButtonElement>(
+          `button[data-kind="${captureKind}"]`,
+        );
+        if (savedPageHref) {
+          const open =
+            popup.document.querySelector<HTMLAnchorElement>("#open-source");
+          if (
+            !open ||
+            open.hidden ||
+            open.href !== savedPageHref ||
+            !button?.hidden
+          )
+            return false;
+          // A saved article has no Save page toolbar button. Exercise the
+          // deliberately requested repeat-page capture through the same worker
+          // handler used by the shortcut. Native keyboard dispatch is separate.
+          const runtime = (
+            popup as unknown as {
+              chrome: {
+                runtime: { sendMessage(message: object): Promise<unknown> };
+              };
+            }
+          ).chrome.runtime;
+          void runtime.sendMessage({
+            type: "vera.capture.start",
+            kind: "page",
+          });
+          return true;
+        }
+        // The toolbar classifies the active tab asynchronously before enabling
+        // its actions. A DOM click on a disabled button is silently ignored.
+        if (!button || button.hidden || button.disabled) return false;
+        button.click();
+        return true;
+      },
+      { captureKind: kind, projectName, savedPageHref },
+    );
     try {
       return await waitForConfirmation(context, id);
     } catch {
@@ -394,20 +461,28 @@ async function pairThroughOptions(
   // options.js binds the form after its initial storage read; wait for that
   // initialization before submitting so CfT cannot submit the native form.
   await expect(options.getByLabel("VERA address")).toHaveValue(/\S/u);
+  await options
+    .getByRole("button", { name: "Use a different address" })
+    .click();
   await options.getByLabel("VERA address").fill(origin);
   const pairPagePromise = context.waitForEvent("page", { timeout: 10_000 });
   await options.getByRole("button", { name: "Connect to VERA" }).click();
   const pairPage = await pairPagePromise;
   await pairPage.waitForLoadState("domcontentloaded");
   const code = await options.locator("#code").textContent();
-  if (!code || !/^\d{8}$/u.test(code)) {
+  if (!code || !/^\d{4} \d{4}$/u.test(code)) {
     throw new Error("Options did not show an eight-digit pairing code");
   }
-  await pairPage.getByLabel("Connection code").fill(code);
-  await pairPage.getByRole("button", { name: "Connect extension" }).click();
+  const field = pairPage.getByLabel("Code from Chrome");
+  await field.fill(code);
+  const size = (element: Element) => getComputedStyle(element).fontSize;
+  expect(await field.evaluate(size)).toBe(
+    await options.locator("#code").evaluate(size),
+  );
+  await pairPage.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(pairPage.getByRole("status")).toContainText("Connected");
   await pairPage.close();
-  await options.getByRole("button", { name: "Check connection" }).click();
+  // Options now verifies automatically; a manual check is no longer required.
   await expect(options.getByRole("status")).toContainText("Connected");
   await options.close();
 }
@@ -444,7 +519,7 @@ async function cancelConfirmation(page: Page) {
 }
 
 async function chooseProject(page: Page, name: string) {
-  const control = page.getByLabel("Destination project", { exact: false });
+  const control = page.locator("#project");
   await expect(control).toBeVisible();
   const tagName = await control.evaluate((element) => element.tagName);
   if (tagName === "SELECT") {
@@ -456,7 +531,7 @@ async function chooseProject(page: Page, name: string) {
 }
 
 async function prepareYouTubeProject(page: Page, name: string) {
-  const control = page.getByLabel("Destination project", { exact: false });
+  const control = page.locator("#project");
   await expect(control).toBeVisible();
   const selected = await control.locator("option:checked").textContent();
   if (selected?.trim() === name) {
@@ -488,6 +563,7 @@ async function openYouTubeConfirmation(
     context,
     extensionId,
     "youtube",
+    project,
   );
   await prepareYouTubeProject(confirmation, project);
   return confirmation;
@@ -611,7 +687,13 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       });
 
       await article.locator('[data-fixture="quote"]').selectText();
-      const cancelled = await triggerPopupCapture(article, context, id);
+      const cancelled = await triggerPopupCapture(
+        article,
+        context,
+        id,
+        "quote",
+        projectName,
+      );
       await expect(
         cancelled.getByText(FIXTURE_QUOTE, { exact: true }),
       ).toBeVisible();
@@ -623,7 +705,13 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       expect(capturePosts).toBe(0);
 
       await article.locator('[data-fixture="quote"]').selectText();
-      const confirmation = await triggerPopupCapture(article, context, id);
+      const confirmation = await triggerPopupCapture(
+        article,
+        context,
+        id,
+        "quote",
+        projectName,
+      );
       const confirmationUrl = new URL(confirmation.url());
       expect(confirmationUrl.protocol).toBe("chrome-extension:");
       expect(confirmationUrl.hostname).toBe(id);
@@ -634,16 +722,23 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       ).toBeVisible();
 
       await chooseProject(confirmation, projectName);
-      await confirmation
-        .getByLabel("Speaker name", { exact: false })
-        .fill("Avery Example");
-      await confirmation
-        .getByLabel("Speaker title", { exact: false })
-        .fill("Field editor");
-      await confirmation
-        .getByLabel("Topics", { exact: false })
-        .fill("Synthetic research");
+      await confirmation.locator("#speaker").fill("Avery Example");
+      await confirmation.locator("#speaker-title").fill("Field editor");
+      await confirmation.getByRole("button", { name: "More…" }).click();
+      await confirmation.locator("#topic-search").fill("Synthetic research");
+      await confirmation.locator("#add-topic").click();
       await confirmation.locator("#notes").fill("Disposable fixture quote");
+      await expect(confirmation.locator("#picture-view")).toBeHidden();
+      await confirmation
+        .getByRole("button", { name: "View", exact: true })
+        .click();
+      await expect(confirmation.locator("#picture-view")).toBeVisible();
+      await confirmation
+        .getByRole("button", { name: "Back", exact: true })
+        .click();
+      await expect(confirmation.locator("#notes")).toHaveValue(
+        "Disposable fixture quote",
+      );
 
       // Reload the same actual extension document before submitting (#970).
       const selectedProject = await confirmation
@@ -665,7 +760,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         "Field editor",
       );
       await expect(confirmation.locator("#topics")).toHaveValue(
-        "Synthetic research",
+        '["Synthetic research"]',
       );
       await expect(confirmation.locator("#notes")).toHaveValue(
         "Disposable fixture quote",
@@ -675,10 +770,11 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       const requestPromise = confirmation.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          request.url().includes("/extension/v1/projects/"),
+          request.url().includes("/extension/v1/projects/") &&
+          request.url().endsWith("/captures"),
       );
       await confirmation
-        .getByRole("button", { name: "Save quote", exact: true })
+        .getByRole("button", { name: "Log quote", exact: true })
         .click();
       const request = await requestPromise;
       const requestBody = record(request.postDataJSON());
@@ -692,6 +788,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       const passage = record(requestBody.passage);
       const highlight = record(quote.highlight);
       expect(requestBody.kind).toBe("quote");
+      expect(requestBody.topics).toEqual(["Synthetic research"]);
       expect(quote.text === FIXTURE_QUOTE).toBe(true);
       expect(quote.speaker).toBe("Avery Example");
       expect(quote.speakerTitle).toBe("Field editor");
@@ -797,6 +894,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         context,
         id,
         "page",
+        projectName,
+        `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
       );
       await chooseProject(pageConfirmation, projectName);
       const savedPage = pageConfirmation.waitForResponse(
@@ -804,6 +903,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
           result.request().method() === "POST" &&
           result.url().endsWith("/captures"),
       );
+      const pageShown = shownWhenSaved(pageConfirmation);
       await pageConfirmation
         .getByRole("button", { name: "Save page", exact: true })
         .click();
@@ -812,18 +912,16 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       const pageReceipt = await pageResponse.json();
       expect(pageReceipt.sourceId).toBe(receipt.sourceId);
       expect(pageReceipt.sourceDisposition).toBe("reused");
-      await expect(pageConfirmation.locator("#status")).toContainText(
-        "existing source citation retained",
-      );
-      await expect(pageConfirmation.locator("#open-source")).toHaveAttribute(
-        "href",
+      const { status: pageStatus, href: pageHref } = await pageShown;
+      expect(pageStatus).toContain("existing source citation retained");
+      expect(pageHref).toBe(
         `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
       );
       expect(pageReceipt.itemId).toBeUndefined();
       expect(
         pageReceipt.assets.map((asset: { role: string }) => asset.role).sort(),
       ).toEqual(["passage", "top"]);
-      await pageConfirmation.getByRole("button", { name: "Close" }).click();
+      await expect.poll(() => pageConfirmation.isClosed()).toBe(true);
 
       const watchUrl = `https://www.youtube.com/watch?v=${FIXTURE_YOUTUBE_ID}`;
       const wave = syntheticWave();
@@ -857,13 +955,14 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         context,
         id,
         "youtube",
+        projectName,
       );
       const time = videoConfirmation.locator("#time");
       await expect(time).toBeEnabled();
       await expect(time).not.toBeChecked();
       await time.check();
       await expect(videoConfirmation.locator("#time-text")).toHaveText(
-        "Include 0:03",
+        "Moment at 0:03",
       );
       await cancelConfirmation(videoConfirmation);
       await expect.poll(() => videoConfirmation.isClosed()).toBe(true);
@@ -876,11 +975,13 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         context,
         id,
         "youtube",
+        projectName,
       );
       const adTime = adConfirmation.locator("#time");
-      await expect(adTime).toBeEnabled();
-      await adTime.check();
       await expect(adTime).toBeDisabled();
+      await expect(adConfirmation.locator("#time-text")).toHaveText(
+        "Moment unavailable while an ad is playing.",
+      );
     } finally {
       await context.close();
       if (cleanupProfile) await rm(profile, { recursive: true, force: true });
@@ -1006,7 +1107,9 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       const unsavedReason = textField(firstMoment, "#reason");
       await unsavedReason.fill("Draft reason retained across modes");
       await momentTime.check();
-      await expect(firstMoment.locator("#time-text")).toContainText("Include");
+      await expect(firstMoment.locator("#time-text")).toContainText(
+        "Moment at",
+      );
       const frozenLabel = await firstMoment.locator("#time-text").textContent();
       const unsavedMoment = textField(firstMoment, "#note");
       await expect(unsavedMoment).toHaveValue("");
@@ -1015,7 +1118,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       await advanceSyntheticVideo(watch, 2.2);
       await firstMoment.bringToFront();
       await expect(firstMoment.locator("#time-text")).toHaveText(frozenLabel!);
-      await momentTime.uncheck();
+      await firstMoment.locator("#whole-video").check();
       await expect(textField(firstMoment, "#reason")).toHaveValue(
         "Draft reason retained across modes",
       );
@@ -1085,7 +1188,9 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       await expect(secondTime).toBeEnabled();
       await expect(secondTime).not.toBeChecked();
       await secondTime.check();
-      await expect(secondMoment.locator("#time-text")).toContainText("Include");
+      await expect(secondMoment.locator("#time-text")).toContainText(
+        "Moment at",
+      );
       const secondFrozenLabel = await secondMoment
         .locator("#time-text")
         .textContent();
@@ -1142,13 +1247,21 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         context,
         id,
         "youtube",
+        primaryProjectName,
       );
       const adTime = adConfirmation.locator("#time");
+      await expect(adTime).toBeDisabled();
+      await expect(adConfirmation.locator("#time-text")).toHaveText(
+        "Moment unavailable while an ad is playing.",
+      );
+      // It comes back by itself when the ad ends.
+      await watch.locator(".html5-video-player").evaluate((element) => {
+        element.classList.remove("ad-showing");
+      });
       await expect(adTime).toBeEnabled();
       await adTime.check();
-      await expect(adTime).toBeDisabled();
       await expect(adConfirmation.locator("#time-text")).toContainText(
-        /unavailable|ad|playing|read/iu,
+        "Moment at",
       );
       await cancelConfirmation(adConfirmation);
       await expect.poll(() => adConfirmation.isClosed()).toBe(true);
@@ -1551,7 +1664,7 @@ test.describe("Research #95 taller top image in real Chrome", () => {
       await chooseProject(confirmation, "Synthetic project");
       const before = fixture.captures.length;
       await confirmation
-        .getByRole("button", { name: "Save quote", exact: true })
+        .getByRole("button", { name: "Log quote", exact: true })
         .click();
       await expect.poll(() => fixture.captures.length).toBe(before + 1);
       const saved = record(fixture.captures.at(-1));

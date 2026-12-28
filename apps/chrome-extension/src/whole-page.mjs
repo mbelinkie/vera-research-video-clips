@@ -1,15 +1,17 @@
-import { gateway } from "../connect.js";
+import { holder, isRefused, sendPage } from "./held-page.mjs";
 import { LongPageStopped, captureLongPage, within } from "./long-page.mjs";
 
 /** Every new word this puts on screen. docs/prototypes/issue-905 shows them. */
 export const WORDS = {
   saving: [
     "Saving the whole page…",
-    "Keep the page in front. You can fill in the rest and save.",
+    "Keep the page in front. You can fill in the rest and save now.",
   ],
-  sending: ["Sending the whole page…", "Keep this window open."],
-  ready: ["Whole page ready", "It’s added when you save."],
-  saved: ["✓ Whole page saved", ""],
+  sending: ["Adding the whole page…", "Keep this window open."],
+  ready: ["✓ Whole page captured", ""],
+  saved: ["✓ Whole page captured", ""],
+  /** After saving, while part of the page can still be tried again. */
+  keep: "Try again, or choose Close to keep this part.",
   switched: [
     "The whole page wasn’t saved",
     "You switched tabs or covered the window. Your quick picture is kept.",
@@ -182,15 +184,16 @@ export class WholePage {
   constructor(document, target, tools = {}) {
     this.target = target;
     this.open = tools.open ?? openPage;
-    this.send = tools.send ?? gateway;
-    this.pause =
-      tools.pause ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+    this.sending = { send: tools.send, pause: tools.pause };
+    this.held = tools.held ?? holder();
     const byId = (id) => document.getElementById(id);
     this.section = byId("whole-page");
     this.title = byId("whole-page-title");
     this.progress = byId("whole-page-progress");
     this.detail = byId("whole-page-detail");
     this.again = byId("whole-page-again");
+    this.stop = byId("whole-page-stop");
+    this.stop.onclick = () => void this.stopKeepingQuick();
     this.section.hidden = false;
     this.closers = [];
     // A new save of the same page needs it back as the reader left it.
@@ -221,24 +224,38 @@ export class WholePage {
   }
 
   async capture() {
+    if (this.capturing || this.uploading || this.stopped) return;
+    this.capturing = true;
     this.result = undefined;
     this.timeLimited = false;
-    this.say(WORDS.saving, { progress: 0 });
+    this.stop.hidden = !this.save;
+    this.say(this.save ? WORDS.sending : WORDS.saving, { progress: 0 });
     let opened;
     this.released = false;
     try {
       opened = await this.open(this.target);
       this.opened = opened;
-      this.result = await captureLongPage({
+      if (this.stopped || this.closing) {
+        await opened.release();
+        return;
+      }
+      const result = await captureLongPage({
         page: opened.page,
         photograph: () => opened.photograph(),
         quote: this.target.quote,
-        onProgress: (progress) => this.say(WORDS.saving, { progress }),
+        onProgress: (progress) => {
+          if (!this.stopped && !this.closing)
+            this.say(this.save ? WORDS.sending : WORDS.saving, { progress });
+        },
         onTimeLimit: () => {
           this.timeLimited = true;
         },
       });
+      if (this.stopped || this.closing) return;
+      this.result = result;
+      if (result.warnings.length) this.part = result;
     } catch (error) {
+      if (this.stopped || this.closing) return;
       const reason = this.released
         ? "again"
         : error instanceof LongPageStopped
@@ -250,18 +267,62 @@ export class WholePage {
       });
       return;
     } finally {
+      this.capturing = false;
       this.opened = undefined;
+      this.stop.hidden = true;
       opened?.close();
     }
-    if (this.save) await this.upload();
-    else this.report(WORDS.ready);
+    if (!this.result || this.stopped || this.closing) return;
+    if (this.report(WORDS.ready)) {
+      if (this.save) await this.upload();
+    } else if (this.save) void this.held.hold(this.save, this.part);
   }
 
   /** The quick picture is saved: the whole page can be added to it. */
   attach(save) {
     if (!save.captureId) return;
     this.save = save;
-    if (this.result) void this.upload();
+    this.stop.hidden = !this.capturing;
+    if (this.capturing) this.say(WORDS.sending, { progress: null });
+    if (!this.result) return;
+    if (this.report(WORDS.ready)) void this.upload();
+    else {
+      this.part = this.result;
+      void this.held.hold(save, this.part);
+    }
+  }
+
+  /**
+   * A saved whole page can't be replaced. So part of one waits here, with Try
+   * again beside it, and is saved when the person chooses Close. If the window
+   * closes any other way, the service worker saves it. Answers whether the
+   * window can close.
+   */
+  async keepPart() {
+    if (this.closing) return false;
+    const whole = this.result && !this.result.warnings.length;
+    if (!this.save || !this.part || whole || this.finished || this.gaveUp)
+      return true;
+    this.closing = true;
+    this.result = this.part;
+    await this.opened?.release();
+    await this.upload();
+    this.closing = false;
+    // If VERA couldn't take it, say so once. Closing again then closes.
+    this.gaveUp = !this.finished;
+    return this.finished === true;
+  }
+
+  async stopKeepingQuick() {
+    if (!this.save || this.uploading || this.stopped) return;
+    this.stopped = true;
+    this.result = undefined;
+    this.stop.hidden = true;
+    this.say(["✓ Quick picture saved", ""]);
+    void this.held.drop(this.save);
+    if (this.opened) await this.opened.release();
+    this.finished = true;
+    if (this.closers.length) this.closeSoon();
   }
 
   /** Runs `close` once the whole page is safely saved with nothing to add. */
@@ -278,38 +339,38 @@ export class WholePage {
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     if (this.timeLimited) codes.delete("page_longer_than_capture");
+    const held = this.save && !this.finished;
     const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited
       ? [null, "Part of the page", notice?.[2] ?? ""]
       : notice;
     this.say(
       part
-        ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]
+        ? [
+            title.replace("Whole page", part[1]),
+            [part[2], held ? WORDS.keep : detail].join(" ").trim(),
+          ]
         : [title, detail],
-      { careful: part !== undefined },
+      {
+        careful: part !== undefined,
+        again: part && !this.finished ? () => void this.capture() : undefined,
+      },
     );
     return part === undefined;
   }
 
   async upload() {
-    if (this.uploading) return;
+    if (this.uploading || this.stopped) return;
     this.uploading = true;
     this.say(WORDS.sending, { progress: null });
-    const { origin, key, projectId, captureId } = this.save;
-    const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
+    // Replaces any part held before, in case the window closes meanwhile.
+    void this.held.hold(this.save, this.result);
     try {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await this.send(origin, path, this.result, key);
-          break;
-        } catch (error) {
-          // Another page of theirs is still being stored.
-          if (error?.status !== 429 || attempt >= 4) throw error;
-          await this.pause(5_000);
-        }
-      }
+      await sendPage(this.save, this.result, this.sending);
+      void this.held.drop(this.save);
     } catch (error) {
-      const refused = [400, 403, 404, 409, 413, 422].includes(error?.status);
+      const refused = isRefused(error);
+      if (refused) void this.held.drop(this.save);
       this.say(refused ? WORDS.refused : WORDS.unsent, {
         careful: true,
         again: refused ? undefined : () => void this.upload(),
@@ -318,9 +379,9 @@ export class WholePage {
     } finally {
       this.uploading = false;
     }
-    if (this.report(WORDS.saved)) {
-      this.finished = true;
-      if (this.closers.length) this.closeSoon();
-    }
+    this.finished = true;
+    if (this.closing) return;
+    this.report(WORDS.saved);
+    if (this.closers.length) this.closeSoon();
   }
 }

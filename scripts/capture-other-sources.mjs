@@ -471,9 +471,8 @@ const walkthroughs = {
   },
   failed: async ({ page, app, desktop, snap }) => {
     await open(page, app, "failed", desktop);
-    const tip = page.getByRole("tooltip");
-    await page.getByRole("button", { name: "Try reading it again" }).hover();
-    await visible(tip);
+    const retry = page.getByRole("button", { name: "Try reading it again" });
+    await expect(retry).toBeEnabled();
     await snap("failed-tip");
     const why = page.locator('[data-f="why"]');
     await why.click();
@@ -508,7 +507,9 @@ const walkthroughs = {
     assert.equal(await search.inputValue(), "", "Escape clears the search");
     const images = page.locator('[data-f="showimgs"]');
     await images.click({ force: true });
-    assert.equal(await images.isChecked(), false, "Show images stays off");
+    assert.equal(await images.isChecked(), true, "Show images toggles on");
+    await images.click();
+    assert.equal(await images.isChecked(), false, "Show images toggles off");
     const text = page.locator('[data-text="1"]');
     await text.focus();
     for (let n = 0; n < 4; n++) await page.keyboard.press("Shift+ArrowRight");
