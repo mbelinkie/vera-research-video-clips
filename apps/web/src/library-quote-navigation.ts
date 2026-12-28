@@ -3,6 +3,7 @@ import {
   libraryPageSize,
   LibraryQuoteLocationSchema,
   type LibraryEntry,
+  type LibraryItem,
 } from "@research-video/contracts";
 import {
   includePages,
@@ -16,7 +17,8 @@ import type { LibraryClip } from "./library-clip-metadata.ts";
 import type { QuoteItem } from "./typed-quote-model.ts";
 
 /** What a source can open in Library: a quote, or a clip it just logged. */
-export type LibraryTargetItem = QuoteItem | LibraryClip;
+export type LibraryTargetItem =
+  QuoteItem | LibraryClip | Extract<LibraryItem, { kind: "still" }>;
 export type LibraryItemTarget = {
   request: ResearchRequest;
   item: LibraryTargetItem;
@@ -76,7 +78,10 @@ export async function locateLibraryQuote(
 /** The clip as it is now, and its page in Library's default newest-first list:
  * its place among the items that are as hidden, or as visible, as it is. */
 async function locateLibraryClip(
-  { request, item }: { request: ResearchRequest; item: LibraryClip },
+  {
+    request,
+    item,
+  }: { request: ResearchRequest; item: Exclude<LibraryTargetItem, QuoteItem> },
   signal: AbortSignal,
 ) {
   const [latest, order] = await Promise.all([
@@ -90,14 +95,14 @@ async function locateLibraryClip(
   ]);
   if (!matchesLibraryQuote(item, latest))
     throw new ResearchScopeError(
-      "The Library clip did not match this source or version.",
+      "The Library item did not match this source or version.",
     );
   const hidden = latest.hidden === true;
   const place = order
     .filter((row) => row.hidden === hidden)
     .findIndex((row) => row.id === latest.id);
   if (place < 0)
-    throw new ResearchScopeError("This clip is no longer in Library.");
+    throw new ResearchScopeError("This item is no longer in Library.");
   return { item: latest, hidden, page: Math.floor(place / libraryPageSize) };
 }
 
