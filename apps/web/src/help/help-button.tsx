@@ -74,7 +74,6 @@ function Button({
     () => () => {
       slot.remove();
       panelHost.remove();
-      if (help.now().open) help.dismiss();
     },
     [slot, panelHost],
   );
