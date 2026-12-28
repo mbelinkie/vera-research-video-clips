@@ -13616,8 +13616,7 @@ test("opens the saved web reader by link and retries a failed production chunk f
     const sourcesLoaded = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname ===
-          `/cloud-api/api/projects/${project.id}/sources` &&
-        response.request().method() === "GET" &&
+          `/cloud-api/api/projects/${project.id}/sources/keyword-hits` &&
         response.ok(),
     );
     await page.goto(address);
@@ -13837,6 +13836,16 @@ test("Desktop stays on the selected web page after its production chunk fails", 
     await page.addInitScript(
       installDesktopCatalogBridge,
       "2027-01-01T00:00:00.000Z",
+    );
+    // This bridge borrows the browser's cookie session, which needs a token to
+    // POST. The real app's sign-in doesn't. Reading Sources is a POST.
+    const { csrfToken } = await session(context);
+    await page.route(
+      (url) => isKeywordRead(url.href),
+      (route) =>
+        route.continue({
+          headers: { ...route.request().headers(), "x-vera-csrf": csrfToken },
+        }),
     );
     await page.goto("/");
     await openProjectInUi(page, project.id);

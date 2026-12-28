@@ -236,7 +236,8 @@ function check(label, file, title, mutated) {
             /promise rejected "ZodError:[\s\S]*instead of resolving/i.test(m) &&
             m.includes("__VITEST_RESOLVES__")) ||
           (label === "archive-publication" &&
-            /promise rejected[\s\S]*archived or deleted[\s\S]*instead of resolving/i.test(
+            // Vitest cuts long messages short, here inside "deleted".
+            /promise rejected[\s\S]*archived or delete[\s\S]*instead of resolving/i.test(
               m,
             ) &&
             m.includes("__VITEST_RESOLVES__")),
