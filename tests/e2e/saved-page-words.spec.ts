@@ -119,9 +119,13 @@ async function openProject(page: Page, cloud: Cloud) {
       .fulfill({
         status: response.statusCode,
         body: response.rawPayload,
-        headers: response.headers["retry-after"]
-          ? { "retry-after": String(response.headers["retry-after"]) }
-          : undefined,
+        ...(response.headers["retry-after"] !== undefined
+          ? {
+              headers: {
+                "retry-after": String(response.headers["retry-after"]),
+              },
+            }
+          : {}),
         contentType: String(
           response.headers["content-type"] ?? "application/json",
         ),
