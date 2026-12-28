@@ -1290,9 +1290,7 @@ export class SharedProjectCatalog {
     this.database = asCloudDatabase(database);
     this.accountRegistrationRequests = new AccountRegistrationRequests(
       this.database,
-      this.authorityBroker
-        ? undefined
-        : this.hostedProjectCreation?.ownerSubject,
+      this.hostedProjectCreation?.ownerSubject,
       this.now,
     );
     const cloud = this.database;
@@ -2314,9 +2312,7 @@ export class SharedProjectCatalog {
    * Only a separately configured private provider may finish a frozen request.
    */
   get accountRegistrationSupported(): boolean {
-    return Boolean(
-      !this.authorityBroker && this.hostedProjectCreation?.ownerSubject,
-    );
+    return Boolean(this.hostedProjectCreation?.ownerSubject);
   }
 
   async finishAccountRegistration(
@@ -2350,22 +2346,24 @@ export class SharedProjectCatalog {
         );
         if (known.rows.length)
           throw new CatalogConflictError("That email already has an account.");
-        const userId = await this.reservePilotAccount(verifiedNewSubject);
         const clock = await this.database.query<{ generation: string }>(
           "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
         );
-        await this.database.query(
-          "UPDATE users SET admission_generation = $1 WHERE id = $2",
-          [clock.rows[0]!.generation, userId],
+        const userId = randomUUID();
+        const handle = normalizeUserHandle(
+          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
         );
-        await this.registerUser(
-          { userId, externalSubject: verifiedNewSubject },
-          request.displayName,
+        const inserted = await this.database.query(
+          `INSERT INTO users(id, external_subject, handle, normalized_handle,
+            display_name, created_at, updated_at, admission_generation,
+            can_start_projects, profile_pending)
+           VALUES ($1,$2,$3,$3,$4,$5,$5,$6,$7,false)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+          [userId, verifiedNewSubject, handle, request.displayName,
+            this.now().toISOString(), clock.rows[0]!.generation, approval.canStartProjects],
         );
-        await this.database.query(
-          "UPDATE users SET can_start_projects = $1 WHERE id = $2",
-          [approval.canStartProjects, userId],
-        );
+        if (!inserted.rows.length)
+          throw new CatalogConflictError("That identity already has an account.");
         for (const project of approval.projects)
           await this.grantMember(
             this.database,

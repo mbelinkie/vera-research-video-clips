@@ -64,7 +64,7 @@ it("persists requests without account writes, limits repeats, gates owner decisi
     await db.exec(
       await readFile(
         new URL(
-          "../../db-cloud/migrations/0124_account_registration_requests.sql",
+          "../../db-cloud/migrations/0125_account_registration_requests.sql",
           import.meta.url,
         ),
         "utf8",
