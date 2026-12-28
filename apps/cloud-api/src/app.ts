@@ -5,11 +5,12 @@ import {
   type SearchBudget,
 } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
-import { registerPdfRoutes } from "./pdf-import.ts";
+import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { isResearchPageFile } from "./front-door/web-app.ts";
 import { installSharedHttpAdmission } from "./shared-http-admission.ts";
 import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
@@ -116,6 +117,7 @@ import {
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
   AuthoringClipCatalogQuerySchema,
+  AuthoringLibraryClipQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -189,6 +191,7 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  TranscriptWorkspaceResponseSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -250,6 +253,7 @@ import type { LibraryAudioTranscriber } from "@research-video/providers/library-
 
 import {
   registerAudioRoutes,
+  createPublicAudioReader,
   type PublicAudioReader,
   type PublicAudioPreparation,
 } from "./audio-import.ts";
@@ -257,20 +261,28 @@ import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
+import {
+  registerWebPageReading,
+  type PublicPageReader,
+} from "./web-page-reading.ts";
 import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
+import { askLastChanges } from "./front-door/last-changes.ts";
 import {
   authoringPlaces,
   isAuthoringPageFile,
-  isAuthoringRead,
+  isSharedSignOut,
+  sharedSignOut,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
 } from "./front-door/adapter.ts";
+import { askItemUse } from "./front-door/handover.ts";
 import {
   PilotWriteGate,
   PilotWritesPausedError,
@@ -278,11 +290,14 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  libraryImportRoute,
+  mediaSlots,
   onWorkEnd,
   trackRequestWork,
   UsageControl,
   UsageLimitError,
 } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -293,11 +308,12 @@ export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
-  browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
+    Partial<Pick<BrowserAuth, "frontDoor" | "discordSignInEnabled">>;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
-    "catalog" | "writesPaused" | "usage" | "opened"
+    "catalog" | "writesPaused" | "usage" | "opened" | "sharedSignOut"
   >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
@@ -310,6 +326,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
+  publicPageReader?: PublicPageReader;
   publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
@@ -451,16 +468,36 @@ export async function authenticateDevBearer(
   return { userId: match[1], externalSubject: match[2] };
 }
 
+/** Encodes the legacy media identity in the transcript workspace wire format. */
+export function transcriptWorkspaceResponse(
+  providerMediaId: string,
+  workspace: Omit<
+    z.input<typeof TranscriptWorkspaceResponseSchema>,
+    "youtubeVideoId"
+  >,
+) {
+  return TranscriptWorkspaceResponseSchema.parse({
+    ...workspace,
+    youtubeVideoId: providerMediaId,
+  });
+}
+
 export function createCloudApi(
   options?: CloudApiDependencies,
 ): FastifyInstance {
   const usage =
     options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
-  const dependencies = options && { ...options, ...(usage && { usage }) };
+  const dependencies = options && {
+    ...options,
+    ...(usage && { usage }),
+    publicAudioReader: options.publicAudioReader ?? createPublicAudioReader(),
+  };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    // Shared shutdown cuts off HTTP transfers, then waits for their work leases.
+    ...(dependencies?.sharedAdmission ? { forceCloseConnections: true } : {}),
     ...(dependencies?.authoring
       ? { http: { shouldUpgradeCallback: isLiveConnection } }
       : {}),
@@ -474,22 +511,43 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  const researchSessions = dependencies?.browserAuth?.frontDoor;
+  const authoringSessions = dependencies?.authoring?.sessions;
+  const frontDoor = authoringSessions ?? researchSessions;
+  const signOut =
+    dependencies?.sharedAdmission && frontDoor
+      ? sharedSignOut(
+          app,
+          dependencies.sharedAdmission,
+          researchSessions,
+          authoringSessions,
+        )
+      : undefined;
+  const places =
+    usage &&
+    dependencies?.browserAuth &&
+    (dependencies.authoring || dependencies.sharedAdmission)
+      ? authoringPlaces(usage, frontDoor, {
+          authoring: Boolean(dependencies.authoring),
+          shared: Boolean(dependencies.sharedAdmission),
+        })
+      : undefined;
   trackRequestWork(
     app,
     usage,
-    dependencies?.authoring ? isAuthoringRead : undefined,
+    (request) =>
+      isSavedPageDownload(request) || places?.tracks(request) === true,
   );
   // Nor may one person's queue for that lease be everybody's queue (#890).
-  if (usage && dependencies?.authoring)
-    app.addHook(
-      "onRequest",
-      authoringPlaces(usage, dependencies.authoring.sessions),
-    );
+  if (places) app.addHook("onRequest", places.enter);
   if (dependencies?.sharedAdmission)
     installSharedHttpAdmission(
       app,
       dependencies.sharedAdmission,
-      dependencies.authoring ? isAuthoringPageFile : undefined,
+      (request) =>
+        isResearchPageFile(request) ||
+        isSharedSignOut(request) ||
+        (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
     );
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -580,7 +638,12 @@ export function createCloudApi(
   }
   const authoringGated = (request: FastifyRequest) =>
     isAuthoringGated(dependencies?.authoring, request);
-  browserAuth?.routes(app, dependencies?.plannedDowntime, authoringGated);
+  browserAuth?.routes(
+    app,
+    dependencies.plannedDowntime,
+    authoringGated,
+    researchSessions && signOut,
+  );
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;
@@ -596,10 +659,14 @@ export function createCloudApi(
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
       // Signing out writes nothing a backup copies, and must always work.
+      // Nor does Authoring's private credential exchange: a paused disk must
+      // not stop its reads. Only the private listener has that route (#287).
       if (
-        ["/auth/logout", "/authoring/account/sign-out"].includes(
-          request.routeOptions.url ?? "",
-        )
+        [
+          "/auth/logout",
+          "/authoring/account/sign-out",
+          "/internal/authoring/v1/credential",
+        ].includes(request.routeOptions.url ?? "")
       )
         return;
       if (await pilotBackupGateIsActive(objectRoot)) {
@@ -756,6 +823,7 @@ export function createCloudApi(
   if (browserAuth && dependencies.authoring)
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
+      ...(signOut && { sharedSignOut: signOut }),
       catalog,
       opened: (actor, { projectId, admissionEpoch }) =>
         catalog.recordOwnObservedShellMode(actor, projectId, {
@@ -774,9 +842,15 @@ export function createCloudApi(
       },
     });
 
-  registerChromeConnection(app, dependencies);
-  registerExtensionCaptureRoutes(app, dependencies);
+  const captureSlots = {
+    picture: mediaSlots(),
+    savedPage: mediaSlots(usageLimits.savedPages),
+  };
+  const pdfImporter = createPdfImporter(dependencies);
+  registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
+  registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
+  registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)
@@ -788,11 +862,13 @@ export function createCloudApi(
   app.post("/api/session/register", async (request) => {
     const body = RegisterUserRequestSchema.parse(request.body);
     if (browserAuth) return browserAuth.register(request, body.displayName);
-    return catalog.registerUser(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const user = await catalog.registerUser(
+      actor,
       body.displayName,
       body.handle,
     );
+    return { ...user, canStartProjects: await catalog.canStartProjects(actor) };
   });
 
   const languageServices = dependencies.languageServices;
@@ -1481,11 +1557,21 @@ export function createCloudApi(
       },
     );
   }
+  // The authenticated actor always keeps the real canonical subject on the
+  // server. The historical profile wire field is not an authentication proof;
+  // do not expose a standalone Discord snowflake to the browser.
+  const publicSessionProfile = (
+    user: Awaited<ReturnType<typeof catalog.getCurrentUser>>,
+  ) =>
+    user.externalSubject.startsWith("discord:")
+      ? { ...user, externalSubject: `account:${user.id}` }
+      : user;
 
   app.get("/api/session/profile", async (request) => {
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
-      ...(await catalog.getCurrentUser(actor)),
+      ...publicSessionProfile(await catalog.getCurrentUser(actor)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1503,7 +1589,10 @@ export function createCloudApi(
       throw parsed.error;
     }
     return SessionProfileSchema.parse({
-      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      ...publicSessionProfile(
+        await catalog.updateSessionProfile(actor, parsed.data),
+      ),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1576,7 +1665,16 @@ export function createCloudApi(
   app.get("/api/home", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const actor = await authenticate(request);
-    return catalog.getOwnHomeState(actor, authoringGated(request));
+    const gated = authoringGated(request);
+    const { authoring } = dependencies;
+    return catalog.getOwnHomeState(
+      actor,
+      gated,
+      // Nobody asks Authoring anything for a person it is closed to.
+      gated || !authoring
+        ? undefined
+        : await askLastChanges(authoring, actor.userId),
+    );
   });
 
   app.post("/api/projects/:projectId/opened", async (request, reply) => {
@@ -1918,9 +2016,19 @@ export function createCloudApi(
     );
   });
 
-  app.get("/api/projects/:projectId/members", async (request) => {
+  app.get("/api/projects/:projectId/members", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    return catalog.listProjectMembers(await authenticate(request), projectId);
+    const actor = await authenticate(request);
+    const includeDiscordContact =
+      browserAuth?.discordSignInEnabled === true &&
+      z
+        .object({ discordContact: z.literal("1").optional() })
+        .safeParse(request.query).data?.discordContact === "1";
+    if (includeDiscordContact) {
+      reply.header("cache-control", "no-store");
+      return catalog.listProjectMembers(actor, projectId, true);
+    }
+    return catalog.listProjectMembers(actor, projectId);
   });
 
   app.get("/api/projects/:projectId/governance-events", async (request) => {
@@ -1940,10 +2048,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/invitations", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const { names, inviteeNames } = ProjectInvitationListQuerySchema.parse(
+      request.query,
+    );
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
-      ...askedForNames(request.query),
+      ...(inviteeNames
+        ? ([names === "1", true] as const)
+        : askedForNames(request.query)),
     );
   });
 
@@ -2818,7 +2931,7 @@ export function createCloudApi(
     registerLocalFilePublication(localFiles, dependencies);
   });
   app.register(async (pdfRoutes) => {
-    registerPdfRoutes(pdfRoutes, dependencies);
+    registerPdfRoutes(pdfRoutes, dependencies, pdfImporter);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
@@ -3070,19 +3183,15 @@ export function createCloudApi(
     );
   });
 
-  app.post(
-    "/api/projects/:projectId/library/imports",
-    async (request, reply) => {
-      const { projectId } = IdParamsSchema.parse(request.params);
-      const actor = await authenticate(request);
-      reply.header("cache-control", "private, no-store");
-      return catalog.importLibrary(
-        actor,
-        projectId,
-        LibraryImportRequestSchema.parse(request.body),
-      );
-    },
-  );
+  app.post(libraryImportRoute, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    const input = LibraryImportRequestSchema.parse(request.body);
+    reply.header("cache-control", "private, no-store");
+    return catalog.importLibrary(actor, projectId, input, (records) =>
+      usage?.chargeLibraryImport(request, records),
+    );
+  });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
@@ -3204,11 +3313,13 @@ export function createCloudApi(
         request.params,
       );
       const { expectedVersion } = DeleteQuoteRequestSchema.parse(request.body);
-      await catalog.library.deleteQuote(
+      const { authoring } = dependencies;
+      await catalog.library.deleteItem(
         await authenticate(request),
         projectId,
         itemId,
         expectedVersion,
+        authoring && ((id) => askItemUse(authoring.port, authoring.secret, id)),
       );
       return reply.status(204).send();
     },
@@ -3372,6 +3483,28 @@ export function createCloudApi(
   });
 
   app.get(
+    "/api/authoring/projects/:projectId/my-role-changed-by",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { membershipVersion } = z
+        .strictObject({
+          membershipVersion: z.coerce
+            .number()
+            .int()
+            .positive()
+            .max(2_147_483_647),
+        })
+        .parse(request.query);
+      return catalog.getOwnRoleChangedBy(
+        await authenticate(request),
+        projectId,
+        membershipVersion,
+      );
+    },
+  );
+
+  app.get(
     "/api/authoring/projects/:projectId/clip-catalog",
     async (request, reply) => {
       reply.header("cache-control", "private, no-store");
@@ -3380,6 +3513,22 @@ export function createCloudApi(
         await authenticate(request),
         projectId,
         AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
+
+  app.get(
+    "/api/authoring/projects/:projectId/library-clips/:clipId",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.getAuthoringLibraryClip(
+        await authenticate(request),
+        projectId,
+        clipId,
+        AuthoringLibraryClipQuerySchema.parse(request.query),
       );
     },
   );
@@ -3668,7 +3817,7 @@ export function createCloudApi(
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
         false,
-        { collected },
+        { collected, sourcePolicyInherited: body.sourcePolicy === undefined },
       );
       await markAlreadyInProject(catalog, actor, projectId, preflight.items);
       // Only validated, provider-origin fields from ready rows are retained.
@@ -3702,12 +3851,13 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
-        // Checking a batch again can change its review ID, its price and whether
-        // it needs paid translation. None of those makes a retry a new batch,
-        // and a replay starts nothing, so it can't spend more than was approved.
+        // Checking a batch again can change the review ID, inherited policy,
+        // price and translation consent. A replay returns the admitted batch
+        // without starting new work.
         const {
           submissionId,
           reviewId: _reviewId,
+          reviewedSourcePolicy,
           acceptedEstimateMicros: _accepted,
           translationConsent: _consent,
           ...intent
@@ -3728,7 +3878,22 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const options = await resolveBatchOptions(actor, projectId, body);
+        const {
+          directAdd,
+          reviewedSourcePolicy: _reviewedPolicy,
+          ...batchBody
+        } = body;
+        if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const sourcePolicyInherited = batchBody.sourcePolicy === undefined;
+        const options = await resolveBatchOptions(actor, projectId, batchBody);
+        if (
+          reviewedSourcePolicy !== undefined &&
+          options.sourcePolicy !== reviewedSourcePolicy
+        )
+          throw Object.assign(
+            new Error("Run preflight for the selected project."),
+            { statusCode: 409, code: "batch_source_policy_changed" },
+          );
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
@@ -3745,6 +3910,7 @@ export function createCloudApi(
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
           {
+            sourcePolicyInherited,
             reviewed: batchReviews.get(
               body.reviewId,
               reviewScope(actor, projectId, body.inputs, options),
@@ -3758,12 +3924,25 @@ export function createCloudApi(
             preflight.paidEstimate.estimateMicros,
             body.acceptedEstimateMicros,
           );
+        if (
+          directAdd &&
+          preflight.items.length === 1 &&
+          preflight.items[0]?.status === "metadata-failed"
+        ) {
+          // This specific refusal precedes any catalog admission, so a
+          // direct Link caller can safely retry after metadata recovers.
+          throw Object.assign(new Error("Video details are unavailable."), {
+            statusCode: 422,
+            code: "direct_youtube_metadata_unavailable",
+          });
+        }
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,
           ...(submission ? { submission } : {}),
           options: preflight.options,
           items: preflight.items,
+          sourcePolicyInherited,
           ...(body.acceptedEstimateMicros !== undefined
             ? { acceptedEstimateMicros: body.acceptedEstimateMicros }
             : {}),
@@ -4768,8 +4947,12 @@ export async function preflightTranscriptionBatch(
   review: {
     reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
     collected?: Map<string, VideoMetadata>;
+    sourcePolicyInherited?: boolean;
   } = {},
 ): Promise<BatchPreflightResponse> {
+  // The project default controls acquisition when there is no transcript.
+  const reuseActiveTranscript =
+    options.sourcePolicy !== "force-generate" || review.sourcePolicyInherited;
   const normalized = inputs.map((input, inputIndex) => {
     try {
       return {
@@ -4833,7 +5016,7 @@ export async function preflightTranscriptionBatch(
     if (
       verifyActiveTranscriptArtifacts &&
       projectState?.activeTranscriptVersionId &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       activeTranscriptAvailable = false;
       try {
@@ -4855,7 +5038,7 @@ export async function preflightTranscriptionBatch(
     if (
       projectState?.activeTranscriptVersionId &&
       activeTranscriptAvailable &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,

@@ -50,40 +50,64 @@ async function press(
 ) {
   const { context, id } = lab;
   const helper = ready ?? (await openHelper(lab, page));
+  await page.bringToFront();
+  // The first popup closes asynchronously after opening its confirmation.
+  // Never click a leftover view when starting a second capture.
+  await helper.waitForFunction(
+    () =>
+      (window as any).chrome.extension.getViews({ type: "popup" }).length === 0,
+    undefined,
+    { polling: 100, timeout: 10_000 },
+  );
   const cdp = await context.browser()!.newBrowserCDPSession();
   const { targetInfos } = await cdp.send("Target.getTargets", {
     filter: [{ type: "tab" }],
   });
-  const opened = context.waitForEvent("page", {
-    predicate: (candidate) => candidate.url().includes("confirm.html"),
-    timeout: 20_000,
-  });
+  const existing = new Set(context.pages());
   await cdp.send("Extensions.triggerAction", {
     id,
     targetId: targetInfos.find(({ url }) => url === page.url())!.targetId,
   });
-  await helper.waitForFunction((wanted) => {
-    const [popup] = (window as any).chrome.extension.getViews({
-      type: "popup",
-    }) as Window[];
-    const button =
-      popup?.document.readyState === "complete" &&
-      popup.document.querySelector<HTMLButtonElement>(
-        `button[data-kind="${wanted}"]`,
+  await helper.waitForFunction(
+    (wanted) => {
+      const [popup] = (window as any).chrome.extension.getViews({
+        type: "popup",
+      }) as Window[];
+      const button =
+        popup?.document.readyState === "complete" &&
+        popup.document.querySelector<HTMLButtonElement>(
+          `button[data-kind="${wanted}"]`,
+        );
+      if (!button || button.hidden || button.disabled) return false;
+      button.click();
+      return true;
+    },
+    kind,
+    // The helper is a background tab; requestAnimationFrame may be paused.
+    { polling: 100, timeout: 20_000 },
+  );
+  const newConfirmation = () =>
+    context
+      .pages()
+      .find(
+        (candidate) =>
+          !existing.has(candidate) &&
+          candidate.url().startsWith(`chrome-extension://${id}/confirm.html#`),
       );
-    if (!button) return false;
-    button.click();
-    return true;
-  }, kind);
-  const window = await opened;
+  // A page event can arrive before its initial URL has committed.
+  await expect
+    .poll(() => Boolean(newConfirmation()), { timeout: 20_000 })
+    .toBe(true);
+  const window = newConfirmation()!;
   if (!ready) await helper.close();
   await cdp.detach();
   return window;
 }
 
 const openPage = async (context: BrowserContext, url: string) => {
-  const page = context.pages()[0]!;
+  const page = context.pages()[0] ?? (await context.newPage());
   await page.goto(url);
+  await page.bringToFront();
   return page;
 };
 
@@ -115,9 +139,16 @@ test("saved while the whole page is still on its way", async ({ real }) => {
   await window.locator("#submit").click();
   await expect(window.locator("#status")).toContainText("Saved to");
   await expect(window.locator("#whole-page-title")).toHaveText(
-    "✓ Whole page saved",
+    "✓ Whole page captured",
     { timeout: 30_000 },
   );
+  await expect
+    .poll(
+      () =>
+        real.server.sent.filter(({ path }) => path.includes("/captures"))
+          .length,
+    )
+    .toBe(2);
   const [quick, whole] = real.server.sent.filter(({ path }) =>
     path.includes("/captures"),
   );
@@ -129,6 +160,59 @@ test("saved while the whole page is still on its way", async ({ real }) => {
   const saved = accepted({ page: whole!.body as never, ms: 0 });
   const { wrong, missing } = await judge(saved, await wordsOn(page));
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+});
+
+test("the whole-capture deadline keeps the checked picture and reports a partial save", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = 0;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("long"));
+    const window = await press(real, page, "page");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page captured",
+      { timeout: 15_000 },
+    );
+    await expect(window.locator("#whole-page-detail")).not.toContainText(
+      "The rest is too long.",
+    );
+    await keepPart(real, window);
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(saved.raster.height).toBe(await page.evaluate(() => innerHeight));
+    const { wrong, missing } = await judge(saved, await wordsOn(page));
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  } finally {
+    await real.close();
+  }
+});
+
+test("a page that reaches the length cap still says the rest is too long", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("long"));
+  const window = await press(real, page, "page");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Top of the page captured",
+    {
+      timeout: 30_000,
+    },
+  );
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    "The rest is too long.",
+  );
 });
 
 test("a quote's window waits for the whole page, then closes", async ({
@@ -144,7 +228,21 @@ test("a quote's window waits for the whole page, then closes", async ({
   await window.locator("#submit").click();
   await closed;
   const paths = real.server.sent.map(({ path }) => path.split("/").at(-1));
-  expect(paths).toEqual(["projects", "captures", "saved-page"]);
+  expect(paths).toContain("projects");
+  expect(paths).toContain("connection-info");
+  expect(paths).toContain("capture-source");
+  expect(paths).toContain("capture-topics");
+  expect([...new Set(paths)].sort()).toEqual([
+    "capture-source",
+    "capture-topics",
+    "captures",
+    "connection-info",
+    "projects",
+    "saved-page",
+  ]);
+  expect(
+    paths.filter((path) => path === "captures" || path === "saved-page"),
+  ).toEqual(["captures", "saved-page"]);
   expect(
     await page.evaluate(() => String(getSelection()).length),
   ).toBeGreaterThan(20);
@@ -177,9 +275,16 @@ test("switched away: it says so, keeps the quick picture, and tries again", asyn
   await page.bringToFront();
   await window.locator("#whole-page-again").click();
   await expect(window.locator("#whole-page-title")).toHaveText(
-    "✓ Whole page saved",
+    "✓ Whole page captured",
     { timeout: 30_000 },
   );
+  await expect
+    .poll(
+      () =>
+        real.server.sent.filter(({ path }) => path.endsWith("/saved-page"))
+          .length,
+    )
+    .toBe(1);
 });
 
 test("closing the save window part way puts the page back", async ({
@@ -207,19 +312,206 @@ test("VERA refuses the whole page: the quick picture stays saved", async ({
 }) => {
   await connect(real, true);
   real.server.answer.savedPage = 422;
-  const page = await openPage(real.context, real.server.url("paywall"));
+  const page = await openPage(real.context, real.server.url("zoom"));
   const window = await press(real, page, "page");
   await expect(window.locator("#whole-page-title")).toHaveText(
-    "Part of the page ready",
+    "✓ Whole page captured",
+    { timeout: 30_000 },
   );
   await window.locator("#submit").click();
   await expect(window.locator("#whole-page-title")).toHaveText(
     "VERA couldn’t keep the whole page",
   );
   await expect(window.locator("#status")).toContainText("Saved to");
-  expect(codes(real.server.sent.at(-1)!.body as never)).toContain(
-    "page_covered",
+  const captures = real.server.sent.filter(({ path }) =>
+    path.includes("/captures"),
   );
+  expect(captures).toHaveLength(2);
+  expect(captures[0]!.body).toHaveProperty("top.data");
+  expect(captures[1]!.path).toMatch(/\/saved-page$/u);
+  expect(codes(accepted({ page: captures[1]!.body as never, ms: 0 }))).toEqual(
+    [],
+  );
+  expect(window.isClosed()).toBe(false);
+});
+
+/** After a save, part of a page waits for Try again. Close keeps it. */
+async function keepPart(lab: Lab, window: Page, reason = "") {
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    [reason, "Try again, or choose Close to keep this part."].join(" ").trim(),
+  );
+  expect(lab.server.sent.at(-1)!.path).toMatch(/\/captures$/u);
+  const closed = window.waitForEvent("close");
+  await window.getByRole("button", { name: "Close" }).click();
+  await closed;
+  expect(lab.server.sent.at(-1)!.path).toMatch(/\/saved-page$/u);
+}
+
+test("a covered page says what is missing, and Close keeps that part", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("paywall"));
+  const window = await press(real, page, "page");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    "A box covers the page",
+  );
+  await expect(window.locator("#whole-page-again")).toBeVisible();
+  await keepPart(real, window);
+  const captures = real.server.sent.filter(({ path }) =>
+    path.includes("/captures"),
+  );
+  expect(captures).toHaveLength(2);
+  expect(captures[0]!.body).toHaveProperty("top.data");
+  expect(captures[0]!.body).not.toHaveProperty("longPage");
+  expect(codes(captures[1]!.body as never)).toContain("page_covered");
+});
+
+test("a covered page can be tried again after saving, once the box is gone", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("zoom"));
+  await page.evaluate(() => {
+    const box = document.createElement("div");
+    box.id = "cover";
+    box.style.cssText = "position:fixed;inset:0;background:#fff;z-index:9";
+    document.body.append(box);
+    document.body.style.overflow = "hidden";
+  });
+  const window = await press(real, page, "page");
+  const again = window.locator("#whole-page-again");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await page.evaluate(() => {
+    document.querySelector("#cover")!.remove();
+    document.body.style.overflow = "";
+  });
+  await page.bringToFront();
+  const closed = window.waitForEvent("close", { timeout: 30_000 });
+  await again.click();
+  await closed;
+  const pages = real.server.sent.filter(({ path }) =>
+    path.endsWith("/saved-page"),
+  );
+  expect(pages).toHaveLength(1);
+  expect(codes(accepted({ page: pages[0]!.body as never, ms: 0 }))).toEqual([]);
+});
+
+/** Saves a page a box covers, and stops at "Saved to" with Try again showing. */
+async function savedPart(lab: Lab) {
+  await connect(lab, true);
+  const page = await openPage(lab.context, lab.server.url("zoom"));
+  await page.evaluate(() => {
+    const box = document.createElement("div");
+    box.id = "cover";
+    box.style.cssText = "position:fixed;inset:0;background:#fff;z-index:9";
+    document.body.append(box);
+    document.body.style.overflow = "hidden";
+  });
+  const window = await press(lab, page, "page");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Part of the page captured",
+  );
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await expect(window.locator("#whole-page-again")).toBeVisible();
+  const uncover = async () => {
+    await page.evaluate(() => {
+      document.querySelector("#cover")!.remove();
+      document.body.style.overflow = "";
+    });
+    await page.bringToFront();
+  };
+  return { page, window, uncover };
+}
+
+const savedPages = (lab: Lab) =>
+  lab.server.sent.filter(({ path }) => path.endsWith("/saved-page"));
+
+test("closing with Chrome's own button after Saved to keeps the part, once", async ({
+  real,
+}) => {
+  const { page, window } = await savedPart(real);
+  expect(savedPages(real)).toHaveLength(0);
+  // Closes the tab as Chrome does. No button in the window is pressed.
+  await window.close();
+  await expect.poll(() => savedPages(real).length).toBe(1);
+  await page.waitForTimeout(1500);
+  expect(savedPages(real)).toHaveLength(1);
+  expect(
+    codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
+  ).toContain("page_covered");
+});
+
+test("a retry that works leaves exactly one picture, the whole page", async ({
+  real,
+}) => {
+  const { page, window, uncover } = await savedPart(real);
+  await uncover();
+  const closed = window.waitForEvent("close", { timeout: 30_000 });
+  await window.locator("#whole-page-again").click();
+  await closed;
+  // Long enough for a part still held to follow the closed window.
+  await page.waitForTimeout(1500);
+  expect(savedPages(real)).toHaveLength(1);
+  expect(
+    codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
+  ).toEqual([]);
+});
+
+test("closing with Chrome's own button during a retry still keeps the part", async ({
+  real,
+}) => {
+  const { window, uncover } = await savedPart(real);
+  await uncover();
+  await window.locator("#whole-page-again").click();
+  await expect(window.locator("#whole-page-stop")).toBeVisible();
+  await window.close();
+  await expect.poll(() => savedPages(real).length).toBe(1);
+  expect(codes(savedPages(real)[0]!.body as never)).toContain("page_covered");
+});
+
+test("closed while another account is connected: the part is still held", async ({
+  real,
+}) => {
+  const { page, window } = await savedPart(real);
+  // VERA's answer to an account that didn't make the save.
+  real.server.answer.savedPage = 404;
+  await window.close();
+  await expect.poll(() => savedPages(real).length).toBe(1);
+  // Long enough for the worker to act on the answer.
+  await page.waitForTimeout(1500);
+  const held = await real.worker.evaluate(
+    () =>
+      new Promise<number>((resolve, reject) => {
+        const open = indexedDB.open("vera.held-pages", 1);
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const count = open.result
+            .transaction("pages")
+            .objectStore("pages")
+            .count();
+          count.onerror = () => reject(count.error);
+          count.onsuccess = () => {
+            open.result.close();
+            resolve(count.result);
+          };
+        };
+      }),
+  );
+  expect(held).toBe(1);
 });
 
 for (const wait of [0, 500, 1000])
@@ -251,17 +543,171 @@ test("saved again from the same page: the newer save wins, and both say so", asy
     "You saved from this page again.",
   );
   await expect(second.locator("#whole-page-title")).toHaveText(
-    "Whole page ready",
+    "✓ Whole page captured",
     { timeout: 30_000 },
   );
+  const closed = second.waitForEvent("close", { timeout: 30_000 });
   await second.locator("#submit").click();
-  await expect(second.locator("#whole-page-title")).toHaveText(
-    "✓ Whole page saved",
-  );
+  await closed;
+  expect(real.server.sent.at(-1)!.path).toMatch(/\/saved-page$/u);
   const { wrong, missing } = await judge(
     accepted({ page: real.server.sent.at(-1)!.body as never, ms: 0 }),
     await wordsOn(page),
   );
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
   expect(await page.evaluate(() => scrollY)).toBe(900);
+});
+
+test("Save stays in view in a quote's window, and so does the source line", async ({
+  real,
+}) => {
+  await connect(real, false);
+  const page = await openPage(real.context, real.server.url("a-news"));
+  await page.evaluate(() =>
+    getSelection()!.selectAllChildren(document.querySelectorAll("p")[1]!),
+  );
+  const window = await press(real, page, "quote");
+  await expect(window.locator("#status")).toHaveText("Connected");
+  await expect(window.locator("#capture-warning")).toHaveText(
+    "✓ Page pictures captured",
+  );
+  await expect(window.locator("#source")).toHaveText(
+    "Synthetic page · localhost",
+  );
+  await expect(window.locator("#submit")).toBeInViewport({ ratio: 1 });
+  await expect(window.locator("#images")).toBeHidden();
+});
+
+test("Settings shows the account, when it ends, the real shortcuts and Disconnect", async ({
+  real,
+}) => {
+  await connect(real);
+  const settings = await real.context.newPage();
+  await settings.goto(`chrome-extension://${real.id}/options.html`);
+  await expect(settings.locator("#heading")).toHaveText("Settings");
+  await expect(settings.locator("#account")).toHaveText("Synthetic account");
+  await expect(settings.locator("#expires")).toContainText("20");
+  const shortcuts = await real.worker.evaluate(async () =>
+    (await (globalThis as any).chrome.commands.getAll())
+      .filter(({ name }: { name: string }) =>
+        ["log-quote", "save-page"].includes(name),
+      )
+      .map(({ shortcut }: { shortcut: string }) => shortcut || "Not set"),
+  );
+  await expect(settings.locator("#command-list dd")).toHaveText(shortcuts);
+  await expect(
+    settings.getByRole("button", { name: "Disconnect…" }),
+  ).toBeVisible();
+});
+
+test("once connected, the welcome page lists what can be saved and opens the project", async ({
+  real,
+}) => {
+  const welcome = await real.context.newPage();
+  await welcome.goto(`chrome-extension://${real.id}/welcome.html`);
+  await expect(
+    welcome.getByRole("link", { name: "I have an account" }),
+  ).toBeVisible();
+  await expect(welcome.getByText("Ask for an account")).toHaveCount(0);
+  await connect(real);
+  await welcome.goto(`chrome-extension://${real.id}/welcome.html?connected`);
+  await expect(welcome.locator("#ready li")).toHaveText([
+    "Quotes",
+    "Whole pages",
+    "Moments in a video",
+    "Whole videos",
+    "PDFs",
+    "Images",
+    "Audio",
+    "Topics on quotes, images and audio; notes on quotes",
+  ]);
+  await expect(
+    welcome.getByRole("link", { name: "Open VERA" }),
+  ).toHaveAttribute(
+    "href",
+    `${real.server.origin}/?projectId=11111111-1111-4111-8111-111111111111`,
+  );
+});
+
+test("deadline expires with a page call in flight", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      ["src/long-page.mjs", "page: 15_000,", "page: 1_500,"],
+      [
+        "page-agent.js",
+        "async function at({ y, first, wait }) {",
+        "async function at({ y, first, wait }) { if (!first) await new Promise(() => {});",
+      ],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = Date.now() + 100;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("long"));
+    const window = await press(real, page, "page");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page captured",
+      { timeout: 15_000 },
+    );
+    await expect(window.locator("#whole-page-detail")).toBeEmpty();
+    await keepPart(real, window);
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(codes(saved)).toEqual(["page_longer_than_capture"]);
+    expect(saved.raster.height).toBe(await page.evaluate(() => innerHeight));
+    const { wrong, missing } = await judge(saved, await wordsOn(page));
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  } finally {
+    await real.close();
+  }
+});
+
+test("deadline still reports the quote below the saved picture", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      ["src/long-page.mjs", "const deadline =", "let deadline ="],
+      [
+        "src/long-page.mjs",
+        "onProgress(Math.min(0.99, screen.end / target));",
+        "deadline = 0;",
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("zoom"));
+    await page.evaluate(() => {
+      const last = [...document.querySelectorAll("[data-w]")].at(-1)!;
+      last.scrollIntoView({ block: "center" });
+      const range = document.createRange();
+      range.selectNodeContents(last);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    });
+    const window = await press(real, page, "quote");
+    await expect(window.locator("#whole-page-title")).toHaveText(
+      "✓ Part of the page captured",
+      { timeout: 15_000 },
+    );
+    const reason = "Your quote is further down. It’s in the quick picture.";
+    await expect(window.locator("#whole-page-detail")).toContainText(reason);
+    // Still there after "Saved to", while Try again or Close is waited for.
+    await keepPart(real, window, reason);
+    const saved = accepted({
+      page: real.server.sent.at(-1)!.body as never,
+      ms: 0,
+    });
+    expect(codes(saved)).toContain("quote_below_capture");
+  } finally {
+    await real.close();
+  }
 });

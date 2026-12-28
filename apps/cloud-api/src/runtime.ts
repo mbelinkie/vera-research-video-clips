@@ -1,4 +1,5 @@
 import { YouTubeComments, youtubeCommentReader } from "./youtube-comments.ts";
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
@@ -16,6 +17,7 @@ import { createFileSessionVault } from "./browser-auth/session-vault.ts";
 import { askAuthoring, readFrontDoorSecret } from "./front-door/handover.ts";
 import { registerWebApp } from "./front-door/web-app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
+import { createDiscordProvider } from "./browser-auth/discord-provider.ts";
 import { createCognitoProvider } from "./browser-auth/provider.ts";
 
 import { S3Client } from "@aws-sdk/client-s3";
@@ -89,10 +91,15 @@ import {
   readPilotPeopleToken,
   scopedSubject,
 } from "./pilot-operations.ts";
+import { hostedProjectCreationPolicy } from "./project-creation-policy.ts";
 import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
 import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
+import {
+  authoringCutMedia,
+  createAuthoringResearchApi,
+} from "./authoring-research.ts";
 
 type SharedResearchProcess = Awaited<
   ReturnType<typeof startSharedResearchProcess>
@@ -328,6 +335,10 @@ async function startCloudApiRuntime(
     await database.close();
     throw error;
   }
+  const hostedProjectCreation = hostedProjectCreationPolicy(
+    config,
+    process.env.PILOT_PEOPLE_PRODUCER_SUBJECT,
+  );
   const catalog = new SharedProjectCatalog(
     database,
     objectStore,
@@ -335,6 +346,7 @@ async function startCloudApiRuntime(
     uploadUrlIssuer,
     pilotAdmission,
     shared?.broker,
+    hostedProjectCreation,
   );
   if (config.runtimeMode === "managed-local") {
     const authorization = process.env.MANAGED_RESEARCH_AUTHORIZATION;
@@ -359,6 +371,15 @@ async function startCloudApiRuntime(
             callbackUrl: config.browserCallbackUrl!,
             logoutUrl: config.browserLogoutUrl!,
           }),
+          ...(config.discordSignInEnabled
+            ? {
+                discordProvider: createDiscordProvider({
+                  clientId: config.discordClientId!,
+                  clientSecret: config.discordClientSecret!,
+                  callbackUrl: config.discordCallbackUrl!,
+                }),
+              }
+            : {}),
           catalog,
           sessionIdleMs: config.browserSessionIdleMs,
           sessionAbsoluteMs: config.browserSessionAbsoluteMs,
@@ -586,6 +607,19 @@ async function startCloudApiRuntime(
           throughTunnel: config.authoringThroughTunnel,
         }
       : undefined;
+  const authoringResearch =
+    config.authoringResearchPort !== undefined && authoring && shared
+      ? createAuthoringResearchApi({
+          database,
+          catalog,
+          secret: authoring.secret,
+          sharedAdmission: shared.lifetime,
+          ...(apiDependencies.localArtifacts && {
+            localArtifacts: apiDependencies.localArtifacts,
+          }),
+          cutMedia: authoringCutMedia(config),
+        })
+      : undefined;
   const app = createCloudApi({
     ...apiDependencies,
     ...(authoring && browserAuth
@@ -597,6 +631,11 @@ async function startCloudApiRuntime(
     app,
     pilot ? process.env.PILOT_RELEASE_PENDING_FILE : undefined,
   );
+  if (authoringResearch)
+    guardPilotRelease(
+      authoringResearch,
+      process.env.PILOT_RELEASE_PENDING_FILE,
+    );
 
   const localModelWorkerId = randomUUID();
   let localModelPumpActive = false;
@@ -662,6 +701,28 @@ async function startCloudApiRuntime(
   );
   void pumpLocalModelOperations();
 
+  let pdfPreparationRunning: Promise<void> | undefined;
+  const pumpPdfPreparation = () => {
+    if (pdfPreparationRunning) return;
+    const work = async () => {
+      if (await awaitingPilotUpdate()) return;
+      await catalog.library.runPdfPreparationOnce(preparePdfPage);
+    };
+    pdfPreparationRunning = (
+      shared ? shared.lifetime.run("materializer", work) : work()
+    )
+      .catch(() => {
+        app.log.warn(
+          "PDF preparation pump failed; durable work remains recoverable.",
+        );
+      })
+      .finally(() => {
+        pdfPreparationRunning = undefined;
+      });
+  };
+  const pdfPreparationTimer = setInterval(pumpPdfPreparation, 1_000);
+  pumpPdfPreparation();
+
   let queuePumpActive = false;
   const pumpJobQueue = async () => {
     if (!jobQueue || queuePumpActive) return;
@@ -719,6 +780,7 @@ async function startCloudApiRuntime(
 
   const stopPumps = () => {
     clearInterval(localModelPumpTimer);
+    clearInterval(pdfPreparationTimer);
     clearInterval(releaseMaintenanceTimer);
     if (queuePumpTimer) clearInterval(queuePumpTimer);
   };
@@ -727,6 +789,7 @@ async function startCloudApiRuntime(
     stopPumps();
     try {
       await releaseMaintenanceRunning;
+      await pdfPreparationRunning;
       await shared?.lifetime.waitForIdle();
     } finally {
       jobQueue?.destroy();
@@ -791,6 +854,7 @@ async function startCloudApiRuntime(
       issuer,
       pilotAdmission,
       shared?.broker,
+      hostedProjectCreation,
     );
     const entry = createOwnerEntry({
       catalog: ownerCatalog,
@@ -839,7 +903,13 @@ async function startCloudApiRuntime(
       await owner.listener.listen({ host: "127.0.0.1", port: owner.port });
       await owner.writeLauncher();
     }
+    if (authoringResearch)
+      await authoringResearch.listen({
+        host: "127.0.0.1",
+        port: config.authoringResearchPort!,
+      });
   } catch (error) {
+    await authoringResearch?.close();
     await owner?.listener.close();
     await app.close();
     throw error;
@@ -874,6 +944,7 @@ async function startCloudApiRuntime(
     try {
       await operator.listen({ host: "127.0.0.1", port: config.operatorPort });
     } catch (error) {
+      await authoringResearch?.close();
       await owner?.listener.close();
       await app.close();
       throw error;
@@ -885,6 +956,7 @@ async function startCloudApiRuntime(
     // All listeners share the same durable lifetime. Close private ingress
     // before closing the public listener and its database pool.
     await operator?.close();
+    await authoringResearch?.close();
     await owner?.listener.close();
     await app.close();
   };

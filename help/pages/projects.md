@@ -8,6 +8,9 @@ screens: projects 1, settings 2
 related: first-clip, invite
 ---
 
+Only people allowed to start projects see **New project**. The VERA administrator
+decides who can. Everyone else is added to a project by one of its Producers.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 
@@ -18,9 +21,18 @@ If VERA loses the save response, reconnect and reopen General. Select
 **Try again** to check the same save. If the server refuses a save, the card
 keeps your draft and shows the last confirmed description.
 
+If VERA loses contact with your sign-in, choose **Try again** in the project
+header. Sources uses your current project role after VERA confirms access. If
+your role changed to Viewer, you can open sources and read the Library.
+
 Use the ⋯ menu at the right of a project row to mark a project as released, archive it or delete it, depending on your role. Producers can mark a project released with or without a YouTube video. Marking it released does not change its contents or permissions.
 
 Archiving takes the project off the open projects list and makes it read-only for everyone. Use Undo immediately after archiving, or open Archived and choose Bring back as a Producer. The owner can delete an open or archived project permanently after typing its exact name. Deleting removes access for everyone; existing Resolve timelines, rendered MP4s, uploads and research imported into other projects stay where they are.
+
+A translation that was waiting or running shows **Translation is paused**
+while its project is archived. You can still read the original transcript.
+After a Producer brings the project back, translation progress returns when
+the work resumes.
 
 In Archived, you can tab to a project’s ⋯ button and press Enter to open its menu.
 
@@ -37,3 +49,14 @@ Review how many exports keep the earlier basis before selecting **Change basis**
 If another export is requested while you review, check the updated count and
 select **Change basis** again. Press Escape to cancel the draft and stay in
 Project settings.
+
+## Connect Discord
+
+When Discord sign-in is enabled, open your account menu and choose **Your
+settings**. Under **How you sign in**, choose **Connect Discord** while signed
+in with email and password. Confirm at Discord and return to VERA. Your
+projects, history and handle stay the same. You can use either connected
+method. The screen shows only methods VERA has confirmed; it cannot disconnect
+a sign-in method. If VERA knows your verified email address, it appears under
+**Email and password**, even if you last signed in with email and password
+more than a day ago. You do not need an email address to use VERA.

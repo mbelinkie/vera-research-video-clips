@@ -1,8 +1,13 @@
 import { z } from "zod";
 import {
   PlannedDowntimeNoticeSchema,
+  OwnSignInMethodsSchema,
   type PlannedDowntimeProjection,
 } from "@research-video/contracts";
+import {
+  discordFailureMessage,
+  type DiscordFailure,
+} from "./discord-account-values.ts";
 import type { LiftedVeraSigninProps } from "./lifted/vera-signin.generated.tsx";
 
 const downtime = z
@@ -23,24 +28,40 @@ const downtime = z
       ...(dismissedRevision ? { dismissedRevision } : {}),
     }),
   );
-export const BrowserSessionSchema = z.union([
-  z.object({ authenticated: z.literal(false), registered: z.literal(false) }),
-  z.object({
-    authenticated: z.literal(true),
-    registered: z.literal(false),
-    csrfToken: z.string().regex(/^[\w-]{43}$/u),
-    user: z.null(),
-  }),
-  z.object({
-    authenticated: z.literal(true),
-    registered: z.literal(true),
-    csrfToken: z.string().regex(/^[\w-]{43}$/u),
-    user: z.object({ id: z.string().min(1), displayName: z.string() }),
-    plannedDowntime: downtime.optional(),
-    /** Authoring is closed to this person for now (#306). */
-    authoringGated: z.boolean().optional(),
-  }),
-]);
+export const BrowserSessionSchema = z
+  .union([
+    z.object({
+      authenticated: z.literal(false),
+      registered: z.literal(false),
+      discordSignInEnabled: z.boolean().optional(),
+    }),
+    z.object({
+      authenticated: z.literal(true),
+      registered: z.literal(false),
+      discordSignInEnabled: z.boolean().optional(),
+      csrfToken: z.string().regex(/^[\w-]{43}$/u),
+      user: z.null(),
+    }),
+    z.object({
+      authenticated: z.literal(true),
+      registered: z.literal(true),
+      discordSignInEnabled: z.boolean().optional(),
+      ownSignInMethods: OwnSignInMethodsSchema.optional(),
+      csrfToken: z.string().regex(/^[\w-]{43}$/u),
+      user: z.object({ id: z.string().min(1), displayName: z.string() }),
+      canStartProjects: z.boolean().optional(),
+      plannedDowntime: downtime.optional(),
+      /** Authoring is closed to this person for now (#306). */
+      authoringGated: z.boolean().optional(),
+    }),
+  ])
+  .refine(
+    (session) =>
+      !session.authenticated ||
+      !session.registered ||
+      session.ownSignInMethods === undefined ||
+      session.discordSignInEnabled === true,
+  );
 export type AccountScreen =
   "checking" | "welcome" | "refused" | "expired" | "unavailable";
 export type AccountSession = z.infer<typeof BrowserSessionSchema>;
@@ -159,4 +180,74 @@ export function signInValues(
     ),
     siFootOn: Boolean(siFoot),
   };
+}
+
+/** A provider result is presentation only and belongs to the session read
+ * that accepted it, never another cookie/account. */
+export type DiscordResultNotice = {
+  identity: string | undefined;
+  message: string;
+  linked: boolean;
+};
+
+export function discordSignInAvailable(
+  session: AccountSession | undefined,
+  ownerEntry: boolean,
+): boolean {
+  return !ownerEntry && session?.discordSignInEnabled === true;
+}
+
+export function discordResultNotice(
+  session: AccountSession,
+  ownerEntry: boolean,
+  incoming: DiscordFailure | "discord_linked" | undefined,
+  previous: DiscordResultNotice | undefined,
+): DiscordResultNotice | undefined {
+  if (!discordSignInAvailable(session, ownerEntry)) return;
+  if (session.authenticated && !session.registered) return;
+  const identity = sessionIdentity(session);
+  const connected =
+    session.authenticated &&
+    session.registered &&
+    Boolean(session.ownSignInMethods?.discordUsername);
+  if (incoming === "discord_linked") {
+    // A URL cannot establish a connection, nor prove a new link took place.
+    if (!connected) return;
+    return { identity, message: "Discord is connected.", linked: true };
+  }
+  if (incoming)
+    return {
+      identity,
+      message: discordFailureMessage(incoming),
+      linked: false,
+    };
+  if (
+    previous?.identity === identity &&
+    previous &&
+    (!previous.linked || connected)
+  )
+    return previous;
+}
+
+/** Use only on the hosted sign-in screen after a successful server read. */
+export function showDiscordChoice(
+  enabled: boolean,
+  screen: AccountScreen,
+  ownerEntry: boolean,
+): boolean {
+  return (
+    enabled && !ownerEntry && screen !== "checking" && screen !== "unavailable"
+  );
+}
+
+export function hostedLoginUrl(
+  provider: "email" | "discord",
+  returnTo: string,
+) {
+  return (
+    "/cloud-api/auth/" +
+    (provider === "discord" ? "discord/login" : "login") +
+    "?returnTo=" +
+    encodeURIComponent(returnTo)
+  );
 }

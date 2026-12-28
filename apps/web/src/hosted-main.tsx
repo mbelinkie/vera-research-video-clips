@@ -1,4 +1,6 @@
 import { useYouTubeComments } from "./youtube-comment-card.tsx";
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
@@ -10,6 +12,11 @@ import {
   sessionIdentity,
   signedOutScreen,
   signInValues,
+  discordSignInAvailable,
+  discordResultNotice,
+  showDiscordChoice,
+  hostedLoginUrl,
+  type DiscordResultNotice,
   type AccountScreen,
   type AccountFailure,
   type UnavailableCheck,
@@ -46,7 +53,9 @@ import {
   type RetainedOutagePresentation,
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
-import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
+import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import { help } from "./help/help-state.ts";
+import { takeDiscordResult } from "./discord-account-values.ts";
 import {
   useHomeRosters,
   projectAfterList,
@@ -226,6 +235,7 @@ type ExpiredClipDraft = MembershipAdmission & {
 };
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
   const [tabCounts, setTabCounts] = useState<{
     projectId: string;
@@ -389,6 +399,8 @@ function App() {
   const uncertainCreates = useRef(new Set<string>());
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
+  const [discordEnabled, setDiscordEnabled] = useState(false);
+  const [discordNotice, setDiscordNotice] = useState<DiscordResultNotice>();
   const [sessionIssue, setSessionIssue] = useState<string>();
   // A lost connection replaces the whole page; this is for reads that VERA
   // answers with an error (#819).
@@ -429,6 +441,8 @@ function App() {
   ) {
     if (
       !accountScope.current(generation) ||
+      (target &&
+        (target.projectId !== nextProjectId || target.sourceId !== sourceId)) ||
       (browserMode &&
         !explicitFixture &&
         currentSettingsProject.current !== nextProjectId)
@@ -568,6 +582,7 @@ function App() {
       failedSessionCheckAt?: number,
       keepDraft = true,
     ) => {
+      help.dismiss();
       readmittedProjectExpiry.current = undefined;
       if (keepDraft) {
         const previous = previousSession.current;
@@ -675,6 +690,8 @@ function App() {
         );
       }
       setSession(undefined);
+      setDiscordEnabled(false);
+      setDiscordNotice(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
       setSignInPaused(false);
@@ -730,7 +747,9 @@ function App() {
         if (!active()) return;
         // The owner launcher marks its session replies; a signed-out owner
         // reopens VERA from the launcher instead of the invited sign-in page.
-        setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
+        const isOwnerEntry =
+          response.headers.get("x-vera-session-entry") === "owner";
+        setOwnerEntry(isOwnerEntry);
         // A refused recheck is an expiry only while an open project waits
         // behind its notice. Otherwise it stays the generic failure (#514).
         if (
@@ -754,6 +773,24 @@ function App() {
         if (!response.ok) throw new Error();
         unanswered = false;
         const loaded = BrowserSessionSchema.parse(payload);
+        const enabled =
+          !explicitFixture && discordSignInAvailable(loaded, isOwnerEntry);
+        const callback = takeDiscordResult(new URL(window.location.href));
+        if (callback.result)
+          window.history.replaceState({}, "", callback.clean);
+        const updateDiscordPresentation = () => {
+          setDiscordEnabled(enabled);
+          setDiscordNotice((prior) =>
+            enabled
+              ? discordResultNotice(
+                  loaded,
+                  isOwnerEntry,
+                  callback.result,
+                  prior,
+                )
+              : undefined,
+          );
+        };
         setUnavailableCheck(undefined);
         setSignInPaused(false);
         if (
@@ -774,6 +811,7 @@ function App() {
         }
         if (!loaded.authenticated && previous?.authenticated) {
           failAccount("expired", undefined, !confirmedSignOut);
+          updateDiscordPresentation();
           return;
         }
         const retained = pendingProjectExpiry.current;
@@ -902,6 +940,7 @@ function App() {
             signedOutScreen(previouslyKnown, previous),
           );
         }
+        updateDiscordPresentation();
         setSession(loaded);
         setSessionIssue(undefined);
       } catch {
@@ -933,7 +972,7 @@ function App() {
   }, [loadSession]);
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
-  const loseSession = useCallback(
+  const recoverAccount = useCallback(
     (reason: AccountFailure = "unavailable") => {
       if (!accountScope.current(generation)) return;
       const identity = sessionIdentity(previousSession.current);
@@ -952,6 +991,15 @@ function App() {
       void loadSession(false, true);
     },
     [accountScope, generation, failAccount, loadSession],
+  );
+  const loseSession = useCallback(
+    (reason?: AccountFailure) => {
+      // Revocation can reject an outstanding read before the logout reply
+      // arrives. Let the explicit logout settle the account first.
+      if (accountOperation.current && signOutUnconfirmed.current) return;
+      recoverAccount(reason);
+    },
+    [recoverAccount],
   );
   useEffect(() => {
     if (!browserMode) return;
@@ -1028,10 +1076,11 @@ function App() {
             { authorization, csrfToken, onUnavailable },
           ),
         isCurrent: active,
-        loseSession,
+        loseSession: recoverAccount,
         failAccount,
         discardDrafts,
         confirmed: (logoutUrl) => {
+          help.dismiss();
           signOutUnconfirmed.current = false;
           knownSession.current = false;
           keepReloadPlace(undefined);
@@ -1040,6 +1089,8 @@ function App() {
           sessionRead.current++;
           clearPrivateState();
           setSession({ authenticated: false, registered: false });
+          setDiscordEnabled(false);
+          setDiscordNotice(undefined);
           setUnavailableCheck(undefined);
           setAccountScreen("welcome");
           accountOperation.current = false;
@@ -1086,6 +1137,11 @@ function App() {
   }, [projectId, generation]);
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
+  const canStartProjects =
+    !browserMode ||
+    (session?.authenticated === true &&
+      session.registered &&
+      session.canStartProjects === true);
   const [admission, setAdmission] = useState<{
     generation: number;
     membership: MembershipAdmission;
@@ -1730,6 +1786,9 @@ function App() {
         projects.some((project) => project.id === linkedScope.projectId),
       )
     : "unknown";
+  useLayoutEffect(() => {
+    if (projectAccess === "denied") help.dismiss();
+  }, [projectAccess]);
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
@@ -2461,6 +2520,7 @@ function App() {
 
   async function createProjectFromSelection() {
     if (
+      !canStartProjects ||
       !authorization ||
       !newProjectName.trim() ||
       !accountScope.current(generation)
@@ -2886,6 +2946,24 @@ function App() {
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
   const requestAdmissionEpoch = activeAdmission?.admissionEpoch;
   const requestAdmissionRole = activeAdmission ? admission?.role : undefined;
+  const listedProjectRole = activeProject?.currentUserRole;
+  const roleMismatch = Boolean(
+    browserMode &&
+    requestAdmissionRole &&
+    listedProjectRole &&
+    requestAdmissionRole !== listedProjectRole,
+  );
+  useEffect(() => {
+    // The membership check can finish after the list was loaded. Read the
+    // list again so the two independent role checks can agree.
+    if (roleMismatch) void refreshAccountProjects();
+  }, [
+    roleMismatch,
+    projectId,
+    requestAdmissionRole,
+    listedProjectRole,
+    refreshAccountProjects,
+  ]);
   const projectDraftRegistry = useMemo(() => {
     if (!browserMode || !activeAdmission) return;
     const recovered = readmittedProjectExpiry.current;
@@ -2927,6 +3005,7 @@ function App() {
       activeAdmissionRef.current?.userId === sessionUserId &&
       activeAdmissionRef.current?.admissionEpoch === requestAdmissionEpoch &&
       admissionRef.current?.role === requestAdmissionRole &&
+      listedProjectRole === requestAdmissionRole &&
       latestProjects.current.find((project) => project.id === projectId)
         ?.currentUserRole === requestAdmissionRole,
     [
@@ -2936,6 +3015,7 @@ function App() {
       sessionUserId,
       requestAdmissionEpoch,
       requestAdmissionRole,
+      listedProjectRole,
     ],
   );
   async function refreshDescriptionSummary(project: (typeof projects)[number]) {
@@ -3039,6 +3119,7 @@ function App() {
       currentSettingsProject.current !== id
     )
       return;
+    help.dismiss();
     setResearchTab("sources");
     openFreshProject("");
     for (const ref of [bulkDraft, modalBulkDraft])
@@ -3186,9 +3267,51 @@ function App() {
   );
   const activeProjectActionScope = useRef(projectActionScope);
   activeProjectActionScope.current = projectActionScope;
+  const discordSettings: DiscordSettingsSource | undefined =
+    browserMode &&
+    !explicitFixture &&
+    !ownerEntry &&
+    !signInPaused &&
+    discordEnabled &&
+    session?.authenticated &&
+    session.registered &&
+    session.ownSignInMethods
+      ? {
+          scopeKey: String(generation),
+          methods: session.ownSignInMethods,
+          connect: async (signal, isCurrent) => {
+            const active = () => {
+              const confirmed = previousSession.current;
+              return (
+                isCurrent() &&
+                accountScope.current(generation) &&
+                !accountOperation.current &&
+                confirmed?.authenticated === true &&
+                confirmed.registered &&
+                confirmed.discordSignInEnabled === true &&
+                confirmed.ownSignInMethods?.emailPassword === true &&
+                confirmed.ownSignInMethods.discordUsername === null
+              );
+            };
+            const url = await startDiscordLink(
+              {
+                authorization,
+                csrfToken,
+                isCurrent: active,
+                onUnavailable: (reason) => {
+                  if (active()) loseSession(reason);
+                },
+              },
+              signal,
+            );
+            if (active()) window.location.assign(url);
+          },
+        }
+      : undefined;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         projectName={activeProject.name}
         projectSwitcher={{
           currentId: activeProject.id,
@@ -3203,6 +3326,7 @@ function App() {
             openFreshProject(nextProjectId);
           },
           actions: {
+            canStartProjects,
             scopeKey: JSON.stringify([generation, activeProject.id]),
             onCreate: (command) =>
               createProjectFromHeader(
@@ -3223,7 +3347,9 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: session.user.id,
+          discordContact: Boolean(discordSettings),
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
           archived: activeProject.state === "archived",
@@ -3253,11 +3379,15 @@ function App() {
             )
               setReadAgain((value) => value + 1);
           },
-          onDescriptionOpen: () =>
-            void refreshDescriptionSummary(activeProject),
+          // Without this membership the read would be dropped, not delayed.
+          onDescriptionOpen:
+            requestAdmissionRole && requestAdmissionRole === listedProjectRole
+              ? () => void refreshDescriptionSummary(activeProject)
+              : undefined,
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         personalSettings={youtubeComments.settings}
+        discordSettings={discordSettings}
         account={{
           name: session.user.displayName,
         }}
@@ -3293,6 +3423,7 @@ function App() {
           // While the sign-in is unconfirmed every read is refused, so ask
           // about that first. Neither path reloads, so a draft survives.
           if (signInPaused) void loadSession();
+          else if (roleMismatch) void refreshAccountProjects();
           else setReadAgain((value) => value + 1);
         }}
         onSignOut={() => void signOut()}
@@ -3303,6 +3434,8 @@ function App() {
     command: { name: string; description: string },
     currentProjectScope: () => boolean = () => true,
   ) {
+    if (!canStartProjects)
+      throw new Error("Ask the VERA administrator to add you to a project.");
     const scope = linkedScope;
     const navigation = homeOpen.current;
     const active = () =>
@@ -3459,7 +3592,43 @@ function App() {
       />
     ) : null;
 
+  const discordAccountNotice =
+    browserMode &&
+    !explicitFixture &&
+    discordEnabled &&
+    !ownerEntry &&
+    session?.authenticated &&
+    session.registered &&
+    discordNotice &&
+    discordNotice.identity === sessionIdentity(session) ? (
+      <DiscordAccountNotice message={discordNotice.message} />
+    ) : null;
   if (browserMode && !session?.authenticated) {
+    const alternate = showDiscordChoice(
+      discordEnabled,
+      accountScreen,
+      ownerEntry,
+    );
+    const signIn = (provider: "email" | "discord") => {
+      if (accountScreen === "unavailable") {
+        void loadSession();
+        return;
+      }
+      const loginUrl = hostedLoginUrl(
+        provider,
+        signInReturnTo(window.location),
+      );
+      if (
+        accountScreen === "expired" &&
+        (pendingProjectExpiry.current ||
+          expiredDraft.current ||
+          captureExpiry.hasPending)
+      ) {
+        window.open(loginUrl, "_blank", "noopener,noreferrer");
+      } else {
+        window.location.assign(loginUrl);
+      }
+    };
     const retained = pendingProjectExpiry.current;
     if (retained && accountScreen === "unavailable" && !ownerEntry) {
       return (
@@ -3482,29 +3651,29 @@ function App() {
       if (bulkDraft.current?.text.trim() || modalBulkDraft.current?.text.trim())
         drafts.push("Bulk source inputs");
       if (retained.url.trim()) drafts.push("Source address");
+      const renew = (provider: "email" | "discord") => {
+        if (pendingProjectExpiry.current !== retained) return;
+        // Retire the backdrop before opening a new tab; never navigate away
+        // from the in-memory draft or guess whether the pop-up succeeded.
+        flushSync(() => {
+          retained.presentation = undefined;
+          retained.signInStarted = true;
+          refreshExpiryNotice((value) => value + 1);
+        });
+        window.open(
+          hostedLoginUrl(provider, window.location.pathname),
+          "_blank",
+          "noopener,noreferrer",
+        );
+      };
       return (
         <ProjectExpiryNotice
           presentation={retained.covered ? undefined : retained.presentation}
           displayName={retained.displayName}
           drafts={[...new Set(drafts)]}
           started={retained.signInStarted}
-          onSignIn={() => {
-            if (pendingProjectExpiry.current !== retained) return;
-            // Synchronously retire the backdrop before handing the browser
-            // to the provider. With noopener a successful open may also
-            // return null, so the retry instructions don't guess its result.
-            flushSync(() => {
-              retained.presentation = undefined;
-              retained.signInStarted = true;
-              refreshExpiryNotice((value) => value + 1);
-            });
-            window.open(
-              "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(window.location.pathname),
-              "_blank",
-              "noopener,noreferrer",
-            );
-          }}
+          onSignIn={() => renew("email")}
+          onDiscordSignIn={alternate ? () => renew("discord") : undefined}
         />
       );
     }
@@ -3522,52 +3691,40 @@ function App() {
             : "research-frame-page"
         }
       >
-        <LiftedVeraSignin
-          {...signInValues(
-            accountScreen,
-            () => {
-              if (accountScreen === "unavailable") {
-                void loadSession();
-                return;
-              }
-              const loginUrl =
-                "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(signInReturnTo(window.location));
-              if (
-                accountScreen === "expired" &&
-                (pendingProjectExpiry.current ||
-                  expiredDraft.current ||
-                  captureExpiry.hasPending)
-              ) {
-                // Navigating this tab would destroy the memory-only draft.
-                // The regular focus/poll session check admits the new cookie.
-                window.open(loginUrl, "_blank", "noopener,noreferrer");
-              } else {
-                window.location.assign(loginUrl);
-              }
-            },
-            unavailableCheck,
-          )}
-          {...((accountScreen === "expired" ||
-            accountScreen === "unavailable") &&
-          (expiredDraft.current || captureExpiry.hasPending)
-            ? {
-                siBody:
-                  accountScreen === "expired"
-                    ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
-                    : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
-              }
-            : {})}
-          {...(ownerEntry &&
-          accountScreen !== "unavailable" &&
-          accountScreen !== "checking"
-            ? {
-                siBody:
-                  "Your session ended. Reopen VERA Research from the launcher.",
-                siBtnOn: false,
-                siFootOn: false,
-              }
-            : {})}
+        <HostedSignIn
+          values={{
+            ...signInValues(
+              accountScreen,
+              () => signIn("email"),
+              unavailableCheck,
+            ),
+            ...((accountScreen === "expired" ||
+              accountScreen === "unavailable") &&
+            (expiredDraft.current || captureExpiry.hasPending)
+              ? {
+                  siBody:
+                    accountScreen === "expired"
+                      ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
+                      : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
+                }
+              : {}),
+            ...(ownerEntry &&
+            accountScreen !== "unavailable" &&
+            accountScreen !== "checking"
+              ? {
+                  siBody:
+                    "Your session ended. Reopen VERA Research from the launcher.",
+                  siBtnOn: false,
+                  siFootOn: false,
+                }
+              : {}),
+          }}
+          onDiscord={alternate ? () => signIn("discord") : undefined}
+          notice={
+            discordNotice?.identity === undefined
+              ? discordNotice?.message
+              : undefined
+          }
         />
       </div>
     );
@@ -3592,9 +3749,11 @@ function App() {
   if (atHome && session?.authenticated && session.registered) {
     return (
       <FirstProjectPage
+        canStartProjects={canStartProjects}
         key={generation}
         name={session.user.displayName}
         userId={sessionUserId}
+        discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
         onCreate={(command) =>
@@ -3619,6 +3778,7 @@ function App() {
           <>
             {youtubeComments.overlay}
             {plannedDowntimeBanner}
+            {discordAccountNotice}
             {projectLeft && homeStatus === "ready" && (
               <ProjectLeftNotice
                 left={projectLeft}
@@ -3654,7 +3814,9 @@ function App() {
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
+        discordSettings={discordSettings}
         failed={projectAccess !== "pending"}
+        accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
         onRetry={() => setLinkedRetry((value) => value + 1)}
         onGoHome={() => {
@@ -3672,8 +3834,17 @@ function App() {
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
+        canStartProjects={canStartProjects}
         account={{ name: session.user.displayName }}
-        accountNotice={browserMode ? plannedDowntimeBanner : null}
+        discordSettings={discordSettings}
+        accountNotice={
+          browserMode ? (
+            <>
+              {plannedDowntimeBanner}
+              {discordAccountNotice}
+            </>
+          ) : null
+        }
         auth={{
           authorization,
           csrfToken,
@@ -3707,6 +3878,7 @@ function App() {
     return (
       <main className="shell">
         {frameHeader}
+        {discordAccountNotice}
         <div role="alert">
           Unable to check project access.{" "}
           <button
@@ -3764,6 +3936,7 @@ function App() {
         </header>
       )}
       {browserMode && plannedDowntimeBanner}
+      {discordAccountNotice}
       {activeProject?.state === "archived" && (
         <p
           style={css(
@@ -3833,6 +4006,10 @@ function App() {
       {activeProject && (!hosted || activeAdmission) && (
         <ProjectDraftContext.Provider value={projectDraftRegistry}>
           <ResearchProject
+            viewSettings={{
+              size: researchTextSize,
+              onSize: setResearchTextSize,
+            }}
             key={JSON.stringify([
               generation,
               projectId,
@@ -4257,14 +4434,16 @@ function App() {
               <div className="selection-project">
                 <div className="selection-project-heading">
                   <label htmlFor="selection-project">Logging project</label>
-                  <button
-                    type="button"
-                    className="quiet-button"
-                    disabled={!authorization || Boolean(loggedClipId)}
-                    onClick={() => setCreatingProject((current) => !current)}
-                  >
-                    {creatingProject ? "Cancel new project" : "New project"}
-                  </button>
+                  {canStartProjects && (
+                    <button
+                      type="button"
+                      className="quiet-button"
+                      disabled={!authorization || Boolean(loggedClipId)}
+                      onClick={() => setCreatingProject((current) => !current)}
+                    >
+                      {creatingProject ? "Cancel new project" : "New project"}
+                    </button>
+                  )}
                 </div>
                 <select
                   id="selection-project"
@@ -4282,7 +4461,7 @@ function App() {
                     </option>
                   ))}
                 </select>
-                {creatingProject ? (
+                {canStartProjects && creatingProject ? (
                   <div className="quick-project-form">
                     <label>
                       Project name
@@ -4681,6 +4860,7 @@ function App() {
             : {})}
           authorization={authorization}
           browserSession={browserMode || managedResearch}
+          canStartProjects={canStartProjects}
           autoConnect={!browserMode && !linkedBootstrapOwned}
           csrfToken={csrfToken}
           onAuthUnavailable={

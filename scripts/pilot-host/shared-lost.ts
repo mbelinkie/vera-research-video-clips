@@ -102,6 +102,7 @@ import {
   assertNoSharedOperation,
   beginOperation,
   clearOperation,
+  moveAside,
   operationPath,
   ownedByUs,
   pathExists,
@@ -236,8 +237,6 @@ export function lostChoiceProblems(
     if (user === "nobody") continue;
     const why = mayOwn(project.id, user);
     if (why) problems.push(`${label}: ${user} ${why}`);
-    if (project.kind === "personal" && user !== project.owner)
-      problems.push(`${label} is private: name its own Owner, or nobody`);
     const newest = later
       .filter(
         ({ action: a }) =>
@@ -246,6 +245,10 @@ export function lostChoiceProblems(
           a.nextRole === "owner",
       )
       .at(-1)?.action.user;
+    // Removing an account hands its private projects to the Administrator (#944).
+    const own = newest && !mayOwn(project.id, newest) ? newest : project.owner;
+    if (project.kind === "personal" && user !== own)
+      problems.push(`${label} is private: name its own Owner, or nobody`);
     if (newest && newest !== user && !mayOwn(project.id, newest))
       problems.push(
         `${label} was handed to ${newest} after the backup: name them, or nobody`,
@@ -381,7 +384,7 @@ async function readyServer(
 }
 
 /** Logins are off for the whole server before a copy exists, and after a failure. */
-async function disableLogins(shared: SharedSettings) {
+export async function disableLogins(shared: SharedSettings) {
   const admin = await connectOperator(shared, "postgres");
   try {
     const { rows } = await admin.query<{ name: string }>(
@@ -585,7 +588,7 @@ async function putBack(ctx: SharedHostContext, operation: string) {
   }
 }
 
-const journalEntries = async (folder: string) =>
+export const journalEntries = async (folder: string) =>
   (await readdir(folder)).filter(
     (name) => !name.startsWith("abandoned-") && name !== ".DS_Store",
   );
@@ -602,12 +605,7 @@ async function undo(ctx: SharedHostContext, operation: SharedOperation) {
   if (operation.to)
     for (const folder of [shared.journalPrimary, shared.journalSecond]) {
       const names = await journalEntries(folder);
-      if (!names.length) continue;
-      const target = join(folder, "abandoned-" + own);
-      await ensurePrivateDir(target);
-      for (const name of names)
-        await rename(join(folder, name), join(target, name));
-      await syncDirectory(folder);
+      await moveAside(folder, join(folder, "abandoned-" + own), names);
     }
   await putBack(ctx, own);
   await rm(join(home, "staging", "historical-" + own), {
@@ -715,6 +713,8 @@ export async function restoreLost(
   if (
     stale &&
     (stale.kind === "rebuild" ||
+      // Set aside, a half-made first opening could never be taken back.
+      (stale.kind === "activate" && !(await readRecord(home))) ||
       ownedByUs(stale) ||
       (await ownerStillRunning(stale.owner)))
   )

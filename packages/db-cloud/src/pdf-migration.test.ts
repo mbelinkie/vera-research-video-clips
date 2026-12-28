@@ -233,3 +233,92 @@ it("adds exact PDF pages to a catalog that already has saved web pages, without 
     rmSync(directory, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("backfills retained PDF pages only, leaves old evidence alone, and queues new documents atomically", async () => {
+  const db = new PGlite();
+  const directory = mkdtempSync(
+    join(tmpdir(), "vera-pdf-preparation-migration-"),
+  );
+  const migrations = fileURLToPath(new URL("../migrations/", import.meta.url));
+  const filename = "0122_pdf_preparation.sql";
+  try {
+    for (const name of readdirSync(migrations))
+      if (/^\d+_.+\.sql$/u.test(name) && name < filename)
+        copyFileSync(join(migrations, name), join(directory, name));
+    await runCloudMigrations(db, directory);
+    const [owner, project, retained, legacy, newSource] = Array.from(
+      { length: 5 },
+      () => randomUUID(),
+    );
+    const sha = "a".repeat(64);
+    await db.query(
+      "INSERT INTO users(id,external_subject,handle,normalized_handle) VALUES($1,'fixture:prep-migration','prep_migration','prep_migration')",
+      [owner],
+    );
+    await db.query(
+      "INSERT INTO projects(id,name,created_by) VALUES($1,'PDF migration fixture',$2)",
+      [project, owner],
+    );
+    for (const source of [retained, legacy, newSource])
+      await db.query(
+        "INSERT INTO library_sources(project_id,id,kind,details) VALUES($1,$2,'pdf','{\"pageCount\":2}')",
+        [project, source],
+      );
+    const document = (source: string) =>
+      db.query(
+        "INSERT INTO library_pdf_documents(project_id,source_id,page_count,object_key,object_version_id,sha256,byte_size) VALUES($1,$2,2,'doc','v1',$3,10)",
+        [project, source, sha],
+      );
+    await document(retained!);
+    await db.query(
+      "INSERT INTO library_pdf_pages(project_id,source_id,page_number,object_key,object_version_id,sha256,byte_size) VALUES($1,$2,1,'page','v1',$3,10)",
+      [project, retained, sha],
+    );
+    const original = (await db.query("SELECT * FROM library_pdf_pages")).rows;
+    copyFileSync(join(migrations, filename), join(directory, filename));
+    expect(await runCloudMigrations(db, directory)).toEqual([
+      "0122_pdf_preparation",
+    ]);
+    expect(
+      (
+        await db.query(
+          "SELECT source_id,page_number,state FROM library_pdf_preparation ORDER BY page_number",
+        )
+      ).rows,
+    ).toEqual(
+      [1, 2].map((page_number) => ({
+        source_id: retained,
+        page_number,
+        state: "queued",
+      })),
+    );
+    expect((await db.query("SELECT * FROM library_pdf_pages")).rows).toEqual(
+      original,
+    );
+    await document(newSource!);
+    expect(
+      (
+        await db.query(
+          "SELECT page_number FROM library_pdf_preparation WHERE source_id=$1 ORDER BY page_number",
+          [newSource],
+        )
+      ).rows,
+    ).toEqual([{ page_number: 1 }, { page_number: 2 }]);
+    await expect(
+      db.query(
+        "UPDATE library_pdf_preparation SET document_sha256=$2 WHERE source_id=$1",
+        [newSource, "b".repeat(64)],
+      ),
+    ).rejects.toMatchObject({ code: "23503" });
+    await expect(
+      db.query(
+        "UPDATE library_pdf_preparation SET state='ready-text' WHERE source_id=$1",
+        [newSource],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await runCloudMigrations(db, directory)).toEqual([]);
+  } finally {
+    await db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 30_000);

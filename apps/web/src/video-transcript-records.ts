@@ -341,6 +341,9 @@ export function desktopPreferredEvidencePolicy(
     : { state: "not_required" };
 }
 
+/** One list, so a render without keywords does not mark a transcript again. */
+const noPhrases: readonly ProjectKeywordPhrase[] = [];
+
 /** Enabled labels and alternate phrases with their language, in the project's
  * order. `keywordPhrasesFor` picks the ones for the text on screen. */
 export function useProjectKeywords(
@@ -349,6 +352,21 @@ export function useProjectKeywords(
   enabled: boolean,
   refresh: number,
 ): readonly ProjectKeywordPhrase[] {
+  return (
+    useProjectKeywordRead(request, projectId, enabled, refresh).data?.phrases ??
+    noPhrases
+  );
+}
+
+/** Unlike the phrases-only hook, this distinguishes a pending/refused
+ * catalog from an authorized catalog that really has no enabled keywords, and
+ * also gives each keyword with its own phrases. */
+export function useProjectKeywordRead(
+  request: ResearchRequest,
+  projectId: string,
+  enabled: boolean,
+  refresh: number,
+) {
   const loadKeywords = useCallback(
     async (signal: AbortSignal) => {
       const catalog = await readResearch(
@@ -360,13 +378,18 @@ export function useProjectKeywords(
       // The implicit label alias and the same phrase in another language
       // must not repeat a phrase that any language already covers.
       const phrases = new Map<string, ProjectKeywordPhrase>();
+      const keywords: { label: string; phrases: ProjectKeywordPhrase[] }[] = [];
       for (const keyword of catalog.keywords) {
         if (!keyword.enabled) continue;
-        for (const { phrase, language } of [
+        const own = [
           // The keyword itself always matches.
           { phrase: keyword.label, language: "mul" },
-          ...keyword.aliases.filter((alias) => alias.enabled),
-        ]) {
+          ...keyword.aliases
+            .filter((alias) => alias.enabled)
+            .map(({ phrase, language }) => ({ phrase, language })),
+        ];
+        keywords.push({ label: keyword.label, phrases: own });
+        for (const { phrase, language } of own) {
           const normalized = normalizeProjectKeywordPhrase(phrase);
           const key = JSON.stringify([language, normalized]);
           if (
@@ -376,11 +399,11 @@ export function useProjectKeywords(
             phrases.set(key, { phrase, language });
         }
       }
-      return [...phrases.values()];
+      return { phrases: [...phrases.values()], keywords };
     },
     [projectId, request],
   );
-  return useResearchRead(loadKeywords, enabled, refresh).data ?? [];
+  return useResearchRead(loadKeywords, enabled, refresh);
 }
 
 /** Resolve review tracks from the same scoped publication, independently of

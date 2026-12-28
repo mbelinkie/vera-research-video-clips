@@ -1,3 +1,4 @@
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
 /**
  * "Not a member" (RS-DF-10, #253), from TL1104 VERA shell r2: someone signed
  * in opened a link to a project they are not a member of. The page names
@@ -26,7 +27,9 @@ export type ResearchNoAccessPageProps = Readonly<{
   /** Names of the member's own projects, for the design's "taken" check. */
   ownProjectNames: readonly string[];
   accountNotice?: ReactNode;
+  discordSettings?: DiscordSettingsSource | undefined;
   signOutBusy?: boolean;
+  canStartProjects?: boolean;
   onGoHome(): void;
   onSignOut(): void;
   /** Create the project; resolves when it is open, rejects when it failed. */
@@ -84,9 +87,11 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
   return (
     <div ref={root} className="research-frame-page">
       <ResearchFrameHeader
+        hideHelp
         projectName=""
         role="viewer"
         account={account}
+        discordSettings={props.discordSettings}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -98,8 +103,9 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
         onGoHome={props.onGoHome}
         onSignOut={props.onSignOut}
         home={{
+          canStartProjects: props.canStartProjects ?? true,
           onNew: () => {
-            setNewOpen(true);
+            if (props.canStartProjects !== false) setNewOpen(true);
           },
         }}
       />
@@ -113,7 +119,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
           goHome={() => props.onGoHome()}
         />
       )}
-      {newOpen && (
+      {newOpen && props.canStartProjects !== false && (
         <NewProjectDialog
           onCreate={props.onCreateProject}
           ownProjectNames={props.ownProjectNames}
@@ -133,6 +139,8 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
 export function ResearchAccessCheckPage(props: {
   account: { name: string };
   failed: boolean;
+  accountNotice?: ReactNode;
+  discordSettings?: DiscordSettingsSource | undefined;
   signOutBusy: boolean;
   onRetry(): void;
   onGoHome(): void;
@@ -141,9 +149,11 @@ export function ResearchAccessCheckPage(props: {
   return (
     <div className="research-frame-page research-access-check">
       <ResearchFrameHeader
+        hideHelp
         projectName=""
         role="viewer"
         account={props.account}
+        discordSettings={props.discordSettings}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -154,6 +164,7 @@ export function ResearchAccessCheckPage(props: {
         onSignOut={props.onSignOut}
         home={{ onNew: () => {} }}
       />
+      {props.accountNotice}
       <main>
         <div data-access-check={props.failed ? "failed" : "checking"}>
           {props.failed ? (

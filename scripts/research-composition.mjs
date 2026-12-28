@@ -476,6 +476,22 @@ export function captureWorkflowIdentity(sha, parents, prHead, workflowSha) {
   return captureIdentity(sha, parents, prHead, parents[0]);
 }
 
+const isAuthorLogin = (value) =>
+  typeof value === "string" && isGitHubLogin(value.replace(/\[bot\]$/i, ""));
+
+/** Why a receipt's reviewer does not count as someone other than the author. */
+export function reviewerFailures(receipt, prAuthor) {
+  if (!isAuthorLogin(prAuthor))
+    return ["caller must supply a valid PR author GitHub login"];
+  if (!isGitHubLogin(receipt?.reviewer) || receipt.imageCapable !== true)
+    return [
+      "independent image-capable reviewer with a valid GitHub login required",
+    ];
+  if (receipt.reviewer.toLowerCase() === prAuthor.toLowerCase())
+    return ["composition reviewer must differ from the PR author"];
+  return [];
+}
+
 // A finish-lane receipt is separate from a machine geometry report. The
 // caller supplies the independently determined affected areas and exact
 // checkout SHA and the authenticated PR author's login.
@@ -513,17 +529,8 @@ export function reviewFailures(
     return [
       "report and review receipt must match the exact checkout SHA and authenticated PR head/base linkage",
     ];
-  if (
-    typeof prAuthor !== "string" ||
-    !isGitHubLogin(prAuthor.replace(/\[bot\]$/i, ""))
-  )
-    return ["caller must supply a valid PR author GitHub login"];
-  if (!isGitHubLogin(receipt.reviewer) || receipt.imageCapable !== true)
-    errors.push(
-      "independent image-capable reviewer with a valid GitHub login required",
-    );
-  else if (receipt.reviewer.toLowerCase() === prAuthor.toLowerCase())
-    errors.push("composition reviewer must differ from the PR author");
+  if (!isAuthorLogin(prAuthor)) return reviewerFailures(receipt, prAuthor);
+  errors.push(...reviewerFailures(receipt, prAuthor));
   if (!receipt.artifact || !Array.isArray(receipt.cases))
     return [...errors, "artifact and reviewed cases required"];
   for (const id of new Set(affected)) {

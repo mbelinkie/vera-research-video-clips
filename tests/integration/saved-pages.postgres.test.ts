@@ -150,9 +150,18 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0113_library_import",
         "0114_batch_submission_receipts",
         "0115_paid_translation_calls",
+        "0116_library_audio_transcript_jobs",
         "0117_project_shell_state",
+        "0118_discord_account_identities",
         "0118_project_rights_basis",
-        "0119_youtube_comments",
+        "0119_role_change_member_version",
+        "0119_translation_estimate_acceptance",
+        "0121_project_creation_permission",
+        "0122_pdf_preparation",
+        "0123_pdf_typed_quote",
+        "0124_export_target_worker",
+        "0125_capture_topics",
+        "0126_youtube_comments",
       ]);
       expect(await rows()).toEqual(before);
       const receipt = await catalog.library.getExtensionCapture(

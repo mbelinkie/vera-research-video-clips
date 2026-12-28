@@ -5,6 +5,7 @@ import {
 } from "@research-video/contracts";
 import {
   bulkInputs,
+  BatchRequestOptionsSchema,
   searchReviewStatus,
   searchReviewAddable,
   searchReviewName,
@@ -16,6 +17,7 @@ import {
   preflightSearchPicks,
   ordinaryYouTubeOptions,
   submitOrdinaryYouTube,
+  VideoNotFoundError,
   singleAdmissionAction,
 } from "./source-bulk-intake.ts";
 import {
@@ -188,6 +190,352 @@ describe("canonical bulk intake", () => {
     expect(none.inputs).toEqual([]);
     expect(searchReviewAddable(none.items)).toBe(0);
   });
+  it("excludes a pick transcribed before search review and submits only the freshly rechecked rest (#1029)", async () => {
+    const picks = [
+      "https://www.youtube.com/watch?v=AAAAAAAAAAA",
+      "https://www.youtube.com/watch?v=BBBBBBBBBBB",
+    ];
+    const firstReviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+    const finalReviewId = "019fbb95-cd76-7920-93fa-e23ba755ee45";
+    const versionId = "019fbb95-cd76-7920-93fa-e23ba755ee46";
+    const first: BatchPreflightResponse = {
+      ...reviewed,
+      reviewId: firstReviewId,
+      items: [
+        {
+          input: picks[0]!,
+          inputIndex: 0,
+          status: "existing-transcript",
+          processingNeed: "reuse-shared",
+          youtubeVideoId: "AAAAAAAAAAA",
+          canonicalUrl: picks[0]!,
+          catalogVideoId: itemId,
+          activeTranscriptVersionId: versionId,
+          title: "Finished by a teammate",
+        },
+        { ...reviewed.items[0]!, input: picks[1]!, inputIndex: 1 },
+      ],
+      summary: { ...reviewed.summary, total: 2, existingTranscripts: 1 },
+    };
+    const final: BatchPreflightResponse = {
+      ...reviewed,
+      reviewId: finalReviewId,
+      items: [{ ...reviewed.items[0]!, input: picks[1]! }],
+    };
+    const created = {
+      ...receipt,
+      items: [{ ...receipt.items[0]!, input: picks[1]! }],
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json(final))
+      .mockResolvedValueOnce(Response.json(created));
+    const check = await preflightSearchPicks(
+      request,
+      projectId,
+      picks,
+      options,
+      signal(),
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+    const bodyAt = (n: number) =>
+      JSON.parse(String(request.mock.calls[n]?.[1]?.body));
+    expect(bodyAt(0)).toEqual({ ...options, inputs: picks });
+    expect(bodyAt(1)).toEqual({ ...options, inputs: [picks[1]] });
+    expect(check.inputs).toEqual([picks[1]]);
+    expect(check.result).toEqual(final);
+    expect(check.items.find((item) => item.inputIndex === 0)).toEqual({
+      ...first.items[0],
+      status: "duplicate",
+    });
+    expect(
+      [...check.items]
+        .sort((a, b) => a.inputIndex - b.inputIndex)
+        .map((item) => [
+          item.inputIndex,
+          item.input,
+          searchReviewStatus(item).label,
+        ]),
+    ).toEqual([
+      [0, picks[0], "Duplicate"],
+      [1, picks[1], "Ready"],
+    ]);
+    expect(searchReviewAddable(check.items)).toBe(1);
+    await createBulkSources(
+      request,
+      projectId,
+      "Research batch",
+      check.inputs,
+      options,
+      check.result,
+      signal(),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls[2]?.[0]).toBe(
+      `/api/projects/${projectId}/transcription-batches`,
+    );
+    expect(bodyAt(2)).toEqual({
+      ...options,
+      name: "Research batch",
+      inputs: [picks[1]],
+      reviewedSourcePolicy: "prefer-existing",
+      reviewId: finalReviewId,
+    });
+  });
+
+  const finishedPick = (
+    input: string,
+    inputIndex: number,
+  ): BatchPreflightResponse["items"][number] => ({
+    input,
+    inputIndex,
+    status: "existing-transcript",
+    processingNeed: "reuse-shared",
+    catalogVideoId: itemId,
+    activeTranscriptVersionId: "019fbb95-cd76-7920-93fa-e23ba755ee46",
+  });
+
+  it("does not recheck an empty search basket when all picks already have transcripts (#1029)", async () => {
+    const picks = ["AAAAAAAAAAA", "BBBBBBBBBBB"];
+    const result: BatchPreflightResponse = {
+      ...reviewed,
+      items: picks.map(finishedPick),
+      summary: {
+        ...reviewed.summary,
+        total: 2,
+        ready: 0,
+        existingTranscripts: 2,
+      },
+      paidEstimate: { currency: "USD", fits: true, estimateMicros: 0 },
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(result));
+    const check = await preflightSearchPicks(
+      request,
+      projectId,
+      picks,
+      options,
+      signal(),
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(check.inputs).toEqual([]);
+    expect(check.result).toEqual({ ...result, paidEstimate: null });
+    expect(
+      check.items.map((item) => [
+        item.inputIndex,
+        item.input,
+        searchReviewStatus(item).label,
+      ]),
+    ).toEqual([
+      [0, picks[0], "Duplicate"],
+      [1, picks[1], "Duplicate"],
+    ]);
+    expect(searchReviewAddable(check.items)).toBe(0);
+  });
+
+  it("rechecks successive search exclusions with original display indices and the final server receipt (#1029)", async () => {
+    const picks = ["AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC", "DDDDDDDDDDD"];
+    const chosen = BatchOptionsSchema.parse({ ...options, priority: "high" });
+    const first: BatchPreflightResponse = {
+      ...reviewed,
+      options: chosen,
+      reviewId: "019fbb95-cd76-7920-93fa-e23ba755ee44",
+      items: [
+        { ...reviewed.items[0]!, input: picks[0]! },
+        finishedPick(picks[1]!, 1),
+        { ...reviewed.items[0]!, input: picks[2]!, inputIndex: 2 },
+        {
+          input: picks[3]!,
+          inputIndex: 3,
+          status: "metadata-failed",
+          processingNeed: "none",
+          error: {
+            code: "already_in_project",
+            message: "Already in this project.",
+          },
+        },
+      ],
+      summary: {
+        ...reviewed.summary,
+        total: 4,
+        ready: 2,
+        existingTranscripts: 1,
+        metadataFailed: 1,
+      },
+      paidEstimate: { currency: "USD", fits: true, estimateMicros: 3000 },
+    };
+    const second: BatchPreflightResponse = {
+      ...first,
+      reviewId: "019fbb95-cd76-7920-93fa-e23ba755ee45",
+      items: [
+        finishedPick(picks[0]!, 0),
+        { ...reviewed.items[0]!, input: picks[2]!, inputIndex: 1 },
+      ],
+      summary: { ...reviewed.summary, total: 2, existingTranscripts: 1 },
+      paidEstimate: { currency: "USD", fits: true, estimateMicros: 2000 },
+    };
+    const final: BatchPreflightResponse = {
+      ...reviewed,
+      options: chosen,
+      reviewId: "019fbb95-cd76-7920-93fa-e23ba755ee46",
+      items: [{ ...reviewed.items[0]!, input: picks[2]! }],
+      paidEstimate: { currency: "USD", fits: true, estimateMicros: 1000 },
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json(second))
+      .mockResolvedValueOnce(Response.json(final));
+    const check = await preflightSearchPicks(
+      request,
+      projectId,
+      picks,
+      chosen,
+      signal(),
+    );
+    expect(
+      request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { ...chosen, inputs: picks },
+      { ...chosen, inputs: [picks[0], picks[2]] },
+      { ...chosen, inputs: [picks[2]] },
+    ]);
+    expect(check.inputs).toEqual([picks[2]]);
+    expect(check.result).toEqual(final);
+    expect(
+      [...check.items]
+        .sort((a, b) => a.inputIndex - b.inputIndex)
+        .map((item) => [
+          item.inputIndex,
+          item.input,
+          searchReviewStatus(item).label,
+        ]),
+    ).toEqual([
+      [0, picks[0], "Duplicate"],
+      [1, picks[1], "Duplicate"],
+      [2, picks[2], "Ready"],
+      [3, picks[3], "Duplicate"],
+    ]);
+    expect(searchReviewAddable(check.items)).toBe(1);
+  });
+
+  it("keeps a finished transcript eligible for explicit pasted batch reuse (#1029)", async () => {
+    const picks = ["AAAAAAAAAAA", "BBBBBBBBBBB"];
+    const reviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+    const result: BatchPreflightResponse = {
+      ...reviewed,
+      reviewId,
+      items: [
+        finishedPick(picks[0]!, 0),
+        { ...reviewed.items[0]!, input: picks[1]!, inputIndex: 1 },
+      ],
+      summary: { ...reviewed.summary, total: 2, existingTranscripts: 1 },
+    };
+    const created = {
+      ...receipt,
+      items: result.items.map((item, index) => ({
+        ...receipt.items[0]!,
+        ...item,
+        id: index === 0 ? itemId : "019fbb95-cd76-7920-93fa-e23ba755ee47",
+        state: index === 0 ? "ready_for_review" : "queued",
+      })),
+      summary: result.summary,
+      progress: {
+        ...receipt.progress,
+        total: 2,
+        queued: 1,
+        readyForReview: 1,
+        unreviewed: 2,
+      },
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(result))
+      .mockResolvedValueOnce(Response.json(created));
+    const check = await preflightBulkSources(
+      request,
+      projectId,
+      picks,
+      options,
+      signal(),
+    );
+    expect(check).toEqual(result);
+    const admitted = await createBulkSources(
+      request,
+      projectId,
+      "Research batch",
+      picks,
+      options,
+      check,
+      signal(),
+    );
+    expect(
+      request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { ...options, inputs: picks },
+      {
+        ...options,
+        inputs: picks,
+        name: "Research batch",
+        reviewedSourcePolicy: "prefer-existing",
+        reviewId,
+      },
+    ]);
+    expect(admitted.items[0]).toMatchObject({
+      input: picks[0],
+      status: "existing-transcript",
+      processingNeed: "reuse-shared",
+      state: "ready_for_review",
+    });
+    expect(admitted.items[1]).toMatchObject({
+      input: picks[1],
+      state: "queued",
+    });
+  });
+
+  it.each(["scope", "abort"] as const)(
+    "rejects a stale search recheck after exclusion (%s) (#1029)",
+    async (failure) => {
+      const picks = ["AAAAAAAAAAA", "BBBBBBBBBBB"];
+      const first: BatchPreflightResponse = {
+        ...reviewed,
+        items: [
+          finishedPick(picks[0]!, 0),
+          { ...reviewed.items[0]!, input: picks[1]!, inputIndex: 1 },
+        ],
+        summary: { ...reviewed.summary, total: 2, existingTranscripts: 1 },
+      };
+      const controller = new AbortController();
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValueOnce(Response.json(first))
+        .mockImplementationOnce(async () => {
+          if (failure === "abort") controller.abort();
+          return Response.json({
+            ...reviewed,
+            projectId: failure === "scope" ? userId : projectId,
+            items: [{ ...reviewed.items[0]!, input: picks[1]! }],
+          });
+        });
+      await expect(
+        preflightSearchPicks(
+          request,
+          projectId,
+          picks,
+          options,
+          controller.signal,
+        ),
+      ).rejects.toThrow(
+        failure === "scope"
+          ? "Preflight belongs to another project."
+          : "aborted",
+      );
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("allows Back during a check but not after an uncertain or accepted admission", () => {
     expect(canReturnToSearch("preflight", false, false)).toBe(true);
     expect(canReturnToSearch("create", false, false)).toBe(false);
@@ -208,13 +556,37 @@ describe("canonical bulk intake", () => {
       "abcdefghijk",
     ]);
   });
-  it.each([undefined, "019fbb95-cd76-7920-93fa-e23ba755ee44"])(
-    "posts exact reviewed options and inputs, with optional review ID %s",
-    async (reviewId) => {
+  const reviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+  it.each([
+    {
+      id: undefined,
+      requested: "prefer-existing",
+      resolved: "prefer-existing",
+    },
+    { id: reviewId, requested: "prefer-existing", resolved: "prefer-existing" },
+    { id: reviewId, requested: undefined, resolved: "prefer-existing" },
+    { id: reviewId, requested: undefined, resolved: "force-generate" },
+  ] as const)(
+    "posts the requested options with policy $requested resolved to $resolved and review ID $id",
+    async ({ id, requested, resolved }) => {
+      const options = BatchRequestOptionsSchema.parse(
+        requested ? { sourcePolicy: requested } : {},
+      );
       const request = vi
         .fn<ResearchRequest>()
-        .mockResolvedValueOnce(Response.json({ ...reviewed, reviewId }))
-        .mockResolvedValueOnce(Response.json(receipt));
+        .mockResolvedValueOnce(
+          Response.json({
+            ...reviewed,
+            reviewId: id,
+            options: { ...options, sourcePolicy: resolved },
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...receipt,
+            batch: { ...receipt.batch, sourcePolicy: resolved },
+          }),
+        );
       const result = await preflightBulkSources(
         request,
         projectId,
@@ -223,6 +595,7 @@ describe("canonical bulk intake", () => {
         signal(),
       );
       expect(request).toHaveBeenCalledTimes(1);
+      expect(result.options.sourcePolicy).toBe(resolved);
       expect(request.mock.calls[0]?.[0]).toBe(
         `/api/projects/${projectId}/videos/preflight`,
       );
@@ -240,7 +613,9 @@ describe("canonical bulk intake", () => {
           result,
           signal(),
         ),
-      ).toMatchObject({ batch: { id: batchId, projectId } });
+      ).toMatchObject({
+        batch: { id: batchId, projectId, sourcePolicy: resolved },
+      });
       expect(request.mock.calls[1]?.[0]).toBe(
         `/api/projects/${projectId}/transcription-batches`,
       );
@@ -248,7 +623,8 @@ describe("canonical bulk intake", () => {
         ...options,
         inputs,
         name: "Research batch",
-        ...(reviewId ? { reviewId } : {}),
+        reviewedSourcePolicy: resolved,
+        ...(id ? { reviewId: id } : {}),
       });
     },
   );
@@ -257,6 +633,7 @@ describe("canonical bulk intake", () => {
     { ...reviewed, items: [] },
     { ...reviewed, items: [{ ...reviewed.items[0]!, input: "lmnopqrstuv" }] },
     { ...reviewed, options: { ...options, priority: "high" } },
+    { ...reviewed, options: { ...options, sourcePolicy: "force-generate" } },
   ])("refuses mismatched preflight receipt %#", async (payload) => {
     const request = vi
       .fn<ResearchRequest>()
@@ -608,7 +985,7 @@ describe("canonical bulk intake", () => {
 
 describe("ordinary single-link admission", () => {
   const url = "https://www.youtube.com/watch?v=abcdefghijk";
-  const directOptions = BatchOptionsSchema.parse({
+  const directOptions = BatchRequestOptionsSchema.parse({
     transcriptionExecutionPolicy: {
       schemaVersion: 1,
       execution: "local",
@@ -628,29 +1005,65 @@ describe("ordinary single-link admission", () => {
       },
     ],
   };
-  it("posts exactly once without client preflight or review ID", async () => {
-    const request = vi
-      .fn<ResearchRequest>()
-      .mockResolvedValue(Response.json(directReceipt));
-    await expect(
-      submitOrdinaryYouTube(
+  it.each(["prefer-existing", "force-generate"] as const)(
+    "posts exactly once without a policy or preflight and accepts %s",
+    async (sourcePolicy) => {
+      const request = vi.fn<ResearchRequest>().mockResolvedValue(
+        Response.json({
+          ...directReceipt,
+          batch: { ...directReceipt.batch, sourcePolicy },
+        }),
+      );
+      await expect(
+        submitOrdinaryYouTube(
+          request,
+          projectId,
+          "abcdefghijk",
+          directOptions,
+          signal(),
+        ),
+      ).resolves.toMatchObject({ batch: { id: batchId, sourcePolicy } });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toBe(
+        `/api/projects/${projectId}/transcription-batches`,
+      );
+      expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+        ...directOptions,
+        name: "Immediate review",
+        inputs: [url],
+        directAdd: true,
+      });
+    },
+  );
+  it.each([
+    [422, "direct_youtube_metadata_unavailable", true],
+    [422, "metadata_lookup_failed", false],
+    [503, "direct_youtube_metadata_unavailable", false],
+    [422, undefined, false],
+  ] as const)(
+    "recognizes only the typed atomic refusal (%s, %s)",
+    async (status, code, definite) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValue(
+          Response.json(
+            { error: { code, message: "Video unavailable", retryable: false } },
+            { status },
+          ),
+        );
+      const attempt = submitOrdinaryYouTube(
         request,
         projectId,
-        "abcdefghijk",
+        url,
         directOptions,
         signal(),
-      ),
-    ).resolves.toMatchObject({ batch: { id: batchId } });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]?.[0]).toBe(
-      `/api/projects/${projectId}/transcription-batches`,
-    );
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
-      ...directOptions,
-      name: "Immediate review",
-      inputs: [url],
-    });
-  });
+      );
+      await expect(attempt).rejects.toBeInstanceOf(
+        definite ? VideoNotFoundError : ResearchRequestError,
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
   it("requires explicit review for cloud execution or translation consent", async () => {
     const cloud = {
       schemaVersion: 1 as const,

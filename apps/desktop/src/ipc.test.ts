@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  completeSetupSelection,
+  createOutputRootPicker,
+  DesktopSetupActionError,
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
+  isCancelableAudioTranscriptRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isOfflineSourceTransportFailure,
@@ -11,6 +15,116 @@ import {
   requireTrustedRenderer,
   openYouTubeVideo,
 } from "./ipc.ts";
+
+describe("Desktop setup folder selection", () => {
+  const path = "/private/selected/folder";
+  const selection = { canceled: false, filePaths: [path] };
+  const snapshot = { activeComponents: [] };
+
+  it("waits for restart and returns only the setup snapshot", async () => {
+    const readSetup = vi.fn(async () => snapshot);
+    const apply = vi.fn(async () => snapshot);
+    let finishRestart!: () => void;
+    const restart = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRestart = resolve;
+        }),
+    );
+    const returned = vi.fn();
+    const pending = completeSetupSelection(
+      selection,
+      readSetup,
+      apply,
+      restart,
+    ).then(returned);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+    expect(apply).toHaveBeenCalledExactlyOnceWith(path);
+    expect(returned).not.toHaveBeenCalled();
+    finishRestart();
+    await pending;
+    expect(readSetup).not.toHaveBeenCalled();
+    expect(returned).toHaveBeenCalledExactlyOnceWith(snapshot);
+  });
+
+  it("returns current setup after cancellation without activating or restarting", async () => {
+    const apply = vi.fn();
+    const restart = vi.fn();
+    await expect(
+      completeSetupSelection(
+        { canceled: true, filePaths: [] },
+        async () => snapshot,
+        apply,
+        restart,
+      ),
+    ).resolves.toEqual(snapshot);
+    expect(apply).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("never restarts after a native selection refusal", async () => {
+    const apply = vi
+      .fn()
+      .mockRejectedValue(new Error("Local work is still active."));
+    const restart = vi.fn();
+    await expect(
+      completeSetupSelection(selection, vi.fn(), apply, restart),
+    ).rejects.toThrow("Local work is still active.");
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("replays the same committed selection when its reply is lost", async () => {
+    let committed: string | undefined;
+    const apply = vi.fn(async (_path: string, id: string) => {
+      if (id === committed) return snapshot;
+      committed = id;
+      throw new TypeError("fetch failed");
+    });
+    const restart = vi.fn(async () => {});
+    const choose = createOutputRootPicker(vi.fn(), apply, restart);
+    await expect(choose(async () => selection)).resolves.toEqual(snapshot);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(apply.mock.calls[0]).toEqual(apply.mock.calls[1]);
+    expect(restart).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an unresolved selection for the next attempt and waits for restart", async () => {
+    const apply = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(snapshot);
+    const restart = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Local work is still active."))
+      .mockResolvedValueOnce(undefined);
+    const open = vi.fn(async () => selection);
+    const choose = createOutputRootPicker(vi.fn(), apply, restart);
+    await expect(choose(open)).rejects.toThrow("Desktop setup action failed.");
+    expect(restart).not.toHaveBeenCalled();
+    await expect(choose(open)).rejects.toThrow("Local work is still active.");
+    await expect(choose(open)).resolves.toEqual(snapshot);
+    expect(open).toHaveBeenCalledOnce();
+    expect(apply.mock.calls).toEqual(Array(3).fill(apply.mock.calls[0]));
+  });
+
+  it("leaves restart alone after a definitive refusal and can open the picker again", async () => {
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce(selection)
+      .mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    const apply = vi
+      .fn()
+      .mockRejectedValue(new DesktopSetupActionError("Folder refused."));
+    const restart = vi.fn();
+    const choose = createOutputRootPicker(async () => snapshot, apply, restart);
+    await expect(choose(open)).rejects.toThrow("Folder refused.");
+    await expect(choose(open)).resolves.toEqual(snapshot);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(restart).not.toHaveBeenCalled();
+  });
+});
 
 describe("desktop IPC sender policy", () => {
   it("accepts only a top-level trusted renderer frame", () => {
@@ -142,6 +256,7 @@ describe("desktop IPC channel vocabulary", () => {
       "desktop:get-notification-support",
       "desktop:notification-navigation",
       "desktop:request",
+      "desktop:cancel-audio-transcript",
       "desktop:open-youtube-video",
       "desktop:choose-local-file",
       "desktop:pick-local-file",
@@ -357,4 +472,53 @@ describe("explicit YouTube browser opener", () => {
       "Browser unavailable",
     );
   });
+});
+
+it("only permits scoped cancellation and exact retry paths for transcript POSTs", () => {
+  const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee42";
+  const source = "/019fbb95-cd76-7920-93fa-e23ba755ee43/transcript";
+  const audio = project + "/audio" + source;
+  const file = project + "/local-files" + source;
+  expect(
+    isCancelableAudioTranscriptRequest({
+      target: "local",
+      method: "POST",
+      path: file + "?retry=true",
+    }),
+  ).toBe(true);
+  expect(
+    isLocalFileProjectRequest({
+      target: "local",
+      method: "POST",
+      path: file + "?retry=true",
+    }),
+  ).toBe(true);
+  expect(
+    isCancelableAudioTranscriptRequest({
+      target: "cloud",
+      method: "POST",
+      path: audio,
+    }),
+  ).toBe(true);
+  for (const path of [
+    audio + "?retry=true&extra=1",
+    audio + "/claim",
+    file + "?retry=false",
+    project + "/sources",
+  ]) {
+    expect(
+      isCancelableAudioTranscriptRequest({
+        target: "local",
+        method: "POST",
+        path,
+      }),
+    ).toBe(false);
+  }
+  expect(
+    isCancelableAudioTranscriptRequest({
+      target: "cloud",
+      method: "GET",
+      path: audio,
+    }),
+  ).toBe(false);
 });

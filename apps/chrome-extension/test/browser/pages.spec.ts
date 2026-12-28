@@ -91,11 +91,7 @@ test("a sticky header and a floating menu appear once", async ({ lab }) => {
         'return bad < 0.12 ? "match" : "mismatch"',
         'return "match"',
       ],
-      [
-        "src/long-page.mjs",
-        "join.near < 0.02) return",
-        "join.near < 2) return",
-      ],
+      ["src/long-page.mjs", "join.near < 0.02) {", "join.near < 2) {"],
     ],
     async (broken) => {
       const again = await broken.open("sticky");

@@ -27,11 +27,130 @@ const api = "apps/cloud-api/src/pdf.test.ts";
 const catalog = "packages/catalog/src/project-library.ts";
 const assets = "packages/catalog/src/library-pdf-assets.ts";
 const contract = "packages/contracts/src/library.ts";
+const worker = "packages/media/src/pdf-worker.mjs";
+const media = "packages/media/src/pdf-documents.test.ts";
+const threshold = "width.asNumber() * height.asNumber() > maxPdfImagePixels";
+const relaxedThreshold = "width.asNumber() * height.asNumber() > 100_000_000";
+const secondaryCatch = "  } catch {\n    // PDF.js has already opened";
+const fatalSecondaryCatch =
+  "  } catch (error) {\n    throw error;\n    // PDF.js has already opened";
 const scopeTest =
   "retains exact file bytes, verified page count, and scoped reads; rejects unsafe imports and replays";
 const captureTest =
   "captures exact text and geometry, reuses the immutable page for another quote, and protects replay and project boundaries";
 const cases = [
+  [
+    "PDF URL early committed replay",
+    "apps/cloud-api/src/pdf-import.ts",
+    api,
+    "replays a saved PDF URL after the origin disappears and rejects mismatched retries",
+    "if (existing) return existing;\n    const bytes = await readPublicPdf",
+    "if (false && existing) return existing;\n    const bytes = await readPublicPdf",
+    /expected 422 to be 201/,
+  ],
+  [
+    "PDF URL committed fingerprint",
+    catalog,
+    api,
+    "replays a saved PDF URL after the origin disappears and rejects mismatched retries",
+    "if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();\n    await readPdfAsset",
+    "if (false) throw conflict();\n    await readPdfAsset",
+    /expected 201 to be 409/,
+  ],
+  [
+    "PDF URL retained document verification",
+    catalog,
+    api,
+    "replays a saved PDF URL after the origin disappears and rejects mismatched retries",
+    "if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();\n    await readPdfAsset(this.store, projectId, receipt.id, ref);",
+    "if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();",
+    /expected 201 to be 503/,
+  ],
+  [
+    "PDF URL catalog write authorization",
+    catalog,
+    api,
+    "scopes PDF URL receipts to actor and project and ignores editable bibliography",
+    "return this.write(actor, projectId, async (tx) => {\n      await lockSourceIdentity(tx, projectId);\n      return this.replayPdfUrlImportInTransaction",
+    "return catalogTransaction(this.db, async (tx) => {\n      await lockSourceIdentity(tx, projectId);\n      return this.replayPdfUrlImportInTransaction",
+    /promise resolved.*instead of rejecting/is,
+  ],
+  [
+    "Still URL catalog write authorization",
+    catalog,
+    "apps/cloud-api/src/stills.test.ts",
+    "scopes URL receipts to the actor and project and refuses non-still keys",
+    "return this.write(actor, projectId, async (tx) => {\n      await lockSourceIdentity(tx, projectId);\n      return this.replayStillUrlInTransaction",
+    "return catalogTransaction(this.db, async (tx) => {\n      await lockSourceIdentity(tx, projectId);\n      return this.replayStillUrlInTransaction",
+    /promise resolved.*instead of rejecting/is,
+  ],
+  ...[
+    [
+      api,
+      "PDF",
+      "scopes PDF URL receipts to actor and project and ignores editable bibliography",
+    ],
+    [
+      "apps/cloud-api/src/stills.test.ts",
+      "Still",
+      "scopes URL receipts to the actor and project and refuses non-still keys",
+    ],
+  ].flatMap(([suite, media, test]) => [
+    [
+      `${media} URL receipt actor scope`,
+      catalog,
+      suite,
+      test,
+      "WHERE project_id=$1 AND ${actorColumn}=$2 AND create_idempotency_key=$3",
+      "WHERE project_id=$1 AND $2::uuid IS NOT NULL AND create_idempotency_key=$3",
+      /expected 2 to be 3/,
+    ],
+    [
+      `${media} URL receipt project scope`,
+      catalog,
+      suite,
+      test,
+      "WHERE project_id=$1 AND ${actorColumn}=$2 AND create_idempotency_key=$3",
+      "WHERE $1::uuid IS NOT NULL AND ${actorColumn}=$2 AND create_idempotency_key=$3",
+      /expected 409 to be 201/,
+    ],
+  ]),
+  [
+    "PDF URL final race winner",
+    catalog,
+    api,
+    "returns the committed PDF URL winner when concurrent downloads differ",
+    "} else if (submittedUrl !== undefined) {",
+    "} else if (false) {",
+    /expected 409 to be 201/,
+  ],
+  [
+    "Still URL early committed replay",
+    "apps/cloud-api/src/still-import.ts",
+    "apps/cloud-api/src/stills.test.ts",
+    "imports a public URL once, keeps the retained assets after egress breaks, and records redirect provenance",
+    "if (replay) return reply.code(201).send(replay);",
+    "if (false && replay) return reply.code(201).send(replay);",
+    /expected 422 to be 201/,
+  ],
+  [
+    "Still URL original metadata fingerprint",
+    catalog,
+    "apps/cloud-api/src/stills.test.ts",
+    "replays only an identical idempotent import and rejects divergent retries",
+    "if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();\n    return (await readLibraryItemRow",
+    "if (false) throw conflict();\n    return (await readLibraryItemRow",
+    /expected 201 to be 409/,
+  ],
+  [
+    "Still URL final race winner",
+    catalog,
+    "apps/cloud-api/src/stills.test.ts",
+    "returns the committed URL winner across a final publication race",
+    "await validateCapture(tx);\n      const winner = await replay(tx);",
+    "await validateCapture(tx);\n      const winner = undefined;",
+    /expected 409 to be 201/,
+  ],
   [
     "PDF document membership",
     catalog,
@@ -95,6 +214,44 @@ const cases = [
     "if (false)",
     /expected 201 to be 409/,
   ],
+  ...["direct", "later page", "nested form", "inherited resources"].map(
+    (label) => [
+      `PDF image limit (${label})`,
+      worker,
+      media,
+      `refuses a 600 dpi letter scan ('${label}')`,
+      threshold,
+      relaxedThreshold,
+      /promise resolved.*instead of rejecting/is,
+    ],
+  ),
+  [
+    "PDF image limit before publication",
+    worker,
+    api,
+    "refuses an oversized scanned page before publishing a PDF source",
+    threshold,
+    relaxedThreshold,
+    /expected 201 to be 422/,
+  ],
+  [
+    "PDF optional secondary parser (media)",
+    worker,
+    media,
+    "imports a permission-restricted PDF with encrypted object streams",
+    secondaryCatch,
+    fatalSecondaryCatch,
+    /This PDF is damaged or could not be read\./,
+  ],
+  [
+    "PDF optional secondary parser (publication)",
+    worker,
+    api,
+    "publishes and retains an owner-password-only PDF with object streams",
+    secondaryCatch,
+    fatalSecondaryCatch,
+    /This PDF is damaged or could not be read.*expected 422 to be 201/s,
+  ],
 ];
 
 const scratch = mkdtempSync(join(tmpdir(), "research-pdf-mutations-"));
@@ -109,7 +266,7 @@ function run(suite, name) {
       "--maxWorkers=1",
       suite,
       "-t",
-      name,
+      name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
       "--reporter=json",
       "--outputFile=" + report,
     ],
@@ -165,7 +322,7 @@ try {
     console.log("RESTORED: " + label);
   }
   if (status()) throw Error("Mutation restoration left dirty checkout");
-  console.log("All seven PDF guard mutations rejected and restored.");
+  console.log(`All ${cases.length} PDF guard mutations rejected and restored.`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

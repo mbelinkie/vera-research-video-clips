@@ -21,7 +21,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../fixtures/project-membership.ts";
-import { stripPicture } from "../fixtures/saved-page.ts";
+import { savedPageRequest, stripPicture } from "../fixtures/saved-page.ts";
 import {
   articleHtml,
   captureWebPage,
@@ -31,7 +31,11 @@ import {
 // One real API and one saved page for each worker. Every test has its own
 // project, so tests can run in any order and side by side.
 type Cloud = ReturnType<typeof createCloudApi>;
-type Shared = { cloud: Cloud; article: SavedPageRequest };
+type Shared = {
+  cloud: Cloud;
+  article: SavedPageRequest;
+  holdDownloads(): { started: Promise<void>; release(): void };
+};
 const test = base.extend<{ sources: Sources }, { shared: Shared }>({
   shared: [
     async ({ browser }, use) => {
@@ -46,7 +50,27 @@ const test = base.extend<{ sources: Sources }, { shared: Shared }>({
         ),
         authenticate: authenticateDevBearer,
       });
-      await use({ cloud, article });
+      let hold: (() => Promise<void>) | undefined;
+      cloud.addHook("onSend", async (request, reply) => {
+        if (request.headers["x-test-hold-download"] && reply.statusCode === 200)
+          await hold?.();
+      });
+      await use({
+        cloud,
+        article,
+        holdDownloads() {
+          let release!: () => void;
+          const held = new Promise<void>((resolve) => (release = resolve));
+          let ready!: () => void;
+          const started = new Promise<void>((resolve) => (ready = resolve));
+          let count = 0;
+          hold = () => {
+            if (++count === 2) ready();
+            return held;
+          };
+          return { started, release };
+        },
+      });
       await cloud.close();
       await database.close();
     },
@@ -95,6 +119,13 @@ async function openProject(page: Page, cloud: Cloud) {
       .fulfill({
         status: response.statusCode,
         body: response.rawPayload,
+        ...(response.headers["retry-after"] !== undefined
+          ? {
+              headers: {
+                "retry-after": String(response.headers["retry-after"]),
+              },
+            }
+          : {}),
         contentType: String(
           response.headers["content-type"] ?? "application/json",
         ),
@@ -105,6 +136,7 @@ async function openProject(page: Page, cloud: Cloud) {
     api,
     send,
     projectId,
+    authorization,
     /** A page saved from Chrome, with its words when `saved` is given. */
     async add(title: string, saved?: SavedPageRequest) {
       const url = `https://fixture.example/${randomUUID()}`;
@@ -288,6 +320,81 @@ async function covers(
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
+for (const [refusals, title] of [
+  [1, "all nearby strips load after a busy download without a manual retry"],
+  [4, "a strip that is still busy pauses the queue until retried"],
+] as const) {
+  test(title, async ({ page, shared: { cloud, holdDownloads }, sources }) => {
+    const exhaustsRetries = refusals === 4;
+    if (exhaustsRetries) test.setTimeout(60_000);
+    // Three short strips fit together in the reader's first view.
+    const capture = await savedPageRequest();
+    capture.viewportWidth = 500;
+    capture.raster.width = 1000;
+    for (const strip of capture.strips)
+      strip.data = await stripPicture(capture.raster.width, strip.height);
+    const { savedPageId } = await sources.add("Three strips", capture);
+    const paths = `${sources.api}/saved-pages/${savedPageId}/strips/`;
+    const requested: string[] = [];
+    const hold = holdDownloads();
+    const background: PromiseLike<unknown>[] = [];
+    await page.route(`**${paths}*`, async (route) => {
+      if (!requested.length) {
+        for (const index of [0, 1])
+          background.push(
+            Promise.resolve(
+              cloud.inject({
+                method: "GET",
+                url: paths + index,
+                headers: {
+                  authorization: sources.authorization,
+                  "x-test-hold-download": "1",
+                },
+              }),
+            ),
+          );
+      }
+      requested.push(
+        new URL(route.request().url()).pathname.split("/").at(-1)!,
+      );
+      await hold.started;
+      await route.fallback();
+    });
+    try {
+      let busyReplies = 0;
+      const busy = page.waitForResponse(
+        (response) =>
+          response.url().includes(paths) &&
+          response.status() === 429 &&
+          ++busyReplies === refusals,
+        exhaustsRetries ? { timeout: 45_000 } : undefined,
+      );
+      const sheet = await sources.open("Three strips");
+      expect((await busy).headers()["retry-after"]).toBe("5");
+      hold.release();
+      await Promise.all(background);
+      const retry = sheet.getByRole("button", { name: "Try again" });
+
+      if (exhaustsRetries) {
+        await expect(retry).toBeVisible();
+        expect(requested).toEqual(["0", "0", "0", "0"]);
+        await retry.click();
+      }
+
+      await expect(sheet.locator("img")).toHaveCount(3, { timeout: 12_000 });
+      await expect(retry).toHaveCount(0);
+      expect(requested).toEqual([
+        ...Array<string>(refusals + 1).fill("0"),
+        "1",
+        "2",
+      ]);
+    } finally {
+      hold.release();
+      await Promise.all(background);
+    }
+  });
+}
+
 test("a drag across a join is copied exactly, logged, and found again after reopening", async ({
   page,
   shared: { article },
@@ -420,6 +527,9 @@ test("the keyboard and a screen reader reach the words", async ({
     sheet.locator("p[dir='rtl']").filter({ hasText: rtl });
   await expect(text("السفينة")).toHaveCount(1);
   await expect(text("הספינה")).toHaveCount(1);
+
+  // A strip still on its way says so in a status of its own.
+  await expect(page.getByText("Loading picture…")).toHaveCount(0);
 
   // Tab from the controls, then type nothing but arrows.
   await page.getByLabel("Zoom").focus();
@@ -580,6 +690,161 @@ async function refreshSource(page: Page) {
   await dialog.getByRole("button", { name: /close/i }).first().click();
 }
 
+/** Observe a word without scrolling it into view (unlike middle()). */
+async function firstWordVisible(
+  sheet: Locator,
+  article: SavedPageRequest,
+  at: number,
+) {
+  const word = article.words[at]!;
+  return sheet.evaluate(
+    (element, { x, y, width }) => {
+      const rect = element.getBoundingClientRect();
+      const scroll = element.parentElement!;
+      const pane = scroll.getBoundingClientRect();
+      const scale = rect.width / width;
+      const left = rect.left + x * scale;
+      const top = rect.top + y * scale;
+      return (
+        scale > 0 &&
+        left >= pane.left + scroll.clientLeft &&
+        left < pane.left + scroll.clientLeft + scroll.clientWidth &&
+        top >= pane.top + scroll.clientTop &&
+        top < pane.top + scroll.clientTop + scroll.clientHeight
+      );
+    },
+    {
+      x: word.x + word.width / 2,
+      y: word.y + word.height / 2,
+      width: article.raster.width / article.scale,
+    },
+  );
+}
+
+async function zoomAndScrollAway(
+  sheet: Locator,
+  article: SavedPageRequest,
+  at: number,
+  page: Page,
+) {
+  await page.getByLabel("Zoom").selectOption("2");
+  await expect
+    .poll(() =>
+      sheet.evaluate(
+        (el) =>
+          el.getBoundingClientRect().width / el.parentElement!.clientWidth,
+      ),
+    )
+    .toBeCloseTo(2, 1);
+  await sheet.evaluate((element) => {
+    const scroll = element.parentElement!;
+    scroll.scrollTop = scroll.scrollHeight;
+  });
+  await expect.poll(() => firstWordVisible(sheet, article, at)).toBe(false);
+}
+
+for (const sameQuote of [true, false]) {
+  test(`explicit saved quote opens reveal again: ${sameQuote ? "same quote" : "same first word"}`, async ({
+    page,
+    shared: { article },
+    sources,
+  }) => {
+    const { savedPageId } = await sources.add("Harbor", article);
+    const a = find(article, passages.first);
+    const b = { start: a.start, end: a.end - 2 };
+    for (const words of [a, b]) {
+      await sources.send(
+        "POST",
+        `${sources.api}/saved-pages/${savedPageId}/quotes`,
+        {
+          idempotencyKey: randomUUID(),
+          words,
+        },
+      );
+    }
+    const sheet = await sources.open("Harbor");
+    const quotes = page.getByRole("region", { name: "Saved quotes" });
+    const first = quotes.getByRole("button", {
+      name: savedPageExcerpt(article.words, a),
+      exact: true,
+    });
+    const next = sameQuote
+      ? first
+      : quotes.getByRole("button", {
+          name: savedPageExcerpt(article.words, b),
+          exact: true,
+        });
+    await first.click();
+    await expect(chosen(sheet)).toHaveAttribute("data-words", range(a));
+    await expect
+      .poll(() => firstWordVisible(sheet, article, a.start))
+      .toBe(true);
+    await zoomAndScrollAway(sheet, article, a.start, page);
+    await next.click();
+    await expect(next).toHaveAttribute("aria-pressed", "true");
+    await expect(chosen(sheet)).toHaveAttribute(
+      "data-words",
+      range(sameQuote ? a : b),
+    );
+    await expect
+      .poll(() => firstWordVisible(sheet, article, a.start))
+      .toBe(true);
+    await expect(next).toBeFocused();
+  });
+}
+
+test("a refresh of an open saved quote does not scroll even when its words move", async ({
+  page,
+  shared: { article },
+  sources,
+}) => {
+  const { savedPageId } = await sources.add("Harbor", article);
+  const a = find(article, passages.first);
+  const moved = find(article, passages.left);
+  const quote = await sources.send(
+    "POST",
+    `${sources.api}/saved-pages/${savedPageId}/quotes`,
+    {
+      idempotencyKey: randomUUID(),
+      words: a,
+    },
+  );
+  const sheet = await sources.open("Harbor");
+  await saved(page).click();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(a));
+  await zoomAndScrollAway(sheet, article, a.start, page);
+  expect(await firstWordVisible(sheet, article, moved.start)).toBe(false);
+  const offset = () =>
+    sheet.evaluate((el) => ({
+      x: el.parentElement!.scrollLeft,
+      y: el.parentElement!.scrollTop,
+    }));
+  const before = await offset();
+  const receiptPath = `${sources.api}/saved-page-quotes/${quote.id}`;
+  const refreshReceipt = async () => {
+    const response = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname.endsWith(receiptPath) &&
+        response.request().method() === "GET" &&
+        response.ok(),
+    );
+    await refreshSource(page);
+    await response;
+  };
+  await refreshReceipt();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(a));
+  expect(await offset()).toEqual(before);
+  await sources.send("PATCH", receiptPath, {
+    expectedVersion: quote.version,
+    words: moved,
+  });
+  await refreshReceipt();
+  await expect(chosen(sheet)).toHaveAttribute("data-words", range(moved));
+  await expect.poll(() => covers(sheet, article, moved)).toBe(true);
+  expect(await offset()).toEqual(before);
+  expect(await firstWordVisible(sheet, article, moved.start)).toBe(false);
+});
+
 test("a newer save waits until the words being logged are done with", async ({
   page,
   shared: { article },
@@ -604,10 +869,40 @@ test("a newer save waits until the words being logged are done with", async ({
   ).toHaveCount(0);
 
   // Another tab and back: the form and its note are still there.
-  const views = page.getByRole("navigation", { name: "Article views" });
-  await views.getByRole("button", { name: "Text" }).click();
+  const views = page.getByRole("group", { name: "Source view" });
+  const textView = views.getByRole("button", { name: "Text", exact: true });
+  const pictureView = views.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  const header = page.getByRole("navigation", {
+    name: "Research",
+    exact: true,
+  });
+  await expect(header).toBeInViewport({ ratio: 1 });
+  await expect(views).toBeInViewport({ ratio: 1 });
+  const scroller = sheet.locator("..");
+  const before = await scroller.evaluate((el) => ({
+    x: el.scrollLeft,
+    y: el.scrollTop,
+  }));
+  const outerY = await page.evaluate(() => window.scrollY);
+  await textView.focus();
+  await page.keyboard.press("Enter");
+  await expect(textView).toBeFocused();
   await expect(form).toBeHidden();
-  await views.getByRole("button", { name: "Page picture" }).click();
+  await expect(sheet).toBeHidden();
+  await pictureView.focus();
+  await page.keyboard.press("Space");
+  await expect(pictureView).toBeFocused();
+  await expect(sheet).toBeVisible();
+  await expect
+    .poll(() =>
+      scroller.evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop })),
+    )
+    .toEqual(before);
+  await expect(header).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(outerY);
   await expect(form.getByLabel("Note")).toHaveValue("Keep me");
   await form.getByRole("button", { name: "Save quote" }).click();
   await expect(form).toHaveCount(0);

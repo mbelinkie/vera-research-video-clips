@@ -44,6 +44,11 @@ export const AppConfigSchema = z
     cognitoDomain: z.url().optional(),
     cognitoClientId: z.string().trim().min(1).optional(),
     cognitoClientSecret: z.string().min(1).optional(),
+    // #1047: server-only, opt-in; no deployment or route changes here.
+    discordSignInEnabled: z.boolean().default(false),
+    discordClientId: z.string().optional(),
+    discordClientSecret: z.string().optional(),
+    discordCallbackUrl: z.string().optional(),
     trustedProxyPeers: z.array(LoopbackHostSchema),
     cloudflareAccessTeamDomain: z.string().optional(),
     cloudflareAccessAud: z.string().optional(),
@@ -69,6 +74,8 @@ export const AppConfigSchema = z
     cloudApiPort: PortSchema,
     /** #287: Authoring's loopback port. Absent, no Authoring address is served. */
     authoringPort: PortSchema.optional(),
+    /** #2055: Research's separate, opt-in listener for Authoring. */
+    authoringResearchPort: PortSchema.min(1_024).optional(),
     authoringFrontDoorSecretFile: z
       .string()
       .refine((path) => isAbsolute(path) && !path.includes("\0"))
@@ -239,6 +246,38 @@ export const AppConfigSchema = z
           "Idle timeout cannot exceed absolute timeout",
         );
     }
+    if (config.discordSignInEnabled) {
+      if (
+        config.cloudAuthMode !== "browser" ||
+        config.runtimeRole !== "cloud-api"
+      )
+        reject(
+          "discordSignInEnabled",
+          "DISCORD_SIGN_IN_ENABLED requires browser cloud API mode",
+        );
+      if (
+        !config.discordClientId ||
+        !/^[A-Za-z0-9_-]+$/u.test(config.discordClientId)
+      )
+        reject("discordClientId", "DISCORD_CLIENT_ID required (server only)");
+      if (
+        !config.discordClientSecret ||
+        !/^[A-Za-z0-9_-]+$/u.test(config.discordClientSecret)
+      )
+        reject(
+          "discordClientSecret",
+          "DISCORD_CLIENT_SECRET required (server only)",
+        );
+      if (
+        !config.browserPublicOrigin ||
+        config.discordCallbackUrl !==
+          `${config.browserPublicOrigin}/cloud-api/auth/discord/callback`
+      )
+        reject(
+          "discordCallbackUrl",
+          "Discord callback must match the exact browser HTTPS origin",
+        );
+    }
     if (
       (config.authoringPort === undefined) !==
       (config.authoringFrontDoorSecretFile === undefined)
@@ -256,6 +295,24 @@ export const AppConfigSchema = z
         )
       )
         reject("authoringPort", "AUTHORING_PORT must be Authoring's own port");
+    }
+    if (config.authoringResearchPort !== undefined) {
+      if (config.authoringPort === undefined)
+        reject(
+          "authoringResearchPort",
+          "AUTHORING_RESEARCH_PORT requires AUTHORING_PORT",
+        );
+      if (
+        [
+          config.cloudApiPort,
+          config.operatorPort,
+          config.authoringPort,
+        ].includes(config.authoringResearchPort)
+      )
+        reject(
+          "authoringResearchPort",
+          "AUTHORING_RESEARCH_PORT must be a separate port",
+        );
     }
     if (config.operatorPort === config.cloudApiPort)
       reject("operatorPort", "OPERATOR_PORT must differ from CLOUD_API_PORT");
@@ -656,6 +713,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cognitoDomain: env.COGNITO_DOMAIN,
     cognitoClientId: env.COGNITO_CLIENT_ID,
     cognitoClientSecret: env.COGNITO_CLIENT_SECRET,
+    discordSignInEnabled: env.DISCORD_SIGN_IN_ENABLED === "true",
+    discordClientId:
+      env.DISCORD_SIGN_IN_ENABLED === "true"
+        ? env.DISCORD_CLIENT_ID
+        : undefined,
+    discordClientSecret:
+      env.DISCORD_SIGN_IN_ENABLED === "true"
+        ? env.DISCORD_CLIENT_SECRET
+        : undefined,
+    // No independent environment override for the callback or provider host.
+    discordCallbackUrl:
+      env.DISCORD_SIGN_IN_ENABLED === "true" && env.BROWSER_PUBLIC_ORIGIN
+        ? `${env.BROWSER_PUBLIC_ORIGIN}/cloud-api/auth/discord/callback`
+        : undefined,
     trustedProxyPeers: (env.TRUSTED_PROXY_PEERS ?? "127.0.0.1,::1")
       .split(",")
       .map((value) => value.trim()),
@@ -676,6 +747,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.BROWSER_SESSION_ABSOLUTE_MS ?? BROWSER_SESSION_MAX_MS,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
     authoringPort: env.AUTHORING_PORT,
+    authoringResearchPort: env.AUTHORING_RESEARCH_PORT,
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
     // Anything but the exact word leaves it off.
     authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",

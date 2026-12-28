@@ -40,6 +40,7 @@ import {
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import { PilotWriteGate } from "./pilot-operations.ts";
 import { UsageControl } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 
 const store = new MemoryTranscriptObjectStore();
 const pageUrl = "https://fixture.example/private-address-sentinel";
@@ -346,6 +347,91 @@ describe("saving a long web page", () => {
     ).toEqual(body.words);
   });
 
+  it("shares bounded download slots between words and strips", async () => {
+    const at = await savedCapture();
+    const viewer = await person("Viewer");
+    const another = await person("Another viewer");
+    for (const member of [viewer, another])
+      await inviteAndAcceptHttpFixtureMember(
+        fixtureHttpRequest(cloud, auth(at.owner)),
+        fixtureHttpRequest(cloud, auth(member)),
+        at.base,
+        "viewer",
+      );
+    const saved = await post(at.owner, at.saveUrl, await savedPageRequest());
+    expect(saved.statusCode, saved.body).toBe(201);
+    const url = `${at.base}/saved-pages/${saved.json<SavedPage>().id}`;
+    const read = store.getBounded.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let started = 0;
+    let holdThrough = usageLimits.media.perPerson;
+    vi.spyOn(store, "getBounded").mockImplementation(async (...args) => {
+      if (++started <= holdThrough) await held;
+      return read(...args);
+    });
+    const downloads = Array.from({ length: usageLimits.media.perPerson }, () =>
+      get(at.owner, `${url}/words`),
+    );
+    try {
+      await expect.poll(() => started).toBe(holdThrough);
+      expect((await get(at.owner, `${url}/strips/0`)).statusCode).toBe(429);
+      expect(started).toBe(holdThrough);
+      expect((await get(viewer, `${url}/strips/0`)).statusCode).toBe(200);
+      holdThrough = usageLimits.media.total + 1;
+      for (
+        let n = usageLimits.media.perPerson;
+        n < usageLimits.media.total;
+        n++
+      )
+        downloads.push(get(viewer, `${url}/strips/0`));
+      await expect.poll(() => started).toBe(holdThrough);
+      // An extra read would return immediately if it reached the object store.
+      expect((await get(another, `${url}/words`)).statusCode).toBe(429);
+      expect(started).toBe(holdThrough);
+    } finally {
+      release();
+      await Promise.all(downloads);
+    }
+    for (const response of await Promise.all(downloads))
+      expect(response.statusCode, response.body).toBe(200);
+    expect((await get(at.owner, `${url}/strips/0`)).statusCode).toBe(200);
+  });
+
+  it("refuses a paired editor before parsing another member's saved-page upload", async () => {
+    const at = await savedCapture();
+    const editor = await person("Editor");
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(at.owner)),
+      fixtureHttpRequest(cloud, auth(editor)),
+      at.base,
+      "editor",
+    );
+    const key = randomBytes(32);
+    const origin = "chrome-extension://" + "a".repeat(32);
+    await catalog.connectChrome(
+      { userId: editor, externalSubject: `saved-page:${editor}` },
+      {
+        id: randomUUID(),
+        digest: createHash("sha256").update(key).digest("hex"),
+        origin,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    );
+    const refusal = await cloud.inject({
+      method: "POST",
+      url: `/extension/v1/projects/${at.project}/captures/${at.captureId}/saved-page`,
+      headers: {
+        origin,
+        "x-vera-capture-key": key.toString("hex"),
+        "content-type": "application/json",
+      },
+      payload: "{",
+    });
+    expect(refusal.statusCode, refusal.body).toBe(404);
+    expect(await stored(at.project)).toEqual(nothing);
+  });
+
   it("gives words and strips to project members only, and saving to the capture's author", async () => {
     const at = await savedCapture();
     const other = await savedCapture();
@@ -365,6 +451,13 @@ describe("saving a long web page", () => {
     expect((await post(viewer, at.saveUrl, body)).statusCode).toBe(403);
     expect((await post(editor, at.saveUrl, body)).statusCode).toBe(404);
     expect((await post(other.owner, at.saveUrl, body)).statusCode).toBe(403);
+    const notOwned = await cloud.inject({
+      method: "POST",
+      url: at.saveUrl,
+      headers: { ...auth(editor), "content-type": "application/json" },
+      payload: "{",
+    });
+    expect(notOwned.statusCode, notOwned.body).toBe(404);
     expect(await stored(at.project)).toEqual(nothing);
     const page = (await post(at.owner, at.saveUrl, body)).json<SavedPage>();
 
@@ -383,6 +476,19 @@ describe("saving a long web page", () => {
         401,
       );
     }
+    const objectRead = vi.spyOn(store, "getBounded");
+    expect(
+      (
+        await post(viewer, `${at.base}/saved-pages/${page.id}/quotes`, {
+          idempotencyKey: randomUUID(),
+          words: { start: 0, end: 0 },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(objectRead).not.toHaveBeenCalled();
+    expect(
+      (await post(editor, at.saveUrl, { ...body, strips: [] })).statusCode,
+    ).toBe(404);
     // Knowing the id doesn't open it through a project the person does have.
     for (const url of paths(other.base))
       expect((await get(other.owner, url)).statusCode, url).toBe(404);
@@ -432,7 +538,7 @@ describe("saving a long web page", () => {
       userId: at.owner,
       externalSubject: `saved-page:${at.owner}`,
     };
-    await catalog.library.deleteQuote(actor, at.project, at.itemId!, 1);
+    await catalog.library.deleteItem(actor, at.project, at.itemId!, 1);
     const url = `${at.base}/saved-pages/${page.id}`;
     expect((await get(at.owner, url)).json()).toEqual(page);
     expect((await get(at.owner, `${url}/words`)).statusCode).toBe(200);
@@ -576,6 +682,13 @@ describe("saving a long web page", () => {
       const busy = await send();
       expect(busy.status).toBe(429);
       expect(busy.headers.get("retry-after")).toBe("5");
+      const browserBusy = await app.inject({
+        method: "POST",
+        url: at.saveUrl,
+        headers: auth(at.owner),
+        payload: {},
+      });
+      expect(browserBusy.statusCode, browserBusy.body).toBe(429);
       expect(admit).toHaveBeenCalledTimes(1);
       leaving.abort();
       expect(await left).toBe("left");

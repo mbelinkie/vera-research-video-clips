@@ -233,7 +233,7 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/research-catalog.spec.ts — audio saves inherited and explicit-none role snapshots"
+        "tests/e2e/research-catalog.spec.ts — audio preserves legacy role and saves roleless metadata"
       ]
     },
     {
@@ -535,58 +535,10 @@
         {
           "file": "lifted/vera-header-values.ts",
           "text": "control === \"authoring\""
-        }
-      ]
-    },
-    {
-      "id": "header.view-settings",
-      "area": "header",
-      "control": "View settings",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "lifted/vera-header-values.ts",
-          "text": "control === \"view\""
-        }
-      ]
-    },
-    {
-      "id": "home.activity",
-      "area": "home",
-      "control": "Last update, Authoring column and New since you last opened",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/306",
-      "sites": [
-        {
-          "file": "lifted/vera-home-values.ts",
-          "text": "Coming later"
         },
         {
-          "file": "research-account-pages.tsx",
-          "text": "Coming later"
-        }
-      ]
-    },
-    {
-      "id": "source-article.show-images",
-      "area": "source-article",
-      "control": "Show images",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "web-page-body.tsx",
-          "text": "Coming later"
-        }
-      ]
-    },
-    {
-      "id": "source-failed.read-again",
-      "area": "source-failed",
-      "control": "Try reading it again",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "lifted/web-page-failed-values.ts",
-          "text": "No same-source extraction retry is available."
+          "file": "lifted/vera-home-values.ts",
+          "text": "not available yet"
         }
       ]
     },
@@ -598,7 +550,7 @@
       "sites": [
         {
           "file": "page-picture-workspace.tsx",
-          "text": "Editing text regions is not available yet."
+          "text": "Text regions cannot be edited with Draw box."
         }
       ]
     },
@@ -627,38 +579,6 @@
         {
           "file": "library-web-export-panel.tsx",
           "text": "desktopUnavailable: true"
-        }
-      ]
-    },
-    {
-      "id": "library-detail.delete",
-      "area": "library-detail",
-      "control": "⋯ menu: Delete…, for a clip, still or audio item",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1058",
-      "sites": [
-        {
-          "file": "lifted/library-view-values.ts",
-          "text": "Deleting this item type is not supported."
-        }
-      ]
-    },
-    {
-      "id": "library-detail.export-destination",
-      "area": "library-detail",
-      "control": "Export on Desktop: Change…, beside the destination",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1059",
-      "sites": [
-        {
-          "file": "lifted/library-detail-values.ts",
-          "text": "The local export location is configured outside this sheet."
-        },
-        {
-          "file": "library-detail-export.tsx",
-          "text": "Destination is configured outside this sheet."
-        },
-        {
-          "file": "lifted/library-detail-values.ts",
-          "text": "exDestDisabled: true"
         }
       ]
     },
@@ -923,6 +843,22 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"presets\", \"Render presets\""
+        }
+      ]
+    },
+    {
+      "id": "source-pdf.recognize-text",
+      "area": "source-pdf",
+      "control": "Recognize text",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1005",
+      "sites": [
+        {
+          "file": "pdf-reader-controls.tsx",
+          "text": "aria-disabled=\"true\""
+        },
+        {
+          "file": "pdf-reader-controls.tsx",
+          "text": "Not available yet"
         }
       ]
     }

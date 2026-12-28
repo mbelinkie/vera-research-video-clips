@@ -1,0 +1,846 @@
+{
+  "sha": "f8a984c916a7a0bc4ca823296b7165a9473afe10",
+  "uncommitted": "",
+  "rows": [
+    {
+      "group": "video-web-producer",
+      "row": "← Sources, focus returns to the row",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "← Sources, focus returns to the row",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "← Sources, focus returns to the row",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Why this?: show, Escape, Cancel",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "← Sources, focus returns to the row",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Why this?: show, Escape, Cancel",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Why this?: show, Escape, Cancel",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Why this?: show, Escape, Cancel",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Why this?: edit, save, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Why this?: edit, save, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Why this?: edit, save, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Search, Next, Previous, Enter, no match, Escape",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Keyword chips step through every mention",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Click a word: it plays from there",
+      "size": "1280x800",
+      "observed": "0:22.6 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Why this?: edit, save, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Search, Next, Previous, Enter, no match, Escape",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Search, Next, Previous, Enter, no match, Escape",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Keyword chips step through every mention",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Keyword chips step through every mention",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Click a word: it plays from there",
+      "size": "1280x800",
+      "observed": "0:22.6 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Click a word: it plays from there",
+      "size": "1280x800",
+      "observed": "0:22.6 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Search, Next, Previous, Enter, no match, Escape",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Keyword chips step through every mention",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Click a word: it plays from there",
+      "size": "1280x800",
+      "observed": "0:22.6 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Play, Pause, and seek by key and by pointer",
+      "size": "1280x800",
+      "observed": "middle 7:11.0 of 14:22, paused 7:11.1 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Mute and volume",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Play, Pause, and seek by key and by pointer",
+      "size": "1280x800",
+      "observed": "middle 7:11.0 of 14:22, paused 7:11.2 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Play, Pause, and seek by key and by pointer",
+      "size": "1280x800",
+      "observed": "middle 7:11.0 of 14:22, paused 7:11.3 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Play, Pause, and seek by key and by pointer",
+      "size": "1280x800",
+      "observed": "middle 7:11.0 of 14:22, paused 7:11.3 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Mute and volume",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Mute and volume",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Moments: jump, cue, Start clip here",
+      "size": "1280x800",
+      "observed": "cued to 1:43.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Mute and volume",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Moments: jump, cue, Start clip here",
+      "size": "1280x800",
+      "observed": "cued to 1:43.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Moments: jump, cue, Start clip here",
+      "size": "1280x800",
+      "observed": "cued to 1:43.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Select words with the mouse",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Select words with the keyboard, Escape clears",
+      "size": "1280x800",
+      "observed": "2:10.4 – 2:11.9",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Moments: jump, cue, Start clip here",
+      "size": "1280x800",
+      "observed": "cued to 1:43.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Select words with the mouse",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Select words with the mouse",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Select words with the keyboard, Escape clears",
+      "size": "1280x800",
+      "observed": "2:10.4 – 2:11.9",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Select words with the keyboard, Escape clears",
+      "size": "1280x800",
+      "observed": "2:10.4 – 2:11.9",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Select words with the mouse",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Select words with the keyboard, Escape clears",
+      "size": "1280x800",
+      "observed": "2:10.4 – 2:11.9",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "In and Out, steppers, typed times, a bad time",
+      "size": "1280x800",
+      "observed": "stepped to 1:39.6 – 1:51.0",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "In and Out, steppers, typed times, a bad time",
+      "size": "1280x800",
+      "observed": "stepped to 1:39.6 – 1:51.0",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "In and Out, steppers, typed times, a bad time",
+      "size": "1280x800",
+      "observed": "stepped to 1:39.6 – 1:51.0",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Preview plays In to Out and stops",
+      "size": "1280x800",
+      "observed": "stopped at 1:52.5 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Preview plays In to Out and stops",
+      "size": "1280x800",
+      "observed": "stopped at 1:52.5 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Preview plays In to Out and stops",
+      "size": "1280x800",
+      "observed": "stopped at 1:52.5 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "In and Out, steppers, typed times, a bad time",
+      "size": "1280x800",
+      "observed": "stepped to 1:39.6 – 1:51.0",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Preview plays In to Out and stops",
+      "size": "1280x800",
+      "observed": "stopped at 1:52.5 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Speech status: each option asks for what it needs",
+      "size": "1280x800",
+      "observed": "Speech: asks for a description, log off; No speech (attest): asks for a description, log off; Transcript unavailable: asks for a description, log off; Speech with its transcript attached: log on",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Speech status: each option asks for what it needs",
+      "size": "1280x800",
+      "observed": "Speech: asks for a description, log off; No speech (attest): asks for a description, log off; Transcript unavailable: asks for a description, log off; Speech with its transcript attached: log on",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Speech status: each option asks for what it needs",
+      "size": "1280x800",
+      "observed": "Speech: asks for a description, log off; No speech (attest): asks for a description, log off; Transcript unavailable: asks for a description, log off; Speech with its transcript attached: log on",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Log a clip with no speech, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Copy with citation",
+      "size": "1280x800",
+      "observed": "“Plant early, plant on the west side of the street,” 2:07.0 – 2:10.8 Cooling cities with reflective roofs: what four blocks of street measurements taught us about canopy, pavement and cooling-center hours. YouTube, https://www.youtube.com/watch?v=Rf7pT2vNc8E&t=127",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Log a clip with no speech, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Log a clip with no speech, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Copy with citation",
+      "size": "1280x800",
+      "observed": "“Plant early, plant on the west side of the street,” 2:07.0 – 2:10.8 Cooling cities with reflective roofs: what four blocks of street measurements taught us about canopy, pavement and cooling-center hours. YouTube, https://www.youtube.com/watch?v=Rf7pT2vNc8E&t=127",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Copy with citation",
+      "size": "1280x800",
+      "observed": "“Plant early, plant on the west side of the street,” 2:07.0 – 2:10.8 Cooling cities with reflective roofs: what four blocks of street measurements taught us about canopy, pavement and cooling-center hours. YouTube, https://www.youtube.com/watch?v=Rf7pT2vNc8E&t=127",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Topics, Context, Log clip",
+      "size": "1280x800",
+      "observed": "logged 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Logged clip: plays its range, stops at Out",
+      "size": "1280x800",
+      "observed": "started at 2:07.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "C logs the clip from the transcript",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "After logging, View in Library is offered",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Topics, Context, Log clip",
+      "size": "1280x800",
+      "observed": "logged 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Topics, Context, Log clip",
+      "size": "1280x800",
+      "observed": "logged 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Logged clip: plays its range, stops at Out",
+      "size": "1280x800",
+      "observed": "started at 2:07.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Logged clip: plays its range, stops at Out",
+      "size": "1280x800",
+      "observed": "started at 2:07.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "C logs the clip from the transcript",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "After logging, View in Library is offered",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "C logs the clip from the transcript",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "After logging, View in Library is offered",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Speech status: each option asks for what it needs",
+      "size": "1280x800",
+      "observed": "Speech: asks for a description, log off; No speech (attest): asks for a description, log off; Transcript unavailable: asks for a description, log off; Speech with its transcript attached: log on",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Comments: post, Escape, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Comments: post, Escape, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Comments: post, Escape, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Reload, reopen from Library: the exact range",
+      "size": "1280x800",
+      "observed": "stored 127000–130800 ms, Library 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "Library's Open source goes to the clip's range",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-producer",
+      "row": "No page errors",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Reload, reopen from Library: the exact range",
+      "size": "1280x800",
+      "observed": "stored 127000–130800 ms, Library 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Reload, reopen from Library: the exact range",
+      "size": "1280x800",
+      "observed": "stored 127000–130800 ms, Library 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "Library's Open source goes to the clip's range",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-researcher",
+      "row": "No page errors",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "Library's Open source goes to the clip's range",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-web-editor",
+      "row": "No page errors",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Log a clip with no speech, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Copy with citation",
+      "size": "1280x800",
+      "observed": "“Plant early, plant on the west side of the street,” 2:07.0 – 2:10.8 Cooling cities with reflective roofs: what four blocks of street measurements taught us about canopy, pavement and cooling-center hours. YouTube, https://www.youtube.com/watch?v=Rf7pT2vNc8E&t=127",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Topics, Context, Log clip",
+      "size": "1280x800",
+      "observed": "logged 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Logged clip: plays its range, stops at Out",
+      "size": "1280x800",
+      "observed": "started at 2:07.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "C logs the clip from the transcript",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "After logging, View in Library is offered",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Comments: post, Escape, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Reload, reopen from Library: the exact range",
+      "size": "1280x800",
+      "observed": "stored 127000–130800 ms, Library 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "Library's Open source goes to the clip's range",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-producer",
+      "row": "No page errors",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "← Sources, focus returns to the row",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Why this?: show, Escape, Cancel",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Why this?: edit, save, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Search, Next, Previous, Enter, no match, Escape",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Keyword chips step through every mention",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Click a word: it plays from there",
+      "size": "1280x800",
+      "observed": "0:22.6 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Play, Pause, and seek by key and by pointer",
+      "size": "1280x800",
+      "observed": "middle 7:11.0 of 14:22, paused 7:11.4 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Mute and volume",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Moments: jump, cue, Start clip here",
+      "size": "1280x800",
+      "observed": "cued to 1:43.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Select words with the mouse",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Select words with the keyboard, Escape clears",
+      "size": "1280x800",
+      "observed": "2:10.4 – 2:11.9",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "In and Out, steppers, typed times, a bad time",
+      "size": "1280x800",
+      "observed": "stepped to 1:39.6 – 1:51.0",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Preview plays In to Out and stops",
+      "size": "1280x800",
+      "observed": "stopped at 1:52.5 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Speech status: each option asks for what it needs",
+      "size": "1280x800",
+      "observed": "Speech: asks for a description, log off; No speech (attest): asks for a description, log off; Transcript unavailable: asks for a description, log off; Speech with its transcript attached: log on",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Log a clip with no speech, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Copy with citation",
+      "size": "1280x800",
+      "observed": "“Plant early, plant on the west side of the street,” 2:07.0 – 2:10.8 Cooling cities with reflective roofs: what four blocks of street measurements taught us about canopy, pavement and cooling-center hours. YouTube, https://www.youtube.com/watch?v=Rf7pT2vNc8E&t=127",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Topics, Context, Log clip",
+      "size": "1280x800",
+      "observed": "logged 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Logged clip: plays its range, stops at Out",
+      "size": "1280x800",
+      "observed": "started at 2:07.0 of 14:22",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "C logs the clip from the transcript",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "After logging, View in Library is offered",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Comments: post, Escape, reload",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Reload, reopen from Library: the exact range",
+      "size": "1280x800",
+      "observed": "stored 127000–130800 ms, Library 2:07.0 – 2:10.8",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "Library's Open source goes to the clip's range",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    },
+    {
+      "group": "video-desktop-editor",
+      "row": "No page errors",
+      "size": "1280x800",
+      "observed": "as expected",
+      "result": "PASS"
+    }
+  ]
+}

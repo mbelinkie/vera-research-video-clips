@@ -7,6 +7,9 @@ import {
   PdfFileImportSchema,
   PdfPageNumberSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfCropRequestSchema,
+  PdfPreparationActionSchema,
   PdfUrlImportSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -18,6 +21,7 @@ import {
   SystemDnsResolver,
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
+import { publishKeptStill } from "./still-import.ts";
 import { mediaSlots } from "./usage-control.ts";
 import { downloadSlots } from "./usage-limits.ts";
 
@@ -136,18 +140,125 @@ async function readUpload(request: FastifyRequest) {
   };
 }
 
+export function createPdfImporter({
+  catalog,
+  publicPdfReader,
+  pdfProcessor: processor = pdfProcessor,
+}: CloudApiDependencies) {
+  const readPublicPdf = publicPdfReader ?? createPublicPdfReader();
+  const enterSlot = mediaSlots();
+  async function publish(
+    actor: AuthenticatedActor,
+    projectId: string,
+    {
+      title,
+      idempotencyKey,
+      bytes,
+      url,
+      reuseUrl = false,
+      topics = [],
+    }: {
+      title?: string;
+      idempotencyKey: string;
+      bytes: Uint8Array;
+      url?: string;
+      reuseUrl?: boolean;
+      topics?: readonly string[];
+    },
+  ) {
+    if (bytes.byteLength > MaxPdfBytes)
+      throw new PdfRequestError(413, "The PDF exceeds the 20 MiB limit.");
+    if (Buffer.from(bytes.subarray(0, 5)).toString("ascii") !== "%PDF-")
+      throw new PdfRequestError(422, "Choose a valid PDF file.");
+    const pageCount = PdfPageNumberSchema.parse(
+      await processor.validate(bytes),
+    );
+    if (url !== undefined)
+      return catalog.library.publishPdfUrl(
+        actor,
+        projectId,
+        url,
+        idempotencyKey,
+        pageCount,
+        bytes,
+        reuseUrl,
+        topics,
+      );
+    const source = CreateSourceRequestSchema.parse({
+      kind: "pdf",
+      idempotencyKey,
+      bibliography: {
+        ...(title ? { title: { value: title, state: "automatic" } } : {}),
+      },
+      details: { pageCount },
+    });
+    return {
+      source: await catalog.library.publishPdf(
+        actor,
+        projectId,
+        source,
+        pageCount,
+        bytes,
+      ),
+      disposition: "created" as const,
+    };
+  }
+
+  async function fromUrl(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: unknown,
+    reuseUrl = false,
+    topics: readonly string[] = [],
+  ) {
+    const { url, idempotencyKey } = PdfUrlImportSchema.parse(input);
+    const address = new URL(url);
+    if (address.username || address.password)
+      throw new PdfRequestError(
+        400,
+        "Use a public PDF URL without credentials.",
+      );
+    address.hash = "";
+    const existing = reuseUrl
+      ? await catalog.library.reusePdfUrl(
+          actor,
+          projectId,
+          address.href,
+          idempotencyKey,
+          topics,
+        )
+      : await catalog.library.replayPdfUrlImport(
+          actor,
+          projectId,
+          address.href,
+          idempotencyKey,
+        );
+    if (existing) return existing;
+    const bytes = await readPublicPdf(address.href, actor.userId);
+    return publish(actor, projectId, {
+      url: address.href,
+      idempotencyKey,
+      bytes,
+      reuseUrl,
+      topics,
+    });
+  }
+  return { publish, fromUrl, enterSlot };
+}
+
+export type PdfImporter = ReturnType<typeof createPdfImporter>;
+
 export function registerPdfRoutes(
   app: FastifyInstance,
   {
     catalog,
     authenticate,
-    publicPdfReader,
     pdfProcessor: processor = pdfProcessor,
   }: CloudApiDependencies,
+  importer: PdfImporter,
 ) {
-  const readPublicPdf = publicPdfReader ?? createPublicPdfReader();
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
-  const enterSlot = mediaSlots();
+  const { enterSlot } = importer;
   function finish(request: FastifyRequest) {
     writes.delete(request);
   }
@@ -183,69 +294,92 @@ export function registerPdfRoutes(
     return actor;
   }
 
-  async function publish(
-    request: FastifyRequest,
-    {
-      title,
-      idempotencyKey,
-      bytes,
-      url,
-    }: {
-      title?: string;
-      idempotencyKey: string;
-      bytes: Uint8Array;
-      url?: string;
-    },
-  ) {
-    const { projectId } = ProjectParams.parse(request.params);
-    const actor = writer(request);
-    if (bytes.byteLength > MaxPdfBytes)
-      throw new PdfRequestError(413, "The PDF exceeds the 20 MiB limit.");
-    if (Buffer.from(bytes.subarray(0, 5)).toString("ascii") !== "%PDF-")
-      throw new PdfRequestError(422, "Choose a valid PDF file.");
-    const pageCount = PdfPageNumberSchema.parse(
-      await processor.validate(bytes),
-    );
-    const source = CreateSourceRequestSchema.parse({
-      kind: "pdf",
-      idempotencyKey,
-      bibliography: {
-        ...(title ? { title: { value: title, state: "automatic" } } : {}),
-        ...(url ? { url: { value: url, state: "automatic" } } : {}),
-      },
-      details: { pageCount },
-    });
-    return catalog.library.publishPdf(
-      actor,
-      projectId,
-      source,
-      pageCount,
-      bytes,
-    );
-  }
-
   app.post(
     base + "/from-file",
     { bodyLimit: MaxPdfUploadBytes },
-    async (request, reply) =>
-      reply.code(201).send(await publish(request, await readUpload(request))),
+    async (request, reply) => {
+      const { projectId } = ProjectParams.parse(request.params);
+      const { source } = await importer.publish(
+        writer(request),
+        projectId,
+        await readUpload(request),
+      );
+      return reply.code(201).send(source);
+    },
   );
 
   app.post(base + "/from-url", async (request, reply) => {
-    const { url, idempotencyKey } = PdfUrlImportSchema.parse(request.body);
-    const address = new URL(url);
-    if (address.username || address.password)
-      throw new PdfRequestError(
-        400,
-        "Use a public PDF URL without credentials.",
+    const { projectId } = ProjectParams.parse(request.params);
+    const { source } = await importer.fromUrl(
+      writer(request),
+      projectId,
+      request.body,
+    );
+    return reply.code(201).send(source);
+  });
+
+  app.get(base + "/:sourceId/preparation", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfPreparation(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.post(
+    base + "/:sourceId/pages/:page/preparation",
+    async (request, reply) => {
+      const { projectId, sourceId, page } = PageParams.parse(request.params);
+      return reply.send(
+        await catalog.library.changePdfPreparation(
+          writer(request),
+          projectId,
+          sourceId,
+          page,
+          PdfPreparationActionSchema.parse(request.body),
+        ),
       );
-    address.hash = "";
-    const bytes = await readPublicPdf(address.href, writer(request).userId);
+    },
+  );
+
+  app.post(base + "/:sourceId/remove-unused", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.removeUnusedPdf(
+        writer(request),
+        projectId,
+        sourceId,
+        request.body,
+      ),
+    );
+  });
+
+  app.get(base + "/:sourceId/quote-pages", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfQuotePageSummary(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.get(base + "/:sourceId/thumbnail", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const thumbnail = await catalog.library.getPdfThumbnail(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
     return reply
-      .code(201)
-      .send(
-        await publish(request, { url: address.href, idempotencyKey, bytes }),
-      );
+      .type(thumbnail.contentType)
+      .header("etag", `"${thumbnail.sha256}"`)
+      .header("x-content-type-options", "nosniff")
+      .send(thumbnail.bytes);
   });
 
   app.get(base + "/:sourceId/document", async (request, reply) => {
@@ -275,6 +409,54 @@ export function registerPdfRoutes(
         : undefined,
     );
     return reply.code(201).send(quote);
+  });
+
+  app.post(base + "/:sourceId/typed-quotes", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const quote = await catalog.library.capturePdfQuote(
+      writer(request),
+      projectId,
+      sourceId,
+      PdfTypedQuoteRequestSchema.parse(request.body),
+      (bytes, page) => processor.renderPage(bytes, page),
+      processor.inspectPage
+        ? (bytes, page) => processor.inspectPage!(bytes, page)
+        : undefined,
+    );
+    return reply.code(201).send(quote);
+  });
+
+  app.post(base + "/:sourceId/stills", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const { page, documentSha256, crop, ...metadata } =
+      PdfCropRequestSchema.parse(request.body);
+    const actor = writer(request);
+    const kept = await catalog.library.preparePdfCropPage(
+      actor,
+      projectId,
+      sourceId,
+      page,
+      documentSha256,
+      (bytes, n) => processor.renderPage(bytes, n),
+      processor.inspectPage
+        ? (bytes, n) => processor.inspectPage!(bytes, n)
+        : undefined,
+    );
+    const still = await publishKeptStill(
+      catalog,
+      actor,
+      projectId,
+      metadata,
+      Buffer.from(kept.bytes),
+      {
+        kind: "pdf_page_crop",
+        crop,
+        pdfPage: { page, documentSha256 },
+      },
+      sourceId,
+      kept,
+    );
+    return reply.code(201).send(still);
   });
 
   // Discover a pin from an explicitly selected native PDF quote. This does

@@ -144,8 +144,17 @@ export const AudioRoleSchema = z.enum([
   "music",
   "speech",
 ]);
+export const WebPageArticleImageSchema = z.strictObject({
+  url: WebUrlSchema,
+  caption: TextSchema.max(500),
+  after: z.number().int().min(0).max(100_000),
+});
 export const WebPageExtractionSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("ready"), text: ExcerptSchema }),
+  z.strictObject({
+    status: z.literal("ready"),
+    text: ExcerptSchema,
+    images: z.array(WebPageArticleImageSchema).max(8).optional(),
+  }),
   z.strictObject({
     status: z.literal("failed"),
     reason: z.enum([
@@ -159,6 +168,9 @@ export const WebPageExtractionSchema = z.discriminatedUnion("status", [
   }),
 ]);
 export type WebPageExtraction = z.infer<typeof WebPageExtractionSchema>;
+export const RetryWebPageRequestSchema = z.strictObject({
+  expectedVersion: VersionSchema,
+});
 
 export const webPageExtractionMessages = {
   blocked:
@@ -336,6 +348,8 @@ export const LibrarySourceSchema = z
     addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
+    /** Topics on the source itself, independent of logged items. */
+    topics: TopicsSchema.optional(),
     /** Returned only on opted-in list reads; [] means no logged items. */
     loggedCounts: SourceLoggedCountsSchema.optional(),
   })
@@ -460,6 +474,30 @@ export const MaxSpeechWavBytes =
   44 + (MaxAudioDurationMs / 1000) * 16_000 * 2 + 1024 * 1024;
 export const AudioPreviewLimitMs = 15_000;
 export const AudioPeakCount = 256;
+/** One byte per peak: at most 0.11 s of a 30-minute sound per point. */
+export const AudioWaveformDetailCount = 16_384;
+/**
+ * Fine waveform peaks, stored and served beside the manifest. The manifest is a
+ * strict shape that installed apps already parse, so it keeps its 256 peaks.
+ */
+export const AudioWaveformDetailSchema = z
+  .base64()
+  .length(Math.ceil(AudioWaveformDetailCount / 3) * 4);
+export const AudioWaveformSchema = z.object({
+  detail: AudioWaveformDetailSchema.nullable(),
+});
+/** Expects AudioWaveformDetailCount peaks from 0 to 1. */
+export function encodeAudioWaveformDetail(peaks: readonly number[]) {
+  let bytes = "";
+  for (const peak of peaks)
+    bytes += String.fromCharCode(
+      Math.round(Math.min(1, Math.max(0, peak || 0)) * 255),
+    );
+  return AudioWaveformDetailSchema.parse(btoa(bytes));
+}
+export function decodeAudioWaveformDetail(detail: string) {
+  return Array.from(atob(detail), (byte) => byte.charCodeAt(0) / 255);
+}
 
 const AudioChecksumSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const AudioAnalysisSchema = z.strictObject({
@@ -477,6 +515,8 @@ export const AudioFileImportSchema = AudioAnalysisSchema.extend({
   originalSha256: AudioChecksumSchema,
   localFile: LocalFileDetailsSchema.optional(),
   previewBase64: z.base64().max(321_000),
+  // Absent from apps installed before the Sound screen drew fine detail.
+  waveformDetail: AudioWaveformDetailSchema.optional(),
 });
 export const AudioUrlImportSchema = z.strictObject({
   ...AudioImportFields,
@@ -559,17 +599,43 @@ export const StillAssetManifestSchema = z.strictObject({
     display: StillAssetSchema,
     thumbnail: StillAssetSchema,
   }),
-  provenance: z.strictObject({
-    kind: z.enum(["url", "file", "page_picture", "still_crop"]),
-    sourceUrl: StillProvenanceUrlSchema.optional(),
-    resolvedUrl: StillProvenanceUrlSchema.optional(),
-    pageUrl: StillProvenanceUrlSchema.optional(),
-    altText: TextSchema.max(2000).optional(),
-    parentItemId: IdSchema.optional(),
-    capturePicture: StillCapturePictureSchema.optional(),
-    crop: StillCropSchema.optional(),
-    inputSha256: Sha256Schema,
-  }),
+  provenance: z
+    .strictObject({
+      kind: z.enum([
+        "url",
+        "file",
+        "page_picture",
+        "still_crop",
+        "pdf_page_crop",
+      ]),
+      sourceUrl: StillProvenanceUrlSchema.optional(),
+      resolvedUrl: StillProvenanceUrlSchema.optional(),
+      pageUrl: StillProvenanceUrlSchema.optional(),
+      altText: TextSchema.max(2000).optional(),
+      parentItemId: IdSchema.optional(),
+      capturePicture: StillCapturePictureSchema.optional(),
+      pdfPage: z
+        .strictObject({
+          page: z.number().int().min(1).max(1000),
+          documentSha256: Sha256Schema,
+        })
+        .optional(),
+      crop: StillCropSchema.optional(),
+      inputSha256: Sha256Schema,
+    })
+    .refine(
+      (p) =>
+        p.kind === "pdf_page_crop"
+          ? !!p.pdfPage &&
+            !!p.crop &&
+            !p.capturePicture &&
+            !p.parentItemId &&
+            !p.sourceUrl &&
+            !p.resolvedUrl &&
+            !p.pageUrl
+          : !p.pdfPage,
+      "PDF crop provenance must name its retained page.",
+    ),
 });
 export type StillUpload = z.infer<typeof StillUploadSchema>;
 export type StillContent = z.infer<typeof StillContentSchema>;
@@ -675,6 +741,12 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
     ...ItemReadFields,
     content: QuoteContentSchema.extend({
       latestDisplayText: DisplayTextSchema.optional(),
+      pdfTypedPage: z
+        .strictObject({
+          page: z.number().int().min(1).max(1000),
+          label: TextSchema.max(256).nullable(),
+        })
+        .optional(),
     }),
   }),
   StillItemSchema.extend(ItemReadFields),
@@ -901,7 +973,11 @@ const webCapture = {
   top: CapturePicture.optional(),
   passage: CapturePicture.optional(),
 };
-const PageCapture = z.strictObject({ kind: z.literal("page"), ...webCapture });
+const PageCapture = z.strictObject({
+  kind: z.literal("page"),
+  ...webCapture,
+  topics: TopicsSchema.optional(),
+});
 const QuoteCapture = z
   .strictObject({
     kind: z.literal("quote"),
@@ -925,6 +1001,7 @@ const AudioCapture = z.strictObject({
   ...captureAction,
   pageUrl: CaptureUrl,
   title: TitleSchema.optional(),
+  topics: TopicsSchema.optional(),
 });
 export const ExtensionCaptureRequestSchema = z.discriminatedUnion("kind", [
   PageCapture,
@@ -941,12 +1018,14 @@ export type SourceDisposition = z.infer<typeof SourceDispositionSchema>;
 export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("general"),
+    topics: TopicsSchema.optional(),
     reason: TextSchema.trim().max(200).optional(),
     expectedReasonVersion: z.int().nonnegative().optional(),
   }),
   z
     .strictObject({
       kind: z.literal("author-reason"),
+      topics: TopicsSchema.optional(),
       reason: TextSchema.trim().max(200).optional(),
       expectedReasonVersion: z.int().nonnegative().optional(),
     })
@@ -957,6 +1036,7 @@ export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
     ),
   z.strictObject({
     kind: z.literal("moment"),
+    topics: TopicsSchema.optional(),
     timecodeMs: z.int().nonnegative(),
     note: TextSchema.trim().max(2000).default(""),
   }),
@@ -1009,6 +1089,7 @@ export const YouTubeSourceDetailsSchema = z.strictObject({
       id: IdSchema,
       timecodeMs: z.int().nonnegative(),
       note: TextSchema.min(1).max(2000).nullable(),
+      topics: TopicsSchema.optional(),
       authorId: IdSchema,
       authorName: z.string(),
       createdAt: TimestampSchema,
@@ -1028,6 +1109,7 @@ export const ExtensionDraftSchema = z.discriminatedUnion("kind", [
     title: TitleSchema,
     altText: TextSchema.max(2000).optional(),
     credit: BibliographyFields.credit.shape.value.optional(),
+    topics: TopicsSchema.optional(),
     data: encodedBytes(20 * 1024 * 1024),
     mimeType: StillImageMimeSchema,
   }),

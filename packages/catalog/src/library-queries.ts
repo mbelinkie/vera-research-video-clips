@@ -46,6 +46,9 @@ function mapSource(row: DbRow) {
         : new Date(row.added_at as string | Date).toISOString(),
     addedBy: row.added_by ?? null,
     hidden: row.hidden === true,
+    ...(Array.isArray(row.source_topics) && row.source_topics.length
+      ? { topics: row.source_topics }
+      : {}),
     ...(row.logged_counts === undefined
       ? {}
       : { loggedCounts: row.logged_counts }),
@@ -98,6 +101,13 @@ async function withPageContent(
     : row;
 }
 
+const sourceTopics = `ARRAY(
+  SELECT t.name FROM library_source_topics st
+  JOIN clip_tags t ON (t.project_id,t.id)=(st.project_id,st.tag_id)
+  WHERE st.project_id=s.project_id AND st.source_id=s.id
+  ORDER BY t.normalized_name,t.id
+)`;
+
 export async function readLibrarySource(
   db: LibraryQueryDatabase,
   projectId: string,
@@ -106,7 +116,7 @@ export async function readLibrarySource(
   const {
     rows: [row],
   } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+    `SELECT s.*, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1 AND s.id = $2`,
@@ -167,7 +177,7 @@ export async function listLibrarySources(
 }
 
 function sourcePageSql(fields: string) {
-  return `SELECT ${fields}, record.recent_sort_at AS added_at, record.added_by,
+  return `SELECT ${fields}, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1
@@ -179,6 +189,15 @@ function sourcePageSql(fields: string) {
          JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
          WHERE i.project_id = s.project_id AND i.source_id = s.id
            AND t.normalized_name = $3
+         UNION ALL
+         SELECT 1 FROM library_source_topics st
+         JOIN clip_tags t ON (t.project_id,t.id)=(st.project_id,st.tag_id)
+         WHERE st.project_id=s.project_id AND st.source_id=s.id AND t.normalized_name=$3
+         UNION ALL
+         SELECT 1 FROM youtube_source_moments m
+         JOIN youtube_source_moment_topics mt ON (mt.project_id,mt.moment_id)=(m.project_id,m.id)
+         JOIN clip_tags t ON (t.project_id,t.id)=(mt.project_id,mt.tag_id)
+         WHERE m.project_id=s.project_id AND m.source_id=s.id AND t.normalized_name=$3
        ))
        AND ($4::text IS NULL OR ${sourceTextMatches})
        AND ($8::text IS NULL

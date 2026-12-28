@@ -167,6 +167,8 @@ import {
   ProjectGovernanceEventSchema,
   ProjectSummarySchema,
   ProjectSchema,
+  RenameProjectRequestSchema,
+  UpdateProjectDescriptionRequestSchema,
   TranscriptSelectionSchema,
   TranscriptTokenSchema,
   RemoveProjectMemberRequestSchema,
@@ -3782,7 +3784,10 @@ describe("shared contracts", () => {
         handle: "@Case_Equivalent",
       }),
     ).toEqual({ displayName: "Researcher", handle: "case_equivalent" });
-    for (const handle of ["ab", "1researcher", "research-er", "a".repeat(33)]) {
+    for (const handle of ["ab", "1researcher", "jordan.okafor", "_a", ".a"]) {
+      expect(UserHandleSchema.parse(handle)).toBe(handle);
+    }
+    for (const handle of ["a", "a..b", "research-er", "a".repeat(33)]) {
       expect(UserHandleSchema.safeParse(handle).success).toBe(false);
     }
   });
@@ -3806,6 +3811,38 @@ describe("shared contracts", () => {
     ]) {
       expect(CreateProjectRequestSchema.safeParse(project).success).toBe(false);
     }
+  });
+
+  it("measures trimmed project names and descriptions in UTF-16 units", () => {
+    const name = "😀".repeat(80);
+    const description = "😀".repeat(1_000);
+    const version = { expectedVersion: 1, idempotencyKey: "project-update" };
+
+    expect(
+      CreateProjectRequestSchema.parse({
+        name: ` ${name} `,
+        description: ` ${description} `,
+      }),
+    ).toMatchObject({ name, description });
+    expect(
+      CreateProjectRequestSchema.safeParse({ name: name + "a" }).success,
+    ).toBe(false);
+    expect(
+      RenameProjectRequestSchema.safeParse({ ...version, name: name + "a" })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateProjectRequestSchema.safeParse({
+        name,
+        description: description + "a",
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateProjectDescriptionRequestSchema.safeParse({
+        ...version,
+        description: description + "a",
+      }).success,
+    ).toBe(false);
   });
 
   it("closes stored and assignable role contracts without opening legacy direct grants", () => {
@@ -4068,7 +4105,7 @@ describe("shared contracts", () => {
       { displayName: undefined },
       { displayName: " " },
       { displayName: "x".repeat(161) },
-      { handle: "ab" },
+      { handle: "a" },
       { handle: "a".repeat(34) },
       { handle: "bad-name" },
       { handle: null },
@@ -4357,6 +4394,13 @@ describe("shared contracts", () => {
       priority: "normal",
     });
     expect(request.sourcePolicy).toBeUndefined();
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse({
+        name: "Reviewed default",
+        inputs,
+        reviewedSourcePolicy: "force-generate",
+      }),
+    ).toMatchObject({ reviewedSourcePolicy: "force-generate" });
     expect(
       BatchPreflightRequestSchema.parse({ inputs }).sourcePolicy,
     ).toBeUndefined();

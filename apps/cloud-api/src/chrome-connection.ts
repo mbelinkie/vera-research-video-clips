@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   ExtensionDraftSchema,
+  TopicsSchema,
   StillUploadSchema,
   SavedPageMaxRequestBytes,
   type AuthenticatedActor,
@@ -13,11 +14,11 @@ import {
   type CloudApiDependencies,
 } from "./app.ts";
 import { accessIdentity } from "./cloudflare-access.ts";
-import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
 import { publishKeptStill } from "./still-import.ts";
-import { ingestChromeCapture } from "./extension-capture.ts";
+import { ingestChromeCapture, type CaptureSlots } from "./extension-capture.ts";
+import { extensionAudioLoader } from "./audio-import.ts";
 import { saveChromePage } from "./saved-pages.ts";
+import type { PdfImporter } from "./pdf-import.ts";
 
 const originPattern = /^chrome-extension:\/\/[a-p]{32}$/u;
 const hexKey = z.string().regex(/^[0-9a-f]{64}$/u);
@@ -44,8 +45,11 @@ function fail(statusCode: number, message: string): never {
 export function registerChromeConnection(
   app: FastifyInstance,
   deps: CloudApiDependencies,
+  slots: CaptureSlots,
+  pdfImporter: PdfImporter,
 ) {
   const { catalog } = deps;
+  const loadAudio = extensionAudioLoader(deps);
   const pending = new Map<
     string,
     {
@@ -152,6 +156,21 @@ export function registerChromeConnection(
           fail(401, "This connection has expired or was disconnected.");
         return { actor, digest };
       }
+      gateway.post("/connection-info", async (request) => {
+        const { actor, digest } = await authenticate(request);
+        const info = await catalog.chromeConnectionInfo(
+          actor,
+          String(request.headers.origin),
+          digest,
+        );
+        if (!info)
+          fail(401, "This connection has expired or was disconnected.");
+        // The menu offers New project only to people who can start one (#944).
+        return {
+          ...info,
+          canStartProjects: await catalog.canStartProjects(actor),
+        };
+      });
       gateway.post("/projects", async (request) => {
         const { actor } = await authenticate(request);
         return (await catalog.listProjects(actor, true)).map(
@@ -184,6 +203,47 @@ export function registerChromeConnection(
           );
         },
       );
+      gateway.post(
+        "/projects/:projectId/capture-source",
+        { bodyLimit: 8 * 1024 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          const { kind, url } = z
+            .strictObject({
+              kind: z.enum(["page", "pdf"]),
+              url: z.url().max(4096),
+            })
+            .parse(request.body);
+          const address = new URL(url);
+          if (
+            !["http:", "https:"].includes(address.protocol) ||
+            address.username ||
+            address.password
+          )
+            fail(400, "Select a public web address.");
+          await catalog.authorizeSourceWrite(actor, projectId);
+          return catalog.library.lookupCaptureSource(
+            actor,
+            projectId,
+            kind,
+            url,
+          );
+        },
+      );
+      gateway.post(
+        "/projects/:projectId/capture-topics",
+        { bodyLimit: 2048 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          const { search } = z
+            .strictObject({ search: z.string().trim().max(80) })
+            .parse(request.body);
+          await catalog.authorizeSourceWrite(actor, projectId);
+          return catalog.library.captureTopics(actor, projectId, search);
+        },
+      );
       gateway.post("/disconnect", async (request) => {
         const { actor, digest } = await authenticate(request);
         await catalog.disconnectChrome(actor, digest);
@@ -195,11 +255,19 @@ export function registerChromeConnection(
         { actor: AuthenticatedActor; projectId: string }
       >();
       const admit =
-        (enterSlot: ReturnType<typeof mediaSlots>) =>
+        (enterSlot: CaptureSlots[keyof CaptureSlots], savingPage = false) =>
         async (request: FastifyRequest, reply: FastifyReply) => {
           const { actor } = await authenticate(request);
           const { projectId } = captureProjectParams.parse(request.params);
           await catalog.authorizeSourceWrite(actor, projectId);
+          if (savingPage) {
+            const { captureId } = savedPageParams.parse(request.params);
+            await catalog.library.requireSavedPageCaptureOwner(
+              actor,
+              projectId,
+              captureId,
+            );
+          }
           // Before the upload is charged: being told to wait costs nothing.
           if (!enterSlot(request, actor.userId, projectId)) {
             reply.header("retry-after", 5);
@@ -212,12 +280,36 @@ export function registerChromeConnection(
           });
           admitted.set(request, { actor, projectId });
         };
+      gateway.post(
+        "/projects/:projectId/pdf",
+        { bodyLimit: 32 * 1024, onRequest: admit(pdfImporter.enterSlot) },
+        async (request, reply) => {
+          const { actor, projectId } = admitted.get(request)!;
+          const { url, requestId, topics } = z
+            .strictObject({
+              url: z.string(),
+              requestId: z.uuid(),
+              topics: TopicsSchema.optional(),
+            })
+            .parse(request.body);
+          const { source, disposition } = await pdfImporter.fromUrl(
+            actor,
+            projectId,
+            { url, idempotencyKey: requestId },
+            true,
+            topics,
+          );
+          return reply
+            .code(disposition === "reused" ? 200 : 201)
+            .send({ sourceId: source.id, sourceDisposition: disposition });
+        },
+      );
       // The long page for a capture this connection already saved (#904).
       gateway.post(
         "/projects/:projectId/captures/:captureId/saved-page",
         {
           bodyLimit: SavedPageMaxRequestBytes,
-          onRequest: admit(mediaSlots(usageLimits.savedPages)),
+          onRequest: admit(slots.savedPage, true),
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
@@ -239,7 +331,7 @@ export function registerChromeConnection(
         "/projects/:projectId/captures",
         {
           bodyLimit: 29 * 1024 * 1024,
-          onRequest: admit(mediaSlots()),
+          onRequest: admit(slots.picture),
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
@@ -260,6 +352,7 @@ export function registerChromeConnection(
                 idempotencyKey: draft.requestId,
                 altText: draft.altText,
                 credit: draft.credit,
+                topics: draft.topics,
                 originalUrl: draft.url,
                 pageUrl: draft.pageUrl,
               }),
@@ -333,7 +426,15 @@ export function registerChromeConnection(
           }
           return reply
             .code(201)
-            .send(await ingestChromeCapture(catalog, actor, projectId, draft));
+            .send(
+              await ingestChromeCapture(
+                catalog,
+                actor,
+                projectId,
+                draft,
+                loadAudio,
+              ),
+            );
         },
       );
     },

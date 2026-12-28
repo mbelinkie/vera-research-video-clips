@@ -61,12 +61,14 @@ async function open(
   const created: Record<string, unknown>[] = [];
   const server = { answer, loseResponses: 0 };
   const respond = (path: string, method: string, body: unknown) => {
+    if (method === "GET" && path.endsWith("/settings/source-captions"))
+      return { preferred: false, version: 2 };
     if (method === "POST" && path.endsWith("/videos/preflight")) {
       const { inputs, ...options } = JSON.parse(String(body));
       return {
         projectId,
         reviewId: "019fbb95-cd76-7920-93fa-000000000020",
-        options,
+        options: { sourcePolicy: "force-generate", ...options },
         items: [
           {
             inputIndex: 0,
@@ -213,7 +215,7 @@ async function open(
       const props = Object.entries(document.querySelector(selector)!).find(
         ([key]) => key.startsWith("__reactProps"),
       )![1] as { onChange(event: unknown): void };
-      props.onChange({ target: { value } });
+      props.onChange({ target: { value }, currentTarget: { value } });
     });
   await show(first);
   return {
@@ -235,6 +237,8 @@ async function open(
     typeName: (value: string) =>
       type(".batch-create-card input:not([type])", value),
     typeLinks: (value: string) => type(".batch-create-card textarea", value),
+    chooseSourcePolicy: (value: string) =>
+      type(".batch-create-card .option-grid select", value),
     card: () => document.querySelector(".batch-create-card")!.textContent!,
     /** The line directly under the Create batch row. */
     besideCreate: () =>
@@ -266,6 +270,7 @@ describe.each(["desktop", "hosted"] as const)(
           transcriptionExecutionPolicy: cloud,
           transcriptionConsent: speechConsent,
           translationConsent: consent,
+          reviewedSourcePolicy: "force-generate",
           reviewId: "019fbb95-cd76-7920-93fa-000000000020",
         }),
       ]);
@@ -316,6 +321,12 @@ describe.each(["desktop", "hosted"] as const)(
         expect(screen.canCreate()).toBe(false);
         await screen.press("Create batch");
       }
+      await screen.press("Preflight");
+      expect(screen.canCreate()).toBe(true);
+      await screen.chooseSourcePolicy("captions-then-generate");
+      expect(screen.card()).not.toContain("$1.24");
+      expect(screen.canCreate()).toBe(false);
+      await screen.press("Create batch");
       expect(screen.created).toEqual([]);
       await screen.close();
     });
@@ -335,10 +346,10 @@ describe.each(["desktop", "hosted"] as const)(
           inputs: [link],
           targetLanguage: "en",
           transcriptionProfile: "default",
-          sourcePolicy: "prefer-existing",
           executionLocation: "local",
           priority: "normal",
           transcriptionExecutionPolicy: local,
+          reviewedSourcePolicy: "force-generate",
           reviewId: "019fbb95-cd76-7920-93fa-000000000020",
           // The desktop names each submission, so a retry can't repeat it (#976).
           ...(surface === "desktop"
@@ -357,6 +368,9 @@ describe.each(["desktop", "hosted"] as const)(
       );
       await screen.press("Preflight");
       expect(screen.canCreate()).toBe(true);
+      expect(screen.card()).toContain(
+        "Paid translation did not run because its cost could not be estimated.",
+      );
       await screen.press("Create batch");
       expect(screen.created).toHaveLength(1);
       expect(screen.created[0]).not.toHaveProperty("translationConsent");

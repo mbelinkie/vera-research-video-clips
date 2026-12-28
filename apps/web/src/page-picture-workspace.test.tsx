@@ -12,7 +12,13 @@ let values: LiftedPageWorkspaceProps;
 vi.mock("./lifted/page-workspace.generated.tsx", () => ({
   LiftedPageWorkspace: (props: LiftedPageWorkspaceProps) => {
     values = props;
-    return props.draftExcerpt;
+    return (
+      <>
+        {props.draftExcerpt}
+        {props.picture}
+        {props.recaptureMessage}
+      </>
+    );
   },
 }));
 vi.mock("./page-review-controller.ts", () => ({
@@ -69,7 +75,18 @@ async function scenario(
     writes: Write[];
     notice(): string;
     accept(): void;
-    render(canWrite?: boolean): Promise<void>;
+    loseReply(): void;
+    publish(): Promise<void>;
+    adopt(): Promise<void>;
+    waitForAdoption(): Promise<void>;
+    holdDecode(): void;
+    failDecode(): Promise<void>;
+    retryPicture(): Promise<void>;
+    savedCount(regionId: string): number;
+    draftCount(): number;
+    render(canWrite?: boolean, hidden?: boolean): Promise<void>;
+    rasterReads(): number;
+    isHidden(): boolean;
   }) => Promise<void>,
 ) {
   const { window, document } = parseHTML(
@@ -78,28 +95,35 @@ async function scenario(
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let decodeGate: Promise<void> | undefined;
+  let heldDecodeStarted = false;
+  let rejectDecode: ((error: Error) => void) | undefined;
   vi.stubGlobal(
     "Image",
     class {
       naturalWidth = 1200;
       naturalHeight = 1400;
       decode() {
-        return Promise.resolve();
+        if (decodeGate) heldDecodeStarted = true;
+        return decodeGate ?? Promise.resolve();
       }
     },
   );
   let current = receipt(1);
-  let conflict = true;
+  let mode: "conflict" | "accept" | "loseReply" = "conflict";
   const writes: Write[] = [];
+  let rasterReads = 0;
   const request: ResearchRequest = async (path, init) => {
-    if (path.includes("/raster?"))
+    if (path.includes("/raster?")) {
+      rasterReads += 1;
       return new Response(new Blob(["raster"], { type: "image/png" }), {
         headers: { "content-type": "image/png" },
       });
+    }
     if (path.endsWith("/edits")) {
       const body = JSON.parse(String(init?.body)) as (typeof writes)[number];
       writes.push(body);
-      if (conflict)
+      if (mode === "conflict")
         return Response.json(
           {
             error: {
@@ -118,7 +142,15 @@ async function scenario(
           name: body.edit.name,
           regions: [body.edit.region],
         });
+      else if (body.edit.kind === "add_region" && body.edit.region) {
+        const group = next.revision.groups.find(
+          (g) => g.id === body.edit.groupId,
+        );
+        if (!group) throw new Error("Missing fixture group");
+        group.regions.push(body.edit.region);
+      } else throw new Error("Unexpected fixture edit");
       current = next;
+      if (mode === "loseReply") throw new Error("Connection lost after commit");
       return Response.json(next);
     }
     throw new Error("Unexpected request " + path);
@@ -126,7 +158,7 @@ async function scenario(
   const root = createRoot(
     document.getElementById("root")! as unknown as HTMLElement,
   );
-  const render = async (canWrite = true) => {
+  const render = async (canWrite = true, hidden = false) => {
     await act(async () =>
       root.render(
         <PagePictureWorkspace
@@ -135,6 +167,7 @@ async function scenario(
           request={request}
           onBack={() => {}}
           canWrite={canWrite}
+          hidden={hidden}
           sourceVersion={1}
           refresh={0}
           onRefresh={() => {}}
@@ -151,24 +184,72 @@ async function scenario(
       expect(values.hasPic, String(values.captureMessage)).toBe(true);
     });
     expect(values.setBox).toBeDefined();
+    const publish = async () => {
+      await render();
+      expect(values.reviewLabel).toBe("View latest saved revision");
+      expect(values.confirmOff).toBe(true);
+    };
+    const adopt = async () => {
+      await act(async () => values.startReview?.({} as never));
+      if (decodeGate)
+        await vi.waitFor(() => expect(heldDecodeStarted).toBe(true));
+    };
+    const waitForAdoption = async () => {
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(values.recapBanner).toBe(false);
+        expect(values.hasPic).toBe(true);
+      });
+    };
     await run({
       writes,
+      rasterReads: () => rasterReads,
+      isHidden: () =>
+        !!document.querySelector(".research-page-workspace[hidden]"),
       notice: () => document.querySelector('[role="alert"]')?.textContent ?? "",
       accept: () => {
-        conflict = false;
+        mode = "accept";
       },
+      loseReply: () => {
+        mode = "loseReply";
+      },
+      publish,
+      adopt,
+      waitForAdoption,
+      holdDecode: () => {
+        heldDecodeStarted = false;
+        decodeGate = new Promise<void>((_, reject) => {
+          rejectDecode = reject;
+        });
+      },
+      failDecode: async () => {
+        await act(async () => {
+          rejectDecode?.(new Error("Synthetic decode failure"));
+          decodeGate = undefined;
+        });
+        await vi.waitFor(() =>
+          expect(document.body.textContent).toContain(
+            "Synthetic decode failure",
+          ),
+        );
+      },
+      retryPicture: async () => {
+        const button = Array.from(document.querySelectorAll("button")).find(
+          (b) => b.textContent === "Try picture again",
+        );
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+      },
+      savedCount: (regionId) =>
+        document.querySelectorAll('[data-page-region="' + regionId + '"]')
+          .length,
+      draftCount: () => document.querySelectorAll("[data-page-draft]").length,
       render,
       advance: async (next) => {
         current = next;
-        await render();
-        expect(values.reviewLabel).toBe("View latest saved revision");
-        expect(values.confirmOff).toBe(true);
-        await act(async () => values.startReview?.({} as never));
-        await vi.waitFor(async () => {
-          await act(async () => {});
-          expect(values.recapBanner).toBe(false);
-          expect(values.hasPic).toBe(true);
-        });
+        await publish();
+        await adopt();
+        await waitForAdoption();
       },
     });
   } finally {
@@ -187,6 +268,105 @@ async function draw() {
   await act(async () => values.setBox?.({} as never));
   await drawGeometry(box);
 }
+
+it.each(["add_region", "add_group"] as const)(
+  "reconciles a committed %s whose reply was lost only after adopting its decoded head",
+  async (kind) => {
+    await scenario(async (h) => {
+      await draw();
+      if (kind === "add_group") {
+        await act(async () =>
+          values.destOpts.find((o) => o.id === "__new")?.pick?.({} as never),
+        );
+        await act(async () =>
+          values.setNewName?.({ target: { value: "New highlight" } } as never),
+        );
+      }
+      h.loseReply();
+      await act(async () => values.confirmDraft?.({} as never));
+      expect(h.writes).toHaveLength(1);
+      expect(h.writes[0]!.edit.kind).toBe(kind);
+      const regionId = h.writes[0]!.edit.region!.id;
+      expect(values.hasDraft).toBe(true);
+      expect(h.draftCount()).toBe(1);
+      expect(h.savedCount(regionId)).toBe(0);
+      await h.publish();
+      expect(values.hasDraft).toBe(true);
+      expect(h.savedCount(regionId)).toBe(0);
+      await h.adopt();
+      await h.waitForAdoption();
+      expect(values.hasDraft).toBe(false);
+      expect(values.confirmDraft).toBeUndefined();
+      expect(values.cancelBtn).toBeUndefined();
+      expect(h.draftCount()).toBe(0);
+      expect(h.savedCount(regionId)).toBe(1);
+      expect(
+        values.cards.flatMap((c) => c.regions).filter((r) => r.id === regionId),
+      ).toHaveLength(1);
+      expect(values.setBox).toBeDefined();
+      expect(h.writes).toHaveLength(1);
+    });
+  },
+);
+
+it("retains the committed draft until a pending then failed decode is retried successfully", async () => {
+  await scenario(async (h) => {
+    await draw();
+    h.loseReply();
+    await act(async () => values.confirmDraft?.({} as never));
+    const regionId = h.writes[0]!.edit.region!.id;
+    await h.publish();
+    h.holdDecode();
+    await h.adopt();
+    expect(values.hasDraft).toBe(true);
+    expect(values.confirmOff).toBe(true);
+    expect(h.savedCount(regionId)).toBe(0);
+    await h.failDecode();
+    expect(values.hasDraft).toBe(true);
+    expect(h.draftCount()).toBe(1);
+    expect(h.savedCount(regionId)).toBe(0);
+    await h.retryPicture();
+    await h.waitForAdoption();
+    expect(values.hasDraft).toBe(false);
+    expect(h.savedCount(regionId)).toBe(1);
+    expect(h.draftCount()).toBe(0);
+    expect(h.writes).toHaveLength(1);
+  });
+});
+
+it("keeps a genuinely unsaved box despite identical saved geometry under another ID", async () => {
+  await scenario(async ({ advance, writes, accept }) => {
+    await draw();
+    await act(async () => values.confirmDraft?.({} as never));
+    const regionId = writes[0]!.edit.region!.id;
+    expect(regionId).not.toBe(savedBox.id);
+    await advance(receipt(2));
+    expect(values.hasDraft).toBe(true);
+    expect(values.draftMeta).toBe("30 × 40 px");
+    expect(values.confirmOff).toBe(false);
+    accept();
+    await act(async () => values.confirmDraft?.({} as never));
+    expect(writes[1]!.edit).toMatchObject({
+      kind: "add_region",
+      groupId: id(6),
+      region: { id: regionId, box },
+    });
+  });
+});
+
+it("keeps an edited existing box even when its ID appears in the adopted revision", async () => {
+  await scenario(async ({ advance, writes }) => {
+    await act(async () => values.cards[0]!.regions[0]!.edit?.({} as never));
+    await drawGeometry({ ...box, width: 42 });
+    await act(async () => values.confirmDraft?.({} as never));
+    expect(writes).toHaveLength(1);
+    await advance(receipt(2));
+    expect(values.hasDraft).toBe(true);
+    expect(values.draftHead).toBe("Edit drawn box");
+    expect(values.draftMeta).toBe("42 × 40 px");
+    expect(values.confirmOff).toBe(false);
+  });
+});
 
 it("keeps geometry and new group name after a conflicting confirm and retries against the newly adopted head", async () => {
   await scenario(async ({ advance, writes, accept, render }) => {
@@ -291,5 +471,29 @@ it("does not retain an unsaved draft after write access is lost and restored", a
     expect(values.hasDraft).toBe(false);
     await render();
     expect(values.hasDraft).toBe(false);
+  });
+});
+
+it("retains the decoded picture, zoom and draft while hidden, but clears the draft on lost write access", async () => {
+  await scenario(async ({ render, rasterReads, isHidden, writes }) => {
+    await act(async () => values.setFull?.({} as never));
+    await draw();
+    expect(values.hasDraft).toBe(true);
+    const initialReads = rasterReads();
+    await render(true, true);
+    expect(isHidden()).toBe(true);
+    expect(values.hasPic).toBe(true);
+    expect(values.fullPressed).toBe(true);
+    expect(values.hasDraft).toBe(true);
+    await render();
+    expect(isHidden()).toBe(false);
+    expect(values.fullPressed).toBe(true);
+    expect(values.hasDraft).toBe(true);
+    expect(rasterReads()).toBe(initialReads);
+    await render(false, true);
+    expect(values.hasDraft).toBe(false);
+    await render();
+    expect(values.hasDraft).toBe(false);
+    expect(writes).toHaveLength(0);
   });
 });

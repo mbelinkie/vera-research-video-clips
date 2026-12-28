@@ -1,5 +1,6 @@
 import { reviewPaidStart } from "./paid-estimate.tsx";
 import { normalizeYouTubeUrl } from "@research-video/providers";
+import type { z } from "zod";
 import {
   BatchOptionsSchema,
   batchReceiptProviderIdentity,
@@ -9,7 +10,6 @@ import {
   CreateTranscriptionBatchRequestSchema,
   CreateTranscriptionBatchResponseSchema,
   type BatchPreflightResponse,
-  type BatchOptions,
   type TranscriptionExecutionPolicy,
   type CloudTranslationConsent,
   type CreateTranscriptionBatchResponse,
@@ -101,10 +101,22 @@ export function bulkInputs(text: string) {
     .filter(Boolean);
 }
 
-function verifyOptions(options: BatchOptions, reviewed: BatchOptions) {
+export const BatchRequestOptionsSchema = BatchPreflightRequestSchema.omit({
+  inputs: true,
+});
+type BatchRequestOptions = z.infer<typeof BatchRequestOptionsSchema>;
+
+function verifyOptions(
+  requested: BatchRequestOptions,
+  received: BatchRequestOptions,
+) {
   if (
-    JSON.stringify(BatchOptionsSchema.parse(options)) !==
-    JSON.stringify(BatchOptionsSchema.parse(reviewed))
+    JSON.stringify(
+      BatchOptionsSchema.parse({
+        ...requested,
+        sourcePolicy: requested.sourcePolicy ?? received.sourcePolicy,
+      }),
+    ) !== JSON.stringify(BatchOptionsSchema.parse(received))
   )
     throw new ResearchScopeError("Preflight options do not match the request.");
 }
@@ -144,7 +156,7 @@ export async function preflightBulkSources(
   request: ResearchRequest,
   projectId: string,
   inputs: string[],
-  options: BatchOptions,
+  options: BatchRequestOptions,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
@@ -180,7 +192,7 @@ export async function preflightSearchPicks(
   request: ResearchRequest,
   projectId: string,
   inputs: string[],
-  options: BatchOptions,
+  options: BatchRequestOptions,
   signal: AbortSignal,
 ): Promise<SearchPicksReview> {
   const items: BatchPreflightItem[] = [];
@@ -196,7 +208,11 @@ export async function preflightSearchPicks(
     const here = new Set<number>();
     const rows = result.items.map((item) => {
       const { inputIndex } = rest[item.inputIndex]!;
-      if (item.error?.code !== "already_in_project")
+      // Existing transcripts are already scoped to this project.
+      if (
+        item.error?.code !== "already_in_project" &&
+        item.status !== "existing-transcript"
+      )
         return { ...item, inputIndex };
       here.add(inputIndex);
       return { ...item, inputIndex, status: "duplicate" as const };
@@ -219,7 +235,7 @@ export async function createBulkSources(
   projectId: string,
   name: string,
   inputs: string[],
-  options: BatchOptions,
+  options: BatchRequestOptions,
   reviewed: BatchPreflightResponse,
   signal: AbortSignal,
 ) {
@@ -238,6 +254,7 @@ export async function createBulkSources(
     name,
     inputs,
     ...options,
+    reviewedSourcePolicy: reviewed.options.sourcePolicy,
     ...(reviewed.reviewId ? { reviewId: reviewed.reviewId } : {}),
     ...paidStart.start,
   });
@@ -263,10 +280,9 @@ export async function createBulkSources(
 export function ordinaryYouTubeOptions(
   policy?: TranscriptionExecutionPolicy,
   consent?: CloudTranslationConsent,
-): BatchOptions | undefined {
+): BatchRequestOptions | undefined {
   if (consent || (policy && policy.execution !== "local")) return undefined;
-  return BatchOptionsSchema.parse({
-    sourcePolicy: "prefer-existing",
+  return BatchRequestOptionsSchema.parse({
     executionLocation: "local",
     priority: "normal",
     transcriptionExecutionPolicy: policy ?? {
@@ -345,7 +361,7 @@ export async function submitOrdinaryYouTube(
   request: ResearchRequest,
   projectId: string,
   url: string,
-  options: BatchOptions,
+  options: BatchRequestOptions,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
@@ -357,19 +373,32 @@ export async function submitOrdinaryYouTube(
     throw new ResearchScopeError(
       "Review this provider choice before creating a batch.",
     );
-  verifyOptions(ordinary, options);
+  verifyOptions(options, ordinary);
   const { canonicalUrl } = normalizeYouTubeUrl(url);
   const body = CreateTranscriptionBatchRequestSchema.parse({
     ...ordinary,
     name: "Immediate review",
     inputs: [canonicalUrl],
+    directAdd: true,
   });
-  const response = await readResearch(
-    request,
-    projectPath(projectId) + "/transcription-batches",
-    CreateTranscriptionBatchResponseSchema,
-    { ...jsonWrite("POST", body), signal },
-  );
+  let response: CreateTranscriptionBatchResponse;
+  try {
+    response = await readResearch(
+      request,
+      projectPath(projectId) + "/transcription-batches",
+      CreateTranscriptionBatchResponseSchema,
+      { ...jsonWrite("POST", body), signal },
+    );
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (
+      cause instanceof ResearchRequestError &&
+      cause.status === 422 &&
+      cause.code === "direct_youtube_metadata_unavailable"
+    )
+      throw new VideoNotFoundError();
+    throw cause;
+  }
   signal.throwIfAborted();
   if (
     response.batch.name !== body.name ||
@@ -377,12 +406,6 @@ export async function submitOrdinaryYouTube(
   )
     throw new ResearchScopeError("Created batch does not match the request.");
   verifyOptions(ordinary, response.batch);
-  if (
-    response.batch.projectId === projectId &&
-    response.items.length === 1 &&
-    response.items[0]?.status === "metadata-failed"
-  )
-    throw new VideoNotFoundError();
   verifyAdmittedYouTubeIdentity(projectId, canonicalUrl, response);
   return response;
 }

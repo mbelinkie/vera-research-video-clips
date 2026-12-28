@@ -8,14 +8,17 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   type ReactElement,
   useState,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
-  type SyntheticEvent,
 } from "react";
+import { ResearchImage } from "./research-catalog.tsx";
+import { limitArticleImageRequests } from "./article-image-requests.ts";
+import { projectPath, type ResearchRequest } from "./research-library-data.ts";
 import type { LibrarySource } from "@research-video/contracts";
 
 import { LiftedWebPageBody } from "./lifted/web-page-body.generated.tsx";
@@ -113,10 +116,10 @@ export function readWordSelection(root: Element, words: ArticleWords) {
   return snapToWords(words, start, end);
 }
 
-const NOT_WIRED = 'label:has(> [data-f="showimgs"])';
-
 export function WebPageBody({
+  request,
   textRoot,
+  hidden = false,
   keyboardSelection,
   draft,
   onSelectWords,
@@ -127,7 +130,9 @@ export function WebPageBody({
   tools,
   ...data
 }: {
+  request: ResearchRequest;
   source: LibrarySource;
+  hidden?: boolean;
   text: string;
   words: ArticleWords;
   quotes: readonly WebPageQuote[];
@@ -150,6 +155,10 @@ export function WebPageBody({
   onOpenQuote(quote: WebPageQuote): void;
   tools: ReactNode;
 }) {
+  const articleImageRequest = useMemo(
+    () => limitArticleImageRequests(request),
+    [request],
+  );
   const [s, setS] = useState<ArticleState>(initialArticle);
   const [said, setSaid] = useState("");
   // While the button is down the body's markup stays as it was: a redraw
@@ -163,8 +172,6 @@ export function WebPageBody({
   }, [onClearSelection]);
   const shown = useRef<ReactElement>(null);
   const [released, setReleased] = useState(0);
-  const [tip, setTip] = useState<{ left: number; top: number }>();
-  const root = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | undefined>(undefined);
@@ -182,10 +189,13 @@ export function WebPageBody({
   // words) as the browser's selection again.
   useLayoutEffect(() => {
     const element = textRoot.current;
-    if (released && element && draft && !keyboardSelection)
+    if (!hidden && released && element && draft && !keyboardSelection)
       selectSpan(element, draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [released]);
+  useLayoutEffect(() => {
+    if (hidden) pressCleanup.current?.();
+  }, [hidden]);
   useEffect(
     () => () => {
       pressCleanup.current?.();
@@ -338,7 +348,17 @@ export function WebPageBody({
       },
       textFocus: () => patch({ tf: true }),
       textBlur: () => patch({ tf: false }),
-      toggleImgs: () => undefined,
+      toggleImgs: () => patch({ showImgs: !s.showImgs }),
+      articleImage: (image, index) => (
+        <span className="article-image-content">
+          <ResearchImage
+            request={articleImageRequest}
+            path={`${projectPath(data.source.projectId)}/sources/${data.source.id}/article-images/${data.source.version}/${index}`}
+            alt={image.caption || "Article image"}
+          />
+          {image.caption}
+        </span>
+      ),
       jump,
       openQuote: (quote, range) => {
         onOpenQuote(quote);
@@ -348,49 +368,17 @@ export function WebPageBody({
     },
   );
 
-  useLayoutEffect(() => {
-    const input = root.current?.querySelector<HTMLInputElement>(
-      '[data-f="showimgs"]',
-    );
-    if (input) {
-      input.setAttribute("aria-disabled", "true");
-      input.setAttribute("aria-description", "Coming later");
-    }
-  });
-  // The deferred checkbox keeps the approved appearance and cannot toggle.
-  const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.(NOT_WIRED);
-    const frame = root.current?.getBoundingClientRect();
-    if (!control || !frame) return setTip(undefined);
-    const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
-  };
   if (!pressing.current || !shown.current)
     shown.current = <LiftedWebPageBody {...values} />;
   const body = shown.current;
   return (
-    <div
-      ref={root}
-      className="web-page-body-frame"
-      onClickCapture={(event) => {
-        if ((event.target as Element).closest(NOT_WIRED)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-      }}
-      onPointerOver={pointTo}
-      onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
-    >
+    <div className="web-page-body-frame">
       {body}
       <p role="status" className="visually-hidden">
         {said}
       </p>
-      {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Coming later
-        </span>
+      {s.showImgs && !values.blocks.some((block) => block.isFig) && (
+        <p role="status">No article images were saved.</p>
       )}
     </div>
   );
