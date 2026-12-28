@@ -167,6 +167,8 @@ import {
   ProjectGovernanceEventSchema,
   ProjectSummarySchema,
   ProjectSchema,
+  RenameProjectRequestSchema,
+  UpdateProjectDescriptionRequestSchema,
   TranscriptSelectionSchema,
   TranscriptTokenSchema,
   RemoveProjectMemberRequestSchema,
@@ -3809,6 +3811,38 @@ describe("shared contracts", () => {
     ]) {
       expect(CreateProjectRequestSchema.safeParse(project).success).toBe(false);
     }
+  });
+
+  it("measures trimmed project names and descriptions in UTF-16 units", () => {
+    const name = "😀".repeat(80);
+    const description = "😀".repeat(1_000);
+    const version = { expectedVersion: 1, idempotencyKey: "project-update" };
+
+    expect(
+      CreateProjectRequestSchema.parse({
+        name: ` ${name} `,
+        description: ` ${description} `,
+      }),
+    ).toMatchObject({ name, description });
+    expect(
+      CreateProjectRequestSchema.safeParse({ name: name + "a" }).success,
+    ).toBe(false);
+    expect(
+      RenameProjectRequestSchema.safeParse({ ...version, name: name + "a" })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateProjectRequestSchema.safeParse({
+        name,
+        description: description + "a",
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateProjectDescriptionRequestSchema.safeParse({
+        ...version,
+        description: description + "a",
+      }).success,
+    ).toBe(false);
   });
 
   it("closes stored and assignable role contracts without opening legacy direct grants", () => {

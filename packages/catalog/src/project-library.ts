@@ -195,7 +195,7 @@ import {
   readLibrarySourceCounts,
   listLibraryItems,
 } from "./library-queries.ts";
-import { addTopics } from "./topics.ts";
+import { addTopics, addSourceTopics, readSourceTopics } from "./topics.ts";
 import {
   articleIdentity,
   canonicalWebLink,
@@ -640,7 +640,7 @@ export class ProjectLibrary {
     return lookupLibraryYouTubeSources(this.db, projectId, videoId);
   }
   // Same write admission as the capture itself; this lookup never creates a
-  // source or receipt and returns only identifiers and the project's quote count.
+  // source or receipt and returns only project-local identifiers, topics and quote count.
   async lookupCaptureSource(
     actor: Actor,
     projectId: string,
@@ -648,6 +648,8 @@ export class ProjectLibrary {
     url: string,
   ) {
     return this.write(actor, projectId, async (tx) => {
+      const address = new URL(url);
+      address.hash = "";
       const sourceId =
         kind === "page"
           ? await findArticle(tx, projectId, articleIdentity(url))
@@ -657,7 +659,7 @@ export class ProjectLibrary {
              JOIN library_pdf_documents d ON (d.project_id,d.source_id)=(s.project_id,s.id)
              WHERE s.project_id=$1 AND s.kind='pdf' AND s.bibliography->'url'->>'value'=$2
              ORDER BY s.created_at,s.id LIMIT 1`,
-                [projectId, url],
+                [projectId, address.href],
               )
             ).rows[0]?.id;
       const quoteCount = sourceId
@@ -668,7 +670,14 @@ export class ProjectLibrary {
             )
           ).rows[0]?.count ?? 0)
         : 0;
-      return { sourceId: sourceId ?? null, quoteCount };
+      const topics = sourceId
+        ? await readSourceTopics(tx, projectId, sourceId)
+        : [];
+      return {
+        sourceId: sourceId ?? null,
+        quoteCount,
+        ...(topics.length ? { topics } : {}),
+      };
     });
   }
   async captureTopics(actor: Actor, projectId: string, search: string) {
@@ -678,9 +687,12 @@ export class ProjectLibrary {
          LEFT JOIN project_library_item_topics it ON it.tag_id=t.id
          LEFT JOIN project_library_items i ON i.id=it.item_id AND i.project_id=t.project_id
          WHERE t.project_id=$1 AND ($2='' OR strpos(t.normalized_name,$2)>0)
-         GROUP BY t.id,t.name,t.normalized_name,t.created_at
+         GROUP BY t.id,t.project_id,t.name,t.normalized_name,t.created_at
          ORDER BY (t.normalized_name=$2) DESC,
-           COALESCE(max(i.updated_at),t.created_at) DESC,t.normalized_name,t.id
+           GREATEST(COALESCE(max(i.updated_at),t.created_at),
+             (SELECT max(st.used_at) FROM library_source_topics st WHERE st.project_id=t.project_id AND st.tag_id=t.id),
+             (SELECT max(mt.used_at) FROM youtube_source_moment_topics mt WHERE mt.project_id=t.project_id AND mt.tag_id=t.id))
+           DESC,t.normalized_name,t.id
          LIMIT $3`,
         [
           projectId,
@@ -1438,11 +1450,21 @@ export class ProjectLibrary {
   }
   // Extension requests identify the submitted URL, not the changing contents
   // of a remote document. Keep the original request receipt and immutable PDF.
-  private pdfUrlRetry(url: string, key: string) {
+  private pdfUrlRetry(
+    url: string,
+    key: string,
+    topics: readonly string[] = [],
+  ) {
     return {
       key,
       fingerprint: createHash("sha256")
-        .update(JSON.stringify(["extension-pdf-url", url]))
+        .update(
+          JSON.stringify([
+            "extension-pdf-url",
+            url,
+            ...(topics.length ? [topics] : []),
+          ]),
+        )
         .digest("hex"),
     };
   }
@@ -1453,6 +1475,7 @@ export class ProjectLibrary {
     projectId: string,
     url: string,
     retry: NonNullable<ReturnType<typeof createRetry>>,
+    topics: readonly string[] = [],
   ) {
     const existing = await readCreateReceipt(
       tx,
@@ -1482,6 +1505,13 @@ export class ProjectLibrary {
          ) VALUES($1,$2,$3,$4,$5)`,
         [projectId, actor.userId, retry.key, retry.fingerprint, match],
       );
+      await addSourceTopics(
+        tx,
+        projectId,
+        match,
+        topics,
+        this.now().toISOString(),
+      );
     }
     return {
       source: await readLibrarySource(tx, projectId, match),
@@ -1489,7 +1519,13 @@ export class ProjectLibrary {
     };
   }
 
-  async reusePdfUrl(actor: Actor, projectId: string, url: string, key: string) {
+  async reusePdfUrl(
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+    topics: readonly string[] = [],
+  ) {
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
       return this.reusePdfUrlInTransaction(
@@ -1497,7 +1533,8 @@ export class ProjectLibrary {
         actor,
         projectId,
         url,
-        this.pdfUrlRetry(url, key),
+        this.pdfUrlRetry(url, key, topics),
+        topics,
       );
     });
   }
@@ -1571,6 +1608,7 @@ export class ProjectLibrary {
     pageCount: number,
     bytes: Uint8Array,
     reuseUrl = false,
+    topics: readonly string[] = [],
   ) {
     return this.publishPdfWithDisposition(
       actor,
@@ -1580,6 +1618,7 @@ export class ProjectLibrary {
       bytes,
       reuseUrl,
       url,
+      topics,
     );
   }
 
@@ -1609,6 +1648,7 @@ export class ProjectLibrary {
     bytes: Uint8Array,
     reuseUrl = false,
     submittedUrl?: string,
+    topics: readonly string[] = [],
   ) {
     if (
       input.kind !== "pdf" ||
@@ -1622,7 +1662,11 @@ export class ProjectLibrary {
       throw new CatalogConflictError("Invalid PDF publication metadata.");
     const validated = CreateSourceRequestSchema.parse(input);
     const retry = reuseUrl
-      ? this.pdfUrlRetry(input.bibliography.url!.value, input.idempotencyKey)
+      ? this.pdfUrlRetry(
+          input.bibliography.url!.value,
+          input.idempotencyKey,
+          topics,
+        )
       : createRetry(validated, `pdf:${pdfDigest(bytes)}`)!;
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
@@ -1633,6 +1677,7 @@ export class ProjectLibrary {
           projectId,
           input.bibliography.url!.value,
           retry,
+          topics,
         );
         if (reused) return reused;
       } else if (submittedUrl !== undefined) {
@@ -1677,6 +1722,13 @@ export class ProjectLibrary {
           "Could not create this PDF source. Try again.",
         );
       await insertPdfAsset(tx, this.store, projectId, id, bytes, { pageCount });
+      await addSourceTopics(
+        tx,
+        projectId,
+        id,
+        topics,
+        this.now().toISOString(),
+      );
       return {
         source: await readLibrarySource(tx, projectId, id),
         disposition: "created" as const,
@@ -1780,6 +1832,7 @@ export class ProjectLibrary {
         rows: [used],
       } = await tx.query<{ used: boolean }>(
         `SELECT EXISTS(SELECT 1 FROM library_items WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_source_topics WHERE project_id=$1 AND source_id=$2)
           OR EXISTS(SELECT 1 FROM library_pdf_pages WHERE project_id=$1 AND source_id=$2)
           OR EXISTS(SELECT 1 FROM source_discussion_comments WHERE project_id=$1 AND source_id=$2)
           OR EXISTS(SELECT 1 FROM library_source_reuse_receipts WHERE project_id=$1 AND source_id=$2)
@@ -3277,6 +3330,14 @@ export class ProjectLibrary {
         }
       }
 
+      if (input.kind === "page")
+        await addSourceTopics(
+          tx,
+          projectId,
+          sourceId,
+          input.topics,
+          this.now().toISOString(),
+        );
       let itemId: string | undefined;
       if (input.kind === "quote") {
         const itemRequest = captureItemRequest(input, sourceId);
@@ -3385,6 +3446,26 @@ export class ProjectLibrary {
       );
       return readExtensionCaptureReceipt(tx, projectId, captureId);
     });
+  }
+
+  /** Check ownership before the API reads the upload body. */
+  async requireSavedPageCaptureOwner(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+  ) {
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM extension_captures
+       WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+         AND kind IN ('page','quote')
+       UNION ALL
+       SELECT 1 FROM library_saved_pages
+       WHERE project_id=$1 AND capture_id=$2 AND saved_by=$3
+       LIMIT 1`,
+      [projectId, captureId, actor.userId],
+    );
+    if (!rows.length)
+      throw new CatalogNotFoundError("Extension capture not found.");
   }
 
   /**

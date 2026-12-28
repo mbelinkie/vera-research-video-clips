@@ -10718,9 +10718,15 @@ test("1006 the project's Text size still sets the transcript's words", async ({
   }
 });
 
-test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach", async ({
-  page,
-}) => {
+// DOM snapshots walk the entire transcript for each mouse action and add
+// browser work to the measured frames. Keep the action trace and screenshots.
+const soundPerformanceTest = test.extend({
+  trace: { mode: "retain-on-failure", snapshots: false },
+});
+
+const halfHourSoundTitle =
+  "1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach";
+soundPerformanceTest(halfHourSoundTitle, async ({ page }) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   const recording = generatedAudio(1800);
@@ -12908,6 +12914,7 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
             id: id(900 + index),
             timecodeMs,
             note: index ? "Street ambience" : null,
+            topics: index ? ["Street sounds", "Evidence"] : [],
             authorId: id(950),
             authorName: "Maya Chen",
             createdAt: "2026-11-17T15:00:00.000Z",
@@ -12965,6 +12972,7 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     const cues = rail.locator('[data-f="momcue"]');
     await expect(cues.nth(0)).toContainText("1:43");
     await expect(cues.nth(0)).toContainText("Street ambience");
+    await expect(cues.nth(0)).toContainText("Street sounds · Evidence");
     await expect(cues.nth(1)).toContainText("No note");
 
     // A moment cues the player there, paused; focus stays on it.
@@ -13057,6 +13065,10 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     ).toBeVisible();
     expect((await seekCalls()).at(-1)).toBe(103);
     await expect(start).toBeFocused();
+    const topicInput = rail.getByRole("textbox", { name: /Topics/ });
+    await expect(topicInput).toHaveValue("Street sounds, Evidence");
+    await topicInput.fill("Evidence, Edited topic");
+    await expect(topicInput).toHaveValue("Evidence, Edited topic");
     expect(await focusOnBody()).toBe(false);
   });
 

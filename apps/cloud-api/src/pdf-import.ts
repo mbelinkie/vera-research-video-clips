@@ -156,12 +156,14 @@ export function createPdfImporter({
       bytes,
       url,
       reuseUrl = false,
+      topics = [],
     }: {
       title?: string;
       idempotencyKey: string;
       bytes: Uint8Array;
       url?: string;
       reuseUrl?: boolean;
+      topics?: readonly string[];
     },
   ) {
     if (bytes.byteLength > MaxPdfBytes)
@@ -180,6 +182,7 @@ export function createPdfImporter({
         pageCount,
         bytes,
         reuseUrl,
+        topics,
       );
     const source = CreateSourceRequestSchema.parse({
       kind: "pdf",
@@ -206,6 +209,7 @@ export function createPdfImporter({
     projectId: string,
     input: unknown,
     reuseUrl = false,
+    topics: readonly string[] = [],
   ) {
     const { url, idempotencyKey } = PdfUrlImportSchema.parse(input);
     const address = new URL(url);
@@ -221,6 +225,7 @@ export function createPdfImporter({
           projectId,
           address.href,
           idempotencyKey,
+          topics,
         )
       : await catalog.library.replayPdfUrlImport(
           actor,
@@ -235,6 +240,7 @@ export function createPdfImporter({
       idempotencyKey,
       bytes,
       reuseUrl,
+      topics,
     });
   }
   return { publish, fromUrl, enterSlot };

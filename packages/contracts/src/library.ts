@@ -348,6 +348,8 @@ export const LibrarySourceSchema = z
     addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
+    /** Topics on the source itself, independent of logged items. */
+    topics: TopicsSchema.optional(),
     /** Returned only on opted-in list reads; [] means no logged items. */
     loggedCounts: SourceLoggedCountsSchema.optional(),
   })
@@ -971,7 +973,11 @@ const webCapture = {
   top: CapturePicture.optional(),
   passage: CapturePicture.optional(),
 };
-const PageCapture = z.strictObject({ kind: z.literal("page"), ...webCapture });
+const PageCapture = z.strictObject({
+  kind: z.literal("page"),
+  ...webCapture,
+  topics: TopicsSchema.optional(),
+});
 const QuoteCapture = z
   .strictObject({
     kind: z.literal("quote"),
@@ -1012,12 +1018,14 @@ export type SourceDisposition = z.infer<typeof SourceDispositionSchema>;
 export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("general"),
+    topics: TopicsSchema.optional(),
     reason: TextSchema.trim().max(200).optional(),
     expectedReasonVersion: z.int().nonnegative().optional(),
   }),
   z
     .strictObject({
       kind: z.literal("author-reason"),
+      topics: TopicsSchema.optional(),
       reason: TextSchema.trim().max(200).optional(),
       expectedReasonVersion: z.int().nonnegative().optional(),
     })
@@ -1028,6 +1036,7 @@ export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
     ),
   z.strictObject({
     kind: z.literal("moment"),
+    topics: TopicsSchema.optional(),
     timecodeMs: z.int().nonnegative(),
     note: TextSchema.trim().max(2000).default(""),
   }),
@@ -1080,6 +1089,7 @@ export const YouTubeSourceDetailsSchema = z.strictObject({
       id: IdSchema,
       timecodeMs: z.int().nonnegative(),
       note: TextSchema.min(1).max(2000).nullable(),
+      topics: TopicsSchema.optional(),
       authorId: IdSchema,
       authorName: z.string(),
       createdAt: TimestampSchema,

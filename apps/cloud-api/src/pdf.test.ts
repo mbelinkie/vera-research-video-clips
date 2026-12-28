@@ -995,12 +995,13 @@ function savePdf(
   headers: Record<string, string>,
   url: string,
   requestId = randomUUID(),
+  topics?: string[],
 ) {
   return cloud.inject({
     method: "POST",
     url: base.replace("/api/", "/extension/v1/") + "/pdf",
     headers,
-    payload: { url, requestId },
+    payload: { url, requestId, ...(topics ? { topics } : {}) },
   });
 }
 
@@ -1013,7 +1014,9 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
   const admission = vi.spyOn(usage, "admit");
   publicPdfReader.mockClear();
   try {
-    const first = await savePdf(base, headers, url + "#page=2", requestId);
+    const first = await savePdf(base, headers, url + "#page=2", requestId, [
+      "PDF topic",
+    ]);
     expect(first.statusCode, first.body).toBe(201);
     const { sourceId } = first.json<{ sourceId: string }>();
     expect(first.json()).toEqual({ sourceId, sourceDisposition: "created" });
@@ -1025,21 +1028,44 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
         project: base.split("/").pop(),
       }),
     );
-    const replay = await savePdf(base, headers, url, requestId);
+    const replay = await savePdf(base, headers, url, requestId, ["PDF topic"]);
     expect(replay.statusCode, replay.body).toBe(201);
     expect(replay.json()).toEqual(first.json());
     const reuseKey = randomUUID();
-    const reused = await savePdf(base, headers, url, reuseKey);
+    const reused = await savePdf(base, headers, url, reuseKey, ["Added PDF"]);
     expect(reused.statusCode, reused.body).toBe(200);
     expect(reused.json()).toEqual({ sourceId, sourceDisposition: "reused" });
-    expect((await savePdf(base, headers, url, reuseKey)).json()).toEqual(
-      reused.json(),
-    );
+    expect(
+      (await savePdf(base, headers, url, reuseKey, ["Added PDF"])).json(),
+    ).toEqual(reused.json());
     expect(
       (await savePdf(base, headers, url + "&different=1", requestId))
         .statusCode,
     ).toBe(409);
+    expect(
+      (await savePdf(base, headers, url, requestId, ["Changed"])).statusCode,
+    ).toBe(409);
     expect(publicPdfReader).toHaveBeenCalledExactlyOnceWith(url, owner);
+    const lookup = await cloud.inject({
+      method: "POST",
+      url: base.replace("/api/", "/extension/v1/") + "/capture-source",
+      headers,
+      payload: { kind: "pdf", url: url + "#page=2" },
+    });
+    expect(lookup.json()).toMatchObject({
+      sourceId,
+      topics: ["Added PDF", "PDF topic"],
+    });
+    const filtered = await cloud.inject({
+      url: base + "/sources?topic=PDF%20topic",
+      headers: auth(owner),
+    });
+    expect(filtered.json()).toEqual([
+      expect.objectContaining({
+        id: sourceId,
+        topics: ["Added PDF", "PDF topic"],
+      }),
+    ]);
     const document = await cloud.inject({
       url: `${base}/pdfs/${sourceId}/document`,
       headers: auth(owner),
@@ -1107,7 +1133,10 @@ it("refuses non-writers and ended connections before PDF download or usage admis
   const admission = vi.spyOn(usage, "admit");
   try {
     const url = "https://example.org/report.pdf";
-    expect((await savePdf(base, viewerHeaders, url)).statusCode).toBe(403);
+    expect(
+      (await savePdf(base, viewerHeaders, url, randomUUID(), ["Forbidden"]))
+        .statusCode,
+    ).toBe(403);
     const disconnected = await cloud.inject({
       method: "POST",
       url: "/extension/v1/disconnect",
