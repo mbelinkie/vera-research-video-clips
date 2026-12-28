@@ -233,11 +233,17 @@ export function ResearchProject({
     )
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
-  const [localTextSize, setLocalTextSize] = useExpiryField(
+  const [localTextSize, setLocalTextSize] = useExpiryField<number | string>(
     "project:text-size",
     100,
   );
-  const textSize = viewSettings?.size ?? localTextSize;
+  const textSize =
+    viewSettings?.size ??
+    (typeof localTextSize === "number"
+      ? localTextSize
+      : localTextSize === "large"
+        ? 115
+        : 100);
   const setTextSize = viewSettings?.onSize ?? setLocalTextSize;
   // The typed quote editor below the list: an existing source, or an offline
   // type the window does not offer.

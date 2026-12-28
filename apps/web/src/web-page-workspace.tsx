@@ -129,6 +129,8 @@ function FailedArticle({
       !!data.onViewInLibrary,
       originalUrl,
       desktop,
+      !!data.onRetry,
+      data.retryBusy,
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
@@ -481,6 +483,69 @@ export function WebPageWorkspace({
       setStartedPicture({ request, projectId, sourceId, userId });
   }, [view, request, projectId, sourceId, userId]);
   const write = useResearchMutation();
+  const retryWrite = useResearchMutation();
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryNote, setRetryNote] = useState("");
+  useEffect(() => {
+    setRetryBusy(false);
+    setRetryNote("");
+    return () => {
+      retryWrite.current?.abort();
+      retryWrite.current = null;
+    };
+  }, [request, projectId, sourceId, userId, retryWrite]);
+  const retryUrl = safeFailedArticleUrl(
+    source.bibliography.url?.value ??
+      ("submittedUrl" in source.details
+        ? source.details.submittedUrl
+        : undefined),
+  );
+  async function retryReading() {
+    if (
+      !canWrite ||
+      retryWrite.current ||
+      !retryUrl ||
+      extraction?.status !== "failed"
+    )
+      return;
+    const controller = new AbortController();
+    retryWrite.current = controller;
+    setRetryBusy(true);
+    setRetryNote("Reading this page…");
+    try {
+      const updated = verifySource(
+        await readResearch(
+          request,
+          `${projectPath(source.projectId)}/sources/${source.id}/retry-reading`,
+          LibrarySourceSchema,
+          {
+            ...jsonWrite("POST", { expectedVersion: source.version }),
+            signal: controller.signal,
+          },
+        ),
+        source.projectId,
+        source.id,
+      );
+      if (controller.signal.aborted) return;
+      if (updated.kind !== "web_page" || updated.version !== source.version + 1)
+        throw new Error("Unexpected source returned.");
+      onSourceChange(updated);
+      setRetryNote(
+        "extraction" in updated.details &&
+          updated.details.extraction?.status === "ready"
+          ? ""
+          : "Still could not read this page. You can try again or type a quote.",
+      );
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setRetryNote(researchError(caught, "Could not read this page again."));
+    } finally {
+      if (retryWrite.current === controller) {
+        retryWrite.current = null;
+        if (!controller.signal.aborted) setRetryBusy(false);
+      }
+    }
+  }
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
   const compact = useCompact();
@@ -1077,6 +1142,7 @@ export function WebPageWorkspace({
           >
             {text ? (
               <WebPageBody
+                request={request}
                 source={source}
                 hidden={view !== "text"}
                 text={text}
@@ -1108,6 +1174,11 @@ export function WebPageWorkspace({
                 quotes={quotes.data ?? []}
                 quotesLoaded={!!quotes.data}
                 canWrite={canWrite && !quotes.refused}
+                {...(retryUrl && extraction?.status === "failed"
+                  ? { onRetry: retryReading }
+                  : {})}
+                retryBusy={retryBusy}
+                retryNote={retryNote}
                 userId={userId}
                 memberName={memberName}
                 onTypeQuote={() => {
