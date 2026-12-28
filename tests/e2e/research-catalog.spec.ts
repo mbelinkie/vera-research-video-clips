@@ -12818,6 +12818,7 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
             id: id(900 + index),
             timecodeMs,
             note: index ? "Street ambience" : null,
+            topics: index ? ["Street sounds", "Evidence"] : [],
             authorId: id(950),
             authorName: "Maya Chen",
             createdAt: "2026-11-17T15:00:00.000Z",
@@ -12875,6 +12876,7 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     const cues = rail.locator('[data-f="momcue"]');
     await expect(cues.nth(0)).toContainText("1:43");
     await expect(cues.nth(0)).toContainText("Street ambience");
+    await expect(cues.nth(0)).toContainText("Street sounds · Evidence");
     await expect(cues.nth(1)).toContainText("No note");
 
     // A moment cues the player there, paused; focus stays on it.
@@ -12967,6 +12969,10 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     ).toBeVisible();
     expect((await seekCalls()).at(-1)).toBe(103);
     await expect(start).toBeFocused();
+    const topicInput = rail.getByRole("textbox", { name: /Topics/ });
+    await expect(topicInput).toHaveValue("Street sounds, Evidence");
+    await topicInput.fill("Evidence, Edited topic");
+    await expect(topicInput).toHaveValue("Evidence, Edited topic");
     expect(await focusOnBody()).toBe(false);
   });
 

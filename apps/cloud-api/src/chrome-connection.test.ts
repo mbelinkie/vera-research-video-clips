@@ -480,14 +480,29 @@ it("stores source and moment topics independently, merges repeat saves and filte
     sourceId,
     topics: ["Video topic"],
   });
-  const second = await save({
-    ...whole,
-    requestId: randomUUID(),
-    youtubeDetails: { kind: "author-reason", topics: ["Added topic"] },
-  });
+  const bob = await user("Topic Bob");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const bobConnection = await connect(bob.headers);
+  const [second, third] = await Promise.all([
+    save({
+      ...whole,
+      requestId: randomUUID(),
+      youtubeDetails: { kind: "author-reason", topics: ["Added topic"] },
+    }),
+    post(base + "/captures", bobConnection.client, {
+      ...whole,
+      requestId: randomUUID(),
+      youtubeDetails: { kind: "author-reason", topics: ["Bob topic"] },
+    }),
+  ]);
   expect(second.statusCode, second.body).toBe(201);
+  expect(third.statusCode, third.body).toBe(201);
   expect((await lookup()).json().topics).toEqual([
     "Added topic",
+    "Bob topic",
     "Video topic",
   ]);
   const moment = {
@@ -522,6 +537,7 @@ it("stores source and moment topics independently, merges repeat saves and filte
   ]);
   expect((await lookup()).json().topics).toEqual([
     "Added topic",
+    "Bob topic",
     "Video topic",
   ]);
   const page = {
@@ -542,6 +558,34 @@ it("stores source and moment topics independently, merges repeat saves and filte
       })
     ).json(),
   ).toMatchObject({ sourceId: pageId, topics: ["Page topic"] });
+  const repeatPage = await save({
+    ...page,
+    requestId: randomUUID(),
+    topics: ["Added page"],
+  });
+  expect(repeatPage.statusCode, repeatPage.body).toBe(201);
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: page.url,
+      })
+    ).json().topics,
+  ).toEqual(["Added page", "Page topic"]);
+  const overflow = await save({
+    ...page,
+    requestId: randomUUID(),
+    topics: Array.from({ length: 49 }, (_, index) => `Extra ${index}`),
+  });
+  expect(overflow.statusCode, overflow.body).toBe(409);
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: page.url,
+      })
+    ).json().topics,
+  ).toEqual(["Added page", "Page topic"]);
   const quote = await save({
     kind: "quote",
     requestId: randomUUID(),
