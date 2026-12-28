@@ -328,7 +328,9 @@ async function test(file, name, expectFailure) {
           (assertion) =>
             !relevant.includes(assertion) ||
             !assertion.failureMessages.some((message) =>
-              /AssertionError|expected/i.test(message),
+              /AssertionError|expected|Error: promise resolved [\s\S]* instead of rejecting/i.test(
+                message,
+              ),
             ),
         )
       : result.status !== 0 ||
