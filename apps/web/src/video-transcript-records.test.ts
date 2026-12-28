@@ -1347,6 +1347,18 @@ describe("useProjectKeywords", () => {
       ]);
   });
 
+  // A new list on every render would mark up a whole transcript again.
+  it("keeps one empty list while no keywords have loaded", async () => {
+    const request = vi.fn<ResearchRequest>(async () =>
+      Response.json({}, { status: 404 }),
+    );
+    const hook = await keywords(request, true);
+    const first = hook.current;
+    expect(first).toEqual([]);
+    await hook.rerender({ enabled: true, refresh: 0 });
+    expect(hook.current).toBe(first);
+  });
+
   it("reads enabled Also matches phrases for both readers without duplicating the label", async () => {
     const entry = keyword(55, "Canopy", true);
     const alias = (n: number, phrase: string, enabled: boolean) => ({

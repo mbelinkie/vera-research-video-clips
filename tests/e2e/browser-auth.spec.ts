@@ -25,6 +25,7 @@ import {
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
+  type OwnSignInMethods,
   type ProjectRightsBasis,
   type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
@@ -290,6 +291,9 @@ test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
       await expect(button).toHaveCSS("background-color", "rgb(28, 32, 40)");
       await expect(button).toHaveCSS("color", "rgb(231, 228, 221)");
     }
+    await expect(
+      settings.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
     await capture(ownerPage, "Discord-7");
     await settings.getByRole("button", { name: "Close Your settings" }).click();
 
@@ -457,6 +461,16 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
     await expect(
       sole.getByRole("button", { name: /Disconnect|Connect Discord/ }),
     ).toHaveCount(0);
+    await expect(sole.getByText(/@example\.test/)).toHaveCount(0);
+    expect(await session(guest)).toMatchObject({
+      ownSignInMethods: {
+        emailPassword: false,
+        discordUsername: "renamed.discord",
+      },
+    });
+    expect((await session(guest)).ownSignInMethods).not.toHaveProperty(
+      "verifiedEmail",
+    );
     await sole.getByRole("button", { name: "Close Your settings" }).click();
 
     await openProjectInUi(guestPage, shared.id);
@@ -550,6 +564,9 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
     await expect(
       confirmed.getByRole("button", { name: /Disconnect|Connect Discord/ }),
     ).toHaveCount(0);
+    await expect(
+      confirmed.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
     await confirmed
       .getByRole("button", { name: "Close Your settings" })
       .click();
@@ -566,6 +583,28 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
       id: ownerId,
       displayName: "alice",
     });
+    expect((await session(linked)).ownSignInMethods).toEqual({
+      emailPassword: true,
+      discordUsername: "linked.discord",
+      verifiedEmail: "alice@example.test",
+    });
+    await linkedPage.locator("[data-acct-btn]").click();
+    await linkedPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const linkedSettings = linkedPage.getByRole("dialog", {
+      name: "Your settings",
+    });
+    await expect(
+      linkedSettings.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      linkedSettings.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      linkedSettings.getByText("bob@example.test", { exact: true }),
+    ).toHaveCount(0);
+    await linkedSettings
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect(await json(await api(linked, "/cloud-api/api/projects"))).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: shared.id, currentUserRole: "owner" }),
@@ -590,6 +629,99 @@ test("1047 synthetic Discord browser admission, names and canonical linking (#10
       unknown.close(),
       linked.close(),
     ]);
+  }
+});
+
+test("1129 mounted sign-in settings show only the current account's verified email", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  test.setTimeout(90_000);
+  const alice = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+  const bob = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1024, height: 768 },
+    deviceScaleFactor: 1,
+  });
+  async function openSettings(page: Page, own: string, other: string) {
+    await page.locator("[data-acct-btn]").click();
+    await page.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = page.getByRole("dialog", { name: "Your settings" });
+    const row = settings.locator(".discord-settings-row").filter({
+      hasText: "Email and password",
+    });
+    await expect(row.locator(":scope > div > span")).toHaveText(own);
+    await expect(row.getByText("On", { exact: true })).toBeVisible();
+    await expect(settings.getByText(other, { exact: true })).toHaveCount(0);
+    return settings;
+  }
+  try {
+    const alicePage = await signIn(alice, "alice");
+    const bobPage = await signIn(bob, "bob");
+    const a = await session(alice);
+    const b = await session(bob);
+    expect(a.user!.id).not.toBe(b.user!.id);
+    for (const [context, own, other] of [
+      [alice, a, b],
+      [bob, b, a],
+    ] as const) {
+      const address = own === a ? "alice@example.test" : "bob@example.test";
+      expect(own.ownSignInMethods).toMatchObject({
+        emailPassword: true,
+        verifiedEmail: address,
+      });
+      const response = await context.request.get(
+        "/cloud-api/api/session?userId=" + encodeURIComponent(other.user!.id),
+      );
+      expect(response.ok()).toBeTruthy();
+      expect(response.headers()["cache-control"]).toContain("no-store");
+      const selected = await response.json();
+      expect(selected.user).toEqual(own.user);
+      expect(selected.ownSignInMethods).toEqual(own.ownSignInMethods);
+    }
+    for (const [page, own, other] of [
+      [alicePage, "alice@example.test", "bob@example.test"],
+      [bobPage, "bob@example.test", "alice@example.test"],
+    ] as const) {
+      const settings = await openSettings(page, own, other);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const size = page.viewportSize()!;
+      const path = testInfo.outputPath(
+        `1129-settings-${size.width}x${size.height}.png`,
+      );
+      await page.screenshot({ path, animations: "disabled", caret: "hide" });
+      await testInfo.attach(`1129 settings (${size.width}x${size.height})`, {
+        path,
+        contentType: "image/png",
+      });
+      await settings
+        .getByRole("button", { name: "Close Your settings" })
+        .click();
+      await page.reload();
+      await expect(signedInAs(page, own.split("@")[0]!)).toBeVisible();
+      await openSettings(page, own, other);
+      await page.keyboard.press("Escape");
+      await expect(settings).toHaveCount(0);
+    }
+    // Replace the admitted account in the same browser context, then reload
+    // the original page: an old own-methods projection must not survive.
+    expect((await api(alice, "/cloud-api/auth/logout", "POST")).ok()).toBe(
+      true,
+    );
+    const replacement = await signIn(alice, "bob");
+    await replacement.close();
+    await alicePage.reload();
+    await expect(signedInAs(alicePage, "bob")).toBeVisible();
+    await openSettings(alicePage, "bob@example.test", "alice@example.test");
+  } finally {
+    await Promise.all([alice.close(), bob.close()]);
   }
 });
 
@@ -3471,6 +3603,7 @@ type SessionSnapshot = {
   registered: boolean;
   csrfToken: string;
   user: { id: string; displayName: string } | null;
+  ownSignInMethods?: OwnSignInMethods;
 };
 
 async function session(context: BrowserContext): Promise<SessionSnapshot> {

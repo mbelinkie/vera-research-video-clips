@@ -94,6 +94,9 @@ export function DiscordSettings({
             <div className="discord-settings-row">
               <div>
                 <strong>Email and password</strong>
+                {source.methods.verifiedEmail && (
+                  <span>{source.methods.verifiedEmail}</span>
+                )}
               </div>
               <span className="discord-settings-on">On</span>
             </div>
