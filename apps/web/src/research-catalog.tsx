@@ -782,9 +782,11 @@ export function ResearchCatalog({
     true,
   );
   // Never display previous records after a scope or query change, or a refusal.
+  // The reader drops them itself then, and keeps them through a lost connection.
   // Keep only global totals during a same-scope query transition so chips retain focus.
   const keywordPage =
-    keywordRead.error || countsRead.refused ? undefined : keywordRead.data;
+    keywordRead.refused || countsRead.refused ? undefined : keywordRead.data;
+  const keywordError = keywordPage ? undefined : keywordRead.error;
   const hitRequest = useRef<AbortController | undefined>(undefined);
   const hitScope = useMemo(
     () => ({}),
@@ -862,10 +864,10 @@ export function ResearchCatalog({
           visibleErrorSourceCount: keywordPage.visibleErrorSourceCount,
         },
       };
-    else if (keywordRead.error) lastKeywordPage.current = undefined;
-  }, [keywordPage, keywordRead.error, keywordScope]);
+    else if (keywordError) lastKeywordPage.current = undefined;
+  }, [keywordPage, keywordError, keywordScope]);
   const keywordControlsPage =
-    keywordRead.error || countsRead.refused
+    keywordError || countsRead.refused
       ? undefined
       : (keywordPage ??
         (lastKeywordPage.current?.scope === keywordScope
@@ -2240,7 +2242,7 @@ export function ResearchCatalog({
               <div>
                 <SourceKeywordControls
                   page={keywordControlsPage}
-                  error={keywordRead.error}
+                  error={keywordError}
                   selected={keywordIds}
                   canEdit={canHide && !!onEditKeywords}
                   onEdit={onEditKeywords}
@@ -2298,7 +2300,7 @@ export function ResearchCatalog({
                 keywords={
                   <SourceKeywordControls
                     page={keywordControlsPage}
-                    error={keywordRead.error}
+                    error={keywordError}
                     selected={keywordIds}
                     canEdit={canHide && !!onEditKeywords}
                     onEdit={onEditKeywords}

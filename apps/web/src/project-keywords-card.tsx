@@ -728,7 +728,7 @@ export function ProjectKeywordsCard({
         !!visibleRead.error) && (
         <div role="status" className="ps-kw-status" data-kw-status="1">
           {notice && <span>{notice}</span>}
-          {counts?.visiblePendingSourceCount && (
+          {!!counts?.visiblePendingSourceCount && (
             <span className="ps-note">
               Updating match counts. Counts show completed current sources.
             </span>

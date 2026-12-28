@@ -13,6 +13,113 @@ import { renderPanel } from "./test-support/render-panel.ts";
 import { keywordId, keywordProject } from "./test-support/keyword-fixtures.ts";
 
 describe("mounted Sources keyword controls", () => {
+  it("keeps the last list and keyword row through a dropped refresh, and clears them on a refusal", async () => {
+    const id = keywordId(10);
+    const source = LibrarySourceSchema.parse({
+      id: keywordId(101),
+      projectId: keywordProject,
+      version: 1,
+      kind: "web_page",
+      bibliography: { title: { value: "Alpha", state: "confirmed" } },
+      details: {},
+      hidden: false,
+      loggedCounts: [],
+    });
+    let failure: number | "dropped" | undefined;
+    let reads = 0;
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/source-counts"))
+        return Response.json({ visible: 1, hidden: 0 });
+      if (!path.endsWith("/sources/keyword-hits")) return Response.json([]);
+      reads++;
+      if (failure === "dropped") throw new TypeError("Failed to fetch");
+      if (failure) return Response.json({}, { status: failure });
+      const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+        JSON.parse(String(init?.body)),
+      );
+      return Response.json(
+        keywordPageDelta(
+          SourceKeywordHitsPageSchema.parse({
+            projectId: keywordProject,
+            keywordSetVersion: 1,
+            query,
+            revision: "a".repeat(64),
+            visibleSourceCount: 1,
+            visiblePendingSourceCount: 0,
+            visibleErrorSourceCount: 0,
+            matchedSourceCount: 1,
+            totals: [
+              {
+                keywordId: id,
+                label: "Canopy",
+                occurrenceCount: 7,
+                sourceCount: 1,
+              },
+            ],
+            rows: [
+              {
+                source,
+                hits: {
+                  state: "complete",
+                  total: 7,
+                  counts: [{ keywordId: id, occurrenceCount: 7 }],
+                  identity: {
+                    kind: "web_page",
+                    contentKey: "a".repeat(64),
+                    matcherVersion: 1,
+                  },
+                },
+              },
+            ],
+          }),
+          known,
+        ),
+      );
+    });
+    let refresh = 0;
+    const view = () => (
+      <ResearchCatalog
+        request={request}
+        projectId={keywordProject}
+        tab="sources"
+        active
+        refresh={refresh}
+        canWrite
+        canHide
+        onOpenSource={vi.fn()}
+        onEditKeywords={vi.fn()}
+      />
+    );
+    const panel = await renderPanel(view());
+    const again = async (next: typeof failure) => {
+      failure = next;
+      const before = reads;
+      refresh++;
+      await panel.rerender(view());
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
+      await act(async () => {});
+    };
+    const shown = () => ({
+      rows: panel.host.querySelectorAll("[data-srow]").length,
+      chips: panel.host.querySelectorAll(".source-keyword-chip").length,
+      unavailable: panel.host.textContent!.includes("counts unavailable"),
+    });
+    const kept = { rows: 1, chips: 1, unavailable: false };
+    try {
+      expect(shown()).toEqual(kept);
+      await again(503);
+      expect(shown()).toEqual(kept);
+      await again("dropped");
+      expect(shown()).toEqual(kept);
+      await again(undefined);
+      expect(shown()).toEqual(kept);
+      await again(403);
+      expect(shown()).toEqual({ rows: 0, chips: 0, unavailable: true });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
   it("selects OR, counts selected hits only, sorts, clears, hides and undoes, and consumes settings intent", async () => {
     const a = keywordId(10),
       b = keywordId(11),
