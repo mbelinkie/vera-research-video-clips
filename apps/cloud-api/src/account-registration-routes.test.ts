@@ -1,5 +1,7 @@
 import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { AuthorizationError } from "@research-video/auth";
 import type { CloudApiDependencies } from "./app.ts";
 import { registerAccountRegistrationRoutes } from "./account-registration-routes.ts";
 
@@ -49,4 +51,101 @@ it("keeps every registration mutation and owner/first-visit entry off until all 
   expect(provision).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
   expect(setPassword).not.toHaveBeenCalled();
+});
+
+it("keeps public responses indistinguishable and rejects foreign origins before writes or provider calls", async () => {
+  const actor = { userId: randomUUID(), externalSubject: "fixture:owner" };
+  const id = randomUUID();
+  const submit = vi.fn();
+  const provision = vi.fn();
+  const setPassword = vi.fn();
+  const choosePassword = vi.fn();
+  const finishAccountRegistration = vi.fn();
+  const prepareApproval = vi.fn(async () => {
+    throw new AuthorizationError("Only the owner may approve.");
+  });
+  const app = Fastify();
+  try {
+    registerAccountRegistrationRoutes(app, {
+      catalog: {
+        accountRegistrationSupported: true,
+        accountRegistrationRequests: {
+          submit,
+          choosePassword,
+          prepareApproval,
+        },
+        finishAccountRegistration,
+      },
+      authenticate: async () => actor,
+      browserAuth: {},
+      accountCreatorSubject: actor.externalSubject,
+      publicApiOrigin: "https://vera.example",
+      registrationAdmission: { provision },
+      registrationPassword: { setPassword },
+      registrationMail: { send: vi.fn() },
+      accountRegistrationEnabled: true,
+    } as unknown as CloudApiDependencies);
+    expect((await app.inject("/auth/registration-capability")).json()).toEqual({
+      enabled: true,
+    });
+    const payload = { displayName: "New Person", email: "new@example.test" };
+    const responses = [];
+    for (const kind of ["new", "known", "waiting", "limited"]) {
+      submit.mockResolvedValueOnce({ kind, email: payload.email, id });
+      const response = await app.inject({
+        method: "POST",
+        url: "/auth/account-request",
+        headers: { origin: "https://vera.example" },
+        payload,
+      });
+      expect(response.statusCode).toBe(202);
+      responses.push(response.json());
+    }
+    expect(responses).toEqual(
+      Array.from({ length: 4 }, () => ({
+        message: "Thank you. Check your email for what to do next.",
+      })),
+    );
+    for (const origin of [undefined, "https://vera.example.evil.test"]) {
+      const headers = origin ? { origin } : {};
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/auth/account-request",
+            headers,
+            payload,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/auth/choose-registration-password",
+            headers,
+            payload: { token: "a".repeat(43), password: "syntheticPassword" },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+    expect(submit).toHaveBeenCalledTimes(4);
+    expect(choosePassword).not.toHaveBeenCalled();
+    expect(setPassword).not.toHaveBeenCalled();
+    const approval = { projects: [], canStartProjects: true };
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/account-requests/${id}/approve`,
+          payload: approval,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(prepareApproval).toHaveBeenCalledWith(actor, id, approval);
+    expect(provision).not.toHaveBeenCalled();
+    expect(finishAccountRegistration).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
 });

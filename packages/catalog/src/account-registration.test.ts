@@ -137,6 +137,8 @@ it("persists requests without account writes, limits repeats, gates owner decisi
     };
     for (const attempt of [
       () => requests.list(other),
+      () => requests.get(other, id),
+      () => requests.pendingMail(other),
       () => requests.list({ ...owner, userId: other.userId }),
       () => requests.decline(other, id),
       () => requests.prepareApproval(other, id, choices),
@@ -168,7 +170,14 @@ it("persists requests without account writes, limits repeats, gates owner decisi
     expect(await requests.list(owner)).toMatchObject([
       { id, state: "approving", approval: choices },
     ]);
-    const admit = vi.fn(async () => {});
+    const admittedSubject = "cognito:fixture#new";
+    const admittedId = randomUUID();
+    const admit = vi.fn(async () => {
+      await db.query("INSERT INTO users(id,external_subject) VALUES ($1,$2)", [
+        admittedId,
+        admittedSubject,
+      ]);
+    });
     await expect(
       requests.finishApproval(other, id, "cognito:fixture#new", admit),
     ).rejects.toMatchObject({ statusCode: 403 });
@@ -194,21 +203,66 @@ it("persists requests without account writes, limits repeats, gates owner decisi
       mail.find((m) => m.kind === "approval")!.id,
     );
     expect(await requests.list(owner)).toHaveLength(1);
+    let token = "";
     await requests.deliverApprovalMail(
       owner,
       id,
       mail.find((m) => m.kind === "approval")!.id,
-      async () => {},
+      async (link) => {
+        token = link.token;
+      },
     );
     expect(await requests.list(owner)).toEqual([]);
+    const passwordSetter = vi.fn(async () => {});
+    await expect(
+      requests.choosePassword(
+        "a".repeat(43),
+        "syntheticPassword",
+        passwordSetter,
+      ),
+    ).rejects.toMatchObject({ statusCode: 410 });
+    await db.query("UPDATE users SET admission_disabled=true WHERE id=$1", [
+      admittedId,
+    ]);
+    await expect(
+      requests.choosePassword(token, "syntheticPassword", passwordSetter),
+    ).rejects.toMatchObject({ statusCode: 410 });
+    await db.query("UPDATE users SET admission_disabled=false WHERE id=$1", [
+      admittedId,
+    ]);
+    await db.query(
+      "UPDATE account_registration_password_links SET expires_at=$1 WHERE request_id=$2",
+      [new Date(now).toISOString(), id],
+    );
+    await expect(
+      requests.choosePassword(token, "syntheticPassword", passwordSetter),
+    ).rejects.toMatchObject({ statusCode: 410 });
+    expect(passwordSetter).not.toHaveBeenCalled();
+    await db.query(
+      "UPDATE account_registration_password_links SET expires_at=$1 WHERE request_id=$2",
+      [new Date(now + 7 * 24 * 3_600_000).toISOString(), id],
+    );
+    await requests.choosePassword(token, "syntheticPassword", passwordSetter);
+    await expect(
+      requests.choosePassword(token, "syntheticPassword", passwordSetter),
+    ).rejects.toMatchObject({ statusCode: 410 });
+    expect(passwordSetter).toHaveBeenCalledTimes(1);
+    expect(passwordSetter).toHaveBeenCalledWith({
+      requestId: id,
+      subject: admittedSubject,
+      email: "new@example.test",
+      password: "syntheticPassword",
+    });
     const declined = await requests.submit(
       { displayName: "Declined", email: "declined@example.test" },
       "source",
     );
     if (declined.kind !== "new") throw new Error("Expected new request");
+    const beforeDecline = await requests.pendingMail(owner);
     expect(await requests.decline(owner, declined.id)).toMatchObject({
       state: "declined",
     });
+    expect(await requests.pendingMail(owner)).toEqual(beforeDecline);
     now += 3_600_001;
     expect(
       await requests.submit(
@@ -227,6 +281,17 @@ it("persists requests without account writes, limits repeats, gates owner decisi
       await requests.submit(
         { displayName: "Other", email: "another@example.test" },
         "source",
+      ),
+    ).toEqual({ kind: "limited" });
+    // The deployment-wide cap also applies to otherwise fresh addresses and sources.
+    await db.query(
+      "INSERT INTO account_registration_attempts SELECT 'fixture-email-' || i, 'fixture-source-' || i, $1 FROM generate_series(1,55) AS i",
+      [new Date(now).toISOString()],
+    );
+    expect(
+      await requests.submit(
+        { displayName: "Fresh", email: "fresh@example.test" },
+        "fresh-source",
       ),
     ).toEqual({ kind: "limited" });
     await db.query("UPDATE users SET admission_disabled=true WHERE id=$1", [

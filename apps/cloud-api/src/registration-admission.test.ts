@@ -52,6 +52,22 @@ it("reconciles a crash after create, adopts only the exact unused enabled identi
   await expect(adapter.provision(input)).rejects.toMatchObject({
     statusCode: 409,
   });
+  account!.UserStatus = "FORCE_CHANGE_PASSWORD";
+  const emailAttribute = account!.UserAttributes!.find(
+    (a) => a.Name === "email",
+  )!;
+  emailAttribute.Value = "different@example.test";
+  await expect(adapter.provision(input)).rejects.toMatchObject({
+    statusCode: 409,
+  });
+  emailAttribute.Value = input.email;
+  const subjectAttribute = account!.UserAttributes!.find(
+    (a) => a.Name === "sub",
+  )!;
+  subjectAttribute.Value = "not-a-provider-subject";
+  await expect(adapter.provision(input)).rejects.toMatchObject({
+    statusCode: 409,
+  });
   expect(create).toHaveBeenCalledTimes(1);
 });
 
@@ -110,6 +126,23 @@ it("retries after process loss and never resets an already initialized or foreig
       subject: `cognito:fixture#${randomUUID()}`,
     }),
   ).rejects.toMatchObject({ statusCode: 410 });
+  await expect(
+    passwords.setPassword({ ...passwordInput, requestId: randomUUID() }),
+  ).rejects.toMatchObject({ statusCode: 410 });
+  account!.Enabled = false;
+  await expect(passwords.setPassword(passwordInput)).rejects.toMatchObject({
+    statusCode: 410,
+  });
+  account!.Enabled = true;
+  const emailAttribute = account!.UserAttributes!.find(
+    (a) => a.Name === "email",
+  )!;
+  emailAttribute.Value = "different@example.test";
+  await expect(passwords.setPassword(passwordInput)).rejects.toMatchObject({
+    statusCode: 410,
+  });
+  emailAttribute.Value = email;
+  expect(transport.adminSetUserPassword).not.toHaveBeenCalled();
   await passwords.setPassword(passwordInput);
   await expect(passwords.setPassword(passwordInput)).rejects.toMatchObject({
     statusCode: 410,

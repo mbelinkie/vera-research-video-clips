@@ -104,6 +104,7 @@
     "test:source-dedup:mutations": "node scripts/verify-source-dedup-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
     "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
+    "test:account-registration:mutations": "node scripts/test-account-registration-mutations.mjs",
     "test:owner-session:mutations": "node scripts/test-owner-session-mutations.mjs",
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
     "test:pdf-guards:mutations": "node scripts/test-pdf-guards-mutations.mjs",
