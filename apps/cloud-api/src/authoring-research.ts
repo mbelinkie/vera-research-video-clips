@@ -290,6 +290,13 @@ export function createAuthoringResearchApi({
       projectId,
       videoId,
     );
+    const original = languagesEquivalent(bundle.manifest.sourceLanguage, "en")
+      ? tracks.english
+      : tracks.original;
+    if (!original)
+      throw new CatalogConflictError(
+        "The active transcript has no original track.",
+      );
     return reply.send(
       transcriptWorkspaceResponse(providerMediaId, {
         schemaVersion: 1,
@@ -298,9 +305,7 @@ export function createAuthoringResearchApi({
         transcriptVersionId: tracks.transcriptVersionId,
         source: "shared-store",
         catalogState: "active_verified",
-        original: languagesEquivalent(bundle.manifest.sourceLanguage, "en")
-          ? tracks.english
-          : tracks.original,
+        original,
         english: tracks.english,
         preferred: {
           state: "ready",
