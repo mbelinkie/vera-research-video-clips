@@ -74,6 +74,7 @@ async function standIn(
     room?: boolean;
     /** Keeps a request unanswered until this settles, as a busy service does. */
     hold?: (incoming: IncomingMessage) => Promise<void> | undefined;
+    respond?: (request: Seen) => { status: number; body: string };
   } = {},
 ) {
   const running = { now: 0, most: 0 };
@@ -110,24 +111,26 @@ async function standIn(
         outgoing.writeHead(204, { [ANSWER_HEADER]: answer(incoming) }).end();
         return;
       }
-      seen.push({
+      const request = {
         method: incoming.method!,
         url: incoming.url!,
         headers: incoming.headers,
         claims,
         body,
-      });
+      };
+      seen.push(request);
       running.most = Math.max(running.most, ++running.now);
       await options.hold?.(incoming);
       running.now--;
-      outgoing.writeHead(200, {
+      const response = options.respond?.(request);
+      outgoing.writeHead(response?.status ?? 200, {
         [ANSWER_HEADER]: answer(incoming),
         "content-type": "text/plain",
         "content-security-policy": "default-src 'none'",
         "set-cookie": "__Host-vera_session=stolen",
         "x-inside": "detail",
       });
-      outgoing.end("from authoring");
+      outgoing.end(response?.body ?? "from authoring");
     });
   });
   server.on("upgrade", (incoming, socket) => {
@@ -408,6 +411,9 @@ async function frontDoor(
 }
 
 const live = `/authoring/projects/${project}/collaboration`;
+const dictionaryWords = `/authoring/projects/${project}/dictionary/words`;
+const dictionaryWord = "l'été";
+const encodedWord = encodeURIComponent(dictionaryWord);
 /** One real example of every row in the design's address table. */
 const requests: [method: string, path: string, forwarded: boolean][] = [
   ["GET", `/p/${project}/authoring`, true],
@@ -430,6 +436,7 @@ const requests: [method: string, path: string, forwarded: boolean][] = [
     true,
   ],
   ["DELETE", `/authoring/projects/${project}/agents/${other}`, true],
+  ["DELETE", `${dictionaryWords}/${encodedWord}`, true],
   ["POST", `/authoring/projects/${project}/collaboration-ticket`, true],
   ["GET", `/authoring/research/${project}/library-counts`, true],
   ["POST", "/authoring/command", true],
@@ -632,7 +639,7 @@ describe("every Authoring address", () => {
     const f = await frontDoor();
     await f.start();
     const who = f.signIn();
-    for (const [method, path] of [
+    for (const [method, path, expectedStatus = 404] of [
       ["POST", "/v1/agent-pairing/consume"],
       ["POST", `/v1/agent/projects/${project}/heartbeat`],
       ["GET", `/v1/projects/${project}/document`],
@@ -655,6 +662,19 @@ describe("every Authoring address", () => {
       ["DELETE", `/authoring/projects/${project}/members/${other}`],
       ["DELETE", `/authoring/projects/${project}/agents`],
       ["DELETE", `/authoring/projects/${project}/agents/${other}/rotate`],
+      ["DELETE", "/authoring/projects/not-a-uuid/dictionary/words/example"],
+      ["DELETE", dictionaryWords],
+      ["DELETE", `${dictionaryWords}/`],
+      ["DELETE", `${dictionaryWords}/one/two`],
+      ["DELETE", `${dictionaryWords}/one%2Ftwo`],
+      ["DELETE", `${dictionaryWords}/one%5ctwo`],
+      ["DELETE", `${dictionaryWords}/.`],
+      ["DELETE", `${dictionaryWords}/..`],
+      ["DELETE", `${dictionaryWords}/.%2e`],
+      ["DELETE", `${dictionaryWords}/%2e`],
+      ["DELETE", `${dictionaryWords}/%`, 400],
+      ["DELETE", `${dictionaryWords}/%xz`, 400],
+      ["DELETE", `${dictionaryWords}/%C3`, 400],
       ["POST", SESSION_ENDED_PATH],
       ["GET", live],
     ] as const) {
@@ -665,7 +685,7 @@ describe("every Authoring address", () => {
         f.headers(who, method !== "GET"),
         body(method),
       );
-      expect(status, `${method} ${path}`).toBe(404);
+      expect(status, `${method} ${path}`).toBe(expectedStatus);
     }
     // Only the exact live address is ever an upgrade; anything else stays an
     // ordinary request and meets the ordinary list.
@@ -689,6 +709,79 @@ describe("every Authoring address", () => {
     expect(reply.status).toBe(303);
     expect(reply.headers.location).toBe(`/p/${other}/research`);
     expect(f.authoring.seen).toEqual([]);
+  });
+
+  it("lets a project member remove a dictionary word and refuses a non-member", async () => {
+    const words = new Set([dictionaryWord]);
+    const authoring = await standIn({
+      respond: ({ method, url, claims }) => {
+        expect(method).toBe("DELETE");
+        if (
+          !url.startsWith(dictionaryWords + "/") ||
+          claims.personId !== user.id
+        )
+          return { status: 403, body: "" };
+        const word = decodeURIComponent(url.slice(dictionaryWords.length + 1));
+        return {
+          status: 200,
+          body: JSON.stringify({ word, changed: words.delete(word) }),
+        };
+      },
+    });
+    const f = await frontDoor({ authoring });
+    await f.start();
+    const path = `${dictionaryWords}/${encodedWord}`;
+    const refused = await send(
+      f.port,
+      "DELETE",
+      path,
+      f.headers(f.signIn("two"), true),
+    );
+    expect(refused.status).toBe(403);
+    expect(words.has(dictionaryWord)).toBe(true);
+
+    const removed = await send(
+      f.port,
+      "DELETE",
+      path,
+      f.headers(f.signIn(), true),
+    );
+    expect(removed.status).toBe(200);
+    expect(JSON.parse(removed.body)).toEqual({
+      word: dictionaryWord,
+      changed: true,
+    });
+    expect(words.has(dictionaryWord)).toBe(false);
+  });
+
+  it("keeps the idle time on contribution polls and extends it on review", async () => {
+    let now = Date.now();
+    const f = await frontDoor({ now: () => now, idleMs: 60_000 });
+    await f.start();
+    const who = f.signIn();
+    const signedInAt = now;
+    const path = `/authoring/projects/${project}/contributions`;
+
+    for (const target of [path, `${path}?refresh=true`]) {
+      now += 10_000;
+      expect((await send(f.port, "GET", target, f.headers(who))).status).toBe(
+        200,
+      );
+      expect(who.session.lastSeenMs).toBe(signedInAt);
+    }
+    now += 10_000;
+    const reviewed = await send(
+      f.port,
+      "POST",
+      `${path}/review`,
+      f.headers(who, true),
+      JSON.stringify({
+        boundaryToken: "synthetic",
+        clientMutationId: randomUUID(),
+      }),
+    );
+    expect(reviewed.status).toBe(200);
+    expect(who.session.lastSeenMs).toBe(now);
   });
 });
 

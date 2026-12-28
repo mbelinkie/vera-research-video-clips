@@ -63,7 +63,19 @@ export function ProjectRightsBasisCard({
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<string>();
+  const wantedFocus = useRef<string | undefined>(undefined);
   const producer = !source.archived && canEditSourceCaptions(role);
+
+  // Runs after every draw, so focus waits until its target is there and enabled.
+  useEffect(() => {
+    if (!wantedFocus.current) return;
+    const target = card.current?.querySelector<HTMLElement>(
+      wantedFocus.current,
+    );
+    if (!target || target.matches(":disabled")) return;
+    wantedFocus.current = undefined;
+    target.focus();
+  });
 
   function active(controller: AbortController) {
     const now = latest.current;
@@ -125,6 +137,7 @@ export function ProjectRightsBasisCard({
     const controller = new AbortController();
     lifetime.current = controller;
     operation.current = false;
+    wantedFocus.current = undefined;
     setCurrent(undefined);
     setChanging(false);
     setChoice(undefined);
@@ -256,10 +269,9 @@ export function ProjectRightsBasisCard({
     : pending
       ? "Try again to check the last save."
       : undefined;
-  const focus = (selector: string) =>
-    requestAnimationFrame(() =>
-      card.current?.querySelector<HTMLElement>(selector)?.focus(),
-    );
+  const focus = (selector: string) => {
+    wantedFocus.current = selector;
+  };
 
   return (
     <section ref={card} className="ps-card" data-sub="rights" tabIndex={-1}>

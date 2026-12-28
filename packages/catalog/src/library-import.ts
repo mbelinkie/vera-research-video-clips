@@ -399,8 +399,8 @@ async function copyRecord(
       item.id,
     );
     await tx.query(
-      `INSERT INTO library_items(id,project_id,source_id,kind,content,notes,created_by,version,created_at,updated_at,pdf_page_number)
-      SELECT $1,$2,$3,kind,content,notes,$4,1,$5,$5,pdf_page_number FROM library_items WHERE project_id=$6 AND id=$7`,
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,notes,created_by,version,created_at,updated_at,pdf_page_number,pdf_typed_page_number)
+      SELECT $1,$2,$3,kind,content,notes,$4,1,$5,$5,pdf_page_number,pdf_typed_page_number FROM library_items WHERE project_id=$6 AND id=$7`,
       [targetId, target, sourceId, actor.userId, now, origin, item.id],
     );
     await copyItemEvidence(

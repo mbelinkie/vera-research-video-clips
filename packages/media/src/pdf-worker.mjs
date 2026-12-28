@@ -16,6 +16,7 @@ import {
 const { bytes, page, inspection } = workerData;
 const inspectOnly = inspection === "native-page";
 const inspectCapture = inspection === "capture";
+const prepare = inspection === "prepare";
 // PDF.js may transfer the backing buffer. Preserve exact bytes for the
 // independent page-box and import image-dictionary readers.
 const validateImport = page === undefined && !inspectCapture;
@@ -208,6 +209,56 @@ async function process() {
     transform: [width / viewport.width, 0, 0, height / viewport.height, 0, 0],
     annotationMode: AnnotationMode.DISABLE,
   }).promise;
+  if (prepare) {
+    // Stream text; no full-document text index or retained full-size raster.
+    const reader = selected
+      .streamTextContent({ disableNormalization: true })
+      .getReader();
+    let hasText = false;
+    let itemsRead = 0;
+    let streamFinished = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          streamFinished = true;
+          break;
+        }
+        itemsRead += value.items.length;
+        if (itemsRead > 200_000)
+          return { error: "PDF page text exceeds its preparation limit." };
+        if (
+          value.items.some(
+            (item) => typeof item.str === "string" && /\S/u.test(item.str),
+          )
+        ) {
+          hasText = true;
+          break;
+        }
+      }
+    } finally {
+      // PDF.js requires an Error reason for early stream cancellation.
+      if (!streamFinished)
+        await reader.cancel(new Error("PDF preparation text probe finished."));
+    }
+    const labels = await document.getPageLabels();
+    const label = labels?.[page - 1]?.slice(0, 256) ?? null;
+    let thumbnail = null;
+    if (page === 1) {
+      const ratio = Math.min(1, 192 / Math.max(width, height));
+      const preview = createCanvas(
+        Math.max(1, Math.round(width * ratio)),
+        Math.max(1, Math.round(height * ratio)),
+      );
+      preview
+        .getContext("2d")
+        .drawImage(canvas, 0, 0, preview.width, preview.height);
+      thumbnail = preview.toBuffer("image/png");
+      if (thumbnail.byteLength > 256 * 1024)
+        return { error: "PDF thumbnail exceeds its bound." };
+    }
+    return { preparation: { hasText, label, thumbnail } };
+  }
   return { picture: canvas.toBuffer("image/png") };
 }
 
