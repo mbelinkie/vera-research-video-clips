@@ -64,7 +64,10 @@ it("adds topic associations without changing historical sources, moments or Libr
       return rows;
     };
     const before = await snapshot();
-    expect(await runCloudMigrations(db)).toEqual(["0125_capture_topics"]);
+    expect(await runCloudMigrations(db)).toEqual([
+      "0125_capture_topics",
+      "0126_source_keyword_text_hits",
+    ]);
     expect(await snapshot()).toEqual(before);
     expect(
       (await db.query("SELECT * FROM library_source_topics")).rows,

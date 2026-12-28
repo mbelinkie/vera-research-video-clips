@@ -142,7 +142,14 @@ type YouTubeSourceViewProps = Readonly<{
     playing: boolean;
     /** Changes each time someone asks to go somewhere in the video. */
     sought: number;
-    keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
+    keywordTarget?:
+      | {
+          intentId: string;
+          aliasPhrase: string;
+          seekMs?: number;
+          segmentIds?: string[] | undefined;
+        }
+      | undefined;
     seek(ms: number): void;
     capture: {
       marks: CaptureMarks;
@@ -520,6 +527,8 @@ function ScopedYouTubeSourceView({
   const [keywordTarget, setKeywordTarget] = useState<{
     intentId: string;
     aliasPhrase: string;
+    seekMs?: number;
+    segmentIds?: string[] | undefined;
   }>();
   const localHandledTarget = useRef<string | undefined>(undefined);
   const handledTarget = handledSourceTarget ?? localHandledTarget;
@@ -1127,6 +1136,8 @@ function ScopedYouTubeSourceView({
       setKeywordTarget({
         intentId: sourceTarget.intentId,
         aliasPhrase: sourceTarget.aliasPhrase,
+        seekMs: time,
+        segmentIds: sourceTarget.segmentIds,
       });
       setTargetNotice(
         `Opened verified keyword evidence with ${sourceTarget.timingPrecision} timing.`,

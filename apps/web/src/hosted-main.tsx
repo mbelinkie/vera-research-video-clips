@@ -405,6 +405,11 @@ function App() {
   // answers with an error (#819).
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSettings, setKeywordSettings] = useState<{
+    projectId: string;
+    generation: number;
+    admissionEpoch?: number | undefined;
+  }>();
   const [keywordSources, setKeywordSources] = useState<{
     projectId: string;
     generation: number;
@@ -3321,6 +3326,13 @@ function App() {
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
+        keywordSettingsIntent={
+          keywordSettings?.projectId === activeProject.id &&
+          keywordSettings.generation === generation &&
+          keywordSettings.admissionEpoch === activeAdmission?.admissionEpoch
+            ? keywordSettings
+            : undefined
+        }
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         projectName={activeProject.name}
         projectSwitcher={{
@@ -4041,6 +4053,25 @@ function App() {
                 : undefined
             }
             onClearKeywordSources={() => setKeywordSources(undefined)}
+            onEditKeywords={
+              activeProject.state === "archived"
+                ? undefined
+                : () => {
+                    if (
+                      !accountScope.current(generation) ||
+                      currentSettingsProject.current !== activeProject.id ||
+                      activeProject.state === "archived" ||
+                      !["owner", "administrator"].includes(frameRole) ||
+                      (hosted && admission?.role !== frameRole)
+                    )
+                      return;
+                    setKeywordSettings({
+                      projectId: activeProject.id,
+                      generation,
+                      admissionEpoch: activeAdmission?.admissionEpoch,
+                    });
+                  }
+            }
             viewer={frameRole === "viewer"}
             auth={{
               authorization,

@@ -1,3 +1,4 @@
+import { isKeywordRead } from "../fixtures/keyword-page-delta.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createPostgresDatabase } from "@research-video/db-cloud";
@@ -1506,6 +1507,7 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
           "/cloud-api/api/projects/" + id + "/",
         ) &&
         !["GET", "HEAD"].includes(request.method()) &&
+        !isKeywordRead(request.url()) &&
         !isOwnMark(request.url())
       )
         writes.push(request.url());
@@ -2868,7 +2870,11 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       (url) => url.pathname.startsWith(base + "/"),
       async (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (route.request().method() === "POST" && !isOwnMark(path))
+        if (
+          route.request().method() === "POST" &&
+          !isKeywordRead(path) &&
+          !isOwnMark(path)
+        )
           writes.push(path);
         if (
           route.request().method() === "GET" &&
@@ -8473,6 +8479,7 @@ for (const { width, height } of [
         if (
           request.method() !== "GET" &&
           request.method() !== "HEAD" &&
+          !isKeywordRead(request.url()) &&
           new URL(request.url()).pathname.startsWith(base + "/") &&
           !isOwnMark(request.url())
         )
@@ -12300,46 +12307,14 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
         },
       }),
     );
-    // No scan worker runs here: report the finished count, and let the server
-    // answer the filtered list with every other filter the page sent.
-    await page.route(
-      (url) => url.pathname === base + "/keywords",
-      async (route) => {
-        const response = await route.fetch();
-        const catalog = await response.json();
-        await route.fulfill({
-          response,
-          json: {
-            ...catalog,
-            counts: {
-              updating: false,
-              pendingSourceCount: 0,
-              failedSourceCount: 0,
-              notCurrentSourceCount: 0,
-              countedSourceCount: 1,
-            },
-            keywords: catalog.keywords.map((k: object) => ({
-              ...k,
-              matchCount: 1,
-              sourceCount: 1,
-            })),
-          },
-        });
-      },
-    );
-    await page.route(
-      (url) =>
-        url.pathname === base + "/sources" && url.searchParams.has("keywordId"),
-      async (route) => {
-        const url = new URL(route.request().url());
-        url.searchParams.delete("keywordId");
-        const response = await route.fetch({ url: url.toString() });
-        const rows = (await response.json()) as { id: string }[];
-        await route.fulfill({
-          response,
-          json: rows.filter(({ id }) => id !== saved.id),
-        });
-      },
+    // Complete an actual exact-version keyword scan, with synthetic retained
+    // transcript objects and no external worker/provider calls.
+    await json(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/keyword-scan`,
+        "POST",
+      ),
     );
     await page.reload();
     await openProjectInUi(page, project.id);
@@ -12358,7 +12333,9 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
       await dialog.locator('[data-set-sub="keywords"]').click();
       await dialog.locator("[data-kw-count]").click();
       await expect(dialog).toHaveCount(0);
-      await expect(page.getByText("Keyword: Accurate")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /^Accurate \d+$/ }),
+      ).toHaveAttribute("aria-pressed", "true");
       await expect(video).toBeVisible();
       await expect(kind).toHaveValue("any");
       await expect(search).toHaveValue("");
@@ -12396,25 +12373,29 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
     await openCount();
     await expect(showHidden(1)).toBeVisible();
 
-    // When every counted source is hidden, the count opens the hidden ones,
-    // wherever it was clicked from.
+    // A hidden source is not counted in the visible total. The settings
+    // count is no longer a link, and the explicit hidden view still works.
     const [{ id: videoId }] = await json<[{ id: string }]>(
       await api(context, base + "/sources?hidden=exclude&limit=10"),
     );
     await hide(videoId);
     await expect(showHidden(2)).toBeVisible();
     await expect(video).toHaveCount(0);
-    await openCount();
+    await page.locator("[data-gear]").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Project settings · " + name,
+    });
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    await expect(dialog.locator(".ps-kw-count-plain")).toHaveText("No matches");
+    await expect(dialog.locator("[data-kw-count]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await showHidden(2).click();
     await expect(back).toBeVisible();
-    // The way back stays the person's own choice.
+    await expect(video).toBeVisible();
     await back.click();
     await expect(video).toHaveCount(0);
     await expect(showHidden(2)).toBeVisible();
-    await showHidden(2).click();
-    await openCount();
-    await page.getByRole("button", { name: "Clear keyword filter" }).click();
-    await expect(showHidden(2)).toBeVisible();
-    await expect(video).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -13801,8 +13782,7 @@ test("opens the saved web reader by link and retries a failed production chunk f
     const sourcesLoaded = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname ===
-          `/cloud-api/api/projects/${project.id}/sources` &&
-        response.request().method() === "GET" &&
+          `/cloud-api/api/projects/${project.id}/sources/keyword-hits` &&
         response.ok(),
     );
     await page.goto(address);
@@ -14022,6 +14002,16 @@ test("Desktop stays on the selected web page after its production chunk fails", 
     await page.addInitScript(
       installDesktopCatalogBridge,
       "2027-01-01T00:00:00.000Z",
+    );
+    // This bridge borrows the browser's cookie session, which needs a token to
+    // POST. The real app's sign-in doesn't. Reading Sources is a POST.
+    const { csrfToken } = await session(context);
+    await page.route(
+      (url) => isKeywordRead(url.href),
+      (route) =>
+        route.continue({
+          headers: { ...route.request().headers(), "x-vera-csrf": csrfToken },
+        }),
     );
     await page.goto("/");
     await openProjectInUi(page, project.id);

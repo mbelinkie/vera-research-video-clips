@@ -18,7 +18,10 @@ import {
   type PublishedClipEvidenceTracks,
   type TranscriptWordTimingStatus,
 } from "@research-video/contracts";
-import { ValidatedClipEvidenceTracksSchema } from "@research-video/transcript";
+import {
+  matchesKeywordTrackEvidence,
+  ValidatedClipEvidenceTracksSchema,
+} from "@research-video/transcript";
 
 import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
 import type { RebuiltSourceTarget } from "./source-route.ts";
@@ -460,7 +463,18 @@ export function targetReviewTrack(
       track.track.id === trackId &&
       (!evidence || track.track.version === evidence.transcriptVersion),
   );
-  return matches.length === 1 ? matches[0] : undefined;
+  const match = matches.length === 1 ? matches[0] : undefined;
+  if (
+    match &&
+    target.kind === "keyword" &&
+    target.segmentIds &&
+    !matchesKeywordTrackEvidence(match, {
+      ...target,
+      segmentIds: target.segmentIds,
+    })
+  )
+    return undefined;
+  return match;
 }
 
 export function targetTranscriptLoad(
