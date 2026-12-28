@@ -55,6 +55,7 @@ import { flushSync } from "react-dom";
 import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
 import { AccountRegistrationPage } from "./account-registration.tsx";
 import { AccountRegistrationNotice } from "./account-registration-review.tsx";
+import { accountReviewInAddress } from "./account-registration-address.ts";
 import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
 import {
@@ -236,13 +237,16 @@ type ExpiredClipDraft = MembershipAdmission & {
 };
 
 function App() {
+  const [reviewRequestId] = useState(() =>
+    accountReviewInAddress(window.location),
+  );
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
   const [tabCounts, setTabCounts] = useState<{
     projectId: string;
     counts: { sources: number; library: number };
   }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
-    () => sourceInAddress(window.location),
+    () => (reviewRequestId ? undefined : sourceInAddress(window.location)),
   );
   // A saved clip's range, for the one open it was asked for. It never outlives
   // that open: any other receipt, even for the same source, starts without it.
@@ -254,7 +258,9 @@ function App() {
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
     browserMode && !explicitFixture
-      ? (sourceReceipt?.projectId ?? projectInAddress(window.location))
+      ? reviewRequestId
+        ? undefined
+        : (sourceReceipt?.projectId ?? projectInAddress(window.location))
       : undefined,
   );
   const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
@@ -265,7 +271,7 @@ function App() {
   // session, and only if it is the same person. An open link comes first.
   const placeBeforeReload = useRef(
     useState(() =>
-      browserMode && !explicitFixture && !sourceReceipt
+      browserMode && !explicitFixture && !sourceReceipt && !reviewRequestId
         ? reloadedPlace()
         : undefined,
     )[0],
@@ -3770,6 +3776,7 @@ function App() {
             <AccountRegistrationNotice
               key={session.csrfToken}
               csrf={session.csrfToken}
+              initialRequestId={reviewRequestId}
             />
             {plannedDowntimeBanner}
             {discordAccountNotice}

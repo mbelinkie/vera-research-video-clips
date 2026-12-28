@@ -178,10 +178,16 @@ function Review({
   );
 }
 
-export function AccountRegistrationNotice({ csrf }: { csrf: string }) {
+export function AccountRegistrationNotice({
+  csrf,
+  initialRequestId,
+}: {
+  csrf: string;
+  initialRequestId?: string | undefined;
+}) {
   const enabled = useAccountRegistrationEnabled();
   const [data, setData] = useState<Data>();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(initialRequestId));
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!enabled || !csrf) return;
@@ -201,6 +207,14 @@ export function AccountRegistrationNotice({ csrf }: { csrf: string }) {
   }, [enabled, csrf, revision]);
   if (!enabled || !data?.requests.length) return null;
   const count = data.requests.length;
+  // The list was authorized by the server. A link only orders the existing
+  // rows; it cannot fetch or reveal a request belonging to anyone else.
+  const ordered = initialRequestId
+    ? [...data.requests].sort(
+        (a, b) =>
+          Number(b.id === initialRequestId) - Number(a.id === initialRequestId),
+      )
+    : data.requests;
   return (
     <aside className="session-panel">
       <button
@@ -213,7 +227,7 @@ export function AccountRegistrationNotice({ csrf }: { csrf: string }) {
           : count + " people are asking for an account."}
       </button>
       {expanded &&
-        data.requests.map((request) => (
+        ordered.map((request) => (
           <Review
             key={request.id + ":" + request.state}
             request={request}

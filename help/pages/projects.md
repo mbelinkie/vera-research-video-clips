@@ -11,6 +11,10 @@ related: first-clip, invite
 Only people allowed to start projects see **New project**. The VERA administrator
 decides who can. Everyone else is added to a project by one of its Producers.
 
+When account registration is available, the VERA account owner can open the
+account requests from the notice on the home page or from an alert email.
+Only the account owner can review these requests.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 
