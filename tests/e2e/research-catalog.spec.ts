@@ -7581,6 +7581,12 @@ for (const viewport of [
           });
         },
       });
+      const picture = await readFile(
+        new URL(
+          "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+          import.meta.url,
+        ),
+      );
       let reads = 0;
       await page.route(
         `**/api/projects/${projectId}/sources/${articleId}/article-images/1/0`,
@@ -7588,10 +7594,7 @@ for (const viewport of [
           reads++;
           await route.fulfill({
             contentType: "image/png",
-            body: Buffer.from(
-              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHioAAAAASUVORK5CYII=",
-              "base64",
-            ),
+            body: picture,
           });
         },
       );
