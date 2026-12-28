@@ -162,7 +162,11 @@ export async function preparePdfQuoteCopy(
   itemId: string,
 ) {
   const { rows } = await tx.query<{ pdf_page_number: number | null }>(
-    "SELECT pdf_page_number FROM library_items WHERE project_id=$1 AND id=$2",
+    `SELECT coalesce(i.pdf_page_number,i.pdf_typed_page_number,
+      CASE WHEN a.provenance->>'kind'='pdf_page_crop' THEN (a.provenance #>> '{pdfPage,page}')::integer END) AS pdf_page_number
+      FROM library_items i LEFT JOIN library_still_assets a
+      ON a.project_id=i.project_id AND a.item_id=i.id AND a.role='original'
+      WHERE i.project_id=$1 AND i.id=$2`,
     [origin, itemId],
   );
   const page = rows[0]?.pdf_page_number;

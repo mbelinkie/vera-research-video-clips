@@ -104,10 +104,11 @@ export function usePdfSearch(
   scope: string,
   query: string,
   catalog: PdfKeywordCatalog,
+  skippedPages = "",
 ) {
   const identity = useMemo(
     () => (pdf ? { document: pdf, scope } : undefined),
-    [pdf, scope],
+    [pdf, scope, skippedPages],
   );
   const [result, setResult] = useState<Scoped<IndexState>>();
   useEffect(() => {
@@ -127,16 +128,22 @@ export function usePdfSearch(
     // StrictMode can dispose the first effect before the worker is touched.
     const timer = setTimeout(() => {
       let lastProgress = performance.now();
-      void collectPdfPages(identity.document, controller.signal, (progress) => {
-        const now = performance.now();
-        if (
-          progress.completed === progress.total ||
-          now - lastProgress >= 100
-        ) {
-          lastProgress = now;
-          publish({ state: "indexing", progress });
-        }
-      }).then(
+      void collectPdfPages(
+        identity.document,
+        controller.signal,
+        (progress) => {
+          const now = performance.now();
+          if (
+            progress.completed === progress.total ||
+            now - lastProgress >= 100
+          ) {
+            lastProgress = now;
+            publish({ state: "indexing", progress });
+          }
+        },
+        undefined,
+        new Set(skippedPages.split(",").filter(Boolean).map(Number)),
+      ).then(
         (index) => publish({ state: "ready", index }),
         () => publish({ state: "error" }),
       );
@@ -145,7 +152,7 @@ export function usePdfSearch(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [identity]);
+  }, [identity, skippedPages]);
 
   const state: IndexState | undefined = identity
     ? (currentPdfSearchResult(result, identity, "") ?? {
