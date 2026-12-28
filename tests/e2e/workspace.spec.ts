@@ -1920,9 +1920,9 @@ test("1119 Load video reopens a finished transcript with the project captions pr
       activeTranscriptVersionId: liveVersion,
     });
     expect(items[0]?.jobId).toBeUndefined();
-    await expect(page.getByTestId("transcript-window-row").first()).toContainText(
-      "This fixture has accurate word timing.",
-    );
+    await expect(
+      page.getByTestId("transcript-window-row").first(),
+    ).toContainText("This fixture has accurate word timing.");
     const jobs = await database.query(
       "SELECT id FROM jobs WHERE kind='transcription'",
     );

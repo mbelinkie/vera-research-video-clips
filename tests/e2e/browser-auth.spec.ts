@@ -13452,7 +13452,11 @@ test("1119 bulk intake finishes the existing transcript row with the project cap
     videoId: string;
     transcriptVersionId: string;
   }>(
-    await api(context, `/__fixture/projects/${form.projectId}/transcript`, "POST"),
+    await api(
+      context,
+      `/__fixture/projects/${form.projectId}/transcript`,
+      "POST",
+    ),
   );
   await form.turnOff();
   await form.open(`${videoId}\nCaptions001`);
