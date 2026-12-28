@@ -248,13 +248,28 @@ async function showWaiting() {
         entry.body.title,
         entry.body.altText,
         entry.body.credit,
+        (entry.body.page?.words ?? [])
+          .map((word) => (word.before ?? "") + word.text)
+          .join(""),
         ...(entry.body.topics ?? []),
       ]
         .filter(Boolean)
         .join(" · ");
       li.append(words);
-    } else if (entry.problem === "review")
+    } else if (entry.problem === "review") {
       li.append(" — VERA could not keep this save; it is still here.");
+      const words = document.createElement("p");
+      words.textContent = [
+        entry.body.youtubeDetails?.reason,
+        entry.body.youtubeDetails?.note,
+        entry.body.quote?.text,
+        entry.body.notes,
+        ...(entry.body.topics ?? []),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      li.append(words);
+    }
     list.append(li);
   }
   byId("waiting-summary").textContent = other

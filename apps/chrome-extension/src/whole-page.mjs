@@ -366,8 +366,19 @@ export class WholePage {
     // Replaces any part held before, in case the window closes meanwhile.
     void this.held.hold(this.save, this.result);
     try {
-      await sendPage(this.save, this.result, this.sending);
+      const receipt = await sendPage(this.save, this.result, this.sending);
       void this.held.drop(this.save);
+      if (receipt?.problem === "picture") {
+        this.finished = true;
+        this.say(
+          [
+            "The whole picture could not be kept",
+            "Its words are kept in Settings.",
+          ],
+          { careful: true },
+        );
+        return;
+      }
     } catch (error) {
       const refused = isRefused(error);
       if (refused) void this.held.drop(this.save);

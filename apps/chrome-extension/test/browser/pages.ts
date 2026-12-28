@@ -496,13 +496,13 @@ export type PageServer = {
     offlineSave?: { accountId: string; savedAt: string };
   }[];
   origin: string;
-  answer: { savedPage: number };
+  answer: { savedPage: number; unavailable: boolean };
   close: () => Promise<void>;
 };
 
 export async function servePages(): Promise<PageServer> {
   const sent: PageServer["sent"] = [];
-  const answer = { savedPage: 201 };
+  const answer = { savedPage: 201, unavailable: false };
   const project = "11111111-1111-4111-8111-111111111111";
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -519,7 +519,8 @@ export async function servePages(): Promise<PageServer> {
           response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify(value));
         };
-        if (path === "projects")
+        if (answer.unavailable) reply(503, {});
+        else if (path === "projects")
           reply(200, [{ id: project, name: "Harbor Lights" }]);
         else if (path === "connection-info")
           reply(200, {

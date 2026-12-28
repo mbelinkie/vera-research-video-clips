@@ -85,7 +85,16 @@ function requestBody(entry) {
 }
 
 function withoutPictures(entry) {
-  if (entry.wholePage) return null;
+  if (entry.wholePage) {
+    const { strips, ...page } = entry.body.page;
+    if (!strips?.length) return null;
+    return {
+      ...entry,
+      body: { ...entry.body, page },
+      picturesDropped: true,
+      problem: "picture",
+    };
+  }
   if (entry.kind === "still" && entry.body.data) {
     const { data, ...body } = entry.body;
     return { ...entry, body, picturesDropped: true, problem: "picture" };
@@ -232,7 +241,11 @@ export function pendingSaves({
       } catch (error) {
         if (error.status === 401)
           for (const entry of entries)
-            if (entry.origin === paired.origin && !entry.problem)
+            if (
+              entry.origin === paired.origin &&
+              entry.accountId === paired.accountId &&
+              !entry.problem
+            )
               await store.put({ ...entry, problem: "connection" });
         return;
       }
@@ -307,7 +320,7 @@ export function pendingSaves({
           ...child,
           projectId,
           projectName,
-          problem: undefined,
+          problem: child.problem === "picture" ? "picture" : undefined,
         }));
       // Both payloads move together or neither does.
       await store.putMany([moved, ...children]);
@@ -346,6 +359,8 @@ export function pendingSaves({
           body: { captureId, page },
           savedAt: now(),
         }));
+      if (entry.problem === "picture")
+        return { queued: true, problem: "picture" };
       if (
         entries.some(
           (parent) =>

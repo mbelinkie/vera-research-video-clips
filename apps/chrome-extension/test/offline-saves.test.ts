@@ -297,3 +297,58 @@ it("uses the durable whole-page path for live and closed windows", async () => {
     submit.mockRestore();
   }
 });
+
+it("keeps the whole-page words locally if its picture exceeds quota", async () => {
+  const f = fixture();
+  f.store.put.mockRejectedValueOnce(
+    new DOMException("Full", "QuotaExceededError"),
+  );
+  const page = {
+    words: [{ text: "original words" }],
+    strips: [{ data: "pixels" }],
+  };
+  expect(await f.queue.submitWholePage(original, "p", "stable", page)).toEqual({
+    queued: true,
+    problem: "picture",
+  });
+  expect(await f.queue.list()).toEqual([
+    expect.objectContaining({
+      wholePage: true,
+      problem: "picture",
+      body: { captureId: "stable", page: { words: page.words } },
+    }),
+  ]);
+  await f.restart().replay();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("never transmits a quota-reduced child after its parent is moved", async () => {
+  const f = fixture();
+  await f.queue.submit({ ...original, offline: true }, "p", "P", {
+    kind: "page",
+    requestId: "stable",
+  });
+  f.store.put.mockRejectedValueOnce(
+    new DOMException("Full", "QuotaExceededError"),
+  );
+  await f.queue.submitWholePage(original, "p", "stable", {
+    words: [{ text: "words" }],
+    strips: [{ data: "pixels" }],
+  });
+  f.send.mockRejectedValueOnce({ status: 403 });
+  await f.restart().replay();
+  const parent = (await f.queue.list()).find((entry: any) => !entry.wholePage);
+  await f.queue.move(parent.id, "new", "New");
+  await f.restart().replay();
+  expect(f.send.mock.calls.map((args: any[]) => args[1])).toEqual([
+    "projects/p/captures",
+    "projects/new/captures",
+  ]);
+  expect(await f.queue.list()).toEqual([
+    expect.objectContaining({
+      projectId: "new",
+      wholePage: true,
+      problem: "picture",
+    }),
+  ]);
+});

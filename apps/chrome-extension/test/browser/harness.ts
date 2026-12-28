@@ -31,6 +31,8 @@ type Lab = {
   worker: Worker;
   id: string;
   server: PageServer;
+  /** Relaunch Chrome using the very same on-disk profile. */
+  restart: () => Promise<Worker>;
   /** Opens a page in front, at a browser zoom. */
   open: (name: string, zoom?: number) => Promise<Page>;
   /** Saves the page in front, as the save window does. */
@@ -83,25 +85,27 @@ export async function openLab({
   const extension = join(root, "extension");
   await stage(extension, faults, engine);
   const server = await servePages();
-  const context = await chromium.launchPersistentContext(join(root, "chrome"), {
-    channel: "chromium",
-    headless: process.env.VERA_LONG_PAGE_HEADED !== "1",
-    viewport: null,
-    ignoreDefaultArgs: ["--disable-extensions"],
-    args: [
-      `--disable-extensions-except=${extension}`,
-      `--load-extension=${extension}`,
-      "--enable-unsafe-extension-debugging",
-      // The real density. Playwright's own setting only pretends.
-      `--force-device-scale-factor=${density}`,
-      "--window-size=1000,800",
-      "--disable-background-networking",
-      "--no-first-run",
-    ],
-  });
-  const worker =
-    context.serviceWorkers()[0] ??
-    (await context.waitForEvent("serviceworker"));
+  const launch = () =>
+    chromium.launchPersistentContext(join(root, "chrome"), {
+      channel: "chromium",
+      headless: process.env.VERA_LONG_PAGE_HEADED !== "1",
+      viewport: null,
+      ignoreDefaultArgs: ["--disable-extensions"],
+      args: [
+        `--disable-extensions-except=${extension}`,
+        `--load-extension=${extension}`,
+        "--enable-unsafe-extension-debugging",
+        // The real density. Playwright's own setting only pretends.
+        `--force-device-scale-factor=${density}`,
+        "--window-size=1000,800",
+        "--disable-background-networking",
+        "--no-first-run",
+      ],
+    });
+  let context = await launch();
+  const serviceWorker = () =>
+    context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
+  let worker = await serviceWorker();
   const id = new URL(worker.url()).hostname;
   // A fresh install opens the real welcome page. Finish that startup journey
   // before choosing a source tab, otherwise it can steal focus mid-capture.
@@ -115,10 +119,22 @@ export async function openLab({
   if (context.pages().length === 1) await context.newPage();
   await welcome.close();
   return {
-    context,
-    worker,
+    get context() {
+      return context;
+    },
+    get worker() {
+      return worker;
+    },
     id,
     server,
+    async restart() {
+      await context.close();
+      context = await launch();
+      worker = await serviceWorker();
+      if (new URL(worker.url()).hostname !== id)
+        throw new Error("Extension identity changed after Chrome restart");
+      return worker;
+    },
     async open(name, zoom = 1) {
       const page = context.pages()[0] ?? (await context.newPage());
       await page.goto(server.url(name));

@@ -128,6 +128,56 @@ test("off by default: the quick picture only, and no new words", async ({
   expect(captures[0]!.body).not.toHaveProperty("longPage");
 });
 
+test("a confirmed offline save survives a Chrome restart and sends itself", async ({
+  real,
+}) => {
+  test.setTimeout(120_000);
+  await connect(real);
+  const page = await openPage(real.context, real.server.url("zoom"));
+  const window = await press(real, page, "page");
+  await expect(window.locator("#submit")).toBeEnabled();
+  real.server.answer.unavailable = true;
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText(
+    "Saved to Harbor Lights",
+  );
+  const captures = () =>
+    real.server.sent.filter(({ path }) => path.endsWith("/captures"));
+  expect(captures()).toHaveLength(1);
+  const original = captures()[0];
+  expect(original?.offlineSave).toMatchObject({
+    accountId: "44444444-4444-4444-8444-444444444444",
+    savedAt: expect.any(String),
+  });
+  const waiting = (worker: Lab["worker"]) =>
+    worker.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const open = indexedDB.open("vera.pending-saves", 1);
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const count = db.transaction("saves").objectStore("saves").count();
+            count.onerror = () => {
+              db.close();
+              reject(count.error);
+            };
+            count.onsuccess = () => {
+              db.close();
+              resolve(count.result);
+            };
+          };
+        }),
+    );
+  expect(await waiting(real.worker)).toBe(1);
+  const restarted = await real.restart();
+  expect(await waiting(restarted)).toBe(1);
+  real.server.answer.unavailable = false;
+  await expect.poll(() => captures().length, { timeout: 90_000 }).toBe(2);
+  expect(captures()[1]).toEqual(original);
+  await expect.poll(() => waiting(restarted)).toBe(0);
+});
+
 test("saved while the whole page is still on its way", async ({ real }) => {
   await connect(real, true);
   const page = await openPage(real.context, real.server.url("rtl"));

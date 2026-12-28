@@ -129,13 +129,26 @@ export async function sendHeldPages(tabId) {
 async function sendHeldPage(db, id) {
   const held = await answer(db.transaction(PAGES).objectStore(PAGES).get(id));
   if (!held) return;
-  const current = await connection();
-  // Legacy held pages do not have a proven account identity. Never transmit
-  // them using a different installation's key.
-  if (!held.accountId || !current || current.origin !== held.origin) return;
+  // A closed window has confirmed the original account. Transfer the payload
+  // even if the current connection is absent or belongs to someone else. The
+  // queue can list it and replay it after that original account reconnects.
+  if (!held.accountId) return;
+  const original = {
+    origin: held.origin,
+    accountId: held.accountId,
+    offline: true,
+  };
+  let paired = original;
   try {
-    const paired = await captureConnection(current);
-    if (paired.accountId !== held.accountId) return;
+    const current = await connection();
+    if (current?.origin === held.origin) {
+      const verified = await captureConnection(current);
+      if (verified.accountId === held.accountId) paired = verified;
+    }
+  } catch {
+    // Local retention does not require network admission.
+  }
+  try {
     await sendPage(
       { ...paired, projectId: held.projectId, captureId: held.captureId },
       held.page,
