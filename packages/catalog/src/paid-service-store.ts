@@ -41,6 +41,7 @@ export class PaidServiceStore {
     projectId: string,
     role: ProjectRole,
     now?: Date,
+    personalRole: ProjectRole | null = role,
   ): Promise<ProjectPaidServices> {
     const rows = await this.database.query(
       "SELECT service, policy, version FROM project_paid_service_policies WHERE project_id = $1",
@@ -62,7 +63,7 @@ export class PaidServiceStore {
         version: row ? Number(row.version) : 0,
         provider,
         forYou: decidePaidUse(
-          role,
+          personalRole,
           policy,
           service === "narration" || provider !== null,
         ),
@@ -156,9 +157,16 @@ export class PaidServiceStore {
         throw new CatalogConflictError(
           "Paid service policy version is stale or exhausted; reload before trying again.",
         );
-      const updated = (await this.readProject(projectId, role)).services.find(
-        (entry) => entry.service === service,
-      );
+      const personalRole = authorizeManager
+        ? ((await lockPaidServiceMembership(
+            this.database,
+            projectId,
+            accountId,
+          )) ?? null)
+        : role;
+      const updated = (
+        await this.readProject(projectId, role, undefined, personalRole)
+      ).services.find((entry) => entry.service === service);
       if (!updated) throw new Error("Saved paid service policy is missing.");
       return updated;
     });

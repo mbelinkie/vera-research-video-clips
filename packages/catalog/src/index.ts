@@ -4733,6 +4733,9 @@ export class SharedProjectCatalog {
           projectId,
           project.currentUserRole,
           this.now(),
+          project.administratorAccess
+            ? project.administratorAccess.membershipRole
+            : project.currentUserRole,
         );
       },
       { repeatableRead: true },
@@ -5676,7 +5679,8 @@ export class SharedProjectCatalog {
       await this.database.query(
         `INSERT INTO clip_follows
            (project_id, clip_id, user_id, following, version, updated_at)
-         VALUES ($1, $2, $3, true, 1, $4)
+         SELECT $1, $2, $3, true, 1, $4
+         FROM project_members WHERE project_id=$1 AND user_id=$3
          ON CONFLICT (project_id, clip_id, user_id) DO UPDATE
          SET following = true,
              version = clip_follows.version + 1,
@@ -7283,6 +7287,7 @@ export class SharedProjectCatalog {
       input: parsed,
     });
     const commentId = await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.resolveClipCommentCommandReplay(
         projectId,
         clipId,
@@ -7400,6 +7405,7 @@ export class SharedProjectCatalog {
       input: parsed,
     });
     const resolvedCommentId = await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.resolveClipCommentCommandReplay(
         projectId,
         clipId,
@@ -13854,6 +13860,8 @@ export class SharedProjectCatalog {
         }
         parameters.push(query.limit + 1);
         const limitParameter = parameters.length;
+        parameters.push(this.hostedProjectCreation?.ownerSubject ?? null);
+        const administratorParameter = parameters.length;
         const rows = await this.database.query<DbRow>(
           `SELECT pv.project_id, pv.video_id, pv.active_transcript_version_id,
                   pv.version AS project_video_version,
@@ -13878,7 +13886,8 @@ export class SharedProjectCatalog {
              ON dismissed_member.project_id = pv.project_id
             AND dismissed_member.user_id = pv.dismissed_by
            LEFT JOIN users dismissed
-             ON dismissed.id = dismissed_member.user_id
+             ON dismissed.id = pv.dismissed_by
+            AND (dismissed_member.user_id IS NOT NULL OR dismissed.external_subject = $${administratorParameter})
            LEFT JOIN project_video_flags own
              ON own.project_id = pv.project_id
             AND own.video_id = pv.video_id
@@ -13962,12 +13971,17 @@ export class SharedProjectCatalog {
           this.database.query<DbRow>(
             `SELECT c.*, u.handle, u.display_name
              FROM project_video_claims c
-             JOIN project_members pm
+             LEFT JOIN project_members pm
                ON pm.project_id = c.project_id
               AND pm.user_id = c.claimant_user_id
              JOIN users u ON u.id = c.claimant_user_id
-             WHERE c.project_id = $1 AND c.video_id = ANY($2::uuid[])`,
-            [projectId, videoIds],
+             WHERE c.project_id = $1 AND c.video_id = ANY($2::uuid[])
+               AND (pm.user_id IS NOT NULL OR u.external_subject = $3)`,
+            [
+              projectId,
+              videoIds,
+              this.hostedProjectCreation?.ownerSubject ?? null,
+            ],
           ),
           this.database.query<DbRow>(
             `SELECT DISTINCT ON (c.video_id)
@@ -13980,29 +13994,43 @@ export class SharedProjectCatalog {
              LEFT JOIN project_members opened_member
                ON opened_member.project_id = c.project_id
               AND opened_member.user_id = c.opened_by
-             LEFT JOIN users opened ON opened.id = opened_member.user_id
+             LEFT JOIN users opened ON opened.id = c.opened_by
+               AND (opened_member.user_id IS NOT NULL OR opened.external_subject = $3)
              LEFT JOIN project_members completed_member
                ON completed_member.project_id = c.project_id
               AND completed_member.user_id = c.completed_by
-             LEFT JOIN users completed
-               ON completed.id = completed_member.user_id
+             LEFT JOIN users completed ON completed.id = c.completed_by
+               AND (completed_member.user_id IS NOT NULL OR completed.external_subject = $3)
              WHERE c.project_id = $1 AND c.video_id = ANY($2::uuid[])
              ORDER BY c.video_id, c.cycle_number DESC`,
-            [projectId, videoIds],
+            [
+              projectId,
+              videoIds,
+              this.hostedProjectCreation?.ownerSubject ?? null,
+            ],
           ),
           this.database.query<DbRow>(
             `SELECT event.video_id, count(*)::integer AS unread_count
                FROM project_video_activity_receipts receipt
                JOIN project_video_activity_events event
                  ON event.id = receipt.event_id
-               JOIN project_members actor_member
+               JOIN project_members recipient
+                 ON recipient.project_id = event.project_id AND recipient.user_id = receipt.user_id
+               JOIN users event_actor ON event_actor.id = event.actor_id
+               LEFT JOIN project_members actor_member
                  ON actor_member.project_id = event.project_id
                 AND actor_member.user_id = event.actor_id
                WHERE event.project_id = $1 AND receipt.user_id = $2
+                 AND (actor_member.user_id IS NOT NULL OR event_actor.external_subject = $4)
                  AND receipt.state = 'unread'
                  AND event.video_id = ANY($3::uuid[])
                GROUP BY event.video_id`,
-            [projectId, actor.userId, videoIds],
+            [
+              projectId,
+              actor.userId,
+              videoIds,
+              this.hostedProjectCreation?.ownerSubject ?? null,
+            ],
           ),
           Promise.all(
             videoIds.map((videoId) =>
@@ -15179,6 +15207,9 @@ export class SharedProjectCatalog {
       )`;
     }
     parameters.push(query.limit + 1);
+    const limitParameter = parameters.length;
+    parameters.push(this.hostedProjectCreation?.ownerSubject ?? null);
+    const administratorParameter = parameters.length;
     const rows = await this.database.query<DbRow>(
       `SELECT receipt.*, event.project_id, event.video_id, event.event_type,
               event.actor_id, event.reason, event.created_at AS event_created_at,
@@ -15189,14 +15220,15 @@ export class SharedProjectCatalog {
        JOIN project_members member
          ON member.project_id = event.project_id AND member.user_id = receipt.user_id
        JOIN users actor ON actor.id = event.actor_id
-       JOIN project_members actor_member
+       LEFT JOIN project_members actor_member
          ON actor_member.project_id = event.project_id
         AND actor_member.user_id = event.actor_id
        JOIN videos video ON video.id = event.video_id
        WHERE event.project_id = $1 AND receipt.user_id = $2
+         AND (actor_member.user_id IS NOT NULL OR actor.external_subject = $${administratorParameter})
          ${stateClause} ${cursorClause}
        ORDER BY event.created_at DESC, event.id DESC
-       LIMIT $${parameters.length}`,
+       LIMIT $${limitParameter}`,
       parameters,
     );
     const unreadCount = Number(
@@ -15207,12 +15239,18 @@ export class SharedProjectCatalog {
            JOIN project_video_activity_events event ON event.id = receipt.event_id
            JOIN project_members member
              ON member.project_id = event.project_id AND member.user_id = receipt.user_id
-           JOIN project_members actor_member
+           JOIN users event_actor ON event_actor.id = event.actor_id
+           LEFT JOIN project_members actor_member
              ON actor_member.project_id = event.project_id
             AND actor_member.user_id = event.actor_id
            WHERE event.project_id = $1 AND receipt.user_id = $2
+             AND (actor_member.user_id IS NOT NULL OR event_actor.external_subject = $3)
              AND receipt.state = 'unread'`,
-          [projectId, actor.userId],
+          [
+            projectId,
+            actor.userId,
+            this.hostedProjectCreation?.ownerSubject ?? null,
+          ],
         )
       ).rows[0]?.count ?? 0,
     );
@@ -15255,14 +15293,20 @@ export class SharedProjectCatalog {
            FROM project_video_activity_receipts receipt
            JOIN project_video_activity_events event ON event.id = receipt.event_id
            JOIN users actor ON actor.id = event.actor_id
-           JOIN project_members actor_member
+           LEFT JOIN project_members actor_member
              ON actor_member.project_id = event.project_id
             AND actor_member.user_id = event.actor_id
            JOIN videos video ON video.id = event.video_id
            WHERE receipt.event_id = $1 AND receipt.user_id = $2
              AND event.project_id = $3
+             AND (actor_member.user_id IS NOT NULL OR actor.external_subject = $4)
            FOR UPDATE OF receipt`,
-          [item.eventId, actor.userId, projectId],
+          [
+            item.eventId,
+            actor.userId,
+            projectId,
+            this.hostedProjectCreation?.ownerSubject ?? null,
+          ],
         );
         if (!current.rows[0]) {
           throw new CatalogNotFoundError("Project activity receipt not found.");
@@ -22770,15 +22814,17 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members opened_member
          ON opened_member.project_id = c.project_id
         AND opened_member.user_id = c.opened_by
-       LEFT JOIN users opened ON opened.id = opened_member.user_id
+       LEFT JOIN users opened ON opened.id = c.opened_by
+        AND (opened_member.user_id IS NOT NULL OR opened.external_subject = $3)
        LEFT JOIN project_members completed_member
          ON completed_member.project_id = c.project_id
         AND completed_member.user_id = c.completed_by
-       LEFT JOIN users completed ON completed.id = completed_member.user_id
+       LEFT JOIN users completed ON completed.id = c.completed_by
+        AND (completed_member.user_id IS NOT NULL OR completed.external_subject = $3)
        WHERE c.project_id = $1 AND c.video_id = $2
        ORDER BY c.cycle_number DESC
        LIMIT 1${lock ? " FOR UPDATE OF c" : ""}`,
-      [projectId, videoId],
+      [projectId, videoId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     if (!result.rows[0]) {
       throw new CatalogConflictError(
@@ -25445,7 +25491,8 @@ export class SharedProjectCatalog {
     await this.database.query(
       `INSERT INTO clip_follows
          (project_id, clip_id, user_id, following, version, updated_at)
-       VALUES ($1, $2, $3, true, 1, $4)
+       SELECT $1, $2, $3, true, 1, $4
+       FROM project_members WHERE project_id=$1 AND user_id=$3
        ON CONFLICT (project_id, clip_id, user_id) DO UPDATE
        SET following = true,
            version = CASE WHEN clip_follows.following THEN clip_follows.version

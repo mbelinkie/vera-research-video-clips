@@ -22654,6 +22654,71 @@ it("configured Administrator moderates and exports without changing membership o
       deletionKind: "moderation",
       deletedBy: { id: admin.userId },
     });
+    await hosted.createClipComment(admin, project.id, clip.id, {
+      idempotencyKey: "administrator-comment",
+      body: "Synthetic administrative comment",
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT user_id FROM clip_follows WHERE project_id=$1 AND clip_id=$2 AND user_id=$3",
+          [project.id, clip.id, admin.userId],
+        )
+      ).rows,
+    ).toEqual(member ? [{ user_id: admin.userId }] : []);
+    const source = await hosted.library.createSource(
+      admin,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "web_page",
+        bibliography: {
+          url: {
+            value: "https://example.org/administrator-fixture",
+            state: "confirmed",
+          },
+        },
+      }),
+    );
+    const sourceComment = await hosted.library.addSourceDiscussionComment(
+      owner,
+      project.id,
+      source.id,
+      { id: randomUUID(), body: "Synthetic discussion" },
+    );
+    expect(
+      await hosted.library.sourceDiscussionCounts(admin, project.id, [
+        source.id,
+      ]),
+    ).toEqual({
+      [source.id]: { total: 1, unread: member ? 1 : 0 },
+    });
+    expect(
+      await hosted.library.sourceDiscussion(admin, project.id, source.id, 0),
+    ).toMatchObject({
+      canReply: true,
+      comments: [{ id: sourceComment.id, unread: member }],
+    });
+    if (member) {
+      await expect(
+        hosted.library.readSourceDiscussionComments(
+          admin,
+          project.id,
+          source.id,
+          [sourceComment.id],
+        ),
+      ).resolves.toEqual({
+        [source.id]: { total: 1, unread: 0 },
+      });
+    } else {
+      await expect(
+        hosted.library.readSourceDiscussionComments(
+          admin,
+          project.id,
+          source.id,
+          [sourceComment.id],
+        ),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+    }
     const batchCommand = await createBatchCommand(
       hosted,
       admin,
