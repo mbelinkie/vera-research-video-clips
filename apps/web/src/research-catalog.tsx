@@ -3613,6 +3613,7 @@ export function useResearchImage(
     identity: typeof identity;
     path: string;
     url?: string;
+    busy?: boolean;
   }>();
   useEffect(() => {
     if (!path) return;
@@ -3626,7 +3627,11 @@ export function useResearchImage(
           cache: "no-store",
         });
         if (controller.signal.aborted) return;
-        if (retryBusy && response.status === 429 && retries < 3) {
+        if (retryBusy && response.status === 429) {
+          if (retries === 3) {
+            setImage({ identity, path, busy: true });
+            return;
+          }
           // The saved-page API sends Retry-After in seconds.
           const seconds = Number(response.headers.get("retry-after") ?? "5");
           const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds : 5;

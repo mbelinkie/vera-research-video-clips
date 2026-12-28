@@ -128,16 +128,18 @@ function Strip({
   onDone(index: number): void;
   onRetry(index: number): void;
 }) {
+  const [attempt, setAttempt] = useState(0);
   const image = useResearchImage(
     request,
     state ? path : undefined,
-    undefined,
+    attempt,
     undefined,
     {
       retryBusy: true,
     },
   );
-  const settled = !!image;
+  // An exhausted 429 still owns the queue's turn. Try again restarts it.
+  const settled = !!image && !image.busy;
   useEffect(() => {
     if (state === "loading" && settled) onDone(index);
   }, [state, settled, index, onDone]);
@@ -169,7 +171,10 @@ function Strip({
           <button
             type="button"
             onMouseDown={(event) => event.stopPropagation()}
-            onClick={() => onRetry(index)}
+            onClick={() => {
+              if (image.busy) setAttempt((n) => n + 1);
+              else onRetry(index);
+            }}
           >
             Try again
           </button>

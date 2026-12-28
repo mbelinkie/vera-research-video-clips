@@ -320,65 +320,79 @@ async function covers(
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
-test("all nearby strips load after a busy download without a manual retry", async ({
-  page,
-  shared: { cloud, holdDownloads },
-  sources,
-}) => {
-  // Three short strips fit together in the reader's first view.
-  const capture = await savedPageRequest();
-  capture.viewportWidth = 500;
-  capture.raster.width = 1000;
-  for (const strip of capture.strips)
-    strip.data = await stripPicture(capture.raster.width, strip.height);
-  const { savedPageId } = await sources.add("Three strips", capture);
-  const paths = `${sources.api}/saved-pages/${savedPageId}/strips/`;
-  const requested: string[] = [];
-  const hold = holdDownloads();
-  const background: PromiseLike<unknown>[] = [];
-  await page.route(`**${paths}*`, async (route) => {
-    if (!requested.length) {
-      for (const index of [0, 1])
-        background.push(
-          Promise.resolve(
-            cloud.inject({
-              method: "GET",
-              url: paths + index,
-              headers: {
-                authorization: sources.authorization,
-                "x-test-hold-download": "1",
-              },
-            }),
-          ),
-        );
-    }
-    requested.push(new URL(route.request().url()).pathname);
-    await hold.started;
-    await route.fallback();
-  });
-  try {
-    const busy = page.waitForResponse(
-      (response) => response.url().includes(paths) && response.status() === 429,
-    );
-    const sheet = await sources.open("Three strips");
-    expect((await busy).headers()["retry-after"]).toBe("5");
-    hold.release();
+for (const [refusals, title] of [
+  [1, "all nearby strips load after a busy download without a manual retry"],
+  [4, "a strip that is still busy pauses the queue until retried"],
+] as const) {
+  test(title, async ({ page, shared: { cloud, holdDownloads }, sources }) => {
+    test.setTimeout(60_000);
+    // Three short strips fit together in the reader's first view.
+    const capture = await savedPageRequest();
+    capture.viewportWidth = 500;
+    capture.raster.width = 1000;
+    for (const strip of capture.strips)
+      strip.data = await stripPicture(capture.raster.width, strip.height);
+    const { savedPageId } = await sources.add("Three strips", capture);
+    const paths = `${sources.api}/saved-pages/${savedPageId}/strips/`;
+    const requested: string[] = [];
+    const hold = holdDownloads();
+    const background: PromiseLike<unknown>[] = [];
+    await page.route(`**${paths}*`, async (route) => {
+      if (!requested.length) {
+        for (const index of [0, 1])
+          background.push(
+            Promise.resolve(
+              cloud.inject({
+                method: "GET",
+                url: paths + index,
+                headers: {
+                  authorization: sources.authorization,
+                  "x-test-hold-download": "1",
+                },
+              }),
+            ),
+          );
+      }
+      requested.push(
+        new URL(route.request().url()).pathname.split("/").at(-1)!,
+      );
+      await hold.started;
+      await route.fallback();
+    });
+    try {
+      let busyReplies = 0;
+      const busy = page.waitForResponse(
+        (response) =>
+          response.url().includes(paths) &&
+          response.status() === 429 &&
+          ++busyReplies === refusals,
+        { timeout: 45_000 },
+      );
+      const sheet = await sources.open("Three strips");
+      expect((await busy).headers()["retry-after"]).toBe("5");
+      hold.release();
+      await Promise.all(background);
+      const retry = sheet.getByRole("button", { name: "Try again" });
 
-    await expect(sheet.locator("img")).toHaveCount(3, { timeout: 12_000 });
-    await expect(sheet.getByRole("button", { name: "Try again" })).toHaveCount(
-      0,
-    );
-    expect(requested.map((path) => path.split("/").at(-1))).toEqual([
-      "0",
-      "0",
-      "1",
-      "2",
-    ]);
-  } finally {
-    hold.release();
-    await Promise.all(background);
-  }
-});
+      if (refusals === 4) {
+        await expect(retry).toBeVisible();
+        expect(requested).toEqual(["0", "0", "0", "0"]);
+        await retry.click();
+      }
+
+      await expect(sheet.locator("img")).toHaveCount(3, { timeout: 12_000 });
+      await expect(retry).toHaveCount(0);
+      expect(requested).toEqual([
+        ...Array<string>(refusals + 1).fill("0"),
+        "1",
+        "2",
+      ]);
+    } finally {
+      hold.release();
+      await Promise.all(background);
+    }
+  });
+}
 
 test("a drag across a join is copied exactly, logged, and found again after reopening", async ({
   page,
