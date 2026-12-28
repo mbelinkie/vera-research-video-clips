@@ -325,7 +325,8 @@ for (const [refusals, title] of [
   [4, "a strip that is still busy pauses the queue until retried"],
 ] as const) {
   test(title, async ({ page, shared: { cloud, holdDownloads }, sources }) => {
-    test.setTimeout(60_000);
+    const exhaustsRetries = refusals === 4;
+    if (exhaustsRetries) test.setTimeout(60_000);
     // Three short strips fit together in the reader's first view.
     const capture = await savedPageRequest();
     capture.viewportWidth = 500;
@@ -366,7 +367,7 @@ for (const [refusals, title] of [
           response.url().includes(paths) &&
           response.status() === 429 &&
           ++busyReplies === refusals,
-        { timeout: 45_000 },
+        exhaustsRetries ? { timeout: 45_000 } : undefined,
       );
       const sheet = await sources.open("Three strips");
       expect((await busy).headers()["retry-after"]).toBe("5");
@@ -374,7 +375,7 @@ for (const [refusals, title] of [
       await Promise.all(background);
       const retry = sheet.getByRole("button", { name: "Try again" });
 
-      if (refusals === 4) {
+      if (exhaustsRetries) {
         await expect(retry).toBeVisible();
         expect(requested).toEqual(["0", "0", "0", "0"]);
         await retry.click();
