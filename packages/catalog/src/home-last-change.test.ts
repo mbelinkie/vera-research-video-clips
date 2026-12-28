@@ -10,6 +10,7 @@ import {
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import { EditPageRequestSchema } from "@research-video/contracts/page-library";
+import { currentExportWorkerAdvertisement } from "@research-video/export-settings";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
@@ -21,9 +22,9 @@ let catalog: SharedProjectCatalog;
 let project: string;
 let alice: AuthenticatedActor, bob: AuthenticatedActor, carol: typeof bob;
 let clock: number;
-/** Every act has its own minute, and this is when the latest one happened. */
+/** Give each act a distinct timestamp without expiring a worker registration. */
 const act = async <T>(run: () => Promise<T>) => {
-  clock += 60_000;
+  clock += 1_000;
   return { done: await run(), at: new Date(clock).toISOString() };
 };
 beforeEach(async () => {
@@ -129,6 +130,34 @@ const logClip = (
     }),
   );
 
+const queueExport = async (clip: string) => {
+  await confirmRightsBasis(catalog, alice, project);
+  const settingsSelection = {
+    base: "application_default" as const,
+    overrides: {},
+  };
+  const preview = await catalog.previewProjectExportSettings(alice, project, {
+    sourceLanguageClass: "confirmed_english",
+    selection: settingsSelection,
+  });
+  return act(() =>
+    catalog.createClipExport(alice, project, clip, {
+      idempotencyKey: "export",
+      requestOrigin: "clip_library",
+      sourceLanguageClass: "confirmed_english",
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: {
+        schemaVersion: 1,
+        source: "youtube",
+        youtubeVideoId: "M7lc1UVf-VE",
+        disclosureVersion: 1,
+        confirmation: "authorized_to_process",
+      },
+    }),
+  );
+};
+
 it("1103 keeps a clip's own author and editor when somebody else exports it", async () => {
   const logged = await logClip(bob, spoken);
   const clip = logged.done.id;
@@ -147,35 +176,7 @@ it("1103 keeps a clip's own author and editor when somebody else exports it", as
   await open(alice);
 
   const expected = [false, by("Carol", edited.at)];
-  await confirmRightsBasis(catalog, alice, project);
-  const { done: request } = await act(() =>
-    catalog.createClipExport(alice, project, clip, {
-      idempotencyKey: "export",
-      sourceLanguageClass: "confirmed_english",
-      sourceRights: {
-        schemaVersion: 1,
-        source: "youtube",
-        youtubeVideoId: "M7lc1UVf-VE",
-        disclosureVersion: 1,
-        confirmation: "authorized_to_process",
-      },
-      preset: {
-        presetVersion: 1,
-        name: "MP4",
-        settings: {
-          container: "mp4",
-          videoCodec: "h264",
-          videoRateControl: { mode: "crf", value: 20 },
-          maxWidth: 1_920,
-          frameRate: "source",
-          audioCodec: "aac",
-          audioKilobitsPerSecond: 192,
-          omitSubtitleFilesForConfirmedEnglish: false,
-          embedEnglishSubtitleTrack: false,
-        },
-      },
-    }),
-  );
+  const { done: request } = await queueExport(clip);
   expect((await catalog.getClipCandidate(alice, project, clip)).version).toBe(
     3,
   );
@@ -190,6 +191,52 @@ it("1103 keeps a clip's own author and editor when somebody else exports it", as
   );
   expect(await home(alice)).toEqual(expected);
   expect(await home(bob)).toEqual([true, by("Carol", edited.at)]);
+});
+
+it("keeps the edit time when an export queued before the edit starts", async () => {
+  const { done: clip } = await logClip(bob, spoken);
+  await queueExport(clip.id);
+  await open(alice);
+  const edited = await act(() =>
+    catalog.updateClipCandidate(carol, project, clip.id, {
+      expectedVersion: 2,
+      notes: "Edited while queued",
+      tags: [],
+    }),
+  );
+
+  const workerId = randomUUID();
+  await catalog.registerExportWorker(alice, {
+    workerId,
+    epoch: 1,
+    ...currentExportWorkerAdvertisement({
+      ffmpegVersion: "8.1.2",
+      encoders: ["libx264", "mov_text"],
+      muxers: ["mp4"],
+      filters: ["scale", "fps"],
+    }),
+  });
+  const worker = { workerId, workerEpoch: 1 };
+  const { delivery } = await catalog.claimLoggedExportDelivery(alice, worker);
+  const execution = {
+    ...worker,
+    deliveryId: delivery!.deliveryId,
+    generation: delivery!.generation,
+    reservationToken: delivery!.reservationToken,
+  };
+  await catalog.acceptLoggedExportDelivery(alice, execution);
+  const started = await act(() =>
+    catalog.startLoggedExportExecution(alice, execution),
+  );
+  expect(started.done.status).toBe("started");
+  expect(await catalog.getClipCandidate(alice, project, clip.id)).toMatchObject(
+    {
+      version: edited.done.version,
+      exportStatus: "processing",
+      updatedAt: started.at,
+    },
+  );
+  expect(await home(alice)).toEqual([true, by("Carol", edited.at)]);
 });
 
 it("1103 names whoever set a clip's new range or deleted a comment, not its author", async () => {
