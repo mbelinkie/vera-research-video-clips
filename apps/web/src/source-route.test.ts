@@ -334,3 +334,87 @@ it("keeps exact lookup receipts separate from rebuilt target authority", async (
     ),
   );
 });
+
+describe("exact PDF navigation", () => {
+  it("binds a typed item to its exact physical page, document and item/source version", async () => {
+    const { LibraryItemSchema } = await import("@research-video/contracts");
+    const { matchesPdfTarget, readExactPdfTarget } =
+      await import("./pdf-source-target.ts");
+    const pdf = LibrarySourceSchema.parse({
+      projectId,
+      id: sourceId,
+      kind: "pdf",
+      version: 3,
+      bibliography: {},
+      details: { pageCount: 5 },
+    });
+    const item = LibraryItemSchema.parse({
+      id: otherId,
+      projectId,
+      sourceId,
+      kind: "quote",
+      createdBy: otherProject,
+      version: 2,
+      notes: "",
+      topics: [],
+      content: { text: "Typed words", pdfTypedPage: { page: 3, label: "i" } },
+      createdAt: "2026-11-19T12:00:00.000Z",
+      updatedAt: "2026-11-19T12:00:00.000Z",
+    });
+    const digest = "a".repeat(64);
+    const target = {
+      kind: "pdf_page" as const,
+      intentId: "intent",
+      projectId,
+      sourceId,
+      sourceVersion: 3,
+      itemId: otherId,
+      itemVersion: 2,
+      itemKind: "quote" as const,
+      page: 3,
+      documentSha256: digest,
+    };
+    expect(matchesPdfTarget(target, pdf, item, digest)).toBe(true);
+    for (const patch of [
+      { page: 2 },
+      { itemId: sourceId },
+      { itemVersion: 3 },
+      { sourceVersion: 4 },
+      { projectId: otherProject },
+      { sourceId: otherId },
+      { documentSha256: "b".repeat(64) },
+    ])
+      expect(matchesPdfTarget({ ...target, ...patch }, pdf, item, digest)).toBe(
+        false,
+      );
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async () => Response.json(item));
+    const signal = new AbortController().signal;
+    await expect(
+      readExactPdfTarget(request, target, pdf, digest, signal),
+    ).resolves.toEqual(item);
+    await expect(
+      readExactPdfTarget(
+        request,
+        { ...target, projectId: otherProject },
+        pdf,
+        digest,
+        signal,
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+    const refused = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async () => Response.json({}, { status: 403 }));
+    await expect(
+      readExactPdfTarget(refused, target, pdf, digest, signal),
+    ).rejects.toMatchObject({ status: 403 });
+    const stale = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async () => Response.json({ ...item, version: 3 }));
+    await expect(
+      readExactPdfTarget(stale, target, pdf, digest, signal),
+    ).rejects.toThrow();
+  });
+});

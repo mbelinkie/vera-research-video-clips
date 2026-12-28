@@ -97,6 +97,7 @@ export type LiftedVeraProjectMembersProps = {
   otjText: ReactNode;
   otjConfirmOn: unknown;
   otjConfirmText: ReactNode;
+  otjConfirmLabel: ReactNode;
   otjOk: ComponentProps<"button">["onClick"];
   otjCancel: ComponentProps<"button">["onClick"];
   secOther: unknown;
@@ -143,6 +144,7 @@ export function LiftedVeraProjectMembers({
   otjText,
   otjConfirmOn,
   otjConfirmText,
+  otjConfirmLabel,
   otjOk,
   otjCancel,
   secOther,
@@ -729,7 +731,7 @@ export function LiftedVeraProjectMembers({
                         "height:28px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
                       )}
                     >
-                      {"Turn on"}
+                      {fill(otjConfirmLabel)}
                     </button>
                     <button
                       type="button"

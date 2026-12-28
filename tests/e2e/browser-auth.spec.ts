@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createPostgresDatabase } from "@research-video/db-cloud";
 import {
   reconcileLedger,
@@ -21,8 +22,10 @@ import {
   confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
   libraryPageSize,
+  PublishedClipEvidenceTracksSchema,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
+  type OwnSignInMethods,
   type ProjectRightsBasis,
   type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
@@ -31,6 +34,7 @@ import {
   members632Codes,
   peopleFixture,
   role285Codes,
+  settings735Codes,
 } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
@@ -46,6 +50,8 @@ type FakeCode =
   | "rights335owner"
   | "expiry622owner"
   | "expiry622editor"
+  | "expiry1025wide"
+  | "expiry1025compact"
   | "expiry772owner"
   | "expiry772other"
   | "onboarding573wide"
@@ -72,7 +78,8 @@ type FakeCode =
   | "shell306editor"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
-  | (typeof members632Codes)[number];
+  | (typeof members632Codes)[number]
+  | (typeof settings735Codes)[keyof typeof settings735Codes];
 
 /** Every opened project notes the person's own last mode (#306). That is never a
  * change to the project, so tests that count changes leave it out. */
@@ -137,7 +144,7 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
   const url = new URL(
     link ? (await response.json()).authorizeUrl : response.headers().location!,
   );
-  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.origin).toBe("https://discord.com");
   expect(url.searchParams.get("scope")).toBe("identify");
   expect(url.searchParams.get("code_challenge_method")).toBe("S256");
   expect(url.searchParams.get("code_challenge")?.length).toBe(43);
@@ -146,6 +153,44 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
     "/cloud-api/auth/discord/callback?state=" +
     encodeURIComponent(url.searchParams.get("state")!)
   );
+}
+
+// Exercise the mounted button and the real server login/callback, without
+// following the external authorization redirect. The synthetic IdP is just
+// the selected callback result; preserve the server's browser-binding cookie.
+async function clickFakeDiscord(page: Page, result: string) {
+  const login = /\/cloud-api\/auth\/discord\/login(?:\?|$)/u;
+  await page
+    .context()
+    .route("https://discord.com/**", (route) => route.abort());
+  await page.route(login, async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    expect(response.status()).toBe(303);
+    const url = new URL(response.headers().location!);
+    expect(url.origin).toBe("https://discord.com");
+    expect(url.pathname).toBe("/oauth2/authorize");
+    expect(url.searchParams.get("scope")).toBe("identify");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(url.searchParams.get("state")?.length).toBe(43);
+    const callback = new URL(url.searchParams.get("redirect_uri")!);
+    expect(callback.origin).toBe("https://127.0.0.1:43177");
+    expect(callback.pathname).toBe("/cloud-api/auth/discord/callback");
+    callback.search = `state=${encodeURIComponent(url.searchParams.get("state")!)}&${result}`;
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), location: callback.href },
+    });
+  });
+  try {
+    const callback = page.waitForResponse((response) =>
+      response.url().includes("/cloud-api/auth/discord/callback?"),
+    );
+    await page.getByRole("button", { name: "Continue with Discord" }).click();
+    expect((await callback).status()).toBe(303);
+  } finally {
+    await page.unroute(login);
+  }
 }
 
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
@@ -171,13 +216,98 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
         expect(response.status()).toBe(404);
       }
     }
-    await signIn(context, "alice");
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(
+      page.getByRole("button", { name: "Continue with Discord" }),
+    ).toHaveCount(0);
+    const signedIn = await signIn(context, "alice");
+    await signedIn.locator("[data-acct-btn]").click();
+    await expect(
+      signedIn.getByRole("menuitem", { name: "Your settings" }),
+    ).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
-test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const options = {
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  };
+  const guest = await browser.newContext(options);
+  const owner = await browser.newContext(options);
+  async function capture(page: Page, screen: string) {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const path = testInfo.outputPath(`${screen}-1280x800.png`);
+    await page.screenshot({ path, animations: "disabled", caret: "hide" });
+    await testInfo.attach(`${screen} whole window (1280x800)`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  try {
+    const guestPage = await guest.newPage();
+    await guestPage.goto("/");
+    await expect(
+      guestPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      guestPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await capture(guestPage, "Discord-1");
+
+    await clickFakeDiscord(guestPage, "code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const ownerPage = await signIn(owner, "alice");
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(owner, "/cloud-api/api/projects"),
+    );
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    );
+    expect(shared).toBeDefined();
+    await openProjectInUi(ownerPage, shared!.id);
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    for (const name of ["Connect Discord", "Close Your settings"]) {
+      const button = settings.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS("background-color", "rgb(28, 32, 40)");
+      await expect(button).toHaveCSS("color", "rgb(231, 228, 221)");
+    }
+    await expect(
+      settings.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await capture(ownerPage, "Discord-7");
+    await settings.getByRole("button", { name: "Close Your settings" }).click();
+
+    const members = await openMembers(ownerPage);
+    await expect(
+      members.getByText("approved.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(members.getByLabel("Role for approved.discord")).toBeVisible();
+    await capture(ownerPage, "Discord-6");
+  } finally {
+    await Promise.all([guest.close(), owner.close()]);
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking (#1045 screens)", async ({
   browser,
 }) => {
   test.skip(
@@ -189,8 +319,29 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
   const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
   const linked = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    // Never navigate to either synthetic IdP; the callback is a real HTTPS
-    // navigation using the browser's actual binding and session cookies.
+    // Test-only provider. No browser request may contact the real Discord site.
+    // The initial API login helper never follows the provider redirect.
+    const unknownPage = await unknown.newPage();
+    await unknownPage.goto("/");
+    await expect(
+      unknownPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      unknownPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await clickFakeDiscord(unknownPage, "error=access_denied");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in was cancelled.",
+    );
+    await clickFakeDiscord(unknownPage, "error=temporarily_unavailable");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in is unavailable. Try again later.",
+    );
+    await clickFakeDiscord(unknownPage, "code=unknown");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord account approval is required.",
+    );
+    await expect(unknownPage).not.toHaveURL(/signin=|state=|code=/u);
     const rejected = await unknown.request.get(
       (await beginFakeDiscord(unknown)) + "&code=unknown",
       { maxRedirects: 0, headers: { accept: "application/json" } },
@@ -208,8 +359,14 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
     ).toBe(401);
 
-    await signIn(owner, "alice");
+    const ownerPage = await signIn(owner, "alice");
     const ownerId = (await session(owner)).user!.id;
+    // A forged success query cannot establish a connection.
+    await ownerPage.goto("/?signin=discord_linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await expect(
+      ownerPage.getByText("Discord is connected.", { exact: true }),
+    ).toHaveCount(0);
     const projects = await json<
       Array<{ id: string; name: string; currentUserRole: string }>
     >(await api(owner, "/cloud-api/api/projects"));
@@ -223,7 +380,8 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
     expect(privateProject).toBeDefined();
 
     const guestPage = await guest.newPage();
-    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await guestPage.goto("/");
+    await clickFakeDiscord(guestPage, "code=approved");
     await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
     const identity = await session(guest);
     expect(identity).toMatchObject({
@@ -288,12 +446,129 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       role: "viewer",
     });
 
-    const link = await beginFakeDiscord(owner, true);
-    const result = await owner.request.get(link + "&code=linked", {
-      maxRedirects: 0,
+    await guestPage.locator("[data-acct-btn]").click();
+    await guestPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const sole = guestPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      sole
+        .getByRole("region", { name: "How you sign in" })
+        .getByText("renamed.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      sole.getByText("Email and password", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      sole.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await expect(sole.getByText(/@example\.test/)).toHaveCount(0);
+    expect(await session(guest)).toMatchObject({
+      ownSignInMethods: {
+        emailPassword: false,
+        discordUsername: "renamed.discord",
+      },
     });
-    expect(result.status()).toBe(303);
-    expect(result.headers().location).toBe("/?signin=discord_linked");
+    expect((await session(guest)).ownSignInMethods).not.toHaveProperty(
+      "verifiedEmail",
+    );
+    await sole.getByRole("button", { name: "Close Your settings" }).click();
+
+    await openProjectInUi(guestPage, shared.id);
+    const readerPanel = await openMembers(guestPage);
+    await expect(
+      readerPanel.getByText("renamed.discord (you)", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      readerPanel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      readerPanel.getByLabel("Role for renamed.discord"),
+    ).toHaveCount(0);
+    await guestPage.keyboard.press("Escape");
+
+    await openProjectInUi(ownerPage, shared.id);
+    const panel = await openMembers(ownerPage);
+    await expect(
+      panel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(panel.getByLabel("Role for renamed.discord")).toBeVisible();
+    await ownerPage.keyboard.press("Escape");
+
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    // The synthetic fixture emits the real allowlisted origin, but intercept
+    // every request before network access; never contact Discord.
+    await owner.route("https://discord.com/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<title>Synthetic Discord</title>",
+      }),
+    );
+    // Refused link initiation keeps the signed-in account and offers retry.
+    const linkRoute = "**/cloud-api/auth/discord/link";
+    await ownerPage.route(linkRoute, (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: "{}",
+      }),
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    await expect(settings.getByRole("alert")).toHaveText(
+      "That Discord account could not be connected.",
+    );
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    await ownerPage.unroute(linkRoute);
+    const started = ownerPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/cloud-api/auth/discord/link") &&
+        response.request().method() === "POST",
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    const start = await started;
+    expect(start.status()).toBe(200);
+    expect(start.request().headers()["x-vera-csrf"]).toBe(
+      (await session(owner)).csrfToken,
+    );
+    // Navigation may retire the POST response body before Playwright can
+    // read it. Check the actual intercepted provider navigation instead.
+    await ownerPage.waitForURL("https://discord.com/**");
+    const destination = new URL(ownerPage.url());
+    expect(destination.origin).toBe("https://discord.com");
+    expect(destination.pathname).toBe("/oauth2/authorize");
+    expect(destination.searchParams.get("scope")).toBe("identify");
+    expect(destination.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(destination.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(destination.searchParams.get("state")?.length).toBe(43);
+    const link =
+      "/cloud-api/auth/discord/callback?state=" +
+      encodeURIComponent(destination.searchParams.get("state")!);
+    await ownerPage.goto(link + "&code=linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const confirmed = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      confirmed.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await expect(
+      confirmed.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await confirmed
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect((await session(owner)).user!.id).toBe(ownerId);
     expect(
       (
@@ -307,6 +582,28 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       id: ownerId,
       displayName: "alice",
     });
+    expect((await session(linked)).ownSignInMethods).toEqual({
+      emailPassword: true,
+      discordUsername: "linked.discord",
+      verifiedEmail: "alice@example.test",
+    });
+    await linkedPage.locator("[data-acct-btn]").click();
+    await linkedPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const linkedSettings = linkedPage.getByRole("dialog", {
+      name: "Your settings",
+    });
+    await expect(
+      linkedSettings.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      linkedSettings.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      linkedSettings.getByText("bob@example.test", { exact: true }),
+    ).toHaveCount(0);
+    await linkedSettings
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect(await json(await api(linked, "/cloud-api/api/projects"))).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: shared.id, currentUserRole: "owner" }),
@@ -331,6 +628,99 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       unknown.close(),
       linked.close(),
     ]);
+  }
+});
+
+test("1129 mounted sign-in settings show only the current account's verified email", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  test.setTimeout(90_000);
+  const alice = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+  const bob = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1024, height: 768 },
+    deviceScaleFactor: 1,
+  });
+  async function openSettings(page: Page, own: string, other: string) {
+    await page.locator("[data-acct-btn]").click();
+    await page.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = page.getByRole("dialog", { name: "Your settings" });
+    const row = settings.locator(".discord-settings-row").filter({
+      hasText: "Email and password",
+    });
+    await expect(row.locator(":scope > div > span")).toHaveText(own);
+    await expect(row.getByText("On", { exact: true })).toBeVisible();
+    await expect(settings.getByText(other, { exact: true })).toHaveCount(0);
+    return settings;
+  }
+  try {
+    const alicePage = await signIn(alice, "alice");
+    const bobPage = await signIn(bob, "bob");
+    const a = await session(alice);
+    const b = await session(bob);
+    expect(a.user!.id).not.toBe(b.user!.id);
+    for (const [context, own, other] of [
+      [alice, a, b],
+      [bob, b, a],
+    ] as const) {
+      const address = own === a ? "alice@example.test" : "bob@example.test";
+      expect(own.ownSignInMethods).toMatchObject({
+        emailPassword: true,
+        verifiedEmail: address,
+      });
+      const response = await context.request.get(
+        "/cloud-api/api/session?userId=" + encodeURIComponent(other.user!.id),
+      );
+      expect(response.ok()).toBeTruthy();
+      expect(response.headers()["cache-control"]).toContain("no-store");
+      const selected = await response.json();
+      expect(selected.user).toEqual(own.user);
+      expect(selected.ownSignInMethods).toEqual(own.ownSignInMethods);
+    }
+    for (const [page, own, other] of [
+      [alicePage, "alice@example.test", "bob@example.test"],
+      [bobPage, "bob@example.test", "alice@example.test"],
+    ] as const) {
+      const settings = await openSettings(page, own, other);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const size = page.viewportSize()!;
+      const path = testInfo.outputPath(
+        `1129-settings-${size.width}x${size.height}.png`,
+      );
+      await page.screenshot({ path, animations: "disabled", caret: "hide" });
+      await testInfo.attach(`1129 settings (${size.width}x${size.height})`, {
+        path,
+        contentType: "image/png",
+      });
+      await settings
+        .getByRole("button", { name: "Close Your settings" })
+        .click();
+      await page.reload();
+      await expect(signedInAs(page, own.split("@")[0]!)).toBeVisible();
+      await openSettings(page, own, other);
+      await page.keyboard.press("Escape");
+      await expect(settings).toHaveCount(0);
+    }
+    // Replace the admitted account in the same browser context, then reload
+    // the original page: an old own-methods projection must not survive.
+    expect((await api(alice, "/cloud-api/auth/logout", "POST")).ok()).toBe(
+      true,
+    );
+    const replacement = await signIn(alice, "bob");
+    await replacement.close();
+    await alicePage.reload();
+    await expect(signedInAs(alicePage, "bob")).toBeVisible();
+    await openSettings(alicePage, "bob@example.test", "alice@example.test");
+  } finally {
+    await Promise.all([alice.close(), bob.close()]);
   }
 });
 
@@ -1338,6 +1728,243 @@ test("RS-772 a different person finds nothing of the earlier person's project on
   }
 });
 
+/** Flip synthetic evidence only after expiry hides the live source. Auth,
+ * admission, source reads and expiry remain real browser-auth fixture requests.
+ */
+async function expiryPublicationFixture(page: Page, videoId: string) {
+  const ids = Array.from({ length: 3 }, () => ({
+    track: randomUUID(),
+    publication: randomUUID(),
+  }));
+  const segmentIds = [randomUUID(), randomUUID()];
+  const tokenIds = Array.from({ length: 12 }, () => randomUUID());
+  const publication = (version: 1 | 2 | 3) => {
+    const timed = version === 2;
+    const lines = [
+      "This fixture has accurate word timing.",
+      version === 3
+        ? "Click any word to seek now."
+        : "Click any word to seek precisely.",
+    ];
+    const track = {
+      id: ids[version - 1]!.track,
+      videoId,
+      language: "en",
+      kind: "english",
+      source: "youtube-auto",
+      provider: "fixture",
+      timingPrecision: timed ? "word" : "estimated",
+      schemaVersion: 1,
+      contentSha256: ["a", "b", "c"][version - 1]!.repeat(64),
+      version,
+      ...(timed
+        ? {
+            alignment: {
+              artifactId: "vera-word-timing/fixture",
+              fingerprint: "d".repeat(64),
+              sourceContentSha256: "a".repeat(64),
+            },
+          }
+        : {}),
+    };
+    const segments = lines.map((text, i) => ({
+      id: segmentIds[i]!,
+      trackId: track.id,
+      ordinal: i,
+      text,
+      startMs: i === 0 ? 0 : 1800,
+      endMs: i === 0 ? 1800 : 4000,
+    }));
+    const tokens = segments.flatMap((segment, i) =>
+      segment.text.split(" ").map((text, k) => {
+        const span = segment.endMs - segment.startMs;
+        return {
+          id: tokenIds[i * 6 + k]!,
+          segmentId: segment.id,
+          ordinal: i * 6 + k,
+          text,
+          startMs:
+            segment.startMs + Math.floor((span * k) / 6) + (timed ? 100 : 0),
+          endMs:
+            segment.startMs +
+            Math.floor((span * (k + 1)) / 6) -
+            (timed ? 100 : 0),
+          ...(timed
+            ? { alignmentStatus: "acoustic" }
+            : { endTiming: "derived" }),
+        };
+      }),
+    );
+    const english = { track, segments, tokens };
+    return PublishedClipEvidenceTracksSchema.parse({
+      transcriptVersionId: ids[version - 1]!.publication,
+      preferredLanguage: "en",
+      english,
+      original: english,
+    });
+  };
+  const publications = [publication(1), publication(2), publication(3)];
+  let version: 1 | 2 | 3 = 1;
+  await page.route(`**/transcripts/clip-evidence/${videoId}*`, (route) =>
+    route.fulfill({ json: publications[version - 1] }),
+  );
+  await page.route(`**/transcripts/word-timing/${videoId}`, (route) =>
+    route.fulfill({
+      json: {
+        transcriptVersionId: publications[version - 1]!.transcriptVersionId,
+        state: version === 2 ? "ready" : "pending",
+      },
+    }),
+  );
+  return (next: 2 | 3) => {
+    version = next;
+  };
+}
+
+for (const { width, height, code } of [
+  { width: 1280, height: 800, code: "expiry1025wide" },
+  { width: 1024, height: 768, code: "expiry1025compact" },
+] as const) {
+  test(`#1025 expiry timing and replaced transcript recovery at ${width}x${height}`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const browserContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const page = await signIn(browserContext, code);
+      const userId = (await session(browserContext)).user!.id;
+      expect(
+        (
+          await api(browserContext, "/cloud-api/api/session/profile", "PATCH", {
+            preferredLanguage: "en",
+          })
+        ).ok(),
+      ).toBe(true);
+      const { id: projectId } = await json<{ id: string }>(
+        await api(browserContext, "/cloud-api/api/projects", "POST", {
+          name: "Expiry publication " + randomUUID(),
+        }),
+      );
+      const { sourceId, videoId } = await json<{
+        sourceId: string;
+        videoId: string;
+      }>(
+        await api(
+          browserContext,
+          `/__fixture/projects/${projectId}/transcript`,
+          "POST",
+        ),
+      );
+      const publish = await expiryPublicationFixture(page, videoId);
+      await openCaptureSource(page, projectId, sourceId);
+      const tools = await selectCaptureRange(page);
+      const context = page.getByLabel("Context (optional)");
+      const topics = page.getByLabel("Topics", { exact: true });
+      const excerpt = tools.getByLabel("Selected text");
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      const note = "Private unsaved note — café\nSecond line";
+      await context.fill(note);
+      await topics.fill("canopy, timing");
+      await expect(log).toBeEnabled();
+      await expect(page.locator('[data-f="approximate-times"]')).toBeVisible();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname ===
+            `/cloud-api/api/projects/${projectId}/items`
+        )
+          writes.push(request.url());
+      });
+      async function expire() {
+        const { notice } = await expireOpenProject(browserContext, page);
+        await expect(notice.getByRole("listitem")).toContainText([
+          "Clip draft",
+        ]);
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
+      }
+      async function readmit() {
+        await readmitExpiredProject(browserContext, page, code, userId);
+        await expect(page.getByLabel("Target project")).toHaveValue(projectId);
+        await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+      }
+      await expire();
+      publish(2);
+      await readmit();
+      await expect(excerpt).toHaveText(
+        "“This fixture has accurate word timing. Click any word to seek precisely.”",
+      );
+      await expect(inTime).toHaveValue("0:00.1");
+      await expect(outTime).toHaveValue("0:03.9");
+      await expect(page.locator('[data-f="approximate-times"]')).toHaveCount(0);
+      await expect(context).toHaveValue(note);
+      await expect(topics).toHaveValue("canopy, timing");
+      await expect(log).toBeEnabled();
+      await page.screenshot({
+        path: testInfo.outputPath("timing-restored.png"),
+      });
+      await expire();
+      publish(3);
+      await readmit();
+      const recovery = page.getByRole("status").filter({
+        hasText: "The previous selection could not be restored.",
+      });
+      await expect(recovery).toBeVisible();
+      await expect(context).toBeVisible();
+      await expect(topics).toBeVisible();
+      await expect(context).toHaveValue(note);
+      await expect(topics).toHaveValue("canopy, timing");
+      await expect(excerpt).toHaveCount(0);
+      await expect(inTime).toHaveCount(0);
+      await expect(outTime).toHaveCount(0);
+      for (const action of ["log", "preview", "copy"])
+        await expect(tools.locator(`[data-f="${action}"]`)).toHaveCount(0);
+      await context.fill(note + " — edited");
+      await topics.fill("edited, retained");
+      await page.screenshot({ path: testInfo.outputPath("metadata-only.png") });
+      await expire();
+      await readmit();
+      await expect(recovery).toBeVisible();
+      await expect(context).toHaveValue(note + " — edited");
+      await expect(topics).toHaveValue("edited, retained");
+      if (width === 1024) {
+        await page
+          .getByRole("button", { name: "Discard recovered text" })
+          .click();
+        await expect(recovery).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+      }
+      const text = page
+        .getByRole("region", { name: "Transcript" })
+        .getByRole("document", { name: /^Transcript\./ });
+      await text.focus();
+      for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+      for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+      await expect(excerpt).toHaveText(
+        "“This fixture has accurate word timing. Click any word to seek now.”",
+      );
+      await expect(recovery).toHaveCount(0);
+      await expect(context).toHaveValue(
+        width === 1024 ? "" : note + " — edited",
+      );
+      await expect(topics).toHaveValue(
+        width === 1024 ? "" : "edited, retained",
+      );
+      await expect(log).toBeEnabled();
+      expect(writes).toEqual([]);
+    } finally {
+      await browserContext.close();
+    }
+  });
+}
+
 for (const afterExpiry of ["different account", "revoked access"] as const) {
   test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
     browser,
@@ -1396,7 +2023,10 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       ).toMatchObject({
         membership: { projectId, userId: editorId, role: "editor" },
       });
-      const { sourceId } = await json<{ sourceId: string }>(
+      const { sourceId, videoId } = await json<{
+        sourceId: string;
+        videoId: string;
+      }>(
         await api(
           ownerContext,
           `/__fixture/projects/${projectId}/transcript`,
@@ -1511,6 +2141,8 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
         tools.getByRole("button", { name: /Log clip/ }),
       ).toBeEnabled();
       await expire();
+      // #1025: publication mismatch must not weaken the existing auth guard.
+      await expiryPublicationFixture(page, videoId);
       if (afterExpiry === "revoked access") {
         expect(
           (
@@ -2970,6 +3602,7 @@ type SessionSnapshot = {
   registered: boolean;
   csrfToken: string;
   user: { id: string; displayName: string } | null;
+  ownSignInMethods?: OwnSignInMethods;
 };
 
 async function session(context: BrowserContext): Promise<SessionSnapshot> {
@@ -3285,6 +3918,10 @@ test("RS335 rights settings Escape cancels the draft and returns focus without w
   await change.focus();
   await project.page.keyboard.press("Enter");
   const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  // Opening moves focus to the first choice once the choices are drawn.
+  await expect(
+    card.getByRole("radio", { name: /^Licensed or public domain/ }),
+  ).toBeFocused();
   await expect(proposed).toBeEnabled();
   await proposed.focus();
   await project.page.keyboard.press("Space");
@@ -8929,6 +9566,162 @@ test("735 reopening the description reads a save completed after switching proje
   }
 });
 
+test("735 a description opened before membership is confirmed still refreshes", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const confirm = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [project, other] = await Promise.all(
+      ["Original outline", "Other outline"].map(async (description) =>
+        json<{ id: string; version: number }>(
+          await api(context, accessListPath, "POST", {
+            name: `Description ${crypto.randomUUID()}`,
+            description,
+          }),
+        ),
+      ),
+    );
+    const path = `${accessListPath}/${project!.id}`;
+    await page.route(`**${path}/my-membership`, async (route) => {
+      await confirm.promise;
+      await route.continue();
+    });
+    await page.goto("/");
+    await openProjectInUi(page, other!.id);
+    // Someone else saves after this page read its project list.
+    await json(
+      await api(context, `${path}/description`, "PATCH", {
+        description: "Updated outline",
+        expectedVersion: project!.version,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    const asked = page.waitForRequest(`**${path}/my-membership`);
+    // Switching in the header opens the project before the check finishes.
+    await openProjectInUi(page, project!.id);
+    await asked;
+    await openDescriptionInGear(page);
+    const description = page
+      .locator('#tl-settings [data-sub="desc"]')
+      .getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await expect(description).toHaveValue("Original outline");
+    confirm.release();
+    await expect(description).toHaveValue("Updated outline");
+  } finally {
+    confirm.release();
+    await context.close();
+  }
+});
+
+for (const generalFirst of [true, false]) {
+  test(`735 an Owner saves ${generalFirst ? "a name then Open to join" : "Open to join then a description"} while the project list refresh is held`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const refresh = deferred();
+    try {
+      const page = await signIn(context, "reload810owner");
+      const project = await json<{ id: string; version: number }>(
+        await api(context, accessListPath, "POST", {
+          name: `Settings ${randomUUID()}`,
+        }),
+      );
+      const path = `${accessListPath}/${project.id}`;
+      await page.goto("/");
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await page.route(`**${accessListPath}`, async (route) => {
+        if (route.request().method() === "GET") await refresh.promise;
+        await route.continue();
+      });
+
+      const setJoin = async () => {
+        await select735Section(panel, "members");
+        const join = panel.getByRole("checkbox", { name: "Open to join" });
+        await join.click();
+        const response = page.waitForResponse(`**${path}/governance`);
+        await panel
+          .getByRole("button", { name: "Turn on", exact: true })
+          .click();
+        expect((await response).status()).toBe(200);
+        await expect(join).toBeChecked();
+      };
+      const newName = `Renamed ${randomUUID()}`;
+      const newDescription = "A new outline";
+      const saveGeneral = async () => {
+        await select735Section(panel, "general");
+        const card = settings735Card(panel, generalFirst ? "name" : "desc");
+        await card
+          .getByRole("textbox")
+          .fill(generalFirst ? newName : newDescription);
+        const response = page.waitForResponse(
+          (answer) =>
+            answer
+              .url()
+              .endsWith(generalFirst ? path : `${path}/description`) &&
+            answer.request().method() === "PATCH",
+        );
+        await card
+          .getByRole("button", {
+            name: generalFirst ? "Save name" : "Save description",
+          })
+          .click();
+        expect((await response).status()).toBe(200);
+        await expect(card.getByRole("status")).toContainText("Saved");
+      };
+      if (generalFirst) {
+        await saveGeneral();
+        await setJoin();
+      } else {
+        await setJoin();
+        await saveGeneral();
+      }
+      const listed = await json<{ id: string }[]>(
+        await api(context, accessListPath),
+      );
+      expect(listed.find(({ id }) => id === project.id)).toMatchObject({
+        version: project.version + 2,
+        visibility: "open_to_join",
+        ...(generalFirst ? { name: newName } : { description: newDescription }),
+      });
+    } finally {
+      refresh.release();
+      await context.close();
+    }
+  });
+}
+
+test("735 Open to join explains why it is disabled for a personal project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", {
+        name: `Personal ${randomUUID()}`,
+        kind: "personal",
+      }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await expect(panel.locator(".ps-role")).toHaveText("You: Producer · Owner");
+    const join = panel.getByRole("checkbox", { name: "Open to join" });
+    await expect(join).toBeDisabled();
+    await expect(join).not.toBeChecked();
+    await expect(panel.locator("[data-otj]")).toContainText(
+      "Only shared projects can be open to join.",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 test("286 a Producer renames the project in Research, and the page and list follow", async ({
   browser,
 }) => {
@@ -11195,6 +11988,18 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await expect(
       card.getByText("Also matches: Mar (Spanish) · disabled"),
     ).toBeVisible();
+    await card.getByRole("button", { name: "Edit Sea" }).click();
+    await form.getByRole("button", { name: "Restore phrase Mar" }).click();
+    await form
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(card.getByText("Saved “Sea” with 2 phrases.")).toBeVisible();
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(
+      card.getByText("Also matches: Mar (Spanish)", { exact: true }),
+    ).toBeVisible();
   } finally {
     await context.close();
   }
@@ -12454,6 +13259,948 @@ for (const scenario of [
       }
     } finally {
       await p.close();
+    }
+  });
+}
+
+async function createReaderFixture(context: BrowserContext) {
+  const title = "Web reader startup fixture";
+  const content = "The saved article opens with its reader controls.";
+  const project = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Deferred readers " + randomUUID(),
+    }),
+  );
+  const source = await json<{ id: string }>(
+    await api(
+      context,
+      `/cloud-api/api/projects/${project.id}/sources`,
+      "POST",
+      {
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: { title: { value: title, state: "confirmed" } },
+        details: { extraction: { status: "ready", text: content } },
+      },
+    ),
+  );
+  return { project, source, title, content };
+}
+
+const webReaderChunk = /\/assets\/web-page-workspace-[\w-]+\.js(?:\?|$)/;
+const addSourceChunk = /\/assets\/add-source-dialog-[\w-]+\.js(?:\?|$)/;
+
+async function watchFirstScreenFrame(page: Page, rules: [string, string][]) {
+  await page.addInitScript((rules) => {
+    // Read styles at the first visible commit, before the browser can paint.
+    const observer = new MutationObserver(() => {
+      const elements = rules.map(([selector]) =>
+        document.querySelector(selector),
+      );
+      if (!elements.every((element) => element?.getClientRects().length))
+        return;
+      const styles = rules.map(([, property], index) =>
+        getComputedStyle(elements[index]!).getPropertyValue(property),
+      );
+      observer.disconnect();
+      document.documentElement.dataset.firstScreenStyles =
+        JSON.stringify(styles);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  }, rules);
+}
+
+test("opens the saved web reader by link and retries a failed production chunk from Sources", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, source, title, content } =
+      await createReaderFixture(context);
+    const address = `/p/${project.id}/research`;
+    const sourceAddress = `${address}?sourceId=${source.id}`;
+    await watchFirstScreenFrame(page, [
+      [".web-page-body-frame", "display"],
+      ['.web-page-body-frame div:has(> [data-f="search"])', "flex-basis"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["grid", "150px"]),
+      );
+    await page.goto(sourceAddress);
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    await firstStyles();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(webReaderChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    const sourcesLoaded = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/cloud-api/api/projects/${project.id}/sources` &&
+        response.request().method() === "GET" &&
+        response.ok(),
+    );
+    await page.goto(address);
+    await sourcesLoaded;
+    const row = page.getByRole("button", { name: title, exact: true });
+    await expect(row).toBeVisible();
+    expect(requests).toBe(0);
+    await row.press("Enter");
+    await expect(
+      page.getByText("Loading web page…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await retry.press("Enter");
+    await expect(page).toHaveURL(
+      new RegExp(sourceAddress.replace("?", "\\?") + "$"),
+    );
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    expect(requests).toBe(2);
+    await firstStyles();
+    await expect(
+      page.locator('[aria-label="Source workspace"] h2[tabindex="-1"]'),
+    ).toBeFocused();
+    const find = page.locator('[data-f="search"]').filter({ visible: true });
+    await find.focus();
+    await expect(find).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+  } finally {
+    await context.close();
+  }
+});
+
+test("loads Add a source on demand and keeps Hide undo after a failed production chunk", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title } = await createReaderFixture(context);
+    await watchFirstScreenFrame(page, [
+      [".research-add-dialog", "position"],
+      [".research-add-dialog .research-add-actions", "display"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["fixed", "flex"]),
+      );
+    const address = `/p/${project.id}/research`;
+    const add = page.getByRole("button", { name: "+ Add source", exact: true });
+    const dialog = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const link = dialog.getByLabel("Link", { exact: true });
+    await page.goto(address);
+    await add.click();
+    await expect(link).toBeFocused();
+    await firstStyles();
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(addSourceChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    await page.goto(address);
+    await page.getByRole("button", { name: `Hide source: ${title}` }).click();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toBeVisible();
+    expect(requests).toBe(0);
+    await add.press("Enter");
+    await expect(
+      dialog.getByText("Loading Add source…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = dialog
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeFocused();
+    await retry.press("Enter");
+    await expect(link).toBeFocused();
+    expect(requests).toBe(2);
+    await firstStyles();
+    await expect(link).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+    await expect(undo).toBeVisible();
+    await undo.click();
+    await expect(
+      page.getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+for (const phase of ["loading", "error"] as const) {
+  test(`Escape cancels Add source during chunk ${phase} and returns focus`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const release = deferred();
+    try {
+      const page = await signIn(context, "alice");
+      const { project } = await createReaderFixture(context);
+      const requested = deferred();
+      await page.route(
+        addSourceChunk,
+        async (route) => {
+          requested.release();
+          if (phase === "error") await route.abort();
+          else {
+            await release.promise;
+            await route.continue();
+          }
+        },
+        { times: 1 },
+      );
+      await page.goto(`/p/${project.id}/research`);
+      const add = page.getByRole("button", {
+        name: "+ Add source",
+        exact: true,
+      });
+      const dialog = page.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      await add.press("Enter");
+      await requested.promise;
+      if (phase === "error")
+        await expect(
+          dialog.getByRole("button", { name: "Try again" }),
+        ).toBeFocused();
+      else
+        await expect(dialog.getByRole("status")).toHaveText(
+          "Loading Add source…",
+        );
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(add).toBeFocused();
+      if (phase === "loading") {
+        const download = page.waitForResponse(addSourceChunk);
+        release.release();
+        await (await download).finished();
+        await expect(dialog).toHaveCount(0);
+        await expect(add).toBeFocused();
+      }
+      await add.press("Enter");
+      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    } finally {
+      release.release();
+      await context.close();
+    }
+  });
+}
+
+test("retrying the web reader keeps a Why note whose save was refused", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project } = await createReaderFixture(context);
+    await page.route(
+      `**/cloud-api/api/projects/${project.id}/sources/*/reason`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") return route.continue();
+        await route.fulfill({
+          status: 403,
+          json: { error: "Forbidden", message: "The Why note was refused." },
+        });
+      },
+    );
+    await page.route(webReaderChunk, (route) => route.abort(), { times: 1 });
+    await page.goto(`/p/${project.id}/research`);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .press("Enter");
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://fixture.example.test/retry-why-note");
+    const note = "The researcher wants to retain this explanation.";
+    await add.getByLabel(/^Why this\?/).fill(note);
+    const denied = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/reason") &&
+        response.request().method() === "PATCH",
+    );
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    expect((await denied).status()).toBe(403);
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const why = page.getByRole("dialog", { name: "Why this source is here" });
+    await expect(why.getByRole("textbox")).toHaveValue(note);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Desktop stays on the selected web page after its production chunk fails", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title, content } = await createReaderFixture(context);
+    await page.addInitScript(
+      installDesktopCatalogBridge,
+      "2027-01-01T00:00:00.000Z",
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.route(webReaderChunk, (route) => route.abort(), {
+      times: 1,
+    });
+    await page.getByRole("button", { name: title, exact: true }).press("Enter");
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const reader = page.getByRole("region", { name: "Source workspace" });
+    await expect(reader.getByText(content, { exact: true })).toBeVisible();
+    await expect(reader.locator('h2[tabindex="-1"]')).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// Keep this list independent of the components and fidelity manifest. In
+// particular, a missing card or a live control replaced by a stub must fail.
+const settings735Cards = {
+  general: [
+    ["name", "Project name"],
+    ["desc", "Description"],
+    ["rights", "Rights basis"],
+  ],
+  paid: [
+    ["svc-asr", "Online transcription"],
+    ["svc-mt", "Online translation"],
+    ["svc-tts", "Narration voices"],
+    ["limit", "Monthly limit"],
+    ["transcripts", "Transcripts"],
+  ],
+  script: [
+    ["keywords", "Keywords"],
+    ["presenter", "Presenter image"],
+    ["pace", "Narration pace"],
+    ["cutwarn", "B-roll cut warnings"],
+  ],
+  video: [
+    ["fmt", "Video format"],
+    ["voice", "Narrator voice"],
+    ["trlist", "Transitions"],
+    ["trans", "Default transitions"],
+    ["tpl", "Graphics templates"],
+    ["tplfile", "Add a template from a file"],
+    ["wot", "Wall of Text countdown"],
+    ["images", "Images"],
+    ["still", "Still length"],
+    ["motion", "Image motion"],
+    ["bg", "Background behind images"],
+    ["bars", "Hide black bars in footage"],
+    ["grade", "Grade and framing per recording"],
+    ["color", "Color conversion"],
+  ],
+  delivery: [
+    ["drive", "Drive uploads"],
+    ["presets", "Render presets"],
+  ],
+} as const;
+const settings735Writable = new Set([
+  "name",
+  "desc",
+  "rights",
+  "transcripts",
+  "keywords",
+]);
+const settings735Roles = [
+  ["owner", "Producer · Owner"],
+  ["administrator", "Producer"],
+  ["editor", "Editor"],
+  ["researcher", "Researcher"],
+  ["viewer", "Viewer"],
+] as const;
+const select735Section = (panel: Locator, section: string) =>
+  panel.locator(`[data-set-nav="${section}"]`).click();
+const settings735Card = (panel: Locator, card: string) =>
+  panel.locator(`[data-sub="${card}"]`);
+const settings735Caption = (panel: Locator) =>
+  panel.getByRole("checkbox", {
+    name: "Prefer captions that come with the source",
+  });
+
+async function expect735HeadingInView(heading: Locator) {
+  await expect(heading).toBeVisible();
+  await heading.scrollIntoViewIfNeeded();
+  await expect(heading).toBeInViewport();
+}
+
+async function inventory735(panel: Locator, producer: boolean) {
+  await expect(panel.locator("[data-set-nav] .ps-nav-label")).toHaveText([
+    "Members",
+    "General",
+    "Paid services",
+    "Research & script",
+    "Video & audio",
+    "Delivery",
+  ]);
+  await expect(panel.locator("[data-set-nav], [data-set-sub]")).toHaveCount(
+    SETTINGS_NAV.length,
+  );
+  const members = panel.locator("[data-scroll]");
+  for (const title of ["Members", "Ownership", "Open to join"])
+    await expect735HeadingInView(members.getByText(title, { exact: true }));
+  if (producer)
+    await expect735HeadingInView(
+      members.getByText("Invite by email", { exact: true }),
+    );
+  for (const [section, cards] of Object.entries(settings735Cards)) {
+    await select735Section(panel, section);
+    const body = panel.locator("[data-set-body]");
+    await expect(body.locator("section[data-sub]")).toHaveCount(cards.length);
+    await expect(body.locator(".ps-card .ps-title")).toHaveText(
+      cards.map(([, title]) => title),
+    );
+    for (const [id] of cards) {
+      const card = settings735Card(panel, id);
+      await expect735HeadingInView(card.locator(".ps-title"));
+      if (settings735Writable.has(id)) continue;
+      await expect(card.locator(".ps-note").last()).toHaveText(/\S/);
+      await expect(
+        card.locator(
+          "button:enabled, input:enabled, select:enabled, textarea:enabled",
+        ),
+      ).toHaveCount(0);
+      // A reader sees every card, with the Producer-only actions omitted.
+      if (
+        !producer &&
+        ["presenter", "trlist", "wot", "drive", "presets"].includes(id)
+      )
+        await expect(card.getByRole("button")).toHaveCount(0);
+    }
+  }
+  // Follow the final shortcut through the scroll pane at both sizes.
+  await panel.locator('[data-set-sub="presets"]').click();
+  await expect(settings735Card(panel, "presets")).toBeFocused();
+  await expect(settings735Card(panel, "presets")).toBeInViewport();
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`735 gear inventory, saves and refusals for every role at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts: BrowserContext[] = [];
+    try {
+      const actors: {
+        role: (typeof settings735Roles)[number][0];
+        label: string;
+        context: BrowserContext;
+      }[] = [];
+      for (const [role, label] of settings735Roles) {
+        const context = await browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport,
+        });
+        contexts.push(context);
+        await (await signIn(context, settings735Codes[role])).close();
+        actors.push({ role, label, context });
+      }
+      const owner = actors[0]!;
+      const producer = actors[1]!;
+      const editor = actors[2]!;
+      const invitee = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        viewport,
+      });
+      contexts.push(invitee);
+      await (await signIn(invitee, settings735Codes.invitee)).close();
+      const before = `Settings inventory ${viewport.width} ${randomUUID().slice(0, 8)}`;
+      const project = await json<{ id: string }>(
+        await api(owner.context, accessListPath, "POST", {
+          name: before,
+          description: "Starting outline",
+        }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      for (const actor of actors.slice(1)) {
+        const invitation = await json<{ id: string; version: number }>(
+          await api(owner.context, base + "/members/by-email", "POST", {
+            email: settings735Codes[actor.role] + "@example.test",
+            role: actor.role,
+            idempotencyKey: randomUUID(),
+          }),
+        );
+        await json(
+          await api(
+            actor.context,
+            "/cloud-api/api/project-invitations/" + invitation.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          ),
+        );
+      }
+      const open = async (page: Page) => {
+        await page.goto("/");
+        await openProjectInUi(page, project.id);
+        return openMembers(page);
+      };
+      const reload = async (page: Page) => {
+        await page.reload();
+        await openProjectInUi(page, project.id);
+        const panel = await openMembers(page);
+        await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+        return panel;
+      };
+      const coverage = async (
+        actor: (typeof actors)[number],
+        panel: Locator,
+      ) => {
+        await expect(
+          panel.getByText("You: " + actor.label, { exact: true }),
+        ).toBeVisible();
+        await inventory735(
+          panel,
+          actor.role === "owner" || actor.role === "administrator",
+        );
+      };
+      const settingPath = base + "/settings/source-captions";
+      const originalCaptions = await json<{ preferred: boolean }>(
+        await api(owner.context, settingPath),
+      );
+      let saved = {
+        name: before,
+        description: "Starting outline",
+        preferred: originalCaptions.preferred,
+      };
+      for (const writer of [owner, producer]) {
+        await test.step(
+          writer.label + " saves General, Transcripts and Keywords",
+          async () => {
+            const { role } = writer;
+            const page = await writer.context.newPage();
+            const panel = await open(page);
+            await coverage(writer, panel);
+            await select735Section(panel, "general");
+            const name = panel.getByRole("textbox", { name: "Project name" });
+            const description = panel.getByRole("textbox", {
+              name: "Description",
+              exact: true,
+            });
+            await expect(name).toHaveValue(saved.name);
+            await expect(description).toHaveValue(saved.description);
+            saved = {
+              name: `${before} by ${role}`,
+              description: `Outline by ${role}\nSecond line`,
+              preferred: !saved.preferred,
+            };
+            // Save the description while the project list still has the old
+            // version. The successful rename already returned the new one.
+            const refresh = deferred();
+            await page.route(`**${accessListPath}`, async (route) => {
+              if (route.request().method() === "GET") await refresh.promise;
+              await route.continue();
+            });
+            try {
+              await name.fill(saved.name);
+              await panel.getByRole("button", { name: "Save name" }).click();
+              await expect(
+                settings735Card(panel, "name").getByRole("status"),
+              ).toContainText("Saved");
+              await description.fill(saved.description);
+              await panel
+                .getByRole("button", { name: "Save description" })
+                .click();
+              await expect(
+                settings735Card(panel, "desc").getByRole("status"),
+              ).toHaveText("Saved");
+            } finally {
+              refresh.release();
+            }
+
+            const rights = settings735Card(panel, "rights");
+            const basis = role === "owner" ? "Fair use" : "Permission on file";
+            if (role !== "owner")
+              await rights
+                .getByRole("button", { name: "Change basis…" })
+                .click();
+            await rights
+              .getByRole("radio", { name: new RegExp("^" + basis) })
+              .check();
+            await rights
+              .getByRole("button", {
+                name:
+                  role === "owner"
+                    ? "Confirm for this project"
+                    : "Change basis",
+                exact: true,
+              })
+              .click();
+            await expect(
+              rights.locator('[data-ps-saved="rights"]'),
+            ).toBeVisible();
+            await expect(rights.locator("[data-rt-current]")).toContainText(
+              basis,
+            );
+
+            await panel.locator('[data-set-sub="transcripts"]').click();
+            const captions = settings735Caption(panel);
+            await expect(captions).toBeChecked({ checked: !saved.preferred });
+            await captions.click();
+            await expect(
+              settings735Card(panel, "transcripts").getByRole("status"),
+            ).toContainText("Saved");
+            await expect(captions).toBeChecked({ checked: saved.preferred });
+
+            await panel.locator('[data-set-sub="keywords"]').click();
+            const keywords = settings735Card(panel, "keywords");
+            const quick = keywords.getByRole("textbox", {
+              name: "New keyword",
+              exact: true,
+            });
+            const label = role === "owner" ? "Blue tide" : "Red tide";
+            await quick.fill(label);
+            await quick.press("Enter");
+            await expect(
+              keywords.getByRole("button", { name: "Edit " + label }),
+            ).toBeVisible();
+
+            await reload(page);
+            await select735Section(panel, "general");
+            await expect(name).toHaveValue(saved.name);
+            await expect(description).toHaveValue(saved.description);
+            await expect(rights.locator("[data-rt-current]")).toContainText(
+              basis,
+            );
+            await panel.locator('[data-set-sub="transcripts"]').click();
+            await expect(settings735Caption(panel)).toBeChecked({
+              checked: saved.preferred,
+            });
+            await panel.locator('[data-set-sub="keywords"]').click();
+            await expect(
+              keywords.getByRole("button", { name: "Edit " + label }),
+            ).toBeVisible();
+            await page.close();
+          },
+        );
+      }
+
+      for (const reader of actors.slice(2)) {
+        await test.step(
+          reader.label + " reads the same values and gets role refusals",
+          async () => {
+            const page = await reader.context.newPage();
+            const panel = await open(page);
+            await expect(panel).toContainText(
+              "Only a Producer can change project settings.",
+            );
+            await expect(panel.locator("[data-mem-row]")).toHaveCount(5);
+            await expect(panel.locator("[data-mem-email]")).toHaveText([
+              "",
+              "",
+              "",
+              "",
+              "",
+            ]);
+            await expect(
+              panel.locator(
+                "[data-invite], [data-mem-role], [data-mem-menu-btn], [data-own-go]",
+              ),
+            ).toHaveCount(0);
+            await expect(
+              panel.getByRole("checkbox", { name: "Open to join" }),
+            ).toBeDisabled();
+            await coverage(reader, panel);
+
+            await select735Section(panel, "general");
+            const name = panel.getByRole("textbox", { name: "Project name" });
+            await expect(name).toHaveValue(saved.name);
+            await expect(name).toBeDisabled();
+            await expect(name).toHaveAccessibleDescription(
+              "Only Producers can change the project name.",
+            );
+            const description = panel.getByRole("textbox", {
+              name: "Description",
+              exact: true,
+            });
+            await expect(description).toHaveValue(saved.description);
+            await expect(description).not.toBeEditable();
+            await expect(description).toHaveAccessibleDescription(
+              "Only Producers can change the description.",
+            );
+            const rights = settings735Card(panel, "rights");
+            await expect(rights.locator("[data-rt-current]")).toContainText(
+              "Permission on file",
+            );
+            await expect(rights).toContainText(
+              "Only a Producer can change it.",
+            );
+            await expect(rights.getByRole("button")).toHaveCount(0);
+            await panel.locator('[data-set-sub="transcripts"]').click();
+            const captions = settings735Caption(panel);
+            await expect(captions).toBeChecked({ checked: saved.preferred });
+            await expect(captions).toBeDisabled();
+            await expect(captions).toHaveAccessibleDescription(
+              "Only Producers can change project settings.",
+            );
+            await panel.locator('[data-set-sub="keywords"]').click();
+            const keywords = settings735Card(panel, "keywords");
+            await expect(keywords.locator("[data-kw-label]")).toHaveText([
+              "Blue tide",
+              "Red tide",
+            ]);
+            await expect(
+              keywords.locator(
+                "[data-kw-quick], [data-kw-details], [data-kw-act], [data-kw-review]",
+              ),
+            ).toHaveCount(0);
+
+            const { project: summary } = await json<{
+              project: { version: number };
+            }>(await api(reader.context, base + "/my-membership"));
+            const settings = await json<{ version: number }>(
+              await api(reader.context, settingPath),
+            );
+            const rightsValue = await json<ProjectRightsBasis>(
+              await api(reader.context, base + "/rights-basis"),
+            );
+            for (const [path, method, body] of [
+              [
+                base,
+                "PATCH",
+                { name: "Refused name", expectedVersion: summary.version },
+              ],
+              [
+                base + "/description",
+                "PATCH",
+                {
+                  description: "Refused description",
+                  expectedVersion: summary.version,
+                },
+              ],
+              [
+                base + "/rights-basis",
+                "PUT",
+                { basis: "fair_use", expectedVersion: rightsValue.version },
+              ],
+              [
+                settingPath,
+                "PATCH",
+                {
+                  preferred: !saved.preferred,
+                  expectedVersion: settings.version,
+                },
+              ],
+              [base + "/keywords", "POST", { label: "Refused keyword" }],
+              [
+                base + "/governance",
+                "PATCH",
+                {
+                  expectedVersion: summary.version,
+                  action: {
+                    type: "set_visibility",
+                    visibility: "open_to_join",
+                    confirmOpenToJoin: true,
+                  },
+                },
+              ],
+              [
+                base + "/members/by-email",
+                "POST",
+                {
+                  email: settings735Codes.invitee + "@example.test",
+                  role: "viewer",
+                },
+              ],
+            ] as const) {
+              const response = await api(reader.context, path, method, {
+                ...body,
+                idempotencyKey: randomUUID(),
+              });
+              expect(response.status(), method + " " + path).toBe(403);
+            }
+            await page.keyboard.press("Escape");
+            await expect(page.locator("[data-gear]")).toBeFocused();
+            await page.close();
+          },
+        );
+      }
+
+      await test.step("invite, withdraw, change roles, remove and transfer survive reload", async () => {
+        const ownerPage = await owner.context.newPage();
+        const producerPage = await producer.context.newPage();
+        const ownerPanel = await open(ownerPage);
+        const producerPanel = await open(producerPage);
+        const inviteEmail = ownerPanel.getByLabel("Email address to invite");
+        await inviteEmail.fill(settings735Codes.invitee + "@example.test");
+        await ownerPanel
+          .getByLabel("Role for the invitation")
+          .selectOption("V");
+        await ownerPanel
+          .getByRole("button", { name: "Invite", exact: true })
+          .click();
+        const withdraw = ownerPanel.getByRole("button", {
+          name:
+            "Withdraw the invitation to " +
+            settings735Codes.invitee +
+            "@example.test",
+        });
+        await expect(withdraw).toBeVisible();
+        await reload(ownerPage);
+        await withdraw.click();
+        await expect(withdraw).toHaveCount(0);
+        await reload(ownerPage);
+        await expect(withdraw).toHaveCount(0);
+
+        const editorRole = producerPanel.getByLabel(
+          "Role for " + settings735Codes.editor,
+        );
+        await editorRole.selectOption("P");
+        await producerPanel
+          .getByRole("button", { name: "Make Producer" })
+          .click();
+        await expect(editorRole).toHaveValue("P");
+        const editorPage = await editor.context.newPage();
+        const editorPanel = await open(editorPage);
+        await expect(editorPanel.locator(".ps-role")).toHaveText(
+          "You: Producer",
+        );
+        await editorPanel
+          .getByLabel("Role for " + settings735Codes.editor)
+          .selectOption("E");
+        await editorPanel
+          .getByRole("button", { name: "Change my role" })
+          .click();
+        await reload(editorPage);
+        await expect(editorPanel.locator(".ps-role")).toHaveText("You: Editor");
+        await expect(
+          editorPanel.getByLabel("Email address to invite"),
+        ).toHaveCount(0);
+        await editorPage.close();
+        await reload(producerPage);
+        await expect(editorRole).toHaveValue("E");
+
+        const viewerRole = producerPanel.getByLabel(
+          "Role for " + settings735Codes.viewer,
+        );
+        await viewerRole.selectOption("R");
+        await expect(viewerRole).toHaveValue("R");
+        await reload(producerPage);
+        await expect(viewerRole).toHaveValue("R");
+        const researcher = producerPanel.locator("[data-mem-row]").filter({
+          has: producerPage.getByText(settings735Codes.researcher, {
+            exact: true,
+          }),
+        });
+        await researcher
+          .getByRole("button", {
+            name: "More actions for " + settings735Codes.researcher,
+          })
+          .click();
+        await researcher
+          .getByRole("menuitem", { name: "Remove from project…" })
+          .click();
+        await researcher
+          .getByRole("button", { name: "Remove", exact: true })
+          .click();
+        await expect(researcher).toHaveCount(0);
+        await reload(producerPage);
+        await expect(researcher).toHaveCount(0);
+
+        // The Producer's roster changes advanced the project version.
+        await reload(ownerPage);
+        const join = (panel: Locator) =>
+          panel.getByRole("checkbox", { name: "Open to join" });
+        await expect(join(producerPanel)).toBeDisabled();
+        await expect(producerPanel.locator("[data-otj]")).toContainText(
+          "Only the owner can enable this.",
+        );
+        await expect(producerPanel.locator("[data-own-go]")).toHaveCount(0);
+        await join(ownerPanel).click();
+        await ownerPanel
+          .getByRole("button", { name: "Turn on", exact: true })
+          .click();
+        await expect(join(ownerPanel)).toBeChecked();
+        await reload(ownerPage);
+        await expect(join(ownerPanel)).toBeChecked();
+        await reload(producerPage);
+        await expect(join(producerPanel)).toBeEnabled();
+        await join(producerPanel).click();
+        await expect(producerPanel.locator("[data-otj-confirm]")).toContainText(
+          "Close this project to new members?",
+        );
+        await producerPanel
+          .getByRole("button", { name: "Turn off", exact: true })
+          .click();
+        await expect(join(producerPanel)).not.toBeChecked();
+        await reload(producerPage);
+        await expect(join(producerPanel)).not.toBeChecked();
+        await expect(join(producerPanel)).toBeDisabled();
+
+        await ownerPanel.locator("[data-own-go]").click();
+        await ownerPanel.locator("[data-own-ok]").click();
+        await expect(ownerPanel.locator(".ps-role")).toHaveText(
+          "You: Producer",
+        );
+        await reload(ownerPage);
+        await expect(ownerPanel.locator(".ps-role")).toHaveText(
+          "You: Producer",
+        );
+        await reload(producerPage);
+        await expect(producerPanel.locator(".ps-role")).toHaveText(
+          "You: Producer · Owner",
+        );
+        const formerOwner = ownerPanel
+          .locator("[data-mem-row]")
+          .filter({ hasText: settings735Codes.owner + " (you)" });
+        await formerOwner
+          .getByRole("button", {
+            name: "More actions for " + settings735Codes.owner,
+          })
+          .click();
+        await formerOwner
+          .getByRole("menuitem", { name: "Leave project…" })
+          .click();
+        await formerOwner
+          .getByRole("button", { name: "Leave project", exact: true })
+          .click();
+        await expect(ownerPanel).toHaveCount(0);
+        await ownerPage.reload();
+        await expect(ownerPage.locator("[data-gear]")).toHaveCount(0);
+        await reload(producerPage);
+        await expect(
+          producerPanel.getByText(settings735Codes.owner, { exact: true }),
+        ).toHaveCount(0);
+      });
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
     }
   });
 }

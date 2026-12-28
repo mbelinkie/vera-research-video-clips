@@ -333,6 +333,65 @@ export function catalogPageReader(
   );
 }
 
+/** A contradictory fresh count must not send the current page backwards. */
+export function lastMatchingLibraryPage(
+  requestedPage: number,
+  matched: number,
+): number | undefined {
+  const last = Math.max(0, Math.ceil(matched / researchPageSize) - 1);
+  return requestedPage > last ? last : undefined;
+}
+
+/** Keep the ordinary reader's revision cache and offset. Only an empty
+ * nonfirst Library page needs a fresh, identically filtered identity snapshot. */
+export function catalogPageWithRecoveryReader(
+  request: ResearchRequest,
+  projectId: string,
+  filterKey: string,
+  sources: boolean,
+  currentRecoveryScope: () => object | undefined,
+  requestedPage: number,
+) {
+  const read = catalogPageReader(request, projectId, filterKey, sources);
+  const matchQuery = new URLSearchParams(filterKey);
+  matchQuery.delete("limit");
+  matchQuery.delete("offset");
+  return async (
+    signal: AbortSignal,
+  ): Promise<{
+    rows: CountedSource[] | LibraryEntry[];
+    recoveryPage?: number;
+    recoveryScope?: object;
+  }> => {
+    const recoveryScope = currentRecoveryScope();
+    const rows = await read(signal);
+    signal.throwIfAborted();
+    if (
+      sources ||
+      !recoveryScope ||
+      currentRecoveryScope() !== recoveryScope ||
+      requestedPage === 0 ||
+      rows.length
+    )
+      return { rows };
+    const matching = await readItemSnapshot(
+      request,
+      projectId,
+      signal,
+      matchQuery,
+    );
+    signal.throwIfAborted();
+    const recoveryPage = lastMatchingLibraryPage(
+      requestedPage,
+      matching.length,
+    );
+    return recoveryPage === undefined ||
+      currentRecoveryScope() !== recoveryScope
+      ? { rows }
+      : { rows, recoveryPage, recoveryScope };
+  };
+}
+
 export function catalogDetailReader(
   request: ResearchRequest,
   projectId: string,
@@ -465,14 +524,28 @@ export async function setSourceHidden(
   );
 }
 
-/** Delete only a logged quote, at the exact version the user confirmed. */
-export async function deleteLibraryQuote(
+/** Why the server kept an item: hiding it still works (#1058). */
+const keptReasons: Record<string, (noun: string) => string> = {
+  library_item_in_use: (noun) =>
+    `A script uses this ${noun}, so it can’t be deleted.`,
+  library_item_exported: (noun) =>
+    `This ${noun} has been exported, so its record is kept and it can’t be deleted.`,
+  library_item_use_unknown: (noun) =>
+    `VERA couldn’t check whether a script uses this ${noun}, so it wasn’t deleted.`,
+};
+export function keptItemReason(caught: unknown, noun: string) {
+  return caught instanceof ResearchRequestError && caught.code
+    ? keptReasons[caught.code]?.(noun)
+    : undefined;
+}
+
+/** Delete one logged item, at the exact version the user confirmed. */
+export async function deleteLibraryItem(
   request: ResearchRequest,
   item: LibraryItem,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
-  if (item.kind !== "quote") throw new Error("Only quotes can be deleted.");
   let status = 0;
   await readResearch(
     async (...args) => {
@@ -490,7 +563,7 @@ export async function deleteLibraryQuote(
       signal,
     },
   );
-  if (status !== 204) throw new Error("Unexpected quote deletion status.");
+  if (status !== 204) throw new Error("Unexpected item deletion status.");
 }
 
 /** Hide an item from the default Library view for the whole project, or show it. */

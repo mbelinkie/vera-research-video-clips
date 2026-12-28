@@ -45,6 +45,7 @@ const render = (role: ProjectRole, id = projectId) => (
     role={role}
     members={<span>Verified Members</span>}
     onClose={vi.fn()}
+    onProjectSaved={vi.fn()}
   />
 );
 let panel: Awaited<ReturnType<typeof renderPanel>> | undefined;

@@ -540,7 +540,7 @@ describe("project Library API", () => {
       ).rows,
       items: (
         await database.query(
-          "SELECT (to_jsonb(i)-'editorial_actor_id'-'editorial_version'-'pdf_page_number')::text AS row FROM library_items i ORDER BY id",
+          "SELECT (to_jsonb(i)-'editorial_actor_id'-'editorial_version'-'pdf_page_number'-'pdf_typed_page_number')::text AS row FROM library_items i ORDER BY id",
         )
       ).rows,
       clips: (
@@ -1821,7 +1821,7 @@ describe("project Library API", () => {
           expectedVersion: 1,
         })
       ).statusCode,
-    ).toBe(404);
+    ).toBe(503);
     expect(
       (await request("DELETE", item, { expectedVersion: 4 })).statusCode,
     ).toBe(204);

@@ -6,8 +6,12 @@ export function installDesktopCatalogBridge(expiresAt: string) {
       async getStatus() {
         return { auth: { state: "signed_in", expiresAt }, services: [] };
       },
-      onNotificationNavigation() {
-        return () => undefined;
+      onNotificationNavigation(listener: (target: unknown) => void) {
+        Reflect.set(window, "desktopCatalogNotify", listener);
+        return () => {
+          if (Reflect.get(window, "desktopCatalogNotify") === listener)
+            Reflect.deleteProperty(window, "desktopCatalogNotify");
+        };
       },
       async getNotificationSupport() {
         return { available: false, reason: "unsupported_platform" };

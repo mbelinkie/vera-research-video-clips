@@ -774,17 +774,38 @@ export class ProviderPeoplePort implements PeoplePort {
           try {
             const state = await this.inspect(projectId, row.subject);
             const inventory = state.removalInventory;
+            // Once they are shut out, an invitation no longer stops a removal.
+            if (
+              inventory &&
+              state.pending &&
+              !state.disabled &&
+              this.binding.soleWriter
+            )
+              row = { ...row, pendingInvitation: true };
             if (inventory && !state.pending && this.binding.soleWriter) {
-              const names = (owned: boolean) =>
+              // Shutting them out leaves them an administrator of exactly the
+              // projects that changed hands, until those rows are cleared.
+              const what = (p: (typeof inventory)[number]) =>
+                p.role === "owner"
+                  ? "takeOver"
+                  : state.disabled && p.role === "administrator"
+                    ? "takenOver"
+                    : "leave";
+              const names = (which: ReturnType<typeof what>) =>
                 inventory
-                  .filter((p) => (p.role === "owner") === owned)
-                  .map((p) => p.name);
+                  .filter((p) => what(p) === which)
+                  .map((p) => ({
+                    name: p.name,
+                    private: p.kind === "personal",
+                  }));
+              const takenOver = names("takenOver");
               row = {
                 ...row,
                 removal: {
                   revision: state.revision,
-                  takeOver: names(true),
-                  leave: names(false),
+                  takeOver: names("takeOver"),
+                  ...(takenOver.length ? { takenOver } : {}),
+                  leave: names("leave"),
                 },
               };
             }
@@ -1666,7 +1687,9 @@ export function demoPeoplePanel(): PeoplePanel {
             removal: {
               revision: people.get(r.email)!.membership.revision,
               takeOver: [],
-              leave: r.membershipRole ? ["Example project"] : [],
+              leave: r.membershipRole
+                ? [{ name: "Example project", private: false }]
+                : [],
             },
           };
         }),

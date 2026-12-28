@@ -291,6 +291,18 @@ it("restores a pending save only after the card verifies a Producer role", async
   expect(text()).toContain("Saved");
 });
 
+it("reads the latest description once membership is confirmed after opening", async () => {
+  const refresh = vi.fn();
+  await open(card("owner", source));
+  await panel.rerender(
+    card("owner", { ...source, onDescriptionOpen: refresh }),
+  );
+  await panel.rerender(
+    card("owner", { ...source, onDescriptionOpen: () => refresh() }),
+  );
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
 it("ignores a save response after switching projects and reads the saved value on return", async () => {
   const late = deferredResponse();
   let activeId = projectId;

@@ -273,6 +273,7 @@ import {
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
 } from "./front-door/adapter.ts";
+import { askItemUse } from "./front-door/handover.ts";
 import {
   PilotWriteGate,
   PilotWritesPausedError,
@@ -296,7 +297,7 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
-    Partial<Pick<BrowserAuth, "frontDoor">>;
+    Partial<Pick<BrowserAuth, "frontDoor" | "discordSignInEnabled">>;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
@@ -1928,9 +1929,19 @@ export function createCloudApi(
     );
   });
 
-  app.get("/api/projects/:projectId/members", async (request) => {
+  app.get("/api/projects/:projectId/members", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    return catalog.listProjectMembers(await authenticate(request), projectId);
+    const actor = await authenticate(request);
+    const includeDiscordContact =
+      browserAuth?.discordSignInEnabled === true &&
+      z
+        .object({ discordContact: z.literal("1").optional() })
+        .safeParse(request.query).data?.discordContact === "1";
+    if (includeDiscordContact) {
+      reply.header("cache-control", "no-store");
+      return catalog.listProjectMembers(actor, projectId, true);
+    }
+    return catalog.listProjectMembers(actor, projectId);
   });
 
   app.get("/api/projects/:projectId/governance-events", async (request) => {
@@ -3227,11 +3238,13 @@ export function createCloudApi(
         request.params,
       );
       const { expectedVersion } = DeleteQuoteRequestSchema.parse(request.body);
-      await catalog.library.deleteQuote(
+      const { authoring } = dependencies;
+      await catalog.library.deleteItem(
         await authenticate(request),
         projectId,
         itemId,
         expectedVersion,
+        authoring && ((id) => askItemUse(authoring.port, authoring.secret, id)),
       );
       return reply.status(204).send();
     },

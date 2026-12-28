@@ -7,6 +7,7 @@ import { useHelpWidth } from "./help/help-state.ts";
 import type {
   ProjectRole,
   ProjectSourceCaptions,
+  ProjectSummary,
 } from "@research-video/contracts";
 import {
   canEditSourceCaptions,
@@ -598,6 +599,7 @@ export function ResearchSettingsR7({
   producerNames = [],
   onClose,
   onEscape,
+  onProjectSaved,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
@@ -606,6 +608,7 @@ export function ResearchSettingsR7({
   onClose: () => void;
   /** Returns true when Escape closed something inside the panel instead. */
   onEscape?: (() => boolean) | undefined;
+  onProjectSaved: (summary: ProjectSummary) => void;
 }) {
   const [sectionId, setSection] = useState("members");
   const [sub, setSub] = useState<{ id: string }>();
@@ -806,12 +809,14 @@ export function ResearchSettingsR7({
                     key={source.projectId}
                     source={source}
                     role={role}
+                    onSaved={onProjectSaved}
                   />
                 ) : id === "desc" ? (
                   <ProjectDescriptionCard
                     key={JSON.stringify([source.projectId, source.selfUserId])}
                     source={source}
                     role={role}
+                    onSaved={onProjectSaved}
                   />
                 ) : (
                   <section

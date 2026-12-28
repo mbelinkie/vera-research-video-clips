@@ -229,6 +229,31 @@ describe("retained expiry notice", () => {
     }
   });
 
+  it("offers a Discord reauthentication action without replacing the retained draft", async () => {
+    const email = vi.fn();
+    const discord = vi.fn();
+    const ui = await renderPanel(
+      <ProjectExpiryNotice
+        presentation={undefined}
+        displayName="Fixture"
+        drafts={["PDF address"]}
+        started={false}
+        onSignIn={email}
+        onDiscordSignIn={discord}
+      />,
+    );
+    try {
+      await act(async () => ui.click(ui.button("Continue with Discord")));
+      expect(discord).toHaveBeenCalledOnce();
+      expect(email).not.toHaveBeenCalled();
+      expect(ui.host.textContent).toContain("PDF address");
+      await act(async () => ui.click(ui.button("Use email and password")));
+      expect(email).toHaveBeenCalledOnce();
+    } finally {
+      await ui.unmount();
+    }
+  });
+
   it("does not invent draft rows for navigation-only expiry", async () => {
     const ui = await renderPanel(
       <ProjectExpiryNotice

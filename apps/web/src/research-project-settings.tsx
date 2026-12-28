@@ -18,6 +18,8 @@ import {
   ProjectSummarySchema,
   ResearchProjectAccessSchema,
   type ProjectInvitation,
+  type ProjectKind,
+  type ProjectSummary,
 } from "@research-video/contracts";
 
 import {
@@ -44,8 +46,10 @@ export type ProjectSettingsSource = Readonly<{
   projectId: string;
   projectName: string;
   projectDescription?: string | undefined;
+  projectKind?: ProjectKind | undefined;
   selfUserId: string;
   veraAdministrator?: boolean;
+  discordContact?: boolean | undefined;
   openToJoin: boolean;
   projectVersion?: number | undefined;
   /** Nobody changes an archived project, so each person sees a Viewer's panel. */
@@ -94,14 +98,33 @@ export function ResearchProjectSettings(
   const [status, setStatus] = useState<string>();
   const [inviteError, setInviteError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [visibility, setVisibility] = useState<{
-    version: number;
-    open: boolean;
-  }>();
+  const [savedSummary, setSavedSummary] = useState<ProjectSummary>();
+  // Members and General write the same project version. Share each save
+  // response while the project list is catching up.
+  const source =
+    savedSummary?.id === props.projectId &&
+    savedSummary.version > (props.projectVersion ?? 0)
+      ? {
+          ...props,
+          projectName: savedSummary.name,
+          projectDescription: savedSummary.description,
+          projectKind: savedSummary.kind,
+          openToJoin: savedSummary.visibility === "open_to_join",
+          projectVersion: savedSummary.version,
+        }
+      : props;
   const operation = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  const rememberSummary = (summary: ProjectSummary) => {
+    if (summary.id !== latest.current.projectId) return;
+    setSavedSummary((previous) =>
+      previous?.id === summary.id && previous.version > summary.version
+        ? previous
+        : summary,
+    );
+  };
   const active = (controller: AbortController) =>
     lifetime.current === controller &&
     !controller.signal.aborted &&
@@ -136,7 +159,12 @@ export function ResearchProjectSettings(
     if (props.veraAdministrator && !administrator)
       throw new Error("You no longer have Administrator access.");
     const roster = ProjectMemberRosterEntrySchema.array()
-      .parse(await request(controller, "/members"))
+      .parse(
+        await request(
+          controller,
+          props.discordContact ? "/members?discordContact=1" : "/members",
+        ),
+      )
       .map((member) =>
         props.archived && !administrator && member.userId === props.selfUserId
           ? { ...member, role: "viewer" as const }
@@ -209,13 +237,8 @@ export function ResearchProjectSettings(
         method: req.method,
         body: JSON.stringify(req.body),
       });
-      if (command.kind === "visibility") {
-        const project = ProjectSummarySchema.parse(payload);
-        setVisibility({
-          version: project.version,
-          open: project.visibility === "open_to_join",
-        });
-      }
+      if (command.kind === "visibility")
+        rememberSummary(ProjectSummarySchema.parse(payload));
       if (command.kind === "invite") {
         ProjectInvitationSchema.parse(payload);
         setUiState((current) =>
@@ -309,19 +332,14 @@ export function ResearchProjectSettings(
   };
 
   const values = projectSettingsValues({
-    projectName: props.projectName,
+    projectName: source.projectName,
+    projectKind: source.projectKind,
     selfUserId: props.selfUserId,
     veraAdministrator: verifiedAdministrator,
     readOnly: Boolean(props.archived),
     members: members ?? [],
-    openToJoin:
-      visibility && visibility.version >= (props.projectVersion ?? 0)
-        ? visibility.open
-        : props.openToJoin,
-    projectVersion: Math.max(
-      visibility?.version ?? 0,
-      props.projectVersion ?? 0,
-    ),
+    openToJoin: source.openToJoin,
+    projectVersion: source.projectVersion,
     invitations,
     busy,
     status,
@@ -337,7 +355,7 @@ export function ResearchProjectSettings(
   return (
     <ResearchSettingsR7
       source={{
-        ...props,
+        ...source,
         veraAdministrator: verifiedAdministrator,
         onKeywordPermissionDenied: () => {
           const controller = lifetime.current;
@@ -351,6 +369,7 @@ export function ResearchProjectSettings(
           });
         },
       }}
+      onProjectSaved={rememberSummary}
       role={
         props.archived
           ? "viewer"

@@ -20,7 +20,9 @@ import { CatalogConflictError } from "./catalog-errors.ts";
 import { LanguageServiceControlPlane } from "./language-services.ts";
 import {
   estimateBatchPaidWork,
+  isNewBatchWork,
   isProducer,
+  MonthlyLimitReachedError,
   projectBatchBudget,
   projectSpending,
   readSpending,
@@ -110,12 +112,17 @@ export class PaidServiceStore {
     const providers = await new LanguageServiceControlPlane(
       this.database,
     ).listEnabledProviders();
-    return projectBatchBudget(
-      snapshot,
-      role,
-      estimateBatchPaidWork(items, options, providers),
-      refuse,
-    );
+    const estimate = estimateBatchPaidWork(items, options, providers);
+    // Metadata can say translation is unnecessary even when the actual
+    // transcript needs it. Refuse a paid start when no estimate was available.
+    if (
+      refuse &&
+      options.translationConsent &&
+      estimate === null &&
+      items.some(isNewBatchWork)
+    )
+      throw new MonthlyLimitReachedError("paid_estimate_unavailable", null);
+    return projectBatchBudget(snapshot, role, estimate, refuse);
   }
 
   async update(

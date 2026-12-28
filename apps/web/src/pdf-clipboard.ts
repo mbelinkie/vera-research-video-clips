@@ -37,3 +37,22 @@ export async function copyPdfCitation(
     return { copied: false, text };
   }
 }
+
+/** Only intercept an actual cross-page PDF copy shortcut. Editable text,
+ * compositions and unrelated selections retain their native behavior. */
+export function isPdfCopyShortcut(
+  event: Pick<
+    KeyboardEvent,
+    "key" | "ctrlKey" | "metaKey" | "altKey" | "isComposing" | "repeat"
+  >,
+  editable: boolean,
+) {
+  return (
+    !editable &&
+    !event.isComposing &&
+    !event.repeat &&
+    !event.altKey &&
+    (event.ctrlKey || event.metaKey) &&
+    event.key.toLowerCase() === "c"
+  );
+}

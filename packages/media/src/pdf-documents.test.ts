@@ -6,7 +6,11 @@ import {
   restrictedPdfFixture,
   scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
-import { inspectPdfPage, pdfProcessor } from "./pdf-documents.ts";
+import {
+  inspectPdfPage,
+  preparePdfPage,
+  pdfProcessor,
+} from "./pdf-documents.ts";
 
 it("reads the real multi-page fixture without changing the original bytes", async () => {
   const bytes = pdfFixture();
@@ -149,4 +153,40 @@ it("qualifies only exact full zero-origin native pages with uniform registration
       1,
     ),
   ).toBeNull();
+}, 30_000);
+
+it("prepares actual text, printed labels, and image-only pages without retaining full rasters", async () => {
+  const bytes = pdfFixture(
+    firstPdfLine,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  const first = await preparePdfPage(bytes, 1);
+  expect(first).toMatchObject({ hasText: true, label: "iv" });
+  const thumbnail = Buffer.from(first.thumbnail!);
+  expect(thumbnail.subarray(0, 8)).toEqual(
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
+  expect(thumbnail.readUInt32BE(16)).toBe(160);
+  expect(thumbnail.readUInt32BE(20)).toBe(192);
+  expect(thumbnail.length).toBeLessThanOrEqual(256 * 1024);
+  expect(await preparePdfPage(bytes, 2)).toEqual({
+    hasText: true,
+    label: "v",
+    thumbnail: null,
+  });
+  expect(await preparePdfPage(bytes, 3)).toEqual({
+    hasText: false,
+    label: "vi",
+    thumbnail: null,
+  });
+  const scan = await preparePdfPage(scannedPdfFixture(300), 1);
+  expect(scan.hasText).toBe(false);
+  expect(scan.thumbnail).not.toBeNull();
+  await expect(preparePdfPage(bytes, 4)).rejects.toMatchObject({
+    code: "invalid_pdf",
+  });
 }, 30_000);

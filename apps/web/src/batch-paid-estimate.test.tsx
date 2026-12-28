@@ -357,6 +357,9 @@ describe.each(["desktop", "hosted"] as const)(
       );
       await screen.press("Preflight");
       expect(screen.canCreate()).toBe(true);
+      expect(screen.card()).toContain(
+        "Paid translation did not run because its cost could not be estimated.",
+      );
       await screen.press("Create batch");
       expect(screen.created).toHaveLength(1);
       expect(screen.created[0]).not.toHaveProperty("translationConsent");

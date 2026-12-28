@@ -162,7 +162,7 @@ export class SpawnMediaCommandRunner implements MediaCommandRunner {
       }
       let stdout = "";
       let stderr = "";
-      let failedReason: string | undefined;
+      let failure: MediaAcquisitionError | undefined;
       let settled = false;
       const append = (current: string, chunk: Buffer) =>
         (current + chunk.toString("utf8")).slice(-(512 * 1024));
@@ -172,19 +172,30 @@ export class SpawnMediaCommandRunner implements MediaCommandRunner {
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr = append(stderr, chunk);
       });
-      const terminate = (reason: string) => {
-        if (failedReason) return;
-        failedReason = reason;
+      const terminate = (error: MediaAcquisitionError) => {
+        if (failure) return;
+        failure = error;
         child.kill("SIGTERM");
         killTimer = setTimeout(() => child.kill("SIGKILL"), 2_000);
         killTimer.unref?.();
       };
       let killTimer: ReturnType<typeof setTimeout> | undefined;
-      const onAbort = () => terminate("Media command canceled and terminated.");
+      const onAbort = () =>
+        terminate(
+          new MediaAcquisitionError("Media command canceled and terminated."),
+        );
       options.signal?.addEventListener("abort", onAbort, { once: true });
       if (options.signal?.aborted) onAbort();
       const timeout = setTimeout(
-        () => terminate("Media command timed out."),
+        () =>
+          terminate(
+            new MediaAcquisitionError("Media command timed out.", {
+              cause: new DOMException(
+                "Media command timed out.",
+                "TimeoutError",
+              ),
+            }),
+          ),
         timeoutMs,
       );
       timeout.unref?.();
@@ -207,7 +218,7 @@ export class SpawnMediaCommandRunner implements MediaCommandRunner {
         if (settled) return;
         settled = true;
         cleanup();
-        if (failedReason) reject(new MediaAcquisitionError(failedReason));
+        if (failure) reject(failure);
         else if (code === 0) resolve({ stdout, stderr });
         else {
           const detail = sanitizedDetail(stderr);

@@ -70,6 +70,10 @@ const recommendedLocalTargets: readonly SetupSelectionTarget[] = [
   "whisper_cli",
 ];
 
+/** The new profile brings its permission with it, so what they can do next is
+ * added when this is shown. */
+const profileCreated = "Account profile created.";
+
 export function DesktopSetup({
   authorization,
   authStatus,
@@ -311,7 +315,7 @@ export function DesktopSetup({
     try {
       await onRegisterProfile(name);
       setDisplayName("");
-      setMessage("Account profile created. You can now create a project.");
+      setMessage(profileCreated);
     } catch (error) {
       setMessage(errorMessage(error, "Unable to create the account profile."));
     } finally {
@@ -842,6 +846,9 @@ export function DesktopSetup({
         role="status"
       >
         {message}
+        {message === profileCreated && canStartProjects
+          ? " You can now create a project."
+          : null}
       </p>
     </section>
   );
