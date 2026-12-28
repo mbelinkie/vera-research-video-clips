@@ -78,7 +78,7 @@ import {
   readLocalClipTarget,
   readAudioSelectionTarget,
 } from "./library-clip-metadata.ts";
-import type { SourceOpenTarget } from "./source-route.ts";
+import { pdfQuotePage, type SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -150,7 +150,7 @@ import {
   readItemSnapshot,
   markLibrarySeen,
   readSourceSnapshot,
-  catalogPageReader,
+  catalogPageWithRecoveryReader,
   readSourceCounts,
   type CountedSource,
   projectPath,
@@ -164,6 +164,11 @@ import {
 } from "./research-library-data.ts";
 import { VeraLoading } from "./vera-logo.tsx";
 
+const LibraryPdfPicture = lazy(() =>
+  import("./pdf-page-picture.tsx").then(({ LibraryPdfPicture }) => ({
+    default: LibraryPdfPicture,
+  })),
+);
 const AudioPlayer = lazy(() =>
   import("./audio-player.tsx").then(({ AudioPlayer }) => ({
     default: AudioPlayer,
@@ -301,6 +306,12 @@ export function ResearchCatalog({
   const [focusId, setFocusId] = useState("");
   const [peekId, setPeekId] = useExpiryField(`catalog:${tab}:peek`, "");
   const selectedId = useRef("");
+  // The row-focus ref below only follows selections present on the list page.
+  // Hide acknowledgements must also see exact off-page notification details.
+  const liveSelectedItemId = useRef(selectedItemId);
+  useLayoutEffect(() => {
+    liveSelectedItemId.current = selectedItemId;
+  }, [selectedItemId]);
   const sources = tab === "sources";
   const keywordId = sources ? keywordSources?.id : undefined;
   const keywordFilterRef = useRef<HTMLButtonElement>(null);
@@ -428,6 +439,7 @@ export function ResearchCatalog({
   }>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
+  const [undoFocus, setUndoFocus] = useState<{ id: string; scope: object }>();
   const [addOpen, setAddOpen] = useExpiryField(
     `catalog:${tab}:add-open`,
     false,
@@ -627,15 +639,52 @@ export function ResearchCatalog({
       filters.sort === "new" &&
       libHidden === foundTarget.hidden &&
       filters.page === foundTarget.page);
+  const recoverEmptyLibrary =
+    !sources && active && visible && !target && !clipNotification && !emptyNew;
+  // Undo may restore an item beyond the page to which recovery retreated.
+  // Its focus intent belongs to this view, not to a later search or project.
+  const undoScope = useMemo(
+    () => ({}),
+    [visitScope, listKey, query, target, clipNotification, canWrite],
+  );
+  // A locator retiring must not invalidate the ordinary page revision cache.
+  // Rotate just the recovery scope, so an exceptional snapshot cannot outlive
+  // an intervening exact navigation intent.
+  const recoveryScope = useMemo(
+    () => (recoverEmptyLibrary ? {} : undefined),
+    [recoverEmptyLibrary, filterKey, arrivalScope, active, visible],
+  );
+  const currentRecoveryScope = useRef(recoveryScope);
+  useLayoutEffect(() => {
+    currentRecoveryScope.current = recoveryScope;
+  }, [recoveryScope]);
   const load = useMemo(
-    () => catalogPageReader(request, projectId, filterKey, sources),
-    [filterKey, projectId, request, sources, active],
+    () =>
+      catalogPageWithRecoveryReader(
+        request,
+        projectId,
+        filterKey,
+        sources,
+        () => currentRecoveryScope.current,
+        filters.page,
+      ),
+    [
+      filterKey,
+      projectId,
+      request,
+      sources,
+      active,
+      visible,
+      userId,
+      filters.page,
+    ],
   );
   const {
-    data: pageData,
+    data: pageResult,
     error,
     refused,
   } = useResearchRead(load, active && targetPageReady, refresh + retry, true);
+  const pageData = pageResult?.rows;
   // Counts include hidden sources. When a count's sources are all hidden, open
   // those rather than an empty list. Only once: after that the person chooses.
   const unfiltered =
@@ -905,6 +954,7 @@ export function ResearchCatalog({
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
     // A pending focus move (after Undo) never outlives a new view.
+    setUndoFocus(undefined);
     setFocusTarget("");
     setSelectedItemId("");
   }
@@ -1117,8 +1167,9 @@ export function ResearchCatalog({
     }
   }
   // Hide or Unhide an item for the whole project (r14 hideItem). Hiding in
-  // the default view closes its detail and Undo takes focus; unhiding in
-  // Show hidden closes it too. Show hidden ends with the last hidden item.
+  // the default view closes its detail and Undo takes focus if it is still
+  // selected when acknowledged; unhiding in Show hidden closes it too.
+  // Show hidden ends with the last hidden item.
   function hideFailed(caught: unknown, hide: boolean) {
     setUndoItem(undefined);
     const verb = hide ? "hide" : "unhide";
@@ -1149,18 +1200,22 @@ export function ResearchCatalog({
       hide && hideId ? { id: item.id, projectId, hideId } : undefined;
     setUndoItem(receipt);
     const closes = hide !== libHidden;
-    if (closes) {
+    const stillSelected = liveSelectedItemId.current === item.id;
+    if (closes && stillSelected) {
+      onNotificationHandled?.();
       selectedId.current = "";
       setSelectedItemId("");
     }
     if (!hide && libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
-    setFocusTarget(
-      receipt
-        ? '[data-f="lib-undo"]'
-        : closes
-          ? '[data-f="search"]'
-          : '[data-f="item-menu"]',
-    );
+    if (stillSelected) {
+      setFocusTarget(
+        receipt
+          ? '[data-f="lib-undo"]'
+          : closes
+            ? '[data-f="search"]'
+            : '[data-f="item-menu"]',
+      );
+    }
     setRetry((value) => value + 1);
   }
   async function deleteItem(item: LibraryEntry) {
@@ -1242,8 +1297,13 @@ export function ResearchCatalog({
     setItemNote("");
     setUndoItem(undefined);
     setLibHidden(false);
-    setFocusId(item.id);
-    setFocusRow(item.id);
+    if (recoverEmptyLibrary) setUndoFocus({ id: item.id, scope: undoScope });
+    else {
+      // A notification target owns the page, so recovery never moved it and
+      // the restored row is still on the page shown.
+      setFocusId(item.id);
+      setFocusRow(item.id);
+    }
     setRetry((value) => value + 1);
   }
   function showHiddenItems(on: boolean, fromChip = false) {
@@ -1283,7 +1343,90 @@ export function ResearchCatalog({
   useEffect(() => {
     if (step && !stepping) setStep(undefined);
   }, [step, stepping]);
+  // An ordinary page can disappear while it is open. Only this scoped
+  // reader's verified hint may move it; exact navigation owns its own page.
+  const recoveryPage = pageResult?.recoveryPage;
+  const recoveringPage =
+    recoverEmptyLibrary &&
+    pageResult?.recoveryScope === recoveryScope &&
+    !error &&
+    !refused &&
+    !snapshotRead.refused &&
+    !stepping &&
+    !showArrival &&
+    query.trim() === filters.query &&
+    recoveryPage !== undefined &&
+    recoveryPage < filters.page;
+  useLayoutEffect(() => {
+    if (!recoveringPage || recoveryPage === undefined) return;
+    // Do not run the user-facing filter action: it clears selection and
+    // pending focus, including Hide's Undo. A newer filter update wins.
+    setFilters((current) =>
+      current === filters ? { ...current, page: recoveryPage } : current,
+    );
+  }, [recoveringPage, recoveryPage, filters]);
   const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
+  const pendingUndo =
+    undoFocus?.scope === undoScope && recoverEmptyLibrary && !libHidden
+      ? undoFocus
+      : undefined;
+  const restoredRow = pageRows?.find((row) => row.id === pendingUndo?.id);
+  const loadUndoPage = useCallback(
+    async (signal: AbortSignal) => {
+      const matchQuery = new URLSearchParams(listKey);
+      matchQuery.delete("limit");
+      const matching = await readItemSnapshot(
+        request,
+        projectId,
+        signal,
+        matchQuery,
+      );
+      const at = matching.findIndex((row) => row.id === pendingUndo?.id);
+      return at < 0 ? null : Math.floor(at / researchPageSize);
+    },
+    [request, projectId, listKey, pendingUndo],
+  );
+  const undoPage = useResearchRead(
+    loadUndoPage,
+    !!pendingUndo && !restoredRow,
+    0,
+    true,
+  );
+  useLayoutEffect(() => {
+    if (!undoFocus) return;
+    if (
+      !pendingUndo ||
+      refused ||
+      snapshotRead.refused ||
+      undoPage.error ||
+      undoPage.data === null
+    ) {
+      setUndoFocus(undefined);
+      setFocusRow("");
+      return;
+    }
+    if (restoredRow) {
+      setFocusId(restoredRow.id);
+      setFocusRow(restoredRow.id);
+      setUndoFocus(undefined);
+    } else if (undoPage.data !== undefined && undoPage.data !== filters.page) {
+      // Locate the restored identity in the current matching order, rather
+      // than assuming it still belongs to the page on which it was hidden.
+      const page = undoPage.data;
+      setFilters((current) =>
+        current === filters ? { ...current, page } : current,
+      );
+    }
+  }, [
+    undoFocus,
+    pendingUndo,
+    restoredRow,
+    undoPage.data,
+    undoPage.error,
+    filters,
+    refused,
+    snapshotRead.refused,
+  ]);
   const itemRows = pageRows ?? stepping?.rows;
   const itemOffset =
     !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
@@ -1579,6 +1722,7 @@ export function ResearchCatalog({
     )
       return;
     setStep(undefined);
+    setUndoFocus(undefined);
     if (compact) {
       selectedId.current = "";
       setSelectedItemId("");
@@ -1824,7 +1968,8 @@ export function ResearchCatalog({
       !query &&
       !filters.query &&
       !filters.topic
-    : snapshot?.length === 0 &&
+    : !recoveringPage &&
+      snapshot?.length === 0 &&
       data?.length === 0 &&
       !narrowed &&
       !query &&
@@ -2229,10 +2374,10 @@ export function ResearchCatalog({
                         )}
                       </div>
                     )}
-                  {(!itemRows || target) && !error && (
+                  {(!itemRows || target || recoveringPage) && !error && (
                     <p role="status">Loading {tab}…</p>
                   )}
-                  {data?.length === 0 && (
+                  {data?.length === 0 && !recoveringPage && (
                     <p>
                       No {libHidden ? "hidden" : "logged"} items match this
                       view.
@@ -2275,6 +2420,7 @@ export function ResearchCatalog({
                               onLibraryTargetHandled?.();
                               onNotificationHandled?.();
                               setTargetError("");
+                              setUndoFocus(undefined);
                               setFocusId(item.id);
                               setPeekId("");
                               setSelectedItemId(item.id);
@@ -2593,6 +2739,39 @@ function LibraryDetail({
     source?.version,
   ]);
   async function openSource() {
+    if (!source && pdfQuotePage(item)) {
+      setOpenNotice("The saved PDF source is still loading.");
+      return;
+    }
+    if (
+      source?.kind === "pdf" &&
+      (pdfQuotePage(item) || item.kind === "still")
+    ) {
+      if (openAttempt.current) return;
+      const controller = new AbortController();
+      openAttempt.current = controller;
+      setOpenNotice("Checking the saved PDF page…");
+      try {
+        const { readPdfSourceTarget } = await import("./pdf-source-target.ts");
+        const target = await readPdfSourceTarget(
+          request,
+          item,
+          source,
+          crypto.randomUUID(),
+          controller.signal,
+        );
+        if (!controller.signal.aborted && openAttempt.current === controller)
+          onOpenSource(target);
+      } catch (error) {
+        if (!controller.signal.aborted && openAttempt.current === controller)
+          setOpenNotice(
+            researchError(error, "Unable to open the saved PDF page."),
+          );
+      } finally {
+        if (openAttempt.current === controller) openAttempt.current = undefined;
+      }
+      return;
+    }
     if (
       !clipTargets ||
       (item.kind !== "audio" &&
@@ -2659,7 +2838,7 @@ function LibraryDetail({
   const picture = useResearchImage(request, picturePath);
   const quotePicture = useResearchImage(
     request,
-    item.kind === "quote" && source
+    item.kind === "quote" && source && source.kind !== "pdf"
       ? `${projectPath(projectId)}/library-reference-pictures/quote/${item.id}/display`
       : undefined,
     item.version,
@@ -3009,6 +3188,14 @@ function LibraryDetail({
               onOriginalError={original.refresh}
               originalChecks={original.checks}
             />
+          ) : item.kind === "quote" && source?.kind === "pdf" ? (
+            <Suspense fallback={<p role="status">Loading the saved page…</p>}>
+              <LibraryPdfPicture
+                key={`${item.id}:${item.version}`}
+                request={request}
+                quote={item}
+              />
+            </Suspense>
           ) : (
             item.kind === "page" && (
               <LiftedLibraryPagePreview
@@ -3081,6 +3268,9 @@ function LibraryDetail({
         media={
           <>
             {copyError && <p role="alert">{copyError}</p>}
+            {item.kind !== "clip" && openNotice && (
+              <p role="status">{openNotice}</p>
+            )}
             {quotePicture?.url && (
               <div className="typed-quotes-picture">
                 <img src={quotePicture.url} alt="Quote photo" />
@@ -3195,7 +3385,8 @@ export function VisibleSourceRow(props: VisibleSourceRowProps) {
   // component stable for image/audio rows whose saved evidence can change.
   const { kind } = props.source;
   if (kind === "youtube") return <SourceRowWithPoster {...props} />;
-  if (kind !== "image" && kind !== "audio") return renderSourceRow(props);
+  if (kind !== "image" && kind !== "audio" && kind !== "pdf")
+    return renderSourceRow(props);
   return <SourceRowWithMedia {...props} />;
 }
 
@@ -3230,6 +3421,13 @@ function SourceRowWithPoster(props: VisibleSourceRowProps) {
   );
 }
 
+const pdfRowPolling = {
+  intervalMs: 4_000,
+  while: (data: SourceRowMedia) =>
+    !!data.pdfPreparation &&
+    (!data.pdfPreparation.open || data.pdfPreparation.skipped > 0),
+};
+
 function SourceRowWithMedia(props: VisibleSourceRowProps) {
   const { request, projectId, source, userId, refresh, enabled } = props;
   // Stable even when a catalog poll reconstructs the same saved record.
@@ -3254,7 +3452,12 @@ function SourceRowWithMedia(props: VisibleSourceRowProps) {
         : Promise.resolve({}),
     [request, target, mediaScope],
   );
-  const media = useResearchRead(loadMedia, enabled && !!target);
+  const media = useResearchRead(
+    loadMedia,
+    enabled && !!target,
+    refresh,
+    target?.kind === "pdf" ? pdfRowPolling : false,
+  );
   const data = enabled && !media.error ? media.data : undefined;
   const picture = useResearchImage(
     request,
@@ -3294,6 +3497,7 @@ function renderSourceRow(
       transcriptReady:
         enabled && (transcriptReady || data?.transcriptReady === true),
       imageReady: source.kind === "image" && !!url,
+      pdfPreparation: enabled ? data?.pdfPreparation : undefined,
     },
   );
   if (item && enabled) row.status = processingStatus(item);
@@ -3306,7 +3510,10 @@ function renderSourceRow(
         onOpen,
         onToggleHidden,
         ...(url && {
-          pictures: source.kind === "image" ? { img: url } : { poster: url },
+          pictures:
+            source.kind === "image" || source.kind === "pdf"
+              ? { img: url }
+              : { poster: url },
         }),
         ...(item && enabled
           ? {

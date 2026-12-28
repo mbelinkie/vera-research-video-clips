@@ -108,7 +108,9 @@ export function PdfReaderControls({
   onZoom,
   onQuery,
   onFind,
+  tools,
 }: {
+  tools?: React.ReactNode;
   page: number;
   total: number;
   printed: string | undefined;
@@ -142,6 +144,7 @@ export function PdfReaderControls({
       role="group"
       aria-label="PDF page controls"
     >
+      {tools}
       <div className="pdf-reader-control-group pdf-find-controls">
         <div className="pdf-find-box">
           <input
@@ -545,6 +548,219 @@ export function PdfKeywordRow({
         {skip && <span className="pdf-keyword-note">{skip.label}</span>}
         {status && <span className="pdf-keyword-status">{status}</span>}
       </div>
+    </div>
+  );
+}
+
+export function pdfStripPage(fraction: number, total: number) {
+  return Math.min(total, Math.max(1, Math.floor(fraction * total) + 1));
+}
+
+export function pdfStripMarks({
+  total,
+  quotes,
+  matches,
+  unavailable,
+  imageOnly,
+  visible,
+}: {
+  total: number;
+  quotes: readonly number[];
+  matches: readonly PdfMatch[];
+  unavailable: readonly number[];
+  imageOnly: readonly number[];
+  visible: readonly number[];
+}) {
+  const quoteSet = new Set(quotes);
+  const matchSet = new Set(matches.map((match) => match.page));
+  const unavailableSet = new Set(unavailable);
+  const imageSet = new Set(imageOnly);
+  const visibleSet = new Set(visible);
+  return Array.from({ length: total }, (_, offset) => {
+    const page = offset + 1;
+    return {
+      page,
+      quote: quoteSet.has(page),
+      match: matchSet.has(page),
+      unavailable: unavailableSet.has(page),
+      imageOnly: imageSet.has(page),
+      visible: visibleSet.has(page),
+    };
+  });
+}
+
+/** A compact document map, not a second list of 1000 focusable buttons.
+ * The page number control and arrow keys offer equivalent precise navigation. */
+export function PdfPageStrip({
+  total,
+  page,
+  quotes,
+  ownQuotes,
+  matches,
+  unavailable,
+  imageOnly,
+  visible,
+  activePage,
+  blocked,
+  onPage,
+}: {
+  total: number;
+  page: number;
+  quotes: readonly number[];
+  /** Pages with a quote this person logged: gold, where others' are grey. */
+  ownQuotes: readonly number[];
+  matches: readonly PdfMatch[];
+  unavailable: readonly number[];
+  imageOnly: readonly number[];
+  visible: readonly number[];
+  activePage: number | undefined;
+  blocked: boolean;
+  onPage(page: number): void;
+}) {
+  const marks = pdfStripMarks({
+    total,
+    quotes,
+    matches,
+    unavailable,
+    imageOnly,
+    visible,
+  });
+  return (
+    <div
+      className="pdf-page-strip"
+      role="slider"
+      aria-label="PDF page strip"
+      aria-orientation="vertical"
+      aria-valuemin={1}
+      aria-valuemax={total}
+      aria-valuenow={page}
+      aria-valuetext={`Page ${page} of ${total}`}
+      aria-disabled={blocked}
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (blocked || event.button !== 0) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        onPage(pdfStripPage((event.clientY - box.top) / box.height, total));
+      }}
+      onKeyDown={(event) => {
+        const next =
+          event.key === "Home"
+            ? 1
+            : event.key === "End"
+              ? total
+              : event.key === "ArrowDown" || event.key === "ArrowRight"
+                ? page + 1
+                : event.key === "ArrowUp" || event.key === "ArrowLeft"
+                  ? page - 1
+                  : undefined;
+        if (next === undefined) return;
+        event.preventDefault();
+        if (!blocked) onPage(Math.max(1, Math.min(total, next)));
+      }}
+    >
+      {marks.map((mark) => (
+        <span
+          key={mark.page}
+          aria-hidden="true"
+          className={`pdf-strip-segment${mark.unavailable ? " unavailable" : mark.imageOnly ? " image-only" : ""}${mark.visible ? " in-view" : ""}`}
+          style={{
+            top: ((mark.page - 1) / total) * 100 + "%",
+            height: 100 / total + "%",
+          }}
+          title={`Page ${mark.page}${mark.quote ? " · quotes" : ""}${mark.match ? " · matches" : ""}${mark.unavailable ? " · unavailable" : mark.imageOnly ? " · image-only" : ""}`}
+        >
+          {mark.quote && (
+            <i
+              className={`pdf-strip-quote${ownQuotes.includes(mark.page) ? " own" : ""}`}
+            />
+          )}
+          {mark.match && (
+            <i
+              className={`pdf-strip-match${activePage === mark.page ? " active" : ""}`}
+            />
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** What dragging on a page does: select words, or box a still. */
+export function PdfPageTool({
+  boxing,
+  noText,
+  canBox,
+  buttonRef,
+  onText,
+  onBox,
+}: {
+  boxing: boolean;
+  noText: boolean;
+  canBox: boolean;
+  buttonRef: React.Ref<HTMLButtonElement>;
+  onText(): void;
+  onBox(): void;
+}) {
+  return (
+    <div className="pdf-page-tool" role="group" aria-label="Page tool">
+      <button
+        type="button"
+        aria-pressed={!boxing && !noText}
+        disabled={noText}
+        title={noText ? "This PDF has no text layer" : undefined}
+        onClick={() => boxing && onText()}
+      >
+        Select text
+      </button>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-pressed={boxing}
+        disabled={!boxing && !canBox}
+        onClick={() => !boxing && onBox()}
+      >
+        Box a still
+      </button>
+    </div>
+  );
+}
+
+/** A PDF with no text at all says so once, and what still works. */
+export function PdfScanBanner({
+  canWrite,
+  canCapture,
+  onBox,
+  onType,
+}: {
+  canWrite: boolean;
+  canCapture: boolean;
+  onBox(): void;
+  onType(): void;
+}) {
+  return (
+    <div className="pdf-scan-banner" role="note" aria-label="Scanned PDF">
+      <span>
+        <b>Scanned PDF.</b> These pages are pictures with no text layer, so text
+        can’t be selected or found.
+      </span>
+      {canWrite && (
+        <>
+          <button type="button" disabled={!canCapture} onClick={onBox}>
+            Box a still
+          </button>
+          <button type="button" disabled={!canCapture} onClick={onType}>
+            Type a quote
+          </button>
+        </>
+      )}
+      <button
+        type="button"
+        aria-disabled="true"
+        title="Not available yet"
+        aria-description="Not available yet"
+      >
+        Recognize text
+      </button>
     </div>
   );
 }

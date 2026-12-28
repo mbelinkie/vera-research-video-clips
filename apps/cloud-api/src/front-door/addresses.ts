@@ -1,5 +1,5 @@
 // The closed list of Authoring addresses the front door serves (#287). Matching
-// is on the raw request target, so an encoded or doubled path is simply unknown.
+// is on the raw request target. Only the dictionary word permits encoding.
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const segments = "(?:/[A-Za-z0-9_-]+)*";
 
@@ -51,11 +51,18 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
     ),
   },
   {
-    // The only two things Authoring deletes: a pairing offer and a paired agent.
     kind: "data",
     methods: ["DELETE"],
     path: new RegExp(
       `^/authoring/projects/(?<project>${uuid})/(?:agent-pairing-offers|agents)/${uuid}$`,
+      "u",
+    ),
+  },
+  {
+    kind: "data",
+    methods: ["DELETE"],
+    path: new RegExp(
+      `^/authoring/projects/(?<project>${uuid})/dictionary/words/(?<word>[-A-Za-z0-9_.!~*'()%]+)$`,
       "u",
     ),
   },
@@ -107,6 +114,15 @@ export type MatchedAddress = {
   path: string;
 };
 
+function isDictionaryWordSegment(segment: string): boolean {
+  try {
+    const word = decodeURIComponent(segment);
+    return word !== "." && word !== ".." && !/[/\\]/u.test(word);
+  } catch {
+    return false;
+  }
+}
+
 /** `target` is the request line's own path and query, never a decoded copy. */
 export function matchAuthoringAddress(
   method: string,
@@ -118,6 +134,12 @@ export function matchAuthoringAddress(
   for (const address of authoringAddresses) {
     const match = address.path.exec(path);
     if (!match) continue;
+    const word = match.groups?.word;
+    if (word !== undefined) {
+      // Only DELETE uses this entry. Other methods use the usual project paths.
+      if (method !== "DELETE") continue;
+      if (!isDictionaryWordSegment(word)) return undefined;
+    }
     if (!address.methods.includes(method)) return undefined;
     const project = match.groups?.project;
     return { kind: address.kind, path, ...(project ? { project } : {}) };

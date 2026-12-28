@@ -424,3 +424,29 @@ describe("PDF search index", () => {
     }
   });
 });
+
+it("does not extract a page explicitly opened without preparation", async () => {
+  const read: number[] = [];
+  const pdf = fakeDocument(3, async (number) => {
+    read.push(number);
+    return [item("finding")];
+  });
+  const index = await collectPdfPages(
+    pdf,
+    new AbortController().signal,
+    () => {},
+    immediate,
+    new Set([2]),
+  );
+  expect(read).toEqual([1, 3]);
+  expect(index.pages[1]).toEqual({
+    page: 2,
+    kind: "unavailable",
+    reason: "skipped",
+  });
+  expect(index.unavailablePages).toEqual([2]);
+  expect(index.noTextPages).toEqual([]);
+  expect(
+    pageMatches(index.pages, "finding", "find").map((m) => m.page),
+  ).toEqual([1, 3]);
+});

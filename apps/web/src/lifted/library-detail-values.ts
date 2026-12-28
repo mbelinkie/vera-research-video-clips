@@ -15,6 +15,7 @@ import { moveMenuFocus } from "../dialog-focus.ts";
 import type { KeyboardEvent } from "react";
 import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
+import { pdfQuotePage } from "../source-route.ts";
 import { shownLocation } from "../quote-location.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
@@ -343,7 +344,9 @@ export function liftedLibraryDetailValues(
         (source?.kind === "youtube" ||
           (source?.kind === "local_video" && "localFile" in source.details))
           ? `Open source at ${at(item.content.startMs)}`
-          : "Open source",
+          : source?.kind === "pdf" && pdfQuotePage(item)
+            ? `Open source at p. ${pdfQuotePage(item)}`
+            : "Open source",
       openAria: page ? "Open source in Page picture" : undefined,
       openSrc: () => state.onOpenSource(),
       cantOpen: false,

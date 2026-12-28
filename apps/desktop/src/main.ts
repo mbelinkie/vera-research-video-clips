@@ -421,13 +421,17 @@ function createMainWindow(): BrowserWindow {
 
 async function serveTrustedRenderer(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  const screenRetry =
+    /^\/assets\/(?:add-source-dialog|web-page-workspace)-[\w-]+\.js$/.test(
+      url.pathname,
+    ) && /^\?screen-retry=[1-9]\d*$/.test(url.search);
   if (
     request.method !== "GET" ||
     url.hostname !== "app" ||
     url.username ||
     url.password ||
     url.port ||
-    url.search ||
+    (url.search && !screenRetry) ||
     url.hash
   ) {
     return new Response("Not found", { status: 404 });
