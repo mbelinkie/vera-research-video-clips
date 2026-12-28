@@ -10613,9 +10613,8 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     );
     const frames = state.frames.toSorted((a, b) => a - b);
     expect(frames.length, label).toBeGreaterThan(10);
-    // Smooth is about 17 ms. Frames arrive in steps of about 17 ms, and busy test
-    // machines measured six steps (100.0 to 100.1 ms). Seven (117 ms) still fails.
-    expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(110);
+    // Smooth is about 17 ms. This allows a slow test machine, not a stall.
+    expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(100);
     // The half hour of words must not be drawn again.
     expect(state.redraws, label).toBe(0);
   };
