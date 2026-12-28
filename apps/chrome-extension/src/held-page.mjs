@@ -1,4 +1,4 @@
-import { connection, gateway, captureConnection } from "../connect.js";
+import { connection, captureConnection } from "../connect.js";
 import { saves } from "./offline-saves.mjs";
 
 // VERA keeps the first whole page it is sent for a save, and can't replace it.
@@ -64,10 +64,14 @@ export const isRefused = (error) =>
 export async function sendPage(
   paired,
   page,
-  { send, pause = (ms) => new Promise((done) => setTimeout(done, ms)) } = {},
+  {
+    send,
+    pause = (ms) => new Promise((done) => setTimeout(done, ms)),
+    foreground = true,
+  } = {},
 ) {
   const { origin, key, projectId, captureId } = paired;
-  if (!send && paired.accountId)
+  if (!send)
     return saves.submitWholePage(
       paired,
       projectId,
@@ -75,7 +79,6 @@ export async function sendPage(
       page,
       foreground,
     );
-  send ??= gateway;
   const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
   for (let attempt = 0; ; attempt++) {
     try {

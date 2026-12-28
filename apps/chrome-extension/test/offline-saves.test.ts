@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error Extension JavaScript runs directly in Chrome.
-import { pendingSaves } from "../src/offline-saves.mjs";
+import { pendingSaves, saves } from "../src/offline-saves.mjs";
+
+import { sendPage } from "../src/held-page.mjs";
 
 const original = {
   origin: "https://vera.test",
@@ -274,4 +276,24 @@ describe("durable extension saves", () => {
     expect(f.send.mock.calls[0]).toEqual(f.send.mock.calls[1]);
     expect(await f.queue.list()).toEqual([]);
   });
+});
+
+it("uses the durable whole-page path for live and closed windows", async () => {
+  const submit = vi
+    .spyOn(saves, "submitWholePage")
+    .mockResolvedValue({ queued: true });
+  try {
+    const paired = { ...original, projectId: "project", captureId: "stable" };
+    const page = { words: ["one"] };
+    await expect(sendPage(paired, page)).resolves.toEqual({ queued: true });
+    await expect(
+      sendPage(paired, page, { foreground: false }),
+    ).resolves.toEqual({ queued: true });
+    expect(submit.mock.calls).toEqual([
+      [paired, "project", "stable", page, true],
+      [paired, "project", "stable", page, false],
+    ]);
+  } finally {
+    submit.mockRestore();
+  }
 });

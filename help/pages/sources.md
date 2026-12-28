@@ -13,3 +13,9 @@ Use **Topic** to find sources with that topic on the source itself, a saved
 video moment, or an item logged from the source. When saving a whole video,
 page or PDF in Chrome, choose topics or use **More…** to find them. Saving
 adds topics without removing topics that someone else saved.
+
+If VERA cannot be reached when you save from Chrome, the extension keeps
+your save and sends it when VERA is available again. Open the extension's
+Settings to see waiting saves. If your connection has expired, reconnect
+to the original account. If the original project is no longer available,
+choose another project in Settings.
