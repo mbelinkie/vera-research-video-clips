@@ -189,6 +189,7 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  TranscriptWorkspaceResponseSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -464,6 +465,20 @@ export async function authenticateDevBearer(
   return { userId: match[1], externalSubject: match[2] };
 }
 
+/** Encodes the legacy media identity in the transcript workspace wire format. */
+export function transcriptWorkspaceResponse(
+  providerMediaId: string,
+  workspace: Omit<
+    z.input<typeof TranscriptWorkspaceResponseSchema>,
+    "youtubeVideoId"
+  >,
+) {
+  return TranscriptWorkspaceResponseSchema.parse({
+    ...workspace,
+    youtubeVideoId: providerMediaId,
+  });
+}
+
 export function createCloudApi(
   options?: CloudApiDependencies,
 ): FastifyInstance {
@@ -641,10 +656,14 @@ export function createCloudApi(
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
       // Signing out writes nothing a backup copies, and must always work.
+      // Nor does Authoring's private credential exchange: a paused disk must
+      // not stop its reads. Only the private listener has that route (#287).
       if (
-        ["/auth/logout", "/authoring/account/sign-out"].includes(
-          request.routeOptions.url ?? "",
-        )
+        [
+          "/auth/logout",
+          "/authoring/account/sign-out",
+          "/internal/authoring/v1/credential",
+        ].includes(request.routeOptions.url ?? "")
       )
         return;
       if (await pilotBackupGateIsActive(objectRoot)) {
