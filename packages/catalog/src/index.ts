@@ -2808,6 +2808,7 @@ export class SharedProjectCatalog {
            ON existing_delivery.export_request_id = er.id
          WHERE j.state = 'queued' AND ${inActiveProject("er")}
            AND er.source_rights_snapshot IS NOT NULL
+           AND (er.target_worker_id IS NULL OR er.target_worker_id = $5)
            AND NOT EXISTS (
              SELECT 1 FROM logged_export_cancel_intents cancel
              WHERE cancel.export_request_id = er.id
@@ -2848,6 +2849,7 @@ export class SharedProjectCatalog {
           nowIso,
           JSON.stringify(worker.capability),
           JSON.stringify(worker.installedCapabilities),
+          parsed.workerId,
         ],
       );
       const candidate = candidates.rows[0];
@@ -8001,6 +8003,7 @@ export class SharedProjectCatalog {
         persisted.resolvedSettingsSnapshot?.resolutionFingerprint;
       const divergent =
         persisted.clipId !== clipId ||
+        (row.target_worker_id ?? undefined) !== input.targetWorkerId ||
         persisted.sourceLanguageClass !== input.sourceLanguageClass ||
         sha256Fingerprint(persisted.subtitleTracks ?? null) !==
           sha256Fingerprint(input.subtitleTracks ?? null) ||
@@ -8030,6 +8033,8 @@ export class SharedProjectCatalog {
       [idempotencyKey, projectId],
     );
     if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);
+
+    await this.requireOwnedExportWorker(actor, input.targetWorkerId);
 
     // A concurrent caller may enqueue this key before we acquire the clip
     // lock. Replay that request before validating the current range.
@@ -8231,8 +8236,8 @@ export class SharedProjectCatalog {
             (id, job_id, clip_id, project_id, mode, video_snapshot,
             selection_snapshot, source_language_class, subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
-            created_at, updated_at, rights_basis_version)
-         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)`,
+            created_at, updated_at, rights_basis_version, target_worker_id)
+         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16)`,
         [
           requestId,
           jobId,
@@ -8249,6 +8254,7 @@ export class SharedProjectCatalog {
           input.requestOrigin ?? "selection_action",
           now,
           rightsBasisVersion,
+          input.targetWorkerId ?? null,
         ],
       );
       const queued = await this.database.query<{ version: number }>(
@@ -8285,6 +8291,22 @@ export class SharedProjectCatalog {
       );
     });
     return this.getLoggedExportRequest(actor, projectId, resolvedRequestId);
+  }
+
+  private async requireOwnedExportWorker(
+    actor: AuthenticatedActor,
+    targetWorkerId: string | undefined,
+  ): Promise<void> {
+    if (!targetWorkerId) return;
+    const result = await this.database.query(
+      "SELECT id FROM registered_export_workers WHERE id = $1 AND owner_user_id = $2",
+      [targetWorkerId, actor.userId],
+    );
+    if (!result.rows[0]) {
+      throw new AuthorizationError(
+        "The selected export worker is not registered to this account.",
+      );
+    }
   }
 
   async createLoggedExportBatch(
@@ -8345,6 +8367,11 @@ export class SharedProjectCatalog {
         preset: ExportPresetSnapshot;
         snapshot: ReturnType<typeof resolveExportSettings>["snapshot"];
       }> = [];
+      for (const workerId of new Set(
+        parsed.items.map(({ export: item }) => item.targetWorkerId),
+      )) {
+        await this.requireOwnedExportWorker(actor, workerId);
+      }
       for (const item of parsed.items) {
         const clipResult = await this.database.query<DbRow>(
           `SELECT c.* FROM clip_candidates c
@@ -8526,9 +8553,9 @@ export class SharedProjectCatalog {
               subtitle_tracks_snapshot, preset_snapshot,
               source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
               batch_item_id,
-              created_at, updated_at, rights_basis_version)
+              created_at, updated_at, rights_basis_version, target_worker_id)
          VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10,
-                   $11, $12, $13, $14, $15, $15, $16)`,
+                   $11, $12, $13, $14, $15, $15, $16, $17)`,
           [
             requestId,
             jobId,
@@ -8548,6 +8575,7 @@ export class SharedProjectCatalog {
             batchItemId,
             now,
             rightsBasisVersion,
+            resolved.input.targetWorkerId ?? null,
           ],
         );
         await this.database.query(
@@ -8834,14 +8862,14 @@ export class SharedProjectCatalog {
             subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, retry_of_request_id,
             retry_ordinal, retry_idempotency_key, request_origin, batch_item_id,
-            created_at, updated_at, rights_basis_version)
+            created_at, updated_at, rights_basis_version, target_worker_id)
          SELECT $1, $2, parent.clip_id, parent.project_id, parent.mode,
                 parent.video_snapshot, parent.selection_snapshot,
                 parent.source_language_class, parent.subtitle_tracks_snapshot,
                 parent.preset_snapshot, parent.source_rights_snapshot,
                 parent.resolved_settings_snapshot, $3, parent.id, $4, $5,
                 parent.request_origin, parent.batch_item_id, $6, $6,
-                parent.rights_basis_version
+                parent.rights_basis_version, parent.target_worker_id
          FROM export_requests parent
          WHERE parent.id = $7
          ON CONFLICT DO NOTHING

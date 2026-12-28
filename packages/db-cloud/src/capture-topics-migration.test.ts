@@ -13,7 +13,7 @@ it("adds topic associations without changing historical sources, moments or Libr
   const migrations = fileURLToPath(new URL("../migrations/", import.meta.url));
   try {
     for (const name of await readdir(migrations)) {
-      if (/^\d+_.+\.sql$/u.test(name) && name < "0124_")
+      if (/^\d+_.+\.sql$/u.test(name) && name < "0125_")
         await copyFile(join(migrations, name), join(dir, name));
     }
     await runCloudMigrations(db, dir);
@@ -64,7 +64,7 @@ it("adds topic associations without changing historical sources, moments or Libr
       return rows;
     };
     const before = await snapshot();
-    expect(await runCloudMigrations(db)).toEqual(["0124_capture_topics"]);
+    expect(await runCloudMigrations(db)).toEqual(["0125_capture_topics"]);
     expect(await snapshot()).toEqual(before);
     expect(
       (await db.query("SELECT * FROM library_source_topics")).rows,
