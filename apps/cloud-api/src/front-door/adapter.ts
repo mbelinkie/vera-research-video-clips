@@ -26,7 +26,6 @@ import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
   isLookup,
   matchAuthoringAddress,
-  type AuthoringAddressKind,
   type MatchedAddress,
 } from "./addresses.ts";
 import { isAuthoringGated } from "./gate.ts";
@@ -302,8 +301,18 @@ const csrfMatches = (request: FastifyRequest, expected: string) => {
 };
 
 /** Reads never extend a session by themselves when the page makes them unasked. */
-const countsAsActivity = (kind: AuthoringAddressKind, target: string) =>
-  kind === "page" || (kind === "data" && !/\/access(?:\?|$)/u.test(target));
+const countsAsActivity = (
+  method: string,
+  { kind, path, project }: MatchedAddress,
+  target: string,
+) =>
+  kind === "page" ||
+  (kind === "data" &&
+    !/\/access(?:\?|$)/u.test(target) &&
+    !(
+      method === "GET" &&
+      path === `/authoring/projects/${project}/contributions`
+    ));
 
 async function wholeBody(request: FastifyRequest): Promise<Buffer> {
   const parts: Buffer[] = [];
@@ -456,7 +465,8 @@ export function registerAuthoringFrontDoor(
         "authoring_not_available",
         "Authoring is not available here yet.",
       );
-    const address = matchAuthoringAddress(method, request.raw.url ?? "");
+    const target = request.raw.url ?? "";
+    const address = matchAuthoringAddress(method, target);
     if (!address || (address.kind === "live") !== Boolean(upgrade))
       throw notFound();
     const { origin } = request.headers;
@@ -494,7 +504,7 @@ export function registerAuthoringFrontDoor(
         bytes: Number(request.headers["content-length"] ?? 0),
       });
     }
-    if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
+    if (countsAsActivity(method, address, target)) session.active();
     return { ...address, known: session, session };
   }
 
