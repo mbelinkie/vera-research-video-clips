@@ -7082,6 +7082,15 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await page.getByRole("button", { name: "Confirm title" }).click();
   await page.getByRole("button", { name: "Save citation" }).click();
   await expect(page.getByText("Citation saved.")).toBeVisible();
+  // Saving switches the pressed button off, which drops focus. Escape still
+  // closes the panel (#795).
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Source details" }),
+  ).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Source details", exact: true }),
+  ).toBeFocused();
   await page.locator('[data-f="back"]').click();
   await expect(title).toBeFocused();
   await page
@@ -10694,6 +10703,52 @@ test("1006 every Sound control works: handles, keys, sentences, zoom, playing an
   await expect(from).toHaveValue("0:05.0");
   await expect(to).toHaveValue("0:05.5");
   expect(sent).toHaveLength(1);
+});
+
+test("#795 a transcript word on the Sound screen stays readable under the mouse and in keyboard focus", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const words = page
+    .getByRole("region", { name: "Audio workspace" })
+    .locator(".transcript-token");
+  await expect(words.nth(1)).toBeVisible();
+  const contrast = (word: Locator) =>
+    word.evaluate((element) => {
+      const clear = "rgba(0, 0, 0, 0)";
+      let sheet = element;
+      while (getComputedStyle(sheet).backgroundColor === clear)
+        sheet = sheet.parentElement!;
+      const luminance = (color: string) => {
+        const [r, g, b] = color
+          .match(/[\d.]+/gu)!
+          .slice(0, 3)
+          .map((part) => {
+            const c = Number(part) / 255;
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const [light, dark] = [
+        luminance(getComputedStyle(sheet).backgroundColor),
+        luminance(getComputedStyle(element).color),
+      ];
+      return (light + 0.05) / (dark + 0.05);
+    });
+  await page.mouse.move(0, 0);
+  expect(await contrast(words.first())).toBeGreaterThan(4.5);
+  await words.first().hover();
+  await expect(words.first()).toHaveCSS("text-decoration-line", "underline");
+  expect(await contrast(words.first())).toBeGreaterThan(4.5);
+  await page.mouse.move(0, 0);
+  await words.first().focus();
+  await page.keyboard.press("Tab");
+  const focused = page.locator(".transcript-token:focus-visible");
+  await expect(focused).toHaveCount(1);
+  expect(await contrast(focused)).toBeGreaterThan(4.5);
 });
 
 test("1006 the project's Text size still sets the transcript's words", async ({
