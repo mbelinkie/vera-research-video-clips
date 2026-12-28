@@ -29,7 +29,14 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
-function fixture(enabled = true) {
+function fixture(enabled = true, standalone = false) {
+  const canonicalActor = standalone
+    ? { ...actor, externalSubject: discordSubject }
+    : actor;
+  const canonicalUser = {
+    ...user,
+    externalSubject: canonicalActor.externalSubject,
+  };
   let now = 1000;
   let generation = 0;
   let disabled = false;
@@ -74,10 +81,23 @@ function fixture(enabled = true) {
     subjectAdmission: async () => ({ generation, disabled }),
     associateVerifiedMemberEmail: vi.fn(async () => {}),
     findUserByVerifiedSubject: vi.fn(async (subject: string) =>
-      subject === actor.externalSubject ? user : undefined,
+      subject === canonicalActor.externalSubject ? canonicalUser : undefined,
+    ),
+    registerVerifiedSubject: vi.fn(async () => canonicalUser),
+    readOwnSignInMethods: vi.fn(
+      async (candidate: typeof actor, gen: number, key: string) =>
+        !disabled &&
+        gen === generation &&
+        !revoked.has(key) &&
+        candidate.userId === canonicalActor.userId &&
+        candidate.externalSubject === canonicalActor.externalSubject
+          ? {
+              emailPassword: !standalone,
+              discordUsername: approved ? username : null,
+            }
+          : undefined,
     ),
     canStartProjects: async () => false,
-    registerVerifiedSubject: vi.fn(async () => user),
     revokeBrowserSession: async (key: string) => {
       revoked.add(key);
     },
@@ -86,7 +106,7 @@ function fixture(enabled = true) {
       async (_observation: unknown, clock: number) => {
         if (!approved || disabled || clock < generation)
           throw new AuthenticationError("Not approved");
-        return { user, generation };
+        return { user: canonicalUser, generation };
       },
     ),
     isDiscordSessionAdmitted: vi.fn(
@@ -100,7 +120,7 @@ function fixture(enabled = true) {
         !disabled &&
         subject === discordSubject &&
         candidate.userId === actor.userId &&
-        candidate.externalSubject === actor.externalSubject &&
+        candidate.externalSubject === canonicalActor.externalSubject &&
         gen === generation &&
         !revoked.has(key),
     ),
@@ -230,6 +250,81 @@ function fixture(enabled = true) {
     },
   };
 }
+describe("1045 server-owned session presentation", () => {
+  it("preserves the off response and never reads methods when off", async () => {
+    const f = fixture(false);
+    const response = await f.request("/api/session");
+    expect(response.json()).toEqual({
+      authenticated: false,
+      registered: false,
+    });
+    const logged = await f.login(true);
+    expect(logged.state).not.toHaveProperty("discordSignInEnabled");
+    expect(logged.state).not.toHaveProperty("ownSignInMethods");
+    expect(f.catalog.readOwnSignInMethods).not.toHaveBeenCalled();
+  });
+
+  it("returns only the current admitted account's methods, not provider credentials", async () => {
+    const f = fixture();
+    const response = await f.request("/cloud-api/api/session?userId=other");
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.json()).toEqual({
+      authenticated: false,
+      registered: false,
+      discordSignInEnabled: true,
+    });
+    expect(f.catalog.readOwnSignInMethods).not.toHaveBeenCalled();
+    const logged = await f.login(true);
+    expect(logged.state).toMatchObject({
+      discordSignInEnabled: true,
+      ownSignInMethods: { emailPassword: true, discordUsername: null },
+    });
+    expect(f.catalog.readOwnSignInMethods).toHaveBeenCalledWith(
+      actor,
+      0,
+      expect.stringMatching(/^[a-f0-9]{64}$/u),
+    );
+    f.approve();
+    const linked = await f.login();
+    expect(linked.state.ownSignInMethods).toEqual({
+      emailPassword: true,
+      discordUsername: "alice.discord",
+    });
+    expect(JSON.stringify(linked.state)).not.toMatch(
+      /9007199254740993|discord-access|discord-refresh|cognito:alice/,
+    );
+    const standalone = fixture(true, true);
+    standalone.approve();
+    const only = await standalone.login();
+    expect(only.state.ownSignInMethods).toEqual({
+      emailPassword: false,
+      discordUsername: "alice.discord",
+    });
+    standalone.remove();
+    expect(
+      (await standalone.request("/api/session", only.headers)).json(),
+    ).toEqual({
+      authenticated: false,
+      registered: false,
+      discordSignInEnabled: true,
+    });
+  });
+
+  it("does not return a projection read across revocation", async () => {
+    const f = fixture();
+    const logged = await f.login(true);
+    f.catalog.readOwnSignInMethods.mockImplementationOnce(async () => {
+      f.remove();
+      return { emailPassword: true, discordUsername: "old.name" };
+    });
+    expect((await f.request("/api/session", logged.headers)).json()).toEqual({
+      authenticated: false,
+      registered: false,
+      discordSignInEnabled: true,
+    });
+  });
+});
+
 describe("disabled-by-default Discord browser routes", () => {
   it("does not register any Discord route or call its provider when off", async () => {
     const f = fixture(false);

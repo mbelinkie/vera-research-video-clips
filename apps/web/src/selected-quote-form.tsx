@@ -55,7 +55,13 @@ export function SelectedQuoteForm<Body>({
   }): z.ZodSafeParseResult<Body>;
   onClose(): void;
   onSaved(quote: Quote): void;
-  pdfRail?: { hasSelection: boolean; onStage(): void; copyAction: ReactNode };
+  pdfRail?: {
+    hasSelection: boolean;
+    confirming?: boolean;
+    onStage(): void;
+    preflight?(proceed: () => void): void;
+    copyAction: ReactNode;
+  };
 }) {
   const title = name[0]!.toUpperCase() + name.slice(1);
   const [key, setKey] = useExpiryField(
@@ -98,11 +104,21 @@ export function SelectedQuoteForm<Body>({
     if (!isPdfRail) speakerInput.current?.focus();
   }, [isPdfRail]);
   const [more, setMore] = useState(false);
-  async function save(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (write.current || (pdfRail && !pdfRail.hasSelection)) return;
-    pdfRail?.onStage();
+    if (
+      write.current ||
+      (pdfRail && (!pdfRail.hasSelection || pdfRail.confirming))
+    )
+      return;
     const fields = new FormData(event.currentTarget);
+    const proceed = () => void save(fields);
+    if (pdfRail?.preflight) pdfRail.preflight(proceed);
+    else proceed();
+  }
+  async function save(fields: FormData) {
+    if (write.current) return;
+    pdfRail?.onStage();
     const body = read({
       idempotencyKey: key,
       speaker: String(fields.get("speaker")).trim(),
@@ -162,7 +178,7 @@ export function SelectedQuoteForm<Body>({
       }}
       aria-label={`Log ${name}`}
       onChange={() => setKey(crypto.randomUUID())}
-      onSubmit={(event) => void save(event)}
+      onSubmit={submit}
     >
       {pdfRail && (
         <div className="pdf-rail-heading">
@@ -194,7 +210,7 @@ export function SelectedQuoteForm<Body>({
         <blockquote>{text}</blockquote>
       )}
       {place && <p>{place}</p>}
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy || pdfRail?.confirming}>
         {pdfRail && (
           <span className="pdf-rail-field-heading">
             Who is quoted <small>· optional</small>

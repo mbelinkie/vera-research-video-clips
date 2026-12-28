@@ -15,17 +15,19 @@ import {
   admittedSingleVideoInput,
   canOpenQuoteSourceChooser,
   dispatchAddAction,
-  emptyOfflineDraft,
   linkAction,
   linkHandoffUrl,
   openSingleYouTube,
   resolveAddedVideo,
   verifyAdmittedYouTubeIdentity,
-  saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
 import { SourceBulkIntakePanel } from "./source-bulk-intake-panel.tsx";
-import { emptyTypedQuoteDraft } from "./typed-quote-model.ts";
+import {
+  emptyOfflineDraft,
+  emptyTypedQuoteDraft,
+} from "./typed-quote-model.ts";
+import { saveAddTyped } from "./typed-quote-write.ts";
 import type { CreateTranscriptionBatchResponse } from "@research-video/contracts";
 import {
   ResearchScopeError,

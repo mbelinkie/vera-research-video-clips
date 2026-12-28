@@ -571,6 +571,45 @@ describe("cloud API", () => {
     );
     expect(joinOpenProject).toHaveBeenCalledWith(actor, projectId, joinRequest);
     expect(listProjectMembers).toHaveBeenCalledWith(actor, projectId);
+    // A bearer/managed client cannot opt into Discord contact disclosure.
+    await app.inject({
+      method: "GET",
+      url: `/api/projects/${projectId}/members?discordContact=1`,
+    });
+    expect(listProjectMembers).toHaveBeenLastCalledWith(actor, projectId);
+    for (const enabled of [false, true]) {
+      const hosted = createCloudApi({
+        catalog: { listProjectMembers } as unknown as SharedProjectCatalog,
+        authenticate: async () => actor,
+        browserAuth: {
+          discordSignInEnabled: enabled,
+          routes: () => {},
+          register: vi.fn(),
+        },
+      });
+      apps.add(hosted);
+      const roster = `/cloud-api/api/projects/${projectId}/members`;
+      expect(
+        (await hosted.inject({ method: "GET", url: roster })).statusCode,
+      ).toBe(200);
+      expect(listProjectMembers).toHaveBeenLastCalledWith(actor, projectId);
+      expect(
+        (
+          await hosted.inject({
+            method: "GET",
+            url: roster + "?discordContact=1",
+          })
+        ).statusCode,
+      ).toBe(200);
+      if (enabled)
+        expect(listProjectMembers).toHaveBeenLastCalledWith(
+          actor,
+          projectId,
+          true,
+        );
+      else
+        expect(listProjectMembers).toHaveBeenLastCalledWith(actor, projectId);
+    }
     expect(listGovernanceEvents).toHaveBeenCalledWith(actor, projectId);
     expect(createProjectInvitation).toHaveBeenCalledWith(
       actor,
