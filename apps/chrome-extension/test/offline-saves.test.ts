@@ -26,6 +26,7 @@ function fixture() {
     }),
   };
   let paired = original;
+  let time = savedAt;
   const send = vi.fn(async (..._args: any[]) => ({ captureId: "receipt" }));
   const deps = {
     store,
@@ -33,7 +34,7 @@ function fixture() {
     current: async () => paired,
     verify: async () => paired,
     send,
-    now: () => savedAt,
+    now: () => time,
   };
   return {
     store,
@@ -41,6 +42,9 @@ function fixture() {
     send,
     queue: pendingSaves(deps),
     restart: () => pendingSaves(deps),
+    time: (value: string) => {
+      time = value;
+    },
     pair: (value: typeof original) => {
       paired = value;
     },
@@ -179,6 +183,10 @@ describe("durable extension saves", () => {
     expect(
       await f.queue.submitWholePage(original, "p", "stable", { words: [] }),
     ).toMatchObject({ queued: true, problem: "project" });
+    const [legacy] = await f.queue.list();
+    await expect(f.queue.move(legacy.id, "new", "New")).rejects.toThrow(
+      "original account",
+    );
     expect(await f.queue.list()).toHaveLength(1);
   });
 
@@ -207,6 +215,93 @@ describe("durable extension saves", () => {
       "projects/new/captures/stable/saved-page",
     ]);
     expect(await f.queue.list()).toEqual([]);
+  });
+
+  it("moves an orphaned whole page after its quick parent was delivered", async () => {
+    const f = fixture();
+    const body = {
+      kind: "quote",
+      requestId: "stable",
+      quote: { text: "words", speaker: "Speaker" },
+      notes: "note",
+      topics: ["topic"],
+      passage: "pixels",
+    };
+    f.send.mockResolvedValueOnce({ captureId: "old-capture" });
+    const receipt = await f.queue.submit(
+      original,
+      "p",
+      "P",
+      body,
+      "quote",
+      true,
+    );
+    expect(await f.queue.list()).toEqual([]);
+    const page = {
+      words: [{ text: "original words" }],
+      strips: [{ data: "pixels" }],
+    };
+    const childTime = "2026-12-01T10:01:00.000Z";
+    f.time(childTime);
+    f.send.mockRejectedValueOnce({ status: 404 });
+    await f
+      .restart()
+      .submitWholePage(
+        { ...original, parentIntent: receipt.parentIntent },
+        "p",
+        "old-capture",
+        page,
+        false,
+      );
+    const [entry] = await f.queue.list();
+    expect(entry).toMatchObject({
+      problem: "project",
+      parentIntent: { body, savedAt },
+      savedAt: childTime,
+    });
+    expect(JSON.stringify(entry)).not.toContain(original.key);
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(2);
+    for (const paired of [
+      { ...original, accountId: "bob" },
+      { ...original, origin: "https://other.test" },
+    ]) {
+      f.pair(paired);
+      await expect(f.restart().move(entry.id, "new", "New")).rejects.toThrow(
+        "original account",
+      );
+      expect(f.send).toHaveBeenCalledTimes(2);
+      expect(await f.queue.list()).toEqual([entry]);
+    }
+    f.pair(original);
+    await expect(f.restart().move(entry.id, "p", "P")).rejects.toThrow(
+      "original account",
+    );
+    f.store.putMany.mockRejectedValueOnce(new Error("storage interrupted"));
+    await expect(f.restart().move(entry.id, "new", "New")).rejects.toThrow(
+      "storage interrupted",
+    );
+    expect(await f.queue.list()).toEqual([entry]);
+    expect(f.send).toHaveBeenCalledTimes(2);
+    // An interrupted parent response leaves both intents durable. Replay the
+    // parent with its same key before sending the attachment to the new project.
+    f.send.mockRejectedValueOnce({ temporary: true });
+    await f.restart().move(entry.id, "new", "New");
+    expect(await f.queue.list()).toHaveLength(2);
+    await f.restart().replay();
+    expect(f.send.mock.calls.map((args: any[]) => args[1])).toEqual([
+      "projects/p/captures",
+      "projects/p/captures/old-capture/saved-page",
+      "projects/new/captures",
+      "projects/new/captures",
+      "projects/new/captures/stable/saved-page",
+    ]);
+    expect(f.send.mock.calls[2]?.[2]).toEqual(f.send.mock.calls[0]?.[2]);
+    expect(f.send.mock.calls[3]).toEqual(f.send.mock.calls[2]);
+    expect(f.send.mock.calls[4]?.[2]).toEqual(f.send.mock.calls[1]?.[2]);
+    expect(await f.queue.list()).toEqual([]);
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(5);
   });
 
   it("does not claim a save that could not be retained", async () => {
@@ -307,7 +402,23 @@ it("keeps the whole-page words locally if its picture exceeds quota", async () =
     words: [{ text: "original words" }],
     strips: [{ data: "pixels" }],
   };
-  expect(await f.queue.submitWholePage(original, "p", "stable", page)).toEqual({
+  const parent = {
+    body: {
+      kind: "page",
+      requestId: "stable",
+      top: "quick pixels",
+      notes: "parent note",
+    },
+    savedAt,
+  };
+  expect(
+    await f.queue.submitWholePage(
+      { ...original, parentIntent: parent },
+      "p",
+      "stable",
+      page,
+    ),
+  ).toEqual({
     queued: true,
     problem: "picture",
   });
@@ -316,6 +427,10 @@ it("keeps the whole-page words locally if its picture exceeds quota", async () =
       wholePage: true,
       problem: "picture",
       body: { captureId: "stable", page: { words: page.words } },
+      parentIntent: {
+        body: { kind: "page", requestId: "stable", notes: "parent note" },
+        savedAt,
+      },
     }),
   ]);
   await f.restart().replay();

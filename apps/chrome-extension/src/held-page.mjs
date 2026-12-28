@@ -38,7 +38,7 @@ export function holder() {
   const quietly = (run) =>
     ready.then(([db, tab]) => run(db, tab.id)).catch(() => {});
   return {
-    hold: ({ origin, projectId, captureId, accountId }, page) =>
+    hold: ({ origin, projectId, captureId, accountId, parentIntent }, page) =>
       quietly((db, tabId) =>
         change(db, (pages) =>
           pages.put({
@@ -46,6 +46,7 @@ export function holder() {
             projectId,
             origin,
             accountId,
+            parentIntent,
             tabId,
             page,
             heldAt: Date.now(),
@@ -150,7 +151,12 @@ async function sendHeldPage(db, id) {
   }
   try {
     await sendPage(
-      { ...paired, projectId: held.projectId, captureId: held.captureId },
+      {
+        ...paired,
+        projectId: held.projectId,
+        captureId: held.captureId,
+        parentIntent: held.parentIntent,
+      },
       held.page,
       { foreground: false },
     );

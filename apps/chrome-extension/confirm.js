@@ -1021,6 +1021,7 @@ byId("save").onsubmit = async (event) => {
           }
         : body,
       draft.kind,
+      Boolean(wholePage),
     );
     if (receipt.queued) {
       await rememberProject(paired, projectId);
@@ -1055,7 +1056,12 @@ byId("save").onsubmit = async (event) => {
         byId("settings").textContent = "Connect…";
       byId("cancel").focus();
       if (wholePage)
-        wholePage.attach({ ...paired, projectId, captureId: body.requestId });
+        wholePage.attach({
+          ...paired,
+          projectId,
+          captureId: body.requestId,
+          parentIntent: receipt.parentIntent,
+        });
       if (!needsAction) {
         if (wholePage) wholePage.whenSaved(() => window.close());
         else setTimeout(() => window.close(), 900);
@@ -1122,7 +1128,12 @@ byId("save").onsubmit = async (event) => {
       status.textContent =
         "Already in this project — existing source citation retained. " +
         status.textContent;
-    wholePage?.attach({ ...paired, projectId, captureId: receipt.captureId });
+    wholePage?.attach({
+      ...paired,
+      projectId,
+      captureId: receipt.captureId,
+      parentIntent: receipt.parentIntent,
+    });
     complete = true;
     if (!receipt.missingPictures?.length) draft = undefined;
     byId("cancel").textContent = "Close";

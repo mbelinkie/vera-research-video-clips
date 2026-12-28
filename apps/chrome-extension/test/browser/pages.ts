@@ -496,14 +496,24 @@ export type PageServer = {
     offlineSave?: { accountId: string; savedAt: string };
   }[];
   origin: string;
-  answer: { savedPage: number; unavailable: boolean };
+  answer: {
+    savedPage: number;
+    unavailable: boolean;
+    alternateProject: boolean;
+  };
   close: () => Promise<void>;
 };
 
 export async function servePages(): Promise<PageServer> {
   const sent: PageServer["sent"] = [];
-  const answer = { savedPage: 201, unavailable: false };
+  const answer = {
+    savedPage: 201,
+    unavailable: false,
+    alternateProject: false,
+  };
   const project = "11111111-1111-4111-8111-111111111111";
+  const alternate = "55555555-5555-4555-8555-555555555555";
+  let alternateCapture: string | undefined;
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "POST") {
@@ -521,7 +531,12 @@ export async function servePages(): Promise<PageServer> {
         };
         if (answer.unavailable) reply(503, {});
         else if (path === "projects")
-          reply(200, [{ id: project, name: "Harbor Lights" }]);
+          reply(200, [
+            { id: project, name: "Harbor Lights" },
+            ...(answer.alternateProject
+              ? [{ id: alternate, name: "Other Project" }]
+              : []),
+          ]);
         else if (path === "connection-info")
           reply(200, {
             accountId: "44444444-4444-4444-8444-444444444444",
@@ -536,6 +551,24 @@ export async function servePages(): Promise<PageServer> {
           `projects/${project}/captures/22222222-2222-4222-8222-222222222222/saved-page`
         )
           reply(answer.savedPage, {});
+        else if (
+          answer.alternateProject &&
+          path === `projects/${alternate}/captures`
+        ) {
+          alternateCapture = body.requestId;
+          reply(201, {
+            captureId: alternateCapture,
+            sourceId: "66666666-6666-4666-8666-666666666666",
+            sourceDisposition: "created",
+            missingPictures: [],
+          });
+        } else if (
+          answer.alternateProject &&
+          alternateCapture &&
+          path ===
+            `projects/${alternate}/captures/${alternateCapture}/saved-page`
+        )
+          reply(201, {});
         else if (path === `projects/${project}/captures`)
           reply(201, {
             captureId: "22222222-2222-4222-8222-222222222222",

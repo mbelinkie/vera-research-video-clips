@@ -3,6 +3,7 @@ type Save = {
   projectId: string;
   captureId: string;
   accountId?: string;
+  parentIntent?: { body: unknown; savedAt: string; projectName?: string };
 };
 export type Holder = {
   hold(save: Save, page: unknown): Promise<unknown>;

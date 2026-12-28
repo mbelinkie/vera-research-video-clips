@@ -76,6 +76,14 @@ function capturePath(entry) {
   return base + (entry.kind === "pdf" ? "/pdf" : "/captures");
 }
 
+function parentIntent(entry) {
+  return {
+    body: entry.body,
+    savedAt: entry.savedAt,
+    projectName: entry.projectName,
+  };
+}
+
 function requestBody(entry) {
   const body = entry.wholePage ? entry.body.page : entry.body;
   return {
@@ -87,9 +95,15 @@ function requestBody(entry) {
 function withoutPictures(entry) {
   if (entry.wholePage) {
     const { strips, ...page } = entry.body.page;
-    if (!strips?.length) return null;
+    const parent = entry.parentIntent;
+    const reducedParent =
+      parent && withoutPictures({ kind: parent.body.kind, body: parent.body });
+    if (!strips?.length && !reducedParent) return null;
     return {
       ...entry,
+      ...(reducedParent && {
+        parentIntent: { ...parent, body: reducedParent.body },
+      }),
       body: { ...entry.body, page },
       picturesDropped: true,
       problem: "picture",
@@ -182,6 +196,7 @@ export function pendingSaves({
     projectName,
     body,
     kind = body.kind,
+    retainParent = false,
   ) {
     if (!paired?.accountId) throw new Error("Connect to VERA before saving.");
     return lock(async () => {
@@ -206,26 +221,37 @@ export function pendingSaves({
           body,
           savedAt: now(),
         }));
+      // A later whole-page save may outlive the quick capture's receipt.
+      // Return only the original local intent (never the connection key).
+      const finish = (receipt) =>
+        retainParent && ["page", "quote"].includes(entry.kind)
+          ? { ...receipt, parentIntent: parentIntent(entry) }
+          : receipt;
       // Re-read the pairing rather than using an old window's credential.
       const latest = await current();
       if (latest?.origin !== paired.origin || latest?.key !== paired.key)
-        return {
+        return finish({
           queued: true,
           problem: "connection",
           captureId: body.requestId,
-        };
+        });
       if (paired.expired) {
         await store.put({ ...entry, problem: "connection" });
-        return {
+        return finish({
           queued: true,
           problem: "connection",
           captureId: body.requestId,
-        };
+        });
       }
       if (entry.problem === "picture")
-        return { queued: true, problem: "picture", captureId: body.requestId };
-      if (paired.offline) return { queued: true, captureId: body.requestId };
-      return deliver(entry, paired, true);
+        return finish({
+          queued: true,
+          problem: "picture",
+          captureId: body.requestId,
+        });
+      if (paired.offline)
+        return finish({ queued: true, captureId: body.requestId });
+      return finish(await deliver(entry, paired, true));
     });
   }
 
@@ -251,8 +277,10 @@ export function pendingSaves({
       }
       // The oldest intent goes first; an earlier capture may be the parent
       // of a later whole-page upload.
-      const pending = entries.sort((a, b) =>
-        a.savedAt.localeCompare(b.savedAt),
+      const pending = entries.sort(
+        (a, b) =>
+          a.savedAt.localeCompare(b.savedAt) ||
+          Number(Boolean(a.wholePage)) - Number(Boolean(b.wholePage)),
       );
       for (const entry of pending) {
         if (!belongsTo(entry, verified)) continue;
@@ -299,11 +327,37 @@ export function pendingSaves({
         !entry ||
         !belongsTo(entry, paired) ||
         entry.problem !== "project" ||
-        entry.wholePage
+        projectId === entry.projectId ||
+        (entry.wholePage && !entry.parentIntent)
       )
         throw new Error(
           "Connect to the original account and choose another project.",
         );
+      if (entry.wholePage) {
+        // The original quick capture may already have its receipt. Recreate
+        // its intent only in the explicitly selected project, atomically with
+        // the retained attachment. Both retain their original time and key.
+        const { body, savedAt } = entry.parentIntent;
+        const parent = {
+          id: entry.id + ":parent",
+          origin: entry.origin,
+          accountId: entry.accountId,
+          projectId,
+          projectName,
+          kind: body.kind,
+          body,
+          savedAt,
+        };
+        const child = {
+          ...entry,
+          projectId,
+          projectName,
+          problem: undefined,
+          body: { ...entry.body, captureId: body.requestId },
+        };
+        await store.putMany([parent, child]);
+        return deliver(parent, paired);
+      }
       // The explicit destination change is a different intent. Preserve the
       // original request ID and timestamp; server idempotency is project scoped.
       const moved = { ...entry, projectId, projectName, problem: undefined };
@@ -347,6 +401,15 @@ export function pendingSaves({
         captureId +
         ":whole";
       const entries = await store.all();
+      const parent = entries.find(
+        (value) =>
+          !value.wholePage &&
+          value.origin === paired.origin &&
+          value.accountId === paired.accountId &&
+          value.projectId === projectId &&
+          value.body.requestId === captureId,
+      );
+      const intent = paired.parentIntent ?? (parent && parentIntent(parent));
       const entry =
         entries.find((value) => value.id === id) ??
         (await keep({
@@ -356,6 +419,10 @@ export function pendingSaves({
           projectId,
           kind: "page",
           wholePage: true,
+          ...(intent && {
+            parentIntent: intent,
+            projectName: intent.projectName,
+          }),
           body: { captureId, page },
           savedAt: now(),
         }));
@@ -367,8 +434,8 @@ export function pendingSaves({
             !parent.wholePage &&
             parent.origin === entry.origin &&
             parent.accountId === entry.accountId &&
-            parent.projectId === projectId &&
-            parent.body.requestId === captureId,
+            parent.projectId === entry.projectId &&
+            parent.body.requestId === entry.body.captureId,
         )
       )
         return { queued: true };

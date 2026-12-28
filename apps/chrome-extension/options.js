@@ -213,7 +213,7 @@ async function showWaiting() {
       li.append(" — Connect…");
     else if (
       entry.problem === "project" &&
-      !entry.wholePage &&
+      (!entry.wholePage || entry.parentIntent) &&
       !paired.offline
     ) {
       li.append(" — Choose another project ");
@@ -241,6 +241,10 @@ async function showWaiting() {
         }
       };
       li.append(select, button);
+    } else if (entry.problem === "project") {
+      li.append(
+        " — The original project is unavailable; this save is still here.",
+      );
     } else if (entry.problem === "picture") {
       li.append(" — Picture could not be kept. ");
       const words = document.createElement("p");
