@@ -3448,6 +3448,26 @@ export class ProjectLibrary {
     });
   }
 
+  /** Check ownership before the API reads the upload body. */
+  async requireSavedPageCaptureOwner(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+  ) {
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM extension_captures
+       WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+         AND kind IN ('page','quote')
+       UNION ALL
+       SELECT 1 FROM library_saved_pages
+       WHERE project_id=$1 AND capture_id=$2 AND saved_by=$3
+       LIMIT 1`,
+      [projectId, captureId, actor.userId],
+    );
+    if (!rows.length)
+      throw new CatalogNotFoundError("Extension capture not found.");
+  }
+
   /**
    * Adds the long page to a capture its author already saved (#904). The page
    * becomes readable only when one transaction has added all of it, and it

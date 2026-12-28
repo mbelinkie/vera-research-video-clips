@@ -258,6 +258,7 @@ import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
   registerWebPageReading,
@@ -286,11 +287,14 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  libraryImportRoute,
+  mediaSlots,
   onWorkEnd,
   trackRequestWork,
   UsageControl,
   UsageLimitError,
 } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -474,6 +478,8 @@ export function createCloudApi(
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    // Shared shutdown cuts off HTTP transfers, then waits for their work leases.
+    ...(dependencies?.sharedAdmission ? { forceCloseConnections: true } : {}),
     ...(dependencies?.authoring
       ? { http: { shouldUpgradeCallback: isLiveConnection } }
       : {}),
@@ -508,7 +514,12 @@ export function createCloudApi(
           shared: Boolean(dependencies.sharedAdmission),
         })
       : undefined;
-  trackRequestWork(app, usage, places?.tracks);
+  trackRequestWork(
+    app,
+    usage,
+    (request) =>
+      isSavedPageDownload(request) || places?.tracks(request) === true,
+  );
   // Nor may one person's queue for that lease be everybody's queue (#890).
   if (places) app.addHook("onRequest", places.enter);
   if (dependencies?.sharedAdmission)
@@ -809,9 +820,13 @@ export function createCloudApi(
       },
     });
 
+  const captureSlots = {
+    picture: mediaSlots(),
+    savedPage: mediaSlots(usageLimits.savedPages),
+  };
   const pdfImporter = createPdfImporter(dependencies);
-  registerChromeConnection(app, dependencies, pdfImporter);
-  registerExtensionCaptureRoutes(app, dependencies);
+  registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
+  registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
   registerWebPageReading(app, dependencies);
 
@@ -3107,19 +3122,15 @@ export function createCloudApi(
     );
   });
 
-  app.post(
-    "/api/projects/:projectId/library/imports",
-    async (request, reply) => {
-      const { projectId } = IdParamsSchema.parse(request.params);
-      const actor = await authenticate(request);
-      reply.header("cache-control", "private, no-store");
-      return catalog.importLibrary(
-        actor,
-        projectId,
-        LibraryImportRequestSchema.parse(request.body),
-      );
-    },
-  );
+  app.post(libraryImportRoute, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    const input = LibraryImportRequestSchema.parse(request.body);
+    reply.header("cache-control", "private, no-store");
+    return catalog.importLibrary(actor, projectId, input, (records) =>
+      usage?.chargeLibraryImport(request, records),
+    );
+  });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);

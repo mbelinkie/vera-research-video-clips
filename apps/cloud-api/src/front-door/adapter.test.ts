@@ -291,6 +291,13 @@ function fakeCatalog() {
         contentType: "audio/mpeg",
         bytes: Buffer.from("synthetic audio bytes"),
       }),
+      getSavedPageWords: async () => ({
+        object: { bytes: Buffer.from("[]") },
+      }),
+      getSavedPageStrip: async () => ({
+        contentType: "image/png",
+        bytes: Buffer.from("synthetic saved page strip"),
+      }),
     },
     createProject: async (_actor: unknown, input: { name: string }) => ({
       id: randomUUID(),
@@ -1319,7 +1326,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     }
   }, 15_000);
 
-  it("keeps sign-out, playback and original downloads available with every ordinary place occupied", async () => {
+  it("keeps sign-out, playback, original and saved-page downloads available with every ordinary place occupied", async () => {
     const { lifetime, lockPath } = await sharedLock();
     const enter = vi.spyOn(lifetime, "enter");
     const usage = new UsageControl();
@@ -1335,6 +1342,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       f.app.inject({ method: "GET", url, headers: f.headers(who) });
     const still = `/api/projects/${project}/stills/${other}/assets`;
     const picture = `/api/projects/${project}/library-reference-pictures/source/${other}`;
+    const savedPage = `/api/projects/${project}/saved-pages/${other}`;
     await mkdir(lockPath, { mode: 0o700 });
     const busy = Promise.all(
       Array.from({ length: perPerson }, () =>
@@ -1348,6 +1356,8 @@ describe("Research request places with the maintenance lock (#1052)", () => {
         get(`/api/projects/${project}/audio/${other}/playback`),
         get(still + "/original"),
         get(picture + "/original"),
+        get(savedPage + "/words"),
+        get(savedPage + "/strips/0"),
       ]);
     let independent: ReturnType<typeof open> | undefined;
     let previews: Promise<Awaited<ReturnType<typeof get>>[]> = Promise.resolve(
@@ -1364,13 +1374,20 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       );
       independent = open();
       await vi.waitFor(() =>
-        expect(enter).toHaveBeenCalledTimes(perPerson + 5),
+        expect(enter).toHaveBeenCalledTimes(perPerson + 7),
       );
     } finally {
       await rmdir(lockPath);
     }
-    const [research, authoring, audio, originalStill, originalPicture] =
-      (await independent)!;
+    const [
+      research,
+      authoring,
+      audio,
+      originalStill,
+      originalPicture,
+      words,
+      strip,
+    ] = (await independent)!;
     for (const reply of [research, authoring]) {
       expect(reply.statusCode).toBe(200);
       expect(reply.headers["set-cookie"]).toEqual(
@@ -1379,6 +1396,10 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     }
     expect(audio.statusCode).toBe(200);
     expect(audio.headers["content-type"]).toBe("audio/mpeg");
+    expect(words.statusCode).toBe(200);
+    expect(words.json()).toEqual([]);
+    expect(strip.statusCode).toBe(200);
+    expect(strip.body).toBe("synthetic saved page strip");
     for (const [image, bytes] of [
       [originalStill, "synthetic still bytes"],
       [originalPicture, "synthetic reference picture bytes"],

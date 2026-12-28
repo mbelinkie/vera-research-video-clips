@@ -4520,6 +4520,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     targetProjectId: string,
     input: LibraryImportRequest,
+    chargeWrites?: (records: number) => void,
   ) {
     const now = this.now().toISOString();
     return this.transaction(() =>
@@ -4533,6 +4534,7 @@ export class SharedProjectCatalog {
         (id, clipId) => this.readClipCandidate(id, clipId),
         (id, videoId, versionId) =>
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+        chargeWrites,
       ),
     );
   }

@@ -14,10 +14,8 @@ import {
   type CloudApiDependencies,
 } from "./app.ts";
 import { accessIdentity } from "./cloudflare-access.ts";
-import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
 import { publishKeptStill } from "./still-import.ts";
-import { ingestChromeCapture } from "./extension-capture.ts";
+import { ingestChromeCapture, type CaptureSlots } from "./extension-capture.ts";
 import { extensionAudioLoader } from "./audio-import.ts";
 import { saveChromePage } from "./saved-pages.ts";
 import type { PdfImporter } from "./pdf-import.ts";
@@ -47,6 +45,7 @@ function fail(statusCode: number, message: string): never {
 export function registerChromeConnection(
   app: FastifyInstance,
   deps: CloudApiDependencies,
+  slots: CaptureSlots,
   pdfImporter: PdfImporter,
 ) {
   const { catalog } = deps;
@@ -256,11 +255,19 @@ export function registerChromeConnection(
         { actor: AuthenticatedActor; projectId: string }
       >();
       const admit =
-        (enterSlot: ReturnType<typeof mediaSlots>) =>
+        (enterSlot: CaptureSlots[keyof CaptureSlots], savingPage = false) =>
         async (request: FastifyRequest, reply: FastifyReply) => {
           const { actor } = await authenticate(request);
           const { projectId } = captureProjectParams.parse(request.params);
           await catalog.authorizeSourceWrite(actor, projectId);
+          if (savingPage) {
+            const { captureId } = savedPageParams.parse(request.params);
+            await catalog.library.requireSavedPageCaptureOwner(
+              actor,
+              projectId,
+              captureId,
+            );
+          }
           // Before the upload is charged: being told to wait costs nothing.
           if (!enterSlot(request, actor.userId, projectId)) {
             reply.header("retry-after", 5);
@@ -302,7 +309,7 @@ export function registerChromeConnection(
         "/projects/:projectId/captures/:captureId/saved-page",
         {
           bodyLimit: SavedPageMaxRequestBytes,
-          onRequest: admit(mediaSlots(usageLimits.savedPages)),
+          onRequest: admit(slots.savedPage, true),
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
@@ -324,7 +331,7 @@ export function registerChromeConnection(
         "/projects/:projectId/captures",
         {
           bodyLimit: 29 * 1024 * 1024,
-          onRequest: admit(mediaSlots()),
+          onRequest: admit(slots.picture),
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
