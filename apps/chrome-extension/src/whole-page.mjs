@@ -222,6 +222,7 @@ export class WholePage {
 
   async capture() {
     this.result = undefined;
+    this.timeLimited = false;
     this.say(WORDS.saving, { progress: 0 });
     let opened;
     this.released = false;
@@ -233,6 +234,9 @@ export class WholePage {
         photograph: () => opened.photograph(),
         quote: this.target.quote,
         onProgress: (progress) => this.say(WORDS.saving, { progress }),
+        onTimeLimit: () => {
+          this.timeLimited = true;
+        },
       });
     } catch (error) {
       const reason = this.released
@@ -273,7 +277,11 @@ export class WholePage {
   /** Says what was left out, if anything was. */
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
-    const part = PARTS.find(([code]) => codes.has(code));
+    if (this.timeLimited) codes.delete("page_longer_than_capture");
+    const notice = PARTS.find(([code]) => codes.has(code));
+    const part = this.timeLimited
+      ? [null, "Part of the page", notice?.[2] ?? ""]
+      : notice;
     this.say(
       part
         ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]

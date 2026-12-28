@@ -27,6 +27,7 @@ import {
   ExportStoragePreflightSchema,
   ExportStorageSafetyReserveBytes,
 } from "@research-video/contracts";
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { resolveExportSettings } from "@research-video/export-settings";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
@@ -328,6 +329,16 @@ const app = createCloudApi({
   accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
   ...(transcribePublicAudio ? { transcribePublicAudio } : {}),
+});
+// The runtime's page preparation pump doesn't run here. Prepare an added PDF
+// as soon as it is saved, with the real renderer, so its reader can open.
+app.addHook("onResponse", async (request, reply) => {
+  if (
+    request.method === "POST" &&
+    reply.statusCode === 201 &&
+    /\/pdfs\/from-(?:file|url)$/u.test(request.url)
+  )
+    while (await catalog.library.runPdfPreparationOnce(preparePdfPage));
 });
 if (releaseTranscript)
   app.post("/api/fixture/release-transcript", async (request, reply) => {

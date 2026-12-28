@@ -119,6 +119,16 @@ assert.ok(
 for (const [key, chunk] of pdf) {
   assert.ok(!startup.has(chunk.file), `Unexpected startup PDF output ${key}`);
 }
+for (const key of [
+  "src/discord-sign-in-screen.tsx",
+  "src/discord-settings.tsx",
+]) {
+  assert.ok(manifest[key], `Missing deferred Discord screen ${key}`);
+  assert.ok(
+    !startup.has(manifest[key]!.file),
+    `Unexpected startup Discord screen ${key}`,
+  );
+}
 console.log("Shared startup files:", shared.sort());
 console.log("Startup files:", [...startup].sort());
 console.log(

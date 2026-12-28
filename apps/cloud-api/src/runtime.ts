@@ -1,3 +1,4 @@
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
@@ -670,6 +671,28 @@ async function startCloudApiRuntime(
   );
   void pumpLocalModelOperations();
 
+  let pdfPreparationRunning: Promise<void> | undefined;
+  const pumpPdfPreparation = () => {
+    if (pdfPreparationRunning) return;
+    const work = async () => {
+      if (await awaitingPilotUpdate()) return;
+      await catalog.library.runPdfPreparationOnce(preparePdfPage);
+    };
+    pdfPreparationRunning = (
+      shared ? shared.lifetime.run("materializer", work) : work()
+    )
+      .catch(() => {
+        app.log.warn(
+          "PDF preparation pump failed; durable work remains recoverable.",
+        );
+      })
+      .finally(() => {
+        pdfPreparationRunning = undefined;
+      });
+  };
+  const pdfPreparationTimer = setInterval(pumpPdfPreparation, 1_000);
+  pumpPdfPreparation();
+
   let queuePumpActive = false;
   const pumpJobQueue = async () => {
     if (!jobQueue || queuePumpActive) return;
@@ -723,6 +746,7 @@ async function startCloudApiRuntime(
 
   const stopPumps = () => {
     clearInterval(localModelPumpTimer);
+    clearInterval(pdfPreparationTimer);
     clearInterval(releaseMaintenanceTimer);
     if (queuePumpTimer) clearInterval(queuePumpTimer);
   };
@@ -731,6 +755,7 @@ async function startCloudApiRuntime(
     stopPumps();
     try {
       await releaseMaintenanceRunning;
+      await pdfPreparationRunning;
       await shared?.lifetime.waitForIdle();
     } finally {
       jobQueue?.destroy();

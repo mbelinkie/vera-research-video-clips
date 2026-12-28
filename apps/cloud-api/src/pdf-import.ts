@@ -7,6 +7,9 @@ import {
   PdfFileImportSchema,
   PdfPageNumberSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfCropRequestSchema,
+  PdfPreparationActionSchema,
   PdfUrlImportSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -18,6 +21,7 @@ import {
   SystemDnsResolver,
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
+import { publishKeptStill } from "./still-import.ts";
 import { mediaSlots } from "./usage-control.ts";
 import { downloadSlots } from "./usage-limits.ts";
 
@@ -308,6 +312,70 @@ export function registerPdfRoutes(
     return reply.code(201).send(source);
   });
 
+  app.get(base + "/:sourceId/preparation", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfPreparation(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.post(
+    base + "/:sourceId/pages/:page/preparation",
+    async (request, reply) => {
+      const { projectId, sourceId, page } = PageParams.parse(request.params);
+      return reply.send(
+        await catalog.library.changePdfPreparation(
+          writer(request),
+          projectId,
+          sourceId,
+          page,
+          PdfPreparationActionSchema.parse(request.body),
+        ),
+      );
+    },
+  );
+
+  app.post(base + "/:sourceId/remove-unused", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.removeUnusedPdf(
+        writer(request),
+        projectId,
+        sourceId,
+        request.body,
+      ),
+    );
+  });
+
+  app.get(base + "/:sourceId/quote-pages", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfQuotePageSummary(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.get(base + "/:sourceId/thumbnail", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const thumbnail = await catalog.library.getPdfThumbnail(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+    return reply
+      .type(thumbnail.contentType)
+      .header("etag", `"${thumbnail.sha256}"`)
+      .header("x-content-type-options", "nosniff")
+      .send(thumbnail.bytes);
+  });
+
   app.get(base + "/:sourceId/document", async (request, reply) => {
     const { projectId, sourceId } = SourceParams.parse(request.params);
     const object = await catalog.library.getPdfDocument(
@@ -335,6 +403,54 @@ export function registerPdfRoutes(
         : undefined,
     );
     return reply.code(201).send(quote);
+  });
+
+  app.post(base + "/:sourceId/typed-quotes", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const quote = await catalog.library.capturePdfQuote(
+      writer(request),
+      projectId,
+      sourceId,
+      PdfTypedQuoteRequestSchema.parse(request.body),
+      (bytes, page) => processor.renderPage(bytes, page),
+      processor.inspectPage
+        ? (bytes, page) => processor.inspectPage!(bytes, page)
+        : undefined,
+    );
+    return reply.code(201).send(quote);
+  });
+
+  app.post(base + "/:sourceId/stills", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const { page, documentSha256, crop, ...metadata } =
+      PdfCropRequestSchema.parse(request.body);
+    const actor = writer(request);
+    const kept = await catalog.library.preparePdfCropPage(
+      actor,
+      projectId,
+      sourceId,
+      page,
+      documentSha256,
+      (bytes, n) => processor.renderPage(bytes, n),
+      processor.inspectPage
+        ? (bytes, n) => processor.inspectPage!(bytes, n)
+        : undefined,
+    );
+    const still = await publishKeptStill(
+      catalog,
+      actor,
+      projectId,
+      metadata,
+      Buffer.from(kept.bytes),
+      {
+        kind: "pdf_page_crop",
+        crop,
+        pdfPage: { page, documentSha256 },
+      },
+      sourceId,
+      kept,
+    );
+    return reply.code(201).send(still);
   });
 
   // Discover a pin from an explicitly selected native PDF quote. This does
