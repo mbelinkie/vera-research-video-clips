@@ -1,0 +1,200 @@
+import { describe, expect, it, vi } from "vitest";
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { pendingSaves } from "../src/offline-saves.mjs";
+
+const original = {
+  origin: "https://vera.test",
+  key: "secret",
+  accountId: "alice",
+};
+const savedAt = "2026-12-01T10:00:00.000Z";
+function fixture() {
+  const entries = new Map<string, any>();
+  const store = {
+    all: async () =>
+      [...entries.values()].map((entry) => structuredClone(entry)),
+    put: vi.fn(async (entry: any) => {
+      entries.set(entry.id, structuredClone(entry));
+    }),
+    remove: vi.fn(async (id: string) => {
+      entries.delete(id);
+    }),
+  };
+  let paired = original;
+  const send = vi.fn(async (..._args: any[]) => ({ captureId: "receipt" }));
+  const deps = {
+    store,
+    lock: (work: () => Promise<unknown>) => work(),
+    current: async () => paired,
+    verify: async () => paired,
+    send,
+    now: () => savedAt,
+  };
+  return {
+    store,
+    entries,
+    send,
+    queue: pendingSaves(deps),
+    restart: () => pendingSaves(deps),
+    pair: (value: typeof original) => {
+      paired = value;
+    },
+  };
+}
+
+describe("durable extension saves", () => {
+  it.each([
+    [
+      "quote",
+      {
+        kind: "quote",
+        quote: { text: "words", highlight: {} },
+        passage: "pixels",
+        notes: "notes",
+        topics: ["topic"],
+      },
+    ],
+    ["page", { kind: "page", top: "pixels", notes: "notes" }],
+    ["still", { kind: "still", data: "pixels", credit: "credit" }],
+    ["audio", { kind: "audio", url: "https://example.test/audio" }],
+    [
+      "youtube",
+      {
+        kind: "youtube",
+        youtubeDetails: { kind: "moment", timecodeMs: 123, note: "note" },
+      },
+    ],
+    [
+      "youtube",
+      {
+        kind: "youtube",
+        youtubeDetails: { kind: "author-reason", topics: ["topic"] },
+      },
+    ],
+    ["pdf", { url: "https://example.test/paper.pdf", topics: ["topic"] }],
+  ])(
+    "retains and replays the exact %s intent after restart",
+    async (kind, payload) => {
+      const f = fixture();
+      const body = { requestId: "stable", ...payload };
+      f.send.mockRejectedValueOnce({ temporary: true });
+      expect(
+        await f.queue.submit(original, "project", "Project", body, kind),
+      ).toMatchObject({ queued: true });
+      expect(await f.queue.list()).toEqual([
+        expect.objectContaining({ body, savedAt, accountId: "alice" }),
+      ]);
+      expect(JSON.stringify(await f.queue.list())).not.toContain("secret");
+      await f.restart().replay();
+      expect(f.send).toHaveBeenCalledTimes(2);
+      expect(f.send.mock.calls[0]).toEqual(f.send.mock.calls[1]);
+      expect(f.send.mock.calls[1]?.[2]).toEqual({
+        ...body,
+        offlineSave: { accountId: "alice", savedAt },
+      });
+      expect(f.send.mock.calls[1]?.[1]).toBe(
+        "projects/project/" + (kind === "pdf" ? "pdf" : "captures"),
+      );
+      expect(await f.queue.list()).toEqual([]);
+      await f.restart().replay();
+      expect(f.send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps text and removes picture-dependent coordinates only after quota rejection", async () => {
+    const f = fixture();
+    f.store.put.mockRejectedValueOnce(
+      new DOMException("Full", "QuotaExceededError"),
+    );
+    const body = {
+      kind: "quote",
+      requestId: "stable",
+      quote: { text: "words", highlight: {} },
+      passage: "pixels",
+      notes: "note",
+      topics: ["topic"],
+    };
+    await f.queue.submit({ ...original, offline: true }, "p", "P", body);
+    expect(await f.queue.list()).toEqual([
+      expect.objectContaining({
+        picturesDropped: true,
+        body: {
+          kind: "quote",
+          requestId: "stable",
+          quote: { text: "words" },
+          notes: "note",
+          topics: ["topic"],
+        },
+      }),
+    ]);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("does not claim a save that could not be retained", async () => {
+    const f = fixture();
+    f.store.put.mockRejectedValue(
+      new DOMException("Full", "QuotaExceededError"),
+    );
+    await expect(
+      f.queue.submit(original, "p", "P", {
+        kind: "quote",
+        requestId: "stable",
+        quote: { text: "words" },
+      }),
+    ).rejects.toThrow("Full");
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("does not transmit to another account or server and resumes after reconnect", async () => {
+    const f = fixture();
+    await f.queue.submit({ ...original, expired: true }, "p", "P", {
+      kind: "page",
+      requestId: "stable",
+    });
+    f.pair({ ...original, accountId: "bob" });
+    await f.restart().replay();
+    f.pair({ ...original, origin: "https://other.test" });
+    await f.restart().replay();
+    expect(f.send).not.toHaveBeenCalled();
+    f.pair({ ...original, key: "renewed" });
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(
+      original.origin,
+      "projects/p/captures",
+      expect.objectContaining({ offlineSave: { accountId: "alice", savedAt } }),
+      "renewed",
+    );
+    expect(await f.queue.list()).toEqual([]);
+  });
+
+  it("retains a refused project until the original author explicitly chooses another", async () => {
+    const f = fixture();
+    await f.queue.submit({ ...original, offline: true }, "p", "P", {
+      kind: "page",
+      requestId: "stable",
+    });
+    f.send.mockRejectedValueOnce({ status: 403 });
+    await f.restart().replay();
+    const [entry] = await f.queue.list();
+    expect(entry.problem).toBe("project");
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(1);
+    await f.queue.move(entry.id, "new", "New");
+    expect(f.send.mock.calls[1]?.[1]).toBe("projects/new/captures");
+    expect(f.send.mock.calls[1]?.[2]).toEqual(f.send.mock.calls[0]?.[2]);
+    expect(await f.queue.list()).toEqual([]);
+  });
+
+  it("replays an identical request after a remote commit and local deletion failure", async () => {
+    const f = fixture();
+    f.store.remove.mockRejectedValueOnce(new Error("storage interrupted"));
+    await f.queue.submit(original, "p", "P", {
+      kind: "page",
+      requestId: "stable",
+    });
+    expect(await f.queue.list()).toHaveLength(1);
+    await f.restart().replay();
+    expect(f.send.mock.calls[0]).toEqual(f.send.mock.calls[1]);
+    expect(await f.queue.list()).toEqual([]);
+  });
+});

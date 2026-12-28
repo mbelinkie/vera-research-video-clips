@@ -33,7 +33,10 @@ export async function gateway(origin, path, body, key) {
     signal: AbortSignal.timeout(90_000),
   }).catch(() => {
     // Chrome's own words ("Failed to fetch") say nothing a person can use.
-    throw new Error("VERA can’t be reached. Check your connection.");
+    throw Object.assign(
+      new Error("VERA can’t be reached. Check your connection."),
+      { temporary: true },
+    );
   });
   if (!response.ok) {
     // Preserve actionable, authorized Why conflicts from the catalog.
@@ -48,6 +51,10 @@ export async function gateway(origin, path, body, key) {
           message === "Reload the saved Why before editing it.")
       )
         throw new Error(message);
+      if (payload?.error?.code === "project_busy")
+        throw Object.assign(new Error("VERA is busy. Try again shortly."), {
+          temporary: true,
+        });
       // An archived project is closed to this save, as a lost one is.
       if (payload?.error?.code === "project_archived")
         throw Object.assign(
@@ -83,7 +90,12 @@ export async function gateway(origin, path, body, key) {
       { status: response.status },
     );
   }
-  return response.json();
+  return response.json().catch(() => {
+    throw Object.assign(
+      new Error("VERA can’t be reached. Check your connection."),
+      { temporary: true },
+    );
+  });
 }
 
 // Scope this convenience preference to the paired server and installation key.
@@ -152,7 +164,12 @@ export async function verifiedConnection(paired) {
   // disconnect or another pairing may already have replaced it.
   const scope = await preferenceScope(paired);
   await chrome.storage.local.set({
-    captureAccount: { scope, accountId: info.accountId },
+    captureAccount: {
+      scope,
+      accountId: info.accountId,
+      account: info.account,
+      expiresAt: info.expiresAt,
+    },
   });
   return updated;
 }
@@ -176,4 +193,61 @@ export async function sameCaptureAccount(binding, verified) {
   return binding.accountId
     ? binding.accountId === verified.accountId
     : binding.keyScope === (await preferenceScope(verified));
+}
+
+// An unreachable server is not a reason to abandon a previously verified
+// account. The cached identity is only a destination for durable local saves;
+// all actual writes still authenticate and reauthorize on the server.
+export function isTemporary(error) {
+  return (
+    error?.temporary === true ||
+    error?.status === 408 ||
+    error?.status === 429 ||
+    (error?.status >= 500 && error?.status <= 599)
+  );
+}
+
+export async function captureConnection(paired) {
+  try {
+    return await verifiedConnection(paired);
+  } catch (error) {
+    if (!isTemporary(error) && error.status !== 401) throw error;
+    const scope = await preferenceScope(paired);
+    const { captureAccount } = await chrome.storage.local.get("captureAccount");
+    if (captureAccount?.scope !== scope || !captureAccount.accountId)
+      throw error;
+    const current = await connection();
+    if (current?.origin !== paired.origin || current?.key !== paired.key)
+      throw new Error("The connection changed. Try again.");
+    return {
+      ...paired,
+      ...captureAccount,
+      offline: true,
+      expired:
+        error.status === 401 ||
+        Date.parse(captureAccount.expiresAt) <= Date.now(),
+    };
+  }
+}
+
+export async function captureProjects(paired) {
+  const scope = await preferenceScope(paired);
+  try {
+    if (paired.offline) throw { temporary: true };
+    const list = await gateway(paired.origin, "projects", {}, paired.key);
+    // No keys or cross-account lists are stored. The last list is a convenience,
+    // not authorization: every queued write must be checked by VERA again.
+    const current = await connection();
+    if (current?.origin === paired.origin && current?.key === paired.key)
+      await chrome.storage.local
+        .set({ captureProjects: { scope, list } })
+        .catch(() => {});
+    return list;
+  } catch (error) {
+    if (!isTemporary(error) && error.status !== 401) throw error;
+    const { captureProjects } =
+      await chrome.storage.local.get("captureProjects");
+    if (captureProjects?.scope !== scope) throw error;
+    return captureProjects.list;
+  }
 }

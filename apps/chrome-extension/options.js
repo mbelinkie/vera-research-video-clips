@@ -3,7 +3,10 @@ import {
   gateway,
   veraOrigin,
   verifiedConnection,
+  captureProjects,
+  captureConnection,
 } from "./connect.js";
+import { saves } from "./src/offline-saves.mjs";
 const byId = (id) => document.getElementById(id);
 let saved = await connection();
 let approvalUrl;
@@ -28,6 +31,11 @@ async function showConnected() {
   const verified = await verifiedConnection(saved);
   if (saved?.key !== verified.key || saved?.origin !== verified.origin) return;
   saved = verified;
+  void captureProjects(verified).catch(() => {});
+  void saves
+    .replay()
+    .then(showWaiting)
+    .catch(() => {});
   clearInterval(verificationTimer);
   byId("connection-details").hidden = false;
   byId("connect").hidden = true;
@@ -126,6 +134,13 @@ byId("check").onclick = async () => {
 byId("disconnect").onclick = async () => {
   if (!saved) return;
   try {
+    if (
+      (await saves.list()).length &&
+      !window.confirm(
+        "Some saves are still waiting. Disconnect? They will be kept until you connect to their original account.",
+      )
+    )
+      return;
     try {
       await gateway(saved.origin, "disconnect", {}, saved.key);
     } catch (error) {
@@ -135,6 +150,7 @@ byId("disconnect").onclick = async () => {
       "connection",
       "lastCaptureProject",
       "captureAccount",
+      "captureProjects",
     ]);
     clearInterval(verificationTimer);
     const host = new URL(saved.origin);
@@ -148,8 +164,90 @@ byId("disconnect").onclick = async () => {
     byId("pair").hidden = true;
     refresh();
     status.textContent = "Disconnected.";
+    void showWaiting();
   } catch {
     status.textContent =
       "Unable to revoke the connection. Reconnect to the server and retry.";
   }
 };
+
+async function showWaiting() {
+  const entries = await saves.list();
+  const section = byId("waiting-saves");
+  section.hidden = !entries.length;
+  const list = byId("waiting-list");
+  list.replaceChildren();
+  if (!entries.length) return;
+  let paired;
+  try {
+    const current = await connection();
+    if (current) paired = await captureConnection(current);
+  } catch {
+    // No verified account: keep the queue, show only the number waiting.
+  }
+  let other = 0;
+  for (const entry of entries) {
+    if (
+      !paired?.accountId ||
+      paired.accountId !== entry.accountId ||
+      paired.origin !== entry.origin
+    ) {
+      other++;
+      continue;
+    }
+    const li = document.createElement("li");
+    const kind =
+      entry.kind === "youtube"
+        ? entry.body.youtubeDetails?.kind === "moment"
+          ? "Moment"
+          : "Video"
+        : entry.kind === "pdf"
+          ? "PDF"
+          : entry.kind;
+    li.textContent =
+      kind +
+      (entry.projectName ? " · " + entry.projectName : "") +
+      " · " +
+      new Date(entry.savedAt).toLocaleString();
+    if (entry.problem === "connection" || paired.expired)
+      li.append(" — Connect…");
+    else if (
+      entry.problem === "project" &&
+      !entry.wholePage &&
+      !paired.offline
+    ) {
+      li.append(" — Choose another project ");
+      const select = document.createElement("select");
+      select.add(new Option("Choose a project", ""));
+      for (const project of await captureProjects(paired))
+        if (project.id !== entry.projectId)
+          select.add(new Option(project.name, project.id));
+      const button = document.createElement("button");
+      button.textContent = "Save";
+      button.onclick = async () => {
+        if (!select.value) return;
+        button.disabled = true;
+        try {
+          await saves.move(
+            entry.id,
+            select.value,
+            select.selectedOptions[0].text,
+          );
+          await showWaiting();
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+      li.append(select, button);
+    } else if (entry.problem === "review")
+      li.append(" — VERA could not keep this save; it is still here.");
+    list.append(li);
+  }
+  byId("waiting-summary").textContent = other
+    ? other + " waiting for their original connection."
+    : "";
+}
+void showWaiting().catch(() => {});
+setInterval(() => void showWaiting().catch(() => {}), 15_000);

@@ -1,6 +1,7 @@
 import {
   connection,
   gateway,
+  captureProjects,
   rememberedProject,
   rememberProject,
 } from "./connect.js";
@@ -141,7 +142,7 @@ void (async () => {
       const home = document.querySelector("#open-vera");
       home.href = new URL("/", paired.origin).href;
       home.hidden = false;
-      writable = await gateway(paired.origin, "projects", {}, paired.key);
+      writable = await captureProjects(paired);
       if (!writable.length) {
         show("You don't have a project to save to yet");
         const { canStartProjects } = await gateway(

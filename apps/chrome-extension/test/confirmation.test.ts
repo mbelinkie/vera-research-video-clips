@@ -168,7 +168,7 @@ async function runConfirmation(
   );
   await runInNewContext(
     script
-      .replace(/^import [\s\S]*?;\s*/u, "")
+      .replace(/^(?:import [\s\S]*?;\s*)+/u, "")
       .replace("void load();\n", "load();\n"),
     {
       document,
@@ -194,6 +194,27 @@ async function runConfirmation(
       },
       connection: async () => currentPairing,
       verifiedConnection: async () => currentPairing,
+      captureConnection: async () => currentPairing,
+      captureProjects: async () =>
+        gateway(currentPairing.origin, "projects", {}),
+      isTemporary: (error: { temporary?: boolean }) =>
+        error?.temporary === true,
+      saves: {
+        submit: (
+          paired: typeof currentPairing,
+          projectId: string,
+          _name: string,
+          body: unknown,
+          kind: string,
+        ) =>
+          gateway(
+            paired.origin,
+            "projects/" +
+              encodeURIComponent(projectId) +
+              (kind === "pdf" ? "/pdf" : "/captures"),
+            body,
+          ),
+      },
       captureBinding: async () => options.accountBinding ?? null,
       sameCaptureAccount: options.accountMatches ?? (async () => true),
       rememberedProject: async (
@@ -1272,3 +1293,34 @@ it("does not carry late page topics across projects, and restores a project-loca
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.captures[0]).toMatchObject({ topics: ["New", "First topic"] });
 });
+
+it.each(["quote", "page", "still", "audio", "youtube", "pdf"])(
+  "finishes an accepted locally retained %s without asking the user to retry",
+  async (kind) => {
+    const draft = {
+      kind,
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url:
+        kind === "youtube"
+          ? "https://www.youtube.com/watch?v=M7lc1UVf-VE"
+          : "https://example.test/item",
+      metadata: {},
+      quote: { text: "Selected words" },
+    };
+    const fixture = await runConfirmation({
+      draft,
+      captureResponses: [{ queued: true }],
+    });
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.byId("status").textContent).toMatch(
+      /saved (to|in) Editorial/i,
+    );
+    expect(fixture.byId("cancel").textContent).toBe("Close");
+    expect(fixture.byId("settings").hidden).toBe(true);
+    expect(fixture.sendMessage).toHaveBeenCalledWith({
+      type: "vera.capture.discard",
+      requestId: draft.requestId,
+    });
+    expect(fixture.wait).toHaveBeenCalledWith(expect.any(Function), 900);
+  },
+);

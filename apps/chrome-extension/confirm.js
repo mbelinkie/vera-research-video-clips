@@ -4,9 +4,13 @@ import {
   rememberedProject,
   rememberProject,
   verifiedConnection,
+  captureConnection,
+  captureProjects,
+  isTemporary,
   captureBinding,
   sameCaptureAccount,
 } from "./connect.js";
+import { saves } from "./src/offline-saves.mjs";
 
 const byId = (id) => document.getElementById(id);
 const names = {
@@ -197,7 +201,7 @@ function applySourceTopics(projectId, names) {
 async function prefillCaptureTopics(projectId) {
   if (!projectId || !paired || !draft || !["page", "pdf"].includes(draft.kind))
     return;
-  if (sourceTopicPrefilled.has(projectId)) return;
+  if (sourceTopicPrefilled.has(projectId) || paired.offline) return;
   const generation = ++sourceTopicGeneration;
   const connectionAtStart = paired;
   try {
@@ -215,8 +219,9 @@ async function prefillCaptureTopics(projectId) {
     )
       return;
     applySourceTopics(projectId, result?.topics);
-  } catch {
-    if (generation !== sourceTopicGeneration || complete) return;
+  } catch (error) {
+    if (generation !== sourceTopicGeneration || complete || isTemporary(error))
+      return;
     status.textContent =
       "Could not load saved topics. Refresh projects to try again. Saving adds topics without removing existing ones.";
     byId("retry").hidden = false;
@@ -285,6 +290,10 @@ async function lookupTopics(search = "") {
   const connectionAtStart = paired;
   if (!draft || !projectId || !paired) return;
   byId("add-topic").disabled = true;
+  if (paired.offline) {
+    renderTopics();
+    return;
+  }
   try {
     const names = await gateway(
       paired.origin,
@@ -308,8 +317,12 @@ async function lookupTopics(search = "") {
     else recentTopics = names.slice(0, 4);
     byId("topic-status").textContent = "";
     renderTopics();
-  } catch {
+  } catch (error) {
     if (generation !== topicGeneration) return;
+    if (isTemporary(error)) {
+      renderTopics();
+      return;
+    }
     byId("topic-status").textContent = "Could not load topics. Try again.";
     byId("add-topic").disabled = true;
   }
@@ -453,6 +466,11 @@ async function prefillYouTubeReason(projectId) {
   const revision = reasonRevision;
   if (reasonDirty.get(projectId)) return;
   reasonVersions.delete(projectId);
+  if (paired.offline) {
+    reasonVersions.set(projectId, 0);
+    syncYouTubeSubmit();
+    return;
+  }
   syncYouTubeSubmit();
   try {
     const result = await gateway(
@@ -502,6 +520,10 @@ async function prefillYouTubeReason(projectId) {
       reasonRevision === revision &&
       !reasonDirty.get(projectId)
     ) {
+      if (isTemporary(error)) {
+        reasonVersions.set(projectId, 0);
+        return;
+      }
       status.textContent =
         (error instanceof Error ? error.message : "") +
         " Refresh projects to try again before editing Why.";
@@ -757,7 +779,7 @@ async function load() {
       throw new Error(
         "Connect Chrome to VERA again. Your capture and notes are kept.",
       );
-    const verified = await verifiedConnection(connected);
+    const verified = await captureConnection(connected);
     if (!(await sameCaptureAccount(boundAccount, verified)))
       throw new Error(
         "This capture belongs to a different account. Connect to the original account.",
@@ -765,7 +787,7 @@ async function load() {
     // A formerly unpaired capture is now bound to the first verified account.
     boundAccount = await captureBinding(verified);
     paired = verified;
-    const list = await gateway(paired.origin, "projects", {}, paired.key);
+    const list = await captureProjects(paired);
     projects.replaceChildren(new Option("Choose a project", ""));
     for (const project of list)
       projects.add(new Option(project.name, project.id));
@@ -794,7 +816,10 @@ async function load() {
     projects.disabled = false;
     byId("submit").disabled = !preferred;
     byId("retry").hidden = true;
-    status.textContent = "Connected";
+    status.textContent = paired.expired
+      ? "Connect to VERA to send your saves."
+      : "Connected";
+    if (paired.expired) byId("settings").textContent = "Connect…";
     projects.focus();
     syncYouTubeSubmit();
     void prefillYouTubeReason(preferred);
@@ -981,11 +1006,10 @@ byId("save").onsubmit = async (event) => {
       body = { ...body, requestId: intentRequestIds.get(intent) };
       persistForm();
     }
-    const receipt = await gateway(
-      paired.origin,
-      "projects/" +
-        encodeURIComponent(projectId) +
-        (draft.kind === "pdf" ? "/pdf" : "/captures"),
+    const receipt = await saves.submit(
+      paired,
+      projectId,
+      projectName,
       draft.kind === "pdf"
         ? {
             url: body.url,
@@ -993,8 +1017,46 @@ byId("save").onsubmit = async (event) => {
             ...(body.topics?.length ? { topics: body.topics } : {}),
           }
         : body,
-      paired.key,
+      draft.kind,
     );
+    if (receipt.queued) {
+      await rememberProject(paired, projectId);
+      // The durable request owns the capture now, not this window. The same
+      // ordinary finish is used when VERA simply cannot be reached.
+      const action =
+        draft.kind === "youtube"
+          ? body.youtubeDetails.kind === "moment"
+            ? "Moment saved"
+            : "Video saved"
+          : "Saved";
+      status.textContent =
+        draft.kind === "youtube"
+          ? action + " in " + projectName + "."
+          : "Saved to " + projectName + ".";
+      if (receipt.problem === "connection")
+        status.textContent = "Connect to VERA to send your saved capture.";
+      else if (receipt.problem === "project")
+        status.textContent =
+          "This project is no longer open to you. Choose another in Settings.";
+      else if (receipt.problem)
+        status.textContent = "Your save is kept. Open Settings to review it.";
+      const needsAction = Boolean(receipt.problem);
+      complete = true;
+      await releaseCapture();
+      byId("cancel").textContent = "Close";
+      byId("settings").hidden = !needsAction;
+      if (receipt.problem === "connection")
+        byId("settings").textContent = "Connect…";
+      byId("cancel").focus();
+      if (wholePage)
+        wholePage.attach({ ...paired, projectId, captureId: body.requestId });
+      if (!needsAction) {
+        if (wholePage) wholePage.whenSaved(() => window.close());
+        else setTimeout(() => window.close(), 900);
+      }
+      draft = undefined;
+      return;
+    }
     await rememberProject(paired, projectId);
     if (!receipt.missingPictures?.length) await releaseCapture();
     const reused = receipt.sourceDisposition === "reused";
