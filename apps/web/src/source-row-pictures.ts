@@ -1,6 +1,8 @@
 import {
   AudioSpeechTranscriptSchema,
   StillAssetManifestSchema,
+  PdfPreparationStatusSchema,
+  type PdfPreparationStatus,
   type LibrarySource,
   type StillAssetManifest,
 } from "@research-video/contracts";
@@ -18,7 +20,7 @@ import { verifyStillReceipt } from "./still-workspace-values.ts";
 export type SourceRowMediaTarget = {
   projectId: string;
   sourceId: string;
-  kind: "local-image" | "kept-image" | "speech";
+  kind: "local-image" | "kept-image" | "speech" | "pdf";
   originalUrl?: string;
 };
 
@@ -30,6 +32,7 @@ export function sourceRowMediaTarget(
   const scope = { projectId, sourceId: source.id };
   // Public YouTube posters do not use the authenticated media reader.
   if (source.kind === "youtube") return undefined;
+  if (source.kind === "pdf") return { ...scope, kind: "pdf" };
   if (source.kind === "image") {
     if ("localFile" in source.details && source.details.localFile)
       return { ...scope, kind: "local-image" };
@@ -76,6 +79,7 @@ export type SourceRowMedia = {
   picturePath?: string;
   pictureRevision?: string;
   transcriptReady?: boolean;
+  pdfPreparation?: PdfPreparationStatus;
 };
 
 function directOriginal(
@@ -107,6 +111,22 @@ export async function readSourceRowMedia(
   const id = encodeURIComponent(sourceId);
   if (kind === "local-image")
     return { picturePath: `${base}/local-files/${id}/thumbnail` };
+  if (kind === "pdf") {
+    const path = `${base}/pdfs/${id}`;
+    const status = await readResearch(
+      request,
+      path + "/preparation",
+      PdfPreparationStatusSchema,
+      { signal },
+    );
+    return {
+      pdfPreparation: status,
+      ...(status.thumbnailSha256 && {
+        picturePath: path + "/thumbnail",
+        pictureRevision: status.thumbnailSha256,
+      }),
+    };
+  }
   if (kind === "speech") {
     // The existing GET authorizes and binds the saved transcript to this
     // exact audio source. Reduce to a boolean; never retain the speech text.

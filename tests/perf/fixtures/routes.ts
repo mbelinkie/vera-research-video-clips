@@ -11,6 +11,7 @@ import {
   ProjectMemberSummarySchema,
   OwnHomeStateSchema,
   OwnProjectMembershipSchema,
+  PdfPreparationStatusSchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
   SourceReasonResponseSchema,
@@ -288,6 +289,25 @@ export function createRouteModel(
                 },
           );
         }
+      }
+      // A PDF row reads its page preparation; every fixture PDF is ready.
+      const pdf = /^\/pdfs\/([^/]+)\/preparation$/u.exec(resource);
+      if (pdf) {
+        const source = sources.get(pdf[1]!);
+        if (source?.kind !== "pdf") return blocked("Unknown PDF scope");
+        if (url.search) return blocked("Unexpected query");
+        return reply(
+          PdfPreparationStatusSchema.parse({
+            documentSha256: "a".repeat(64),
+            pages: [{ page: 1, state: "ready-text", label: null }],
+            ready: 1,
+            skipped: 0,
+            failed: 0,
+            open: true,
+            stalled: false,
+            thumbnailSha256: null,
+          }),
+        );
       }
       // Sources rows read processing state from the worklist; every fixture
       // source is already processed, so the list is empty.

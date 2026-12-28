@@ -289,6 +289,8 @@ import {
   languagesEquivalent,
   normalizeUserHandle,
   DiscordIdentityObservationSchema,
+  OwnSignInMethodsSchema,
+  type OwnSignInMethods,
   type DiscordIdentityObservation,
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
@@ -1704,6 +1706,38 @@ export class SharedProjectCatalog {
        WHERE discord_id = $1 AND user_id = $2 AND observed_at < $4`,
       [discordId, userId, observation.username, observation.observedAt],
     );
+  }
+
+  /** Presentation only: derive methods from the canonical, currently admitted
+   * account, never from a provider token, name, or email observation. */
+  async readOwnSignInMethods(
+    actor: AuthenticatedActor,
+    generation: number,
+    sessionKeyDigest: string,
+  ): Promise<OwnSignInMethods | undefined> {
+    if (
+      !/^[0-9a-f]{64}$/u.test(sessionKeyDigest) ||
+      !Number.isSafeInteger(generation) ||
+      generation < 0
+    )
+      return undefined;
+    const result = await this.database.query<DbRow>(
+      `SELECT u.external_subject, d.username FROM users u
+       LEFT JOIN discord_account_identities d ON d.user_id = u.id
+         AND NOT EXISTS (SELECT 1 FROM users conflict
+           WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)
+       WHERE u.id = $1 AND u.external_subject = $2
+         AND u.admission_generation = $3 AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $4)
+         AND (u.external_subject LIKE 'cognito:%' OR u.external_subject = CONCAT('discord:', d.discord_id))`,
+      [actor.userId, actor.externalSubject, generation, sessionKeyDigest],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return OwnSignInMethodsSchema.parse({
+      emailPassword: String(row.external_subject).startsWith("cognito:"),
+      discordUsername: row.username ?? null,
+    });
   }
 
   /** Check on every Discord session admission, before and after refresh. */
@@ -8998,6 +9032,7 @@ export class SharedProjectCatalog {
   async listProjectMembers(
     actor: AuthenticatedActor,
     projectId: string,
+    includeDiscordContact = false,
   ): Promise<ProjectMemberRosterEntry[]> {
     // Bind the roster and contact disclosure to the same live membership query.
     const result = await this.database.query<DbRow>(
@@ -9006,11 +9041,21 @@ export class SharedProjectCatalog {
               COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name,
               requester.role AS requester_role,
               CASE WHEN requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
+              ${includeDiscordContact ? ", CASE WHEN requester.role IN ('owner','administrator') THEN d.username ELSE NULL END AS discord_username" : ""}
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = $3
        JOIN users account ON account.id = requester.user_id AND account.external_subject = $4 AND NOT account.admission_disabled
        LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id AND e.observed_at > $2
+       ${
+         includeDiscordContact
+           ? `LEFT JOIN discord_account_identities d ON d.user_id = pm.user_id
+         AND NOT u.admission_disabled AND NOT u.profile_pending
+         AND (u.external_subject LIKE 'cognito:%' OR u.external_subject = CONCAT('discord:', d.discord_id))
+         AND NOT EXISTS (SELECT 1 FROM users conflict
+           WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)`
+           : ""
+       }
        WHERE pm.project_id = $1
        ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'administrator' THEN 1 ELSE 2 END,
                 u.normalized_handle, u.id`,
@@ -9030,7 +9075,12 @@ export class SharedProjectCatalog {
         // Only Producers receive contact details; other roles get no key at all.
         ...(row.requester_role === "owner" ||
         row.requester_role === "administrator"
-          ? { verifiedEmail: row.email ? String(row.email) : null }
+          ? {
+              verifiedEmail: row.email ? String(row.email) : null,
+              ...(includeDiscordContact && !row.email && row.discord_username
+                ? { discordUsername: String(row.discord_username) }
+                : {}),
+            }
           : {}),
       }),
     );
