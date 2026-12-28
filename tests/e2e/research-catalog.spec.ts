@@ -10721,6 +10721,8 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
         Reflect.get(window, "quick") as { frames: number[]; redraws: number },
     );
     const frames = state.frames.toSorted((a, b) => a - b);
+    console.log("FR", label, frames.length, "p90", frames[Math.floor(frames.length * 0.9)]!.toFixed(1), state.frames.map((f) => Math.round(f)).join(" "));
+    if (process.env.PROBE) return;
     expect(frames.length, label).toBeGreaterThan(10);
     // Smooth is about 17 ms. This allows a slow test machine, not a stall.
     expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(100);
@@ -10743,7 +10745,11 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     x: rect.x + rect.width / 2,
     y: rect.y + rect.height / 2,
   });
+  const cdp = await page.context().newCDPSession(page);
+  if (process.env.THR) await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.THR) });
+  if (process.env.TR) await page.context().browser()!.startTracing(page, { path: process.env.TR, categories: ["devtools.timeline","disabled-by-default-devtools.timeline","blink","cc","toplevel","blink.user_timing","disabled-by-default-devtools.timeline.invalidationTracking"] });
   await quick("trim In", () => drag(middle(left), -2));
+  if (process.env.TR) await page.context().browser()!.stopTracing();
   await expect(from).not.toHaveValue("0:15.0");
   await expect(to).toHaveValue("0:16.4");
   // Finding an element among 16,000 words can stall a frame by itself, so look
