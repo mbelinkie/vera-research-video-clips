@@ -1709,7 +1709,8 @@ export class SharedProjectCatalog {
   }
 
   /** Presentation only: derive methods from the canonical, currently admitted
-   * account, never from a provider token, name, or email observation. */
+   * account, never from a provider token or name. A fresh verified email
+   * is presentation only, not a condition of admission. */
   async readOwnSignInMethods(
     actor: AuthenticatedActor,
     generation: number,
@@ -1722,21 +1723,32 @@ export class SharedProjectCatalog {
     )
       return undefined;
     const result = await this.database.query<DbRow>(
-      `SELECT u.external_subject, d.username FROM users u
+      `SELECT u.external_subject, d.username, e.email AS own_verified_email FROM users u
        LEFT JOIN discord_account_identities d ON d.user_id = u.id
          AND NOT EXISTS (SELECT 1 FROM users conflict
            WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)
+       LEFT JOIN verified_member_emails e ON e.user_id = u.id
+         AND u.external_subject LIKE 'cognito:%' AND e.observed_at > $5
        WHERE u.id = $1 AND u.external_subject = $2
          AND u.admission_generation = $3 AND NOT u.admission_disabled AND NOT u.profile_pending
          AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $4)
          AND (u.external_subject LIKE 'cognito:%' OR u.external_subject = CONCAT('discord:', d.discord_id))`,
-      [actor.userId, actor.externalSubject, generation, sessionKeyDigest],
+      [
+        actor.userId,
+        actor.externalSubject,
+        generation,
+        sessionKeyDigest,
+        this.memberEmailCutoff(),
+      ],
     );
     const row = result.rows[0];
     if (!row) return undefined;
     return OwnSignInMethodsSchema.parse({
       emailPassword: String(row.external_subject).startsWith("cognito:"),
       discordUsername: row.username ?? null,
+      ...(row.own_verified_email == null
+        ? {}
+        : { verifiedEmail: row.own_verified_email }),
     });
   }
 

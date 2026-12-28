@@ -75,7 +75,23 @@ describe("account state and admission generation", () => {
     ).toMatchObject({
       ownSignInMethods: { emailPassword: false, discordUsername: "new.name" },
     });
+    const withEmail = {
+      emailPassword: true,
+      discordUsername: "new.name",
+      verifiedEmail: "alice@example.test",
+    };
+    expect(
+      BrowserSessionSchema.parse({ ...base, ownSignInMethods: withEmail }),
+    ).toMatchObject({ ownSignInMethods: withEmail });
+    const legacy = { emailPassword: true, discordUsername: null };
+    expect(
+      BrowserSessionSchema.parse({ ...base, ownSignInMethods: legacy }),
+    ).toMatchObject({ ownSignInMethods: legacy });
     for (const methods of [
+      { ...withEmail, verifiedEmail: "invalid" },
+      { ...withEmail, verifiedEmail: null },
+      { ...withEmail, emailPassword: false },
+      { ...withEmail, otherEmail: "bob@example.test" },
       { emailPassword: false, discordUsername: null },
       { emailPassword: true, discordUsername: " bad " },
       { emailPassword: true, discordUsername: "new.name", discordId: "123" },
