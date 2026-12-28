@@ -8,6 +8,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { AuthorizationError } from "@research-video/auth";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
@@ -893,53 +894,133 @@ describe("cloud API", () => {
 
       const secret = "synthetic shared front-door secret";
       const privateExports = join(root, "authoring-exports");
+      await catalog.createProject(outsider, { name: "Other project" });
+      const editor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:range-editor",
+      };
+      await catalog.registerUser(editor, "Second editor", "range_http_editor");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        editor.userId,
+        "editor",
+      );
+      let signalStarted!: () => void;
+      let releaseAcquisition!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        releaseAcquisition = resolve;
+      });
+      const acquireAuthorizedVideo = vi.fn(
+        async (
+          input: Parameters<typeof media.acquirer.acquireAuthorizedVideo>[0],
+        ) => {
+          signalStarted();
+          await released;
+          return media.acquirer.acquireAuthorizedVideo(input);
+        },
+      );
+      let proofTime = Date.now();
       privateResearch = createAuthoringResearchApi({
         catalog,
         database: asCloudDatabase(database),
         secret,
-        cutMedia: { ...media, exportDirectory: privateExports },
+        cutMedia: {
+          ...media,
+          exportDirectory: privateExports,
+          acquirer: { acquireAuthorizedVideo },
+        },
+        now: () => proofTime,
       });
       const privateUrl = await privateResearch.listen({
         host: "127.0.0.1",
         port: 0,
       });
-      const body = JSON.stringify({
-        personId: owner.userId,
-        admissionGeneration: "0",
-        issuedAt: Date.now(),
-      });
-      const proof = createHmac("sha256", secret)
-        .update("vera-authoring-research/v1\n")
-        .update(body)
-        .digest("base64url");
-      const exchange = await fetch(
-        privateUrl + "/internal/authoring/v1/credential",
+      const mint = async (person: typeof owner) => {
+        const body = JSON.stringify({
+          personId: person.userId,
+          admissionGeneration: "0",
+          issuedAt: ++proofTime,
+        });
+        const proof = createHmac("sha256", secret)
+          .update("vera-authoring-research/v1\n")
+          .update(body)
+          .digest("base64url");
+        const exchange = await fetch(
+          privateUrl + "/internal/authoring/v1/credential",
+          {
+            method: "POST",
+            body,
+            headers: {
+              "content-type": "application/json",
+              "x-vera-authoring-proof": proof,
+            },
+          },
+        );
+        expect(exchange.status, await exchange.text()).toBe(204);
+        return `Bearer ${exchange.headers.get("x-vera-research-credential")}`;
+      };
+      const authorization = await mint(owner);
+      const editorAuthorization = await mint(editor);
+      const outsiderAuthorization = await mint(outsider);
+      const workspaceVideo = await catalog.addVideo(
+        owner,
+        project.id,
         {
-          method: "POST",
-          body,
-          headers: {
-            "content-type": "application/json",
-            "x-vera-authoring-proof": proof,
+          youtubeVideoId: "English0001",
+          canonicalUrl: "https://www.youtube.com/watch?v=English0001",
+          title: "English with original artifact",
+          sourceLanguage: "en-US",
+        },
+        { automaticLocalProcessing: false },
+      );
+      const workspaceEnglish = {
+        ...transcript,
+        track: { ...transcript.track, videoId: workspaceVideo.youtubeVideoId },
+      };
+      await publishReadFixture(
+        catalog,
+        store,
+        owner,
+        project.id,
+        workspaceVideo.id,
+        workspaceEnglish,
+        "en-US",
+        {
+          ...workspaceEnglish,
+          track: {
+            ...workspaceEnglish.track,
+            id: randomUUID(),
+            kind: "original",
           },
         },
       );
-      expect(exchange.status, await exchange.text()).toBe(204);
-      const authorization = `Bearer ${exchange.headers.get("x-vera-research-credential")}`;
       const workspace = await fetch(
-        `${privateUrl}/api/projects/${project.id}/videos/${projectVideo.id}/transcript?preferredLanguage=en`,
+        `${privateUrl}/api/projects/${project.id}/videos/${workspaceVideo.id}/transcript?preferredLanguage=en`,
         { headers: { authorization } },
       );
       expect(workspace.status, await workspace.clone().text()).toBe(200);
       expect(await workspace.json()).toMatchObject({
         projectId: project.id,
-        catalogVideoId: projectVideo.id,
+        catalogVideoId: workspaceVideo.id,
         catalogState: "active_verified",
-        english: { track: { id: transcript.track.id } },
+        english: workspaceEnglish,
+        original: workspaceEnglish,
       });
-      const authoringCut = (expectedClipVersion: number) =>
+      const authoringCut = (
+        expectedClipVersion: number,
+        bearer = authorization,
+      ) =>
         fetch(privateUrl + clipsPath + "/cut", {
           method: "POST",
-          headers: { authorization, "content-type": "application/json" },
+          headers: {
+            authorization: bearer,
+            "content-type": "application/json",
+          },
           body: JSON.stringify({
             clipIds: [revised.id],
             expectedClipVersion,
@@ -947,9 +1028,37 @@ describe("cloud API", () => {
           }),
         });
       expect((await authoringCut(first.version)).status).toBe(422);
-      const exact = await authoringCut(revised.version);
+      const firstCut = authoringCut(revised.version);
+      let secondCut: Promise<Response>;
+      try {
+        await Promise.race([
+          started,
+          firstCut.then(async (response) => {
+            throw new Error(
+              `Cut completed before acquisition: ${response.status} ${await response.clone().text()}`,
+            );
+          }),
+        ]);
+        secondCut = authoringCut(revised.version, editorAuthorization);
+        expect(
+          (await authoringCut(revised.version, outsiderAuthorization)).status,
+        ).toBe(403);
+        expect(
+          await Promise.race([
+            secondCut.then(() => "completed"),
+            delay(150, "cutting"),
+          ]),
+        ).toBe("cutting");
+      } finally {
+        releaseAcquisition();
+      }
+      const [exact, joined] = await Promise.all([firstCut, secondCut]);
       expect(exact.status, await exact.clone().text()).toBe(200);
-      expect(await exact.json()).toMatchObject({
+      expect(joined.status, await joined.clone().text()).toBe(200);
+      const result = await exact.json();
+      expect(await joined.json()).toEqual(result);
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
         clips: [
           {
             clipId: revised.id,

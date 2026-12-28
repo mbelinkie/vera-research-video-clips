@@ -6,6 +6,7 @@ import {
 } from "@research-video/catalog";
 import type { AppConfig } from "@research-video/config";
 import {
+  languagesEquivalent,
   TranscriptWorkspaceResponseSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -31,6 +32,7 @@ const transcriptPath = `${project}/videos/:videoId/transcript`;
 const pageRevision = `${project}/pages/:pageId/revisions/:revision`;
 const savedPage = `${project}/saved-pages/:savedPageId`;
 const picture = `${project}/library-reference-pictures/:ownerKind/:ownerId`;
+const pictureAsset = `${picture}/:role`;
 // Matched route templates, not path prefixes. Mirrors the read-only client
 // in Script to Timeline #2215, including its exact Page and picture reads.
 const reads = new Set([
@@ -48,7 +50,7 @@ const reads = new Set([
   `${project}/sources/:sourceId/extension-captures`,
   `${project}/extension-captures/:captureId/assets/:role`,
   picture,
-  `${picture}/:role`,
+  pictureAsset,
   `${project}/sources/:sourceId/page`,
   pageRevision,
   `${pageRevision}/raster`,
@@ -139,6 +141,7 @@ export function createAuthoringResearchApi({
   const startedAt = now();
   const usedProofs = new Map<string, number>();
   const credentials = new Map<string, Credential>();
+  const pendingCuts = new Map<string, ReturnType<typeof cutLoggedClips>>();
   const refused = () =>
     new AuthenticationError("Research credential was refused.");
 
@@ -191,6 +194,9 @@ export function createAuthoringResearchApi({
           (route !== `${project}/extension-captures/:captureId/assets/:role` ||
             role === "top") &&
           (route !== `${project}/stills/:itemId/assets/:role` ||
+            role === "thumbnail") &&
+          (route !== pictureAsset ||
+            role === "original" ||
             role === "thumbnail"))
       ) {
         // Refuse unauthenticated callers before reading a body or taking a lease.
@@ -274,7 +280,7 @@ export function createAuthoringResearchApi({
       bearer(request.headers.authorization),
       projectId,
     );
-    const { youtubeVideoId, tracks } = await activeTracks(
+    const { bundle, youtubeVideoId, tracks } = await activeTracks(
       catalog,
       actor,
       projectId,
@@ -289,7 +295,9 @@ export function createAuthoringResearchApi({
         transcriptVersionId: tracks.transcriptVersionId,
         source: "shared-store",
         catalogState: "active_verified",
-        original: tracks.original,
+        original: languagesEquivalent(bundle.manifest.sourceLanguage, "en")
+          ? tracks.english
+          : tracks.original,
         english: tracks.english,
         preferred: {
           state: "ready",
@@ -310,8 +318,22 @@ export function createAuthoringResearchApi({
     );
     const body = ExactCut.parse(request.body);
     if (!cutMedia) throw new ClipSourceDisabledError();
+    const key = `${projectId}/${body.clipIds[0]}/${body.expectedClipVersion}`;
     try {
-      const clips = await cutLoggedClips(
+      const pending = pendingCuts.get(key);
+      if (pending) {
+        const clip = await catalog.getClipCandidate(
+          actor,
+          projectId,
+          body.clipIds[0],
+        );
+        if (clip.version !== body.expectedClipVersion)
+          throw new Error(
+            "Research catalog no longer matches the expected clip revision.",
+          );
+        return { clips: await pending };
+      }
+      const cut = cutLoggedClips(
         { projectId, ...body, authorization: request.headers.authorization! },
         {
           ...cutMedia,
@@ -351,8 +373,11 @@ export function createAuthoringResearchApi({
             },
           },
         },
-      );
-      return { clips };
+      ).finally(() => {
+        pendingCuts.delete(key);
+      });
+      pendingCuts.set(key, cut);
+      return { clips: await cut };
     } catch (error) {
       if (error instanceof Error && "statusCode" in error) throw error;
       throw Object.assign(new Error(safeClipCutMessage(error)), {

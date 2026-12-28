@@ -1,12 +1,17 @@
 import { PGlite } from "@electric-sql/pglite";
 import { createHmac, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
+import { prepareStill } from "@research-video/media/still-images";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import sharp from "sharp";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCloudApi } from "./app.ts";
 import { createAuthoringResearchApi } from "./authoring-research.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
+import { MemorySessionStore, SESSION_COOKIE } from "./browser-auth/sessions.ts";
+import type { IdentityProvider } from "./browser-auth/provider.ts";
 
 const secret = "synthetic-front-door-secret-for-authoring-research";
 const credentialPath = "/internal/authoring/v1/credential";
@@ -18,7 +23,10 @@ const sign = (body: string, key = secret) =>
     .digest("base64url");
 
 describe("private Research access for Authoring", () => {
-  const alice = { userId: randomUUID(), externalSubject: "fixture:alice" };
+  const alice = {
+    userId: randomUUID(),
+    externalSubject: "cognito:fixture#alice",
+  };
   const bob = { userId: randomUUID(), externalSubject: "fixture:bob" };
   let database: ReturnType<typeof asCloudDatabase>;
   let catalog: SharedProjectCatalog;
@@ -27,6 +35,7 @@ describe("private Research access for Authoring", () => {
   let origin: string;
   let aliceProject: string;
   let bobProject: string;
+  let browserCookie: string;
   let now = Date.now();
 
   beforeAll(async () => {
@@ -52,25 +61,35 @@ describe("private Research access for Authoring", () => {
     });
     origin = await app.listen({ host: "127.0.0.1", port: 0 });
     expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:/u);
+    const provider: IdentityProvider = {
+      authorizeUrl: () => {
+        throw new Error("Unexpected sign-in");
+      },
+      exchange: async () => {
+        throw new Error("Unexpected token exchange");
+      },
+      refresh: async () => {
+        throw new Error("Unexpected token refresh");
+      },
+      revoke: async () => {
+        throw new Error("Unexpected sign-out");
+      },
+      logoutUrl: () => "https://research.example/",
+    };
+    const sessions = new MemorySessionStore(provider, () => now);
+    const { id } = sessions.create({
+      subject: alice.externalSubject,
+      accessToken: "synthetic-access-token",
+      refreshToken: "synthetic-refresh-token",
+      expiresAtMs: now + 300_000,
+    });
+    browserCookie = `${SESSION_COOKIE}=${id}`;
     const auth = createBrowserAuth({
       publicOrigin: "https://research.example",
       trustedProxyPeers: [],
       catalog,
-      provider: {
-        authorizeUrl: () => {
-          throw new Error("Unexpected sign-in");
-        },
-        exchange: async () => {
-          throw new Error("Unexpected token exchange");
-        },
-        refresh: async () => {
-          throw new Error("Unexpected token refresh");
-        },
-        revoke: async () => {
-          throw new Error("Unexpected sign-out");
-        },
-        logoutUrl: () => "https://research.example/",
-      },
+      provider,
+      sessions,
     });
     browser = createCloudApi({
       catalog,
@@ -138,10 +157,6 @@ describe("private Research access for Authoring", () => {
       await restarted.close();
     }
     expect(
-      (await exchange(JSON.stringify(claims({ issuedAt: now - 5_001 }))))
-        .status,
-    ).toBe(401);
-    expect(
       (await exchange(JSON.stringify(claims({ issuedAt: now + 5_002 }))))
         .status,
     ).toBe(401);
@@ -149,6 +164,14 @@ describe("private Research access for Authoring", () => {
       (await exchange(JSON.stringify(claims({ admissionGeneration: 0 }))))
         .status,
     ).toBe(401);
+  });
+
+  it("accepts an unused post-start proof at 5,000 ms and refuses one at 5,001 ms", async () => {
+    const stale = JSON.stringify(claims());
+    const lastValid = JSON.stringify(claims());
+    now += 5_000;
+    expect((await exchange(lastValid)).status).toBe(204);
+    expect((await exchange(stale)).status).toBe(401);
   });
 
   it("scopes reads to the person's own current projects and expires the bearer", async () => {
@@ -162,21 +185,118 @@ describe("private Research access for Authoring", () => {
       200,
     );
     expect((await get(`/api/projects/${bobProject}/members`)).status).toBe(403);
-    const publicRead = await browser.inject({
-      url: "/cloud-api/api/projects",
-      headers: { host: "research.example", authorization },
-    });
-    expect(publicRead.statusCode).toBe(401);
-    const publicExchange = await browser.inject({
-      method: "POST",
-      url: credentialPath,
-      headers: { host: "research.example" },
-      payload: claims(),
-    });
-    expect(publicExchange.statusCode).toBe(404);
     now += 30_000;
     expect((await get("/api/projects")).status).toBe(401);
   });
+
+  it("refuses a private bearer even when presented with a valid signed-in cookie on the public API", async () => {
+    const authorization = await mint();
+    const headers = { host: "research.example", cookie: browserCookie };
+    const url = "/cloud-api/api/projects";
+    const signedIn = await browser.inject({ url, headers });
+    expect(signedIn.statusCode, signedIn.body).toBe(200);
+    expect(signedIn.json()).toMatchObject([{ id: aliceProject }]);
+    expect(
+      (await browser.inject({ url, headers: { ...headers, authorization } }))
+        .statusCode,
+    ).toBe(401);
+    const publicExchange = await browser.inject({
+      method: "POST",
+      url: credentialPath,
+      headers,
+      payload: claims(),
+    });
+    expect(publicExchange.statusCode).toBe(404);
+  });
+
+  it("allows the original and thumbnail of a saved reference picture but refuses its display asset", async () => {
+    const source = await catalog.library.createSource(alice, aliceProject, {
+      kind: "offline",
+      bibliography: {
+        title: { value: "Reference fixture", state: "confirmed" },
+      },
+      details: { subtype: "book" },
+    });
+    const png = await sharp({
+      create: { width: 6, height: 4, channels: 4, background: "#e0bcd9" },
+    })
+      .png()
+      .toBuffer();
+    await catalog.library.putReferencePicture(
+      alice,
+      aliceProject,
+      "source",
+      source.id,
+      null,
+      await prepareStill(png),
+    );
+    const path = `/api/projects/${aliceProject}/library-reference-pictures/source/${source.id}`;
+    const headers = { authorization: await mint() };
+    for (const role of ["original", "thumbnail"]) {
+      const response = await fetch(`${origin}${path}/${role}`, { headers });
+      expect(response.status).toBe(200);
+      expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    }
+    expect((await fetch(`${origin}${path}/display`, { headers })).status).toBe(
+      404,
+    );
+  });
+
+  it.skipIf(!process.env.VERA_AUTHORING_CHECKOUT)(
+    "serves two parallel reads by the real Authoring client started in one clock tick",
+    async () => {
+      const { createSharedResearchAccess } = await import(
+        /* @vite-ignore */ resolve(
+          process.env.VERA_AUTHORING_CHECKOUT!,
+          "packages/project-service-host/src/shared-research.ts",
+        )
+      );
+      // Resolve both admission lookups in the same turn. The HTTP listener still
+      // checks admission against the real catalog for the two proof exchanges.
+      const pool = {
+        connect: async () => ({
+          query: async () => ({ rows: [{ generation: "0" }] }),
+        }),
+      };
+      const client = await createSharedResearchAccess(
+        pool,
+        origin,
+        secret,
+      ).researchFor({
+        principalKind: "user",
+        principalId: alice.userId,
+      });
+      const firstTick = ++now;
+      const issuedAt: number[] = [];
+      const realFetch = globalThis.fetch;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((input, init) => {
+          if (input === origin + credentialPath) {
+            issuedAt.push(JSON.parse(String(init?.body)).issuedAt);
+            // Let both lookups finish before allowing the next wall-clock tick.
+            if (issuedAt.length === 1)
+              setImmediate(() => {
+                now = firstTick + 1;
+              });
+          }
+          return realFetch(input, init);
+        });
+      try {
+        const [projects, members] = await Promise.all([
+          client.projects(),
+          client.members(aliceProject),
+        ]);
+        expect(projects).toMatchObject([{ id: aliceProject }]);
+        expect(members).toHaveLength(1);
+        expect(issuedAt).toEqual([firstTick, firstTick + 1]);
+      } finally {
+        clock.mockRestore();
+        fetch.mockRestore();
+      }
+    },
+  );
 
   it("rechecks membership, removal and a new bigint admission on every request", async () => {
     const authorization = await mint();
