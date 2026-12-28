@@ -98,7 +98,7 @@ async function runConfirmation(
   let captureIndex = 0;
   let lookupIndex = 0;
   const gateway = vi.fn(
-    async (_origin: string, path: string, body: unknown) => {
+    async (_origin: string, path: string, body: unknown, _key?: string) => {
       if (path === "projects")
         return (
           options.projects ?? [
@@ -196,7 +196,7 @@ async function runConfirmation(
       verifiedConnection: async () => currentPairing,
       captureConnection: async () => currentPairing,
       captureProjects: async () =>
-        gateway(currentPairing.origin, "projects", {}),
+        gateway(currentPairing.origin, "projects", {}, currentPairing.key),
       isTemporary: (error: { temporary?: boolean }) =>
         error?.temporary === true,
       saves: {
@@ -213,6 +213,7 @@ async function runConfirmation(
               encodeURIComponent(projectId) +
               (kind === "pdf" ? "/pdf" : "/captures"),
             body,
+            paired.key,
           ),
       },
       captureBinding: async () => options.accountBinding ?? null,
