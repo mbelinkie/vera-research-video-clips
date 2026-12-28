@@ -21,6 +21,7 @@ import {
 import {
   CreateItemRequestSchema,
   LibraryItemSchema,
+  LibrarySourceSchema,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -33,6 +34,7 @@ import {
   projectPath,
   ResearchRequestError,
   verifyItem,
+  verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
