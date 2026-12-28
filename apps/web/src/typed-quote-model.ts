@@ -230,3 +230,16 @@ export function verifyTypedQuoteUpdate(
     );
   return saved;
 }
+
+export function emptyOfflineDraft(): OfflineSourceDraft {
+  return {
+    subtype: "print_article",
+    title: "",
+    authors: "",
+    publication: "",
+    publisher: "",
+    date: "",
+    url: "",
+    notes: "",
+  };
+}
