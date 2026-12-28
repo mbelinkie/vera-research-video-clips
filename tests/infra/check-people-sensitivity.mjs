@@ -218,6 +218,14 @@ const publicChecks = [
     "bounds public pair creation even after consumption, with a global cap and shared fallback",
   ],
   [
+    "signed-out requests bounded by network",
+    "apps/cloud-api/src/front-door/adapter.ts",
+    "if (shared && !known && publicClientKey)",
+    "if (false && shared && !known && publicClientKey)",
+    "apps/cloud-api/src/front-door/adapter.test.ts",
+    "shares the same small allowance across signed-out requests from one network",
+  ],
+  [
     "tunnel private route denial",
     "scripts/pilot-host/tunnel.ts",
     "path: ^/(cloud-api/)?__(maintenance|operator)(/|$)",
