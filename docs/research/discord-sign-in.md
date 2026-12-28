@@ -169,10 +169,11 @@ determines which methods appear in Your settings. Connect Discord starts
 the existing authenticated CSRF POST and accepts only the HTTPS Discord
 authorization endpoint; the callback's URL marker alone cannot establish
 a connection. No unlink operation is exposed. The method projection returns the admitted
-canonical Cognito account's own verified email when a fresh observation is
-available (#1129), including when that account signs in through linked Discord.
-Your settings shows it beneath Email and password; missing, null or stale
-addresses leave no extra line and do not change the available sign-in methods.
+canonical Cognito account's own last verified email when available (#1129),
+including when that account signs in through linked Discord. The 24-hour
+member-email freshness limit does not apply to this own-account display.
+Your settings shows it beneath Email and password; missing or null addresses
+leave no extra line and do not change the available sign-in methods.
 No address is projected for standalone Discord accounts. Discord still requests
 only identify scope, and no email is required to use VERA.
 

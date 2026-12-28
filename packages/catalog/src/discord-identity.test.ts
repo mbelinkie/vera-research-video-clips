@@ -300,7 +300,7 @@ describe("canonical Discord identity", () => {
     ).rejects.toThrow("Discord identity ownership cannot change");
   });
 
-  it("projects only the canonical account's fresh verified email", async () => {
+  it("projects only the canonical account's verified email even after 24 hours", async () => {
     const { db, catalog } = await fixture();
     const alice = actor("cognito:alice");
     const bob = actor("cognito:bob");
@@ -345,11 +345,13 @@ describe("canonical Discord identity", () => {
     );
     await db.query(
       "UPDATE verified_member_emails SET observed_at=$2 WHERE user_id=$1",
-      [bob.userId, "2000-01-01T00:00:00.000Z"],
+      [bob.userId, "2026-12-24T12:00:00.000Z"],
     );
-    expect(await catalog.readOwnSignInMethods(bob, 0, digest)).toEqual(
-      withoutEmail,
-    );
+    expect(await catalog.readOwnSignInMethods(bob, 0, digest)).toEqual({
+      emailPassword: true,
+      discordUsername: null,
+      verifiedEmail: "bob@example.test",
+    });
     const standalone = await approved(db, "987");
     await catalog.resolveDiscordIdentity(observation("987"), 0);
     await db.query(
