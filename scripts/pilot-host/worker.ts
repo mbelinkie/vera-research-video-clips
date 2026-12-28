@@ -217,7 +217,7 @@ export async function runPilotWorker(
   config: Config,
   subject: string | undefined,
   home: string,
-  ready: () => Promise<boolean>,
+  ready: (onFetchFailure: (error: unknown) => void) => Promise<boolean>,
   sharedInfrastructure?: SharedResearchInfrastructure,
 ) {
   const identity = pilotProducerSubject(config, subject);
@@ -241,6 +241,12 @@ export async function runPilotWorker(
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   const failureLog = createWorkerFailureLog();
+  const reportPollFailure = (error: unknown) =>
+    failureLog.report(error, {
+      // A poll fails before we have audio or a claimed job.
+      stage: "getting the audio",
+      stopped: shutdown.signal.aborted,
+    });
   let terminal = false;
   try {
     if (pool) await assertStandalonePilotCatalog(pool);
@@ -324,7 +330,8 @@ export async function runPilotWorker(
     const worker = new ClaimingTranscriptionWorker(
       {
         ...adapter,
-        claim: async () => ((await ready()) ? adapter.claim() : undefined),
+        claim: async () =>
+          (await ready(reportPollFailure)) ? adapter.claim() : undefined,
       },
       async (job, context) => {
         await checkPilotTools(config);
@@ -354,7 +361,8 @@ export async function runPilotWorker(
         new ClaimingWordTimingWorker({
           controlPlane: {
             ...timing,
-            claim: async () => ((await ready()) ? timing.claim() : undefined),
+            claim: async () =>
+              (await ready(reportPollFailure)) ? timing.claim() : undefined,
           },
           media,
           alignment: async () => {
@@ -375,12 +383,7 @@ export async function runPilotWorker(
           concurrency: 1,
           idlePollMs: config.workerPollIntervalMs,
           errorBackoffMs: config.workerErrorBackoffMs,
-          onUnexpectedError: (error) =>
-            failureLog.report(error, {
-              // A poll fails before we have audio or a claimed job.
-              stage: "getting the audio",
-              stopped: shutdown.signal.aborted,
-            }),
+          onUnexpectedError: reportPollFailure,
         }).run(shutdown.signal),
       ),
     );

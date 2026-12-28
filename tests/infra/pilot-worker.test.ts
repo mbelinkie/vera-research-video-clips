@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { loadConfig } from "@research-video/config";
@@ -17,13 +17,102 @@ import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
 import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
+import * as maintenance from "../../packages/db-cloud/src/maintenance.ts";
+import { pilotApiIsOrigin } from "../../scripts/pilot-host/reachability.ts";
 import {
   createPilotWordTimingAdapter,
   createPilotWorkerAdapter,
   checkPilotTools,
   pilotProducerSubject,
   pilotWorkerDiskWrite,
+  runPilotWorker,
 } from "../../scripts/pilot-host/worker.ts";
+
+it.each(["readiness probe", "unexpected poll"] as const)(
+  "logs and flushes repeated %s failures from the running pilot worker",
+  async (source) => {
+    const root = await mkdtemp(join(tmpdir(), "vera-worker-poll-"));
+    const issuer = "https://issuer.example.test";
+    const subject = `cognito:${issuer}#${randomUUID()}`;
+    const config = {
+      ...loadConfig({}),
+      cognitoIssuer: issuer,
+      pilotObjectRoot: root,
+      workerPollIntervalMs: 11,
+      workerErrorBackoffMs: 23,
+    };
+    const existingListeners = process.listeners("SIGTERM");
+    const stopWorker = () =>
+      process
+        .listeners("SIGTERM")
+        .find((listener) => !existingListeners.includes(listener))?.("SIGTERM");
+    const error = new TypeError("Fixture fetch failed", {
+      cause: Object.assign(new Error("Fixture connection refused"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    vi.spyOn(maintenance, "assertStandalonePilotCatalog").mockResolvedValue();
+    const now = new Date().toISOString();
+    vi.spyOn(
+      SharedProjectCatalog.prototype,
+      "findUserByVerifiedSubject",
+    ).mockResolvedValue({
+      id: randomUUID(),
+      externalSubject: subject,
+      handle: "pilot_fixture",
+      displayName: "Pilot Fixture",
+      preferredLanguage: "en",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const claim = vi.spyOn(
+      SharedProjectCatalog.prototype,
+      "claimTranscriptionJob",
+    );
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const delay = vi.spyOn(globalThis, "setTimeout");
+    let polls = 0;
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValue(error);
+    try {
+      await runPilotWorker(config, subject, root, (reportFetchFailure) => {
+        if (++polls === 3) setImmediate(stopWorker);
+        if (source === "unexpected poll") throw error;
+        return pilotApiIsOrigin(
+          43114,
+          "https://research.example.test",
+          43211,
+          fetcher,
+          reportFetchFailure,
+        );
+      });
+      expect(polls).toBe(3);
+      expect(claim).not.toHaveBeenCalled();
+      const intervals = delay.mock.calls
+        .map(([, ms]) => ms)
+        .filter(
+          (ms) =>
+            ms === config.workerPollIntervalMs ||
+            ms === config.workerErrorBackoffMs,
+        );
+      const expectedInterval =
+        source === "readiness probe"
+          ? config.workerPollIntervalMs
+          : config.workerErrorBackoffMs;
+      expect(intervals).toEqual(Array(3).fill(expectedInterval));
+      const entry = {
+        time: expect.any(String),
+        stage: "getting the audio",
+        reason: "lost contact with Research",
+      };
+      expect(
+        write.mock.calls.map(([line]) => JSON.parse(String(line))),
+      ).toEqual([entry, { ...entry, repeated: 2 }]);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("requires the configured issuer, exact Producer UUID and local providers", async () => {
   const issuer =

@@ -791,12 +791,17 @@ const pilotPermission = (
     note,
   );
 
-async function exactOrigin(env: Record<string, string>) {
+async function exactOrigin(
+  env: Record<string, string>,
+  onFetchFailure?: (error: unknown) => void,
+) {
   const config = assertFriendFacing(childEnvFrom(env));
   return pilotApiIsOrigin(
     config.operatorPort,
     config.browserPublicOrigin!,
     config.cloudApiPort,
+    undefined,
+    onFetchFailure,
   );
 }
 
@@ -1525,7 +1530,7 @@ export async function main(argv: string[]): Promise<number> {
       // Speech tools inherit this, so the website stays responsive beside them.
       setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
-      const ready = async () => {
+      const ready = async (onFetchFailure: (error: unknown) => void) => {
         await assertNoPendingUpdate(settings.home);
         // In shared mode prepareStart has already matched release and folder.
         const release = isShared(loaded)
@@ -1539,7 +1544,7 @@ export async function main(argv: string[]): Promise<number> {
         return (
           !pending &&
           (await pilotPermission(settings.home, "worker")) === "allowed" &&
-          (await exactOrigin(env))
+          (await exactOrigin(env, onFetchFailure))
         );
       };
       const infrastructure = isShared(loaded)

@@ -1,5 +1,7 @@
 import { getSystemErrorMap } from "node:util";
 
+import { CatalogConflictError } from "@research-video/catalog";
+
 import { WorkerControlPlaneError } from "./worker.ts";
 
 export type WorkerFailureStage =
@@ -10,7 +12,7 @@ type FailureContext = {
   jobId?: string;
   attempt?: number;
   stopped?: boolean;
-  lostLease?: boolean;
+  heartbeatFailed?: boolean;
 };
 
 const networkCodes = new Set([
@@ -46,7 +48,7 @@ function reasonFor(error: unknown, context: FailureContext) {
   const errors = [error, error instanceof Error ? error.cause : undefined];
   const codes = errors.map(errorCode);
   const research =
-    context.lostLease ||
+    context.heartbeatFailed ||
     context.jobId === undefined ||
     context.stage === "saving the result";
   // pg can throw plain Errors for these transitions. Compare its fixed
@@ -59,24 +61,32 @@ function reasonFor(error: unknown, context: FailureContext) {
       (item) => item instanceof DOMException && item.name === "TimeoutError",
     ) ||
     codes.some((code) => typeof code === "string" && timeoutCodes.has(code)) ||
+    pgMessages.includes("Connection terminated due to connection timeout") ||
     pgMessages.includes("timeout exceeded when trying to connect") ||
     pgMessages.includes("timeout expired")
   )
     return "timed out";
   if (context.stopped) return "stopped on purpose";
   if (
-    context.lostLease ||
-    (research &&
-      (codes.some(
-        (code) =>
-          typeof code === "string" &&
-          (networkCodes.has(code) || /^08[A-Z0-9]{3}$/u.test(code)),
-      ) ||
-        pgMessages.includes("Connection terminated unexpectedly") ||
-        (error instanceof WorkerControlPlaneError &&
-          [502, 503, 504].includes(error.statusCode))))
+    research &&
+    (codes.some(
+      (code) =>
+        typeof code === "string" &&
+        (networkCodes.has(code) || /^08[A-Z0-9]{3}$/u.test(code)),
+    ) ||
+      pgMessages.includes("Connection terminated unexpectedly") ||
+      (error instanceof WorkerControlPlaneError &&
+        [502, 503, 504].includes(error.statusCode)))
   )
     return "lost contact with Research";
+  if (context.heartbeatFailed) {
+    if (
+      error instanceof CatalogConflictError ||
+      (error instanceof WorkerControlPlaneError && error.statusCode === 409)
+    )
+      return "stopped on purpose";
+    return "unknown";
+  }
   if (context.stage === "timing the words")
     return "timing tool refused or crashed";
   if (context.stage === "saving the result") return "saving was refused";
@@ -113,7 +123,7 @@ export function createWorkerFailureLog(
   };
   const repeats = new Map<
     string,
-    { entry: Entry; details: object; count: number }
+    { entry: Entry; details: object; count: number; attempts: Set<number> }
   >();
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -145,8 +155,14 @@ export function createWorkerFailureLog(
   function summarizeRepeats() {
     for (const [key, repeat] of repeats) {
       if (repeat.count > 0) {
-        emit(repeat.entry, { ...repeat.details, repeated: repeat.count });
+        emit(repeat.entry, {
+          ...repeat.details,
+          attempt: undefined,
+          ...(repeat.attempts.size ? { attempts: [...repeat.attempts] } : {}),
+          repeated: repeat.count,
+        });
         repeat.count = 0;
+        repeat.attempts.clear();
       } else {
         repeats.delete(key);
       }
@@ -159,19 +175,16 @@ export function createWorkerFailureLog(
     const reason = reasonFor(error, context);
     const entry: Entry = { stage, reason, jobId, attempt };
     const details = reason === "unknown" ? unknownDetails(error) : {};
-    // Keep claimed attempts traceable. Polling failures have no job and can
-    // repeat indefinitely, even across both lanes.
-    if (jobId === undefined) {
-      const key = `${stage}:${reason}`;
-      const previous = repeats.get(key);
-      if (previous) {
-        previous.count++;
-        return;
-      }
-      repeats.set(key, { entry, details, count: 0 });
-      timer ??= setInterval(summarizeRepeats, 5 * 60_000);
-      timer.unref();
+    const key = JSON.stringify([jobId, stage, reason]);
+    const previous = repeats.get(key);
+    if (previous) {
+      previous.count++;
+      if (attempt !== undefined) previous.attempts.add(attempt);
+      return;
     }
+    repeats.set(key, { entry, details, count: 0, attempts: new Set() });
+    timer ??= setInterval(summarizeRepeats, 5 * 60_000);
+    timer.unref();
     emit(entry, details);
   }
 

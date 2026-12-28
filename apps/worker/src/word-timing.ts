@@ -141,7 +141,7 @@ export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
             stopped:
               this.options.signal?.aborted === true &&
               signal.reason === this.options.signal.reason,
-            lostLease: lease.signal.aborted,
+            heartbeatFailed: lease.signal.aborted,
           },
         );
       } catch {

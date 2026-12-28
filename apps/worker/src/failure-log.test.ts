@@ -1,46 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createWorkerFailureLog } from "./failure-log.ts";
-import { TranscriptionWorkerService } from "./worker.ts";
 
 describe("worker failure logging", () => {
-  it("reports one polling failure and counts repeats across retries", async () => {
+  it("reports the pg pool connection timeout even with a disconnect cause", () => {
     const write = vi.fn<(line: string) => void>();
     const log = createWorkerFailureLog(write);
-    const shutdown = new AbortController();
-    const stage = "getting the audio";
-    const runOnce = vi.fn(async () => {
-      throw new Error("Connection terminated unexpectedly");
-    });
-    const wait = vi.fn(async () => {
-      if (wait.mock.calls.length === 100) shutdown.abort();
-    });
-    const service = new TranscriptionWorkerService(
-      { runOnce },
-      {
-        concurrency: 1,
-        idlePollMs: 10,
-        errorBackoffMs: 10,
-        wait,
-        onUnexpectedError: (error) => log.report(error, { stage }),
-      },
+    log.report(
+      new Error("Connection terminated due to connection timeout", {
+        cause: new Error("Connection terminated unexpectedly"),
+      }),
+      { stage: "getting the audio" },
     );
-    await expect(service.run(shutdown.signal)).resolves.toMatchObject({
-      unexpectedErrors: 100,
-    });
-    expect(write).toHaveBeenCalledOnce();
-    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({
-      time: expect.any(String),
-      stage,
-      reason: "lost contact with Research",
-    });
     log.flush();
-    expect(write).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(write.mock.calls[1]![0])).toEqual({
-      time: expect.any(String),
-      stage,
-      reason: "lost contact with Research",
-      repeated: 99,
+    expect(write).toHaveBeenCalledOnce();
+    expect(JSON.parse(write.mock.calls[0]![0])).toMatchObject({
+      reason: "timed out",
     });
   });
 
@@ -68,20 +43,25 @@ describe("worker failure logging", () => {
     class AudioError extends Error {}
     const write = vi.fn<(line: string) => void>();
     const log = createWorkerFailureLog(write);
-    const context = { stage: "getting the audio", jobId: "fixture" } as const;
+    const context = { stage: "getting the audio" } as const;
     const privateMessage =
       "/private/audio.flac https://private.example Bearer fixture-token";
     const error = new AudioError(privateMessage);
     error.name = privateMessage;
-    log.report(Object.assign(error, { code: "EACCES" }), context);
-    log.report(
-      Object.assign(error, { code: privateMessage, exitCode: 17 }),
-      context,
-    );
+    log.report(Object.assign(error, { code: "EACCES" }), {
+      ...context,
+      jobId: "fixture-1",
+    });
+    log.report(Object.assign(error, { code: privateMessage, exitCode: 17 }), {
+      ...context,
+      jobId: "fixture-2",
+    });
+    log.flush();
     expect(write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
       {
         time: expect.any(String),
         ...context,
+        jobId: "fixture-1",
         reason: "unknown",
         errorClass: "AudioError",
         code: "EACCES",
@@ -89,6 +69,7 @@ describe("worker failure logging", () => {
       {
         time: expect.any(String),
         ...context,
+        jobId: "fixture-2",
         reason: "unknown",
         errorClass: "AudioError",
         exitCode: 17,
