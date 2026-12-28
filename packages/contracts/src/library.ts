@@ -939,59 +939,62 @@ export const SourceKeywordHitsDeltaSchema = z.strictObject({
     )
     .max(100),
 });
-export const SourceKeywordHitsPageSchema = z
-  .strictObject({
-    ...SourceKeywordHitsPageFields,
-    rows: z.array(SourceKeywordHitRowSchema).max(100),
-  })
-  .refine((page) => {
-    const enabled = new Set(
-      page.totals.map(({ keywordId }) => keywordId.toLowerCase()),
-    );
-    const selected = new Set(
-      page.query.selectedKeywordIds.map((id) => id.toLowerCase()),
-    );
-    return (
-      enabled.size === page.totals.length &&
-      page.visiblePendingSourceCount + page.visibleErrorSourceCount <=
-        page.visibleSourceCount &&
-      page.totals.every(
-        (total) =>
-          total.sourceCount <= page.visibleSourceCount &&
-          total.sourceCount <= total.occurrenceCount &&
-          (total.sourceCount === 0) === (total.occurrenceCount === 0),
+const SourceKeywordHitsPageShape = z.strictObject({
+  ...SourceKeywordHitsPageFields,
+  rows: z.array(SourceKeywordHitRowSchema).max(100),
+});
+/** Whether already parsed parts of a page belong together. */
+export function sourceKeywordPageAgrees(
+  page: z.infer<typeof SourceKeywordHitsPageShape>,
+): boolean {
+  const enabled = new Set(
+    page.totals.map(({ keywordId }) => keywordId.toLowerCase()),
+  );
+  const selected = new Set(
+    page.query.selectedKeywordIds.map((id) => id.toLowerCase()),
+  );
+  return (
+    enabled.size === page.totals.length &&
+    page.visiblePendingSourceCount + page.visibleErrorSourceCount <=
+      page.visibleSourceCount &&
+    page.totals.every(
+      (total) =>
+        total.sourceCount <= page.visibleSourceCount &&
+        total.sourceCount <= total.occurrenceCount &&
+        (total.sourceCount === 0) === (total.occurrenceCount === 0),
+    ) &&
+    (page.query.hidden === "only" ||
+      page.matchedSourceCount <= page.visibleSourceCount) &&
+    page.rows.length ===
+      Math.max(
+        0,
+        Math.min(page.query.limit, page.matchedSourceCount - page.query.offset),
       ) &&
-      (page.query.hidden === "only" ||
-        page.matchedSourceCount <= page.visibleSourceCount) &&
-      page.rows.length ===
-        Math.max(
-          0,
-          Math.min(
-            page.query.limit,
-            page.matchedSourceCount - page.query.offset,
-          ),
+    new Set(page.rows.map(({ source }) => source.id.toLowerCase())).size ===
+      page.rows.length &&
+    page.rows.every(
+      ({ source, hits }) =>
+        source.projectId === page.projectId &&
+        source.hidden === (page.query.hidden === "only") &&
+        (hits.state !== "complete" ||
+          (hits.identity.kind === "video"
+            ? source.kind === "youtube" || source.kind === "provider_video"
+            : hits.identity.kind === "saved_page"
+              ? source.kind === "web_page"
+              : hits.identity.kind === source.kind)) &&
+        hits.counts.every(
+          ({ keywordId }) =>
+            enabled.has(keywordId.toLowerCase()) &&
+            (!selected.size || selected.has(keywordId.toLowerCase())),
         ) &&
-      new Set(page.rows.map(({ source }) => source.id.toLowerCase())).size ===
-        page.rows.length &&
-      page.rows.every(
-        ({ source, hits }) =>
-          source.projectId === page.projectId &&
-          source.hidden === (page.query.hidden === "only") &&
-          (hits.state !== "complete" ||
-            (hits.identity.kind === "video"
-              ? source.kind === "youtube" || source.kind === "provider_video"
-              : hits.identity.kind === "saved_page"
-                ? source.kind === "web_page"
-                : hits.identity.kind === source.kind)) &&
-          hits.counts.every(
-            ({ keywordId }) =>
-              enabled.has(keywordId.toLowerCase()) &&
-              (!selected.size || selected.has(keywordId.toLowerCase())),
-          ) &&
-          (!selected.size || (hits.state === "complete" && hits.total > 0)),
-      )
-    );
-  }, "Keyword hit page does not agree with its project, selection or totals.");
+        (!selected.size || (hits.state === "complete" && hits.total > 0)),
+    )
+  );
+}
+export const SourceKeywordHitsPageSchema = SourceKeywordHitsPageShape.refine(
+  sourceKeywordPageAgrees,
+  "Keyword hit page does not agree with its project, selection or totals.",
+);
 export type SourceKeywordHitsPage = z.infer<typeof SourceKeywordHitsPageSchema>;
 
 export const ClipExportStatusSchema = z.enum([

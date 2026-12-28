@@ -13,7 +13,7 @@ import {
   ItemSnapshotRowSchema,
   ItemCountSchema,
   SourceCountsSchema,
-  SourceKeywordHitsPageSchema,
+  sourceKeywordPageAgrees,
   SourceKeywordHitsDeltaSchema,
   type SourceKeywordHitsPage,
   SourceKeywordHitsQuerySchema,
@@ -243,7 +243,11 @@ export function keywordPageReader(
         next.set(id, { revision, row: body });
         return body;
       });
-      const page = SourceKeywordHitsPageSchema.parse({ ...response, rows });
+      // Every row was checked as it arrived. Checking them all again would
+      // slow the first list.
+      const page: SourceKeywordHitsPage = { ...response, rows };
+      if (!sourceKeywordPageAgrees(page))
+        throw new ResearchScopeError("Invalid Sources keyword response.");
       const verified = {
         ...page,
         rows: page.rows.map(({ source, hits }) => ({

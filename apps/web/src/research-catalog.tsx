@@ -841,31 +841,35 @@ export function ResearchCatalog({
         setHitNotice({ scope, text: staleKeywordNotice });
     }
   }
-  const [lastKeywordPage, setLastKeywordPage] = useState<{
-    scope: object;
-    page: Pick<
-      SourceKeywordHitsPage,
-      "totals" | "visiblePendingSourceCount" | "visibleErrorSourceCount"
-    >;
-  }>();
-  useEffect(() => {
+  // A ref, not state: remembering the totals must not draw the list again.
+  const lastKeywordPage = useRef<
+    | {
+        scope: object;
+        page: Pick<
+          SourceKeywordHitsPage,
+          "totals" | "visiblePendingSourceCount" | "visibleErrorSourceCount"
+        >;
+      }
+    | undefined
+  >(undefined);
+  useLayoutEffect(() => {
     if (keywordPage)
-      setLastKeywordPage({
+      lastKeywordPage.current = {
         scope: keywordScope,
         page: {
           totals: keywordPage.totals,
           visiblePendingSourceCount: keywordPage.visiblePendingSourceCount,
           visibleErrorSourceCount: keywordPage.visibleErrorSourceCount,
         },
-      });
-    else if (keywordRead.error) setLastKeywordPage(undefined);
+      };
+    else if (keywordRead.error) lastKeywordPage.current = undefined;
   }, [keywordPage, keywordRead.error, keywordScope]);
   const keywordControlsPage =
     keywordRead.error || countsRead.refused
       ? undefined
       : (keywordPage ??
-        (lastKeywordPage?.scope === keywordScope
-          ? lastKeywordPage.page
+        (lastKeywordPage.current?.scope === keywordScope
+          ? lastKeywordPage.current.page
           : undefined));
   useEffect(() => {
     if (!keywordPage || !keywordIds.length) return;
