@@ -280,7 +280,7 @@ const cases = [
     "WHERE r.email=$1 AND r.state='approved' AND NOT u.admission_disabled",
     "WHERE r.email=$1 AND r.state='approved'",
     shutOutTest,
-    /false|true/,
+    /to be undefined/,
   ],
   [
     "a refused approval can be declined",
