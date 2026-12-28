@@ -982,6 +982,17 @@ it("replays offline captures once with their original author and time, refusing 
       ])
     ).rows,
   ).toEqual([]);
+  gatewayError(
+    await post(path, firstPair.client, {
+      ...quote,
+      offlineSave: {
+        ...offlineSave,
+        savedAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      },
+    }),
+    400,
+    "The capture time is in the future.",
+  );
   const initial = await post(path, firstPair.client, quote);
   expect(initial.statusCode, initial.body).toBe(201);
   const renewed = await connect(alice.headers);
@@ -1041,4 +1052,69 @@ it("replays offline captures once with their original author and time, refusing 
       )
     ).rows,
   ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+
+  for (const capture of [
+    { kind: "page", url: "https://fixture.example/another-page", metadata: {} },
+    {
+      kind: "audio",
+      url: "https://fixture.example/audio.mp3",
+      pageUrl: "https://fixture.example/audio-page",
+    },
+    {
+      kind: "still",
+      url: "https://fixture.example/still.png",
+      pageUrl: "https://fixture.example/still-page",
+      title: "Still title",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMQ0bABIgYIBQAMjgHhvJ622QAAAABJRU5ErkJggg==",
+    },
+    {
+      kind: "youtube",
+      url: "https://www.youtube.com/watch?v=abcdefghijk",
+      youtubeDetails: {
+        kind: "author-reason",
+        reason: "Original Why",
+        expectedReasonVersion: 0,
+      },
+    },
+  ]) {
+    const intent = { ...capture, requestId: randomUUID(), offlineSave };
+    const first = await post(path, renewed.client, intent);
+    expect(first.statusCode, first.body).toBe(201);
+    const second = await post(path, renewed.client, intent);
+    expect(second.statusCode, second.body).toBe(201);
+    expect(second.json()).toEqual(first.json());
+    expect(
+      (
+        await db.query(
+          "SELECT added_by,created_at FROM library_sources WHERE project_id=$1 AND id=$2",
+          [owned.id, first.json().sourceId],
+        )
+      ).rows,
+    ).toEqual([{ added_by: alice.id, created_at: new Date(savedAt) }]);
+    if (capture.kind === "still")
+      expect(
+        (
+          await db.query(
+            "SELECT created_by,created_at FROM library_items WHERE project_id=$1 AND id=$2",
+            [owned.id, first.json().itemId],
+          )
+        ).rows,
+      ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+    if (capture.kind === "youtube")
+      expect(
+        (
+          await db.query(
+            "SELECT author_id,updated_at,note FROM youtube_source_author_reasons WHERE project_id=$1 AND source_id=$2",
+            [owned.id, first.json().sourceId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          author_id: alice.id,
+          updated_at: new Date(savedAt),
+          note: "Original Why",
+        },
+      ]);
+  }
 });
