@@ -614,7 +614,12 @@ import {
   readExactAuthoringLibraryClip,
 } from "./authoring-library-clips.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
-import { addTopics, normalizeTagName } from "./topics.ts";
+import {
+  addTopics,
+  addSourceTopics,
+  readSourceTopics,
+  normalizeTagName,
+} from "./topics.ts";
 import {
   ProjectRightsBasisExportCountChangedError,
   requireConfirmedRightsBasis,
@@ -15857,8 +15862,8 @@ export class SharedProjectCatalog {
     const detailsFingerprint = details
       ? createHash("sha256")
           .update(
-            JSON.stringify(
-              details.kind !== "moment"
+            JSON.stringify([
+              ...(details.kind !== "moment"
                 ? [
                     details.kind,
                     details.reason,
@@ -15866,8 +15871,9 @@ export class SharedProjectCatalog {
                       ? []
                       : [details.expectedReasonVersion]),
                   ]
-                : [details.kind, details.timecodeMs, details.note],
-            ),
+                : [details.kind, details.timecodeMs, details.note]),
+              ...(details.topics?.length ? [details.topics] : []),
+            ]),
           )
           .digest("hex")
       : null;
@@ -15947,6 +15953,25 @@ export class SharedProjectCatalog {
             actor.userId,
           ],
         );
+      }
+      if (details?.topics?.length) {
+        if (details.kind === "moment")
+          await addTopics(
+            tx,
+            "moment",
+            input.projectId,
+            id,
+            details.topics,
+            createdAt,
+          );
+        else
+          await addSourceTopics(
+            tx,
+            input.projectId,
+            sourceId,
+            details.topics,
+            createdAt,
+          );
       }
     };
     await this.transaction(async () => {
@@ -16370,6 +16395,9 @@ export class SharedProjectCatalog {
       [projectId, videoId],
     );
     const row = rows[0];
+    const topics = row
+      ? await readSourceTopics(this.database, projectId, String(row.id))
+      : [];
     if (reasonScope === "author") {
       const own = row
         ? (
@@ -16381,6 +16409,7 @@ export class SharedProjectCatalog {
         : undefined;
       return {
         sourceId: row ? String(row.id) : null,
+        ...(topics.length ? { topics } : {}),
         reasonVersion: Number(own?.version ?? 0),
         reason: own?.note
           ? {
@@ -16394,6 +16423,7 @@ export class SharedProjectCatalog {
     }
     return {
       sourceId: row ? String(row.id) : null,
+      ...(topics.length ? { topics } : {}),
       reasonVersion: Number(row?.youtube_reason_version ?? 0),
       reason: youtubeReason(row),
     };
@@ -16415,7 +16445,10 @@ export class SharedProjectCatalog {
       [projectId, sourceId],
     );
     const { rows: moments } = await this.database.query<DbRow>(
-      `SELECT m.id,m.timecode_ms,m.note,m.created_by,m.created_at,u.display_name
+      `SELECT m.id,m.timecode_ms,m.note,m.created_by,m.created_at,u.display_name,
+       ARRAY(SELECT t.name FROM youtube_source_moment_topics mt
+         JOIN clip_tags t ON (t.project_id,t.id)=(mt.project_id,mt.tag_id)
+         WHERE mt.project_id=m.project_id AND mt.moment_id=m.id ORDER BY t.normalized_name,t.id) AS topics
        FROM youtube_source_moments m JOIN users u ON u.id=m.created_by
        WHERE m.project_id=$1 AND m.source_id=$2
        ORDER BY m.timecode_ms,m.id`,
@@ -16443,6 +16476,9 @@ export class SharedProjectCatalog {
         id: row.id,
         timecodeMs: Number(row.timecode_ms),
         note: row.note,
+        ...(Array.isArray(row.topics) && row.topics.length
+          ? { topics: row.topics }
+          : {}),
         authorId: row.created_by,
         authorName: row.display_name,
         createdAt: iso(row.created_at),

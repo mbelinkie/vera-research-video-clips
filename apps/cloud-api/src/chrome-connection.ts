@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   ExtensionDraftSchema,
+  TopicsSchema,
   StillUploadSchema,
   SavedPageMaxRequestBytes,
   type AuthenticatedActor,
@@ -274,17 +275,22 @@ export function registerChromeConnection(
         };
       gateway.post(
         "/projects/:projectId/pdf",
-        { bodyLimit: 8 * 1024, onRequest: admit(pdfImporter.enterSlot) },
+        { bodyLimit: 32 * 1024, onRequest: admit(pdfImporter.enterSlot) },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
-          const { url, requestId } = z
-            .strictObject({ url: z.string(), requestId: z.uuid() })
+          const { url, requestId, topics } = z
+            .strictObject({
+              url: z.string(),
+              requestId: z.uuid(),
+              topics: TopicsSchema.optional(),
+            })
             .parse(request.body);
           const { source, disposition } = await pdfImporter.fromUrl(
             actor,
             projectId,
             { url, idempotencyKey: requestId },
             true,
+            topics,
           );
           return reply
             .code(disposition === "reused" ? 200 : 201)

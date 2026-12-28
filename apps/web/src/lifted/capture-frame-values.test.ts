@@ -10,6 +10,7 @@ import {
   captureWordHint,
   completeCaptureRange,
   formatCaptureTime,
+  formatCaptureTopics,
   parseCaptureTime,
   type CaptureFrameData,
 } from "./capture-frame-values.ts";
@@ -116,6 +117,8 @@ describe("capture frame canonical values", () => {
       "heat",
     ]);
     expect(captureTopics(" ,\n ")).toEqual([]);
+    const saved = ["Climate, cities", "Path\\name", "Heat"];
+    expect(captureTopics(formatCaptureTopics(saved))).toEqual(saved);
   });
 });
 
