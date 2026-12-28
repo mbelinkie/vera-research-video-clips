@@ -38,6 +38,8 @@ After the quick picture, the extension can save the whole page: the top 8,000 po
 
 To try it, open the extension's **Options**, open Chrome's developer tools there, and run `chrome.storage.local.set({ longPageCapture: true })`. Use `false` to stop. To switch it on for everyone after approval, set `LONG_PAGE_DEFAULT` in `background.js` to `true`.
 
+Don't switch it on for everyone until #905 is done. Known gap: after **Saved to**, closing the save window with Chrome's own close button loses a partial long picture and keeps only the quick one. The window's own **Close** keeps it.
+
 - The save window opens as before, and Save works at once. The whole page is captured meanwhile and added to that save. Keep the page in front, and the window open.
 - Each photograph is compared with the words read from the page and with the one above it. One that doesn't match is taken again. If it still doesn't match, VERA explains why, keeps your quick picture, and offers **Try again**. If part of the page is all it can get, **Try again** stays after you save, and **Close** keeps that part. After saving, you can choose **Stop and keep the quick picture** while the rest is being captured.
 - A sign-in or payment box is left alone. Only what is above or around it is saved.
