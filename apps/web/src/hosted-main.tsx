@@ -53,6 +53,7 @@ import {
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
 import {
   useHomeRosters,
@@ -580,6 +581,7 @@ function App() {
       failedSessionCheckAt?: number,
       keepDraft = true,
     ) => {
+      help.dismiss();
       readmittedProjectExpiry.current = undefined;
       if (keepDraft) {
         const previous = previousSession.current;
@@ -1077,6 +1079,7 @@ function App() {
         failAccount,
         discardDrafts,
         confirmed: (logoutUrl) => {
+          help.dismiss();
           signOutUnconfirmed.current = false;
           knownSession.current = false;
           keepReloadPlace(undefined);
@@ -1776,6 +1779,9 @@ function App() {
         projects.some((project) => project.id === linkedScope.projectId),
       )
     : "unknown";
+  useLayoutEffect(() => {
+    if (projectAccess === "denied") help.dismiss();
+  }, [projectAccess]);
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
@@ -3106,6 +3112,7 @@ function App() {
       currentSettingsProject.current !== id
     )
       return;
+    help.dismiss();
     setResearchTab("sources");
     openFreshProject("");
     for (const ref of [bulkDraft, modalBulkDraft])

@@ -104,3 +104,89 @@ it("1045 closing settings aborts the pending link and invalidates navigation", a
     await panel.unmount();
   }
 });
+
+it("1129 shows only the current own email and omits an unavailable address", async () => {
+  const source: DiscordSettingsSource = {
+    scopeKey: "a",
+    methods: {
+      emailPassword: true,
+      discordUsername: null,
+      verifiedEmail: "alice@example.test",
+    },
+    connect: vi.fn(async () => {}),
+  };
+  const panel = await renderPanel(
+    <DiscordSettings source={source} name="Alice" onClose={() => {}} />,
+  );
+  try {
+    const row = () =>
+      [...panel.host.querySelectorAll(".discord-settings-row")].find(
+        (element) =>
+          element.querySelector("strong")?.textContent === "Email and password",
+      );
+    expect(row()?.firstElementChild?.querySelector("span")?.textContent).toBe(
+      "alice@example.test",
+    );
+    expect(row()?.querySelector(".discord-settings-on")?.textContent).toBe(
+      "On",
+    );
+    await panel.rerender(
+      <DiscordSettings
+        source={{
+          ...source,
+          scopeKey: "b",
+          methods: {
+            emailPassword: true,
+            discordUsername: "linked.discord",
+            verifiedEmail: "bob@example.test",
+          },
+        }}
+        name="Bob"
+        onClose={() => {}}
+      />,
+    );
+    expect(row()?.firstElementChild?.querySelector("span")?.textContent).toBe(
+      "bob@example.test",
+    );
+    expect(panel.host.textContent).not.toContain("alice@example.test");
+    await panel.rerender(
+      <DiscordSettings
+        source={{
+          ...source,
+          scopeKey: "b",
+          methods: {
+            emailPassword: true,
+            discordUsername: "linked.discord",
+          },
+        }}
+        name="Bob"
+        onClose={() => {}}
+      />,
+    );
+    expect(row()).toBeDefined();
+    expect(row()?.firstElementChild?.querySelector("span")).toBeNull();
+    expect(row()?.querySelector(".discord-settings-on")?.textContent).toBe(
+      "On",
+    );
+    expect(panel.host.textContent).not.toContain("bob@example.test");
+    await panel.rerender(
+      <DiscordSettings
+        source={{
+          ...source,
+          scopeKey: "c",
+          methods: {
+            emailPassword: false,
+            discordUsername: "standalone.discord",
+          },
+        }}
+        name="Jordan"
+        onClose={() => {}}
+      />,
+    );
+    expect(row()).toBeUndefined();
+    expect(panel.host.textContent).toContain("standalone.discord");
+    expect(panel.host.textContent).not.toContain("@example.test");
+  } finally {
+    await panel.unmount();
+  }
+});

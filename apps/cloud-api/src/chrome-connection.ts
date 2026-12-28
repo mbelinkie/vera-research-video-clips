@@ -17,6 +17,7 @@ import { mediaSlots } from "./usage-control.ts";
 import { usageLimits } from "./usage-limits.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture } from "./extension-capture.ts";
+import { extensionAudioLoader } from "./audio-import.ts";
 import { saveChromePage } from "./saved-pages.ts";
 import type { PdfImporter } from "./pdf-import.ts";
 
@@ -48,6 +49,7 @@ export function registerChromeConnection(
   pdfImporter: PdfImporter,
 ) {
   const { catalog } = deps;
+  const loadAudio = extensionAudioLoader(deps);
   const pending = new Map<
     string,
     {
@@ -154,6 +156,21 @@ export function registerChromeConnection(
           fail(401, "This connection has expired or was disconnected.");
         return { actor, digest };
       }
+      gateway.post("/connection-info", async (request) => {
+        const { actor, digest } = await authenticate(request);
+        const info = await catalog.chromeConnectionInfo(
+          actor,
+          String(request.headers.origin),
+          digest,
+        );
+        if (!info)
+          fail(401, "This connection has expired or was disconnected.");
+        // The menu offers New project only to people who can start one (#944).
+        return {
+          ...info,
+          canStartProjects: await catalog.canStartProjects(actor),
+        };
+      });
       gateway.post("/projects", async (request) => {
         const { actor } = await authenticate(request);
         return (await catalog.listProjects(actor, true)).map(
@@ -184,6 +201,47 @@ export function registerChromeConnection(
             videoId,
             reasonScope,
           );
+        },
+      );
+      gateway.post(
+        "/projects/:projectId/capture-source",
+        { bodyLimit: 8 * 1024 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          const { kind, url } = z
+            .strictObject({
+              kind: z.enum(["page", "pdf"]),
+              url: z.url().max(4096),
+            })
+            .parse(request.body);
+          const address = new URL(url);
+          if (
+            !["http:", "https:"].includes(address.protocol) ||
+            address.username ||
+            address.password
+          )
+            fail(400, "Select a public web address.");
+          await catalog.authorizeSourceWrite(actor, projectId);
+          return catalog.library.lookupCaptureSource(
+            actor,
+            projectId,
+            kind,
+            url,
+          );
+        },
+      );
+      gateway.post(
+        "/projects/:projectId/capture-topics",
+        { bodyLimit: 2048 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId } = captureProjectParams.parse(request.params);
+          const { search } = z
+            .strictObject({ search: z.string().trim().max(80) })
+            .parse(request.body);
+          await catalog.authorizeSourceWrite(actor, projectId);
+          return catalog.library.captureTopics(actor, projectId, search);
         },
       );
       gateway.post("/disconnect", async (request) => {
@@ -281,6 +339,7 @@ export function registerChromeConnection(
                 idempotencyKey: draft.requestId,
                 altText: draft.altText,
                 credit: draft.credit,
+                topics: draft.topics,
                 originalUrl: draft.url,
                 pageUrl: draft.pageUrl,
               }),
@@ -354,7 +413,15 @@ export function registerChromeConnection(
           }
           return reply
             .code(201)
-            .send(await ingestChromeCapture(catalog, actor, projectId, draft));
+            .send(
+              await ingestChromeCapture(
+                catalog,
+                actor,
+                projectId,
+                draft,
+                loadAudio,
+              ),
+            );
         },
       );
     },

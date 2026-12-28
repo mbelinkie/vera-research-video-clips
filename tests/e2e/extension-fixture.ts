@@ -156,6 +156,41 @@ export async function createSyntheticExtensionFixture(): Promise<SyntheticFixtur
     requests.push(url.pathname);
     if (
       request.method === "POST" &&
+      url.pathname === "/extension/v1/connection-info"
+    ) {
+      write(
+        response,
+        200,
+        JSON.stringify({
+          accountId: "11111111-1111-4111-8111-111111111111",
+          account: "Synthetic account",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        }),
+        "application/json",
+      );
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/extension/v1/projects/synthetic-project/capture-source"
+    ) {
+      write(
+        response,
+        200,
+        JSON.stringify({ sourceId: null, quoteCount: 0 }),
+        "application/json",
+      );
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/extension/v1/projects/synthetic-project/capture-topics"
+    ) {
+      write(response, 200, "[]", "application/json");
+      return;
+    }
+    if (
+      request.method === "POST" &&
       url.pathname === "/extension/v1/projects"
     ) {
       write(

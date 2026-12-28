@@ -639,6 +639,58 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return lookupLibraryYouTubeSources(this.db, projectId, videoId);
   }
+  // Same write admission as the capture itself; this lookup never creates a
+  // source or receipt and returns only identifiers and the project's quote count.
+  async lookupCaptureSource(
+    actor: Actor,
+    projectId: string,
+    kind: "page" | "pdf",
+    url: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const sourceId =
+        kind === "page"
+          ? await findArticle(tx, projectId, articleIdentity(url))
+          : (
+              await tx.query<{ id: string }>(
+                `SELECT s.id FROM library_sources s
+             JOIN library_pdf_documents d ON (d.project_id,d.source_id)=(s.project_id,s.id)
+             WHERE s.project_id=$1 AND s.kind='pdf' AND s.bibliography->'url'->>'value'=$2
+             ORDER BY s.created_at,s.id LIMIT 1`,
+                [projectId, url],
+              )
+            ).rows[0]?.id;
+      const quoteCount = sourceId
+        ? ((
+            await tx.query<{ count: number }>(
+              "SELECT count(*)::integer AS count FROM library_items WHERE project_id=$1 AND source_id=$2 AND kind='quote'",
+              [projectId, sourceId],
+            )
+          ).rows[0]?.count ?? 0)
+        : 0;
+      return { sourceId: sourceId ?? null, quoteCount };
+    });
+  }
+  async captureTopics(actor: Actor, projectId: string, search: string) {
+    return this.write(actor, projectId, async (tx) => {
+      const result = await tx.query<{ name: string }>(
+        `SELECT t.name FROM clip_tags t
+         LEFT JOIN project_library_item_topics it ON it.tag_id=t.id
+         LEFT JOIN project_library_items i ON i.id=it.item_id AND i.project_id=t.project_id
+         WHERE t.project_id=$1 AND ($2='' OR strpos(t.normalized_name,$2)>0)
+         GROUP BY t.id,t.name,t.normalized_name,t.created_at
+         ORDER BY (t.normalized_name=$2) DESC,
+           COALESCE(max(i.updated_at),t.created_at) DESC,t.normalized_name,t.id
+         LIMIT $3`,
+        [
+          projectId,
+          search.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
+          search ? 50 : 4,
+        ],
+      );
+      return result.rows.map(({ name }) => name);
+    });
+  }
   async sourceChanges(
     actor: Actor,
     projectId: string,
@@ -2989,6 +3041,10 @@ export class ProjectLibrary {
     projectId: string,
     request: ExtensionCaptureRequest,
     rasters: ExtensionCaptureRasters,
+    loadAudio?: () => Promise<{
+      analysis: Omit<AudioAssetManifest, "playbackSha256">;
+      bytes: Uint8Array;
+    }>,
   ): Promise<ExtensionCaptureReceipt> {
     const input = ExtensionCaptureRequestSchema.parse(request);
     if (input.kind !== "audio" && input.repairCaptureId) {
@@ -3127,6 +3183,35 @@ export class ProjectLibrary {
     });
     if (earlier) return earlier;
 
+    // Legacy/link-only audio saves retain their original receipt. Topic-bearing
+    // audio needs a real Library item and verified bounds, not a fictitious range.
+    // Do not touch the URL on a committed replay.
+    const taggedAudio = input.kind === "audio" && Boolean(input.topics?.length);
+    const preparedAudio = taggedAudio
+      ? await (async () => {
+          if (!loadAudio)
+            throw new CatalogConflictError(
+              "Import the audio before adding topics.",
+            );
+          const { analysis, bytes } = await loadAudio();
+          const manifest = AudioAssetManifestSchema.parse({
+            ...analysis,
+            playbackSha256: audioDigest(bytes),
+          });
+          const id = randomUUID();
+          return {
+            id,
+            ref: await keepAudioAsset(
+              this.store,
+              projectId,
+              id,
+              manifest,
+              bytes,
+            ),
+            durationMs: manifest.durationMs,
+          };
+        })()
+      : undefined;
     const references = await keepExtensionCaptureAssets(
       this.store,
       projectId,
@@ -3138,7 +3223,23 @@ export class ProjectLibrary {
       const alreadySaved = await replay(tx);
       if (alreadySaved) return alreadySaved;
 
-      const sourceRequest = captureSourceRequest(input);
+      const originalSource = captureSourceRequest(input);
+      const audioTitle =
+        input.kind === "audio"
+          ? input.title ||
+            new URL(input.url).pathname.split("/").pop()?.slice(0, 500) ||
+            "Audio"
+          : undefined;
+      const sourceRequest = preparedAudio
+        ? CreateSourceRequestSchema.parse({
+            ...originalSource,
+            bibliography: {
+              ...originalSource.bibliography,
+              title: automatic(audioTitle!),
+            },
+            details: { durationMs: preparedAudio.durationMs },
+          })
+        : originalSource;
       let sourceId: string | undefined;
       if (input.kind !== "audio") {
         await lockSourceIdentity(tx, projectId);
@@ -3150,7 +3251,7 @@ export class ProjectLibrary {
       const sourceDisposition = sourceId ? "reused" : "created";
       if (!sourceId) {
         const retry = createRetry(sourceRequest);
-        sourceId = randomUUID();
+        sourceId = preparedAudio?.id ?? randomUUID();
         if (
           !(await insertLibrarySource(
             tx,
@@ -3216,6 +3317,42 @@ export class ProjectLibrary {
         }
       }
 
+      if (preparedAudio && input.kind === "audio") {
+        // The existing receipt CHECK requires item_id=NULL for audio. Keep that
+        // receipt shape; the real audio item, asset, topics and receipt commit
+        // together under the same project/actor/request lock.
+        if (sourceId !== preparedAudio.id)
+          throw new CatalogConflictError(
+            "The audio source already exists with different capture details.",
+          );
+        await insertAudioReference(tx, projectId, sourceId, preparedAudio.ref);
+        const item = CreateItemRequestSchema.parse({
+          kind: "audio",
+          sourceId,
+          idempotencyKey: input.requestId,
+          topics: input.topics,
+          notes: "",
+          content: {
+            title: audioTitle,
+            startMs: 0,
+            endMs: preparedAudio.durationMs,
+          },
+        });
+        if (
+          !(await insertLibraryItem(
+            tx,
+            projectId,
+            randomUUID(),
+            actor.userId,
+            this.now().toISOString(),
+            item,
+            createRetry(item),
+          ))
+        )
+          throw new CatalogConflictError(
+            "The audio item could not be saved. Try again.",
+          );
+      }
       const now = this.now().toISOString();
       await tx.query(
         `INSERT INTO extension_captures(
