@@ -19761,6 +19761,8 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
+  const title = page.locator('[data-srow] [data-f="stitle"]').first();
+  await expect(title).toHaveCSS("font-size", "13px");
   const view = header.getByRole("button", { name: /View settings/ });
   await view.press("Enter");
   const settings = header.getByRole("dialog", { name: "View settings" });
@@ -19772,6 +19774,10 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
     "--research-text-size",
     "1.05rem",
   );
+  await expect(title).toHaveCSS("font-size", "13.65px");
+  await size.dblclick();
+  await expect(size).toHaveValue("100");
+  await expect(title).toHaveCSS("font-size", "13px");
   await size.press("Escape");
   await expect(view).toBeFocused();
   await expect(settings).toHaveCount(0);
