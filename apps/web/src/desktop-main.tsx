@@ -1,6 +1,12 @@
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import ReactDOM from "react-dom/client";
 import { z } from "zod";
 
@@ -21,6 +27,7 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import { help } from "./help/help-state.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -617,6 +624,13 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  useLayoutEffect(() => {
+    if (
+      !authorization ||
+      (projectId && projectsLoaded && !projectsFailed && !activeProject)
+    )
+      help.dismiss();
+  }, [authorization, projectId, projectsLoaded, projectsFailed, activeProject]);
   // Above Research, which goes away while Authoring is open: a transcript that
   // has started, and the sounds waiting behind it, carry on.
   const audioRequest = useMemo(
@@ -866,7 +880,7 @@ function App() {
       frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
-      {...(user ? { user } : {})}
+      {...(authorization && user ? { user } : {})}
       unreadCount={unreadActivityCount}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {

@@ -717,6 +717,8 @@ export interface CreateTranscriptionBatchInput {
   name: string;
   options: BatchOptions;
   items: BatchPreflightItem[];
+  /** Allow reuse of a transcript that appeared after preflight. */
+  sourcePolicyInherited?: boolean;
   acceptedEstimateMicros?: number;
   /**
    * The caller verified active transcript artifacts while producing `items`.
@@ -1709,7 +1711,8 @@ export class SharedProjectCatalog {
   }
 
   /** Presentation only: derive methods from the canonical, currently admitted
-   * account, never from a provider token, name, or email observation. */
+   * account, never from a provider token or name. The account’s verified email
+   * is presentation only, not a condition of admission. */
   async readOwnSignInMethods(
     actor: AuthenticatedActor,
     generation: number,
@@ -1722,10 +1725,12 @@ export class SharedProjectCatalog {
     )
       return undefined;
     const result = await this.database.query<DbRow>(
-      `SELECT u.external_subject, d.username FROM users u
+      `SELECT u.external_subject, d.username, e.email AS own_verified_email FROM users u
        LEFT JOIN discord_account_identities d ON d.user_id = u.id
          AND NOT EXISTS (SELECT 1 FROM users conflict
            WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)
+       LEFT JOIN verified_member_emails e ON e.user_id = u.id
+         AND u.external_subject LIKE 'cognito:%'
        WHERE u.id = $1 AND u.external_subject = $2
          AND u.admission_generation = $3 AND NOT u.admission_disabled AND NOT u.profile_pending
          AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $4)
@@ -1737,6 +1742,9 @@ export class SharedProjectCatalog {
     return OwnSignInMethodsSchema.parse({
       emailPassword: String(row.external_subject).startsWith("cognito:"),
       discordUsername: row.username ?? null,
+      ...(row.own_verified_email == null
+        ? {}
+        : { verifiedEmail: row.own_verified_email }),
     });
   }
 
@@ -2795,6 +2803,7 @@ export class SharedProjectCatalog {
            ON existing_delivery.export_request_id = er.id
          WHERE j.state = 'queued' AND ${inActiveProject("er")}
            AND er.source_rights_snapshot IS NOT NULL
+           AND (er.target_worker_id IS NULL OR er.target_worker_id = $5)
            AND NOT EXISTS (
              SELECT 1 FROM logged_export_cancel_intents cancel
              WHERE cancel.export_request_id = er.id
@@ -2835,6 +2844,7 @@ export class SharedProjectCatalog {
           nowIso,
           JSON.stringify(worker.capability),
           JSON.stringify(worker.installedCapabilities),
+          parsed.workerId,
         ],
       );
       const candidate = candidates.rows[0];
@@ -4464,6 +4474,32 @@ export class SharedProjectCatalog {
     const user = result.rows[0];
     return (
       user && { userId: user.user_id, externalSubject: user.external_subject }
+    );
+  }
+
+  async chromeConnectionInfo(
+    actor: AuthenticatedActor,
+    origin: string,
+    digest: string,
+  ) {
+    await this.requireRegistered(actor);
+    const { rows } = await this.database.query<{
+      expires_at: Date | string;
+      display_name: string;
+    }>(
+      `SELECT c.expires_at, u.display_name
+       FROM chrome_capture_connections c JOIN users u ON c.user_id=u.id
+       WHERE c.key_digest=$1 AND c.extension_origin=$2 AND c.user_id=$3 AND u.external_subject=$4
+       AND c.expires_at > now() AND NOT u.admission_disabled AND c.admission_generation=u.admission_generation`,
+      [digest, origin, actor.userId, actor.externalSubject],
+    );
+    const row = rows[0];
+    return (
+      row && {
+        accountId: actor.userId,
+        account: row.display_name,
+        expiresAt: new Date(row.expires_at).toISOString(),
+      }
     );
   }
 
@@ -7964,6 +8000,7 @@ export class SharedProjectCatalog {
         persisted.resolvedSettingsSnapshot?.resolutionFingerprint;
       const divergent =
         persisted.clipId !== clipId ||
+        (row.target_worker_id ?? undefined) !== input.targetWorkerId ||
         persisted.sourceLanguageClass !== input.sourceLanguageClass ||
         sha256Fingerprint(persisted.subtitleTracks ?? null) !==
           sha256Fingerprint(input.subtitleTracks ?? null) ||
@@ -7993,6 +8030,8 @@ export class SharedProjectCatalog {
       [idempotencyKey, projectId],
     );
     if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);
+
+    await this.requireOwnedExportWorker(actor, input.targetWorkerId);
 
     // A concurrent caller may enqueue this key before we acquire the clip
     // lock. Replay that request before validating the current range.
@@ -8194,8 +8233,8 @@ export class SharedProjectCatalog {
             (id, job_id, clip_id, project_id, mode, video_snapshot,
             selection_snapshot, source_language_class, subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
-            created_at, updated_at, rights_basis_version)
-         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)`,
+            created_at, updated_at, rights_basis_version, target_worker_id)
+         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16)`,
         [
           requestId,
           jobId,
@@ -8212,6 +8251,7 @@ export class SharedProjectCatalog {
           input.requestOrigin ?? "selection_action",
           now,
           rightsBasisVersion,
+          input.targetWorkerId ?? null,
         ],
       );
       const queued = await this.database.query<{ version: number }>(
@@ -8248,6 +8288,22 @@ export class SharedProjectCatalog {
       );
     });
     return this.getLoggedExportRequest(actor, projectId, resolvedRequestId);
+  }
+
+  private async requireOwnedExportWorker(
+    actor: AuthenticatedActor,
+    targetWorkerId: string | undefined,
+  ): Promise<void> {
+    if (!targetWorkerId) return;
+    const result = await this.database.query(
+      "SELECT id FROM registered_export_workers WHERE id = $1 AND owner_user_id = $2",
+      [targetWorkerId, actor.userId],
+    );
+    if (!result.rows[0]) {
+      throw new AuthorizationError(
+        "The selected export worker is not registered to this account.",
+      );
+    }
   }
 
   async createLoggedExportBatch(
@@ -8308,6 +8364,11 @@ export class SharedProjectCatalog {
         preset: ExportPresetSnapshot;
         snapshot: ReturnType<typeof resolveExportSettings>["snapshot"];
       }> = [];
+      for (const workerId of new Set(
+        parsed.items.map(({ export: item }) => item.targetWorkerId),
+      )) {
+        await this.requireOwnedExportWorker(actor, workerId);
+      }
       for (const item of parsed.items) {
         const clipResult = await this.database.query<DbRow>(
           `SELECT c.* FROM clip_candidates c
@@ -8489,9 +8550,9 @@ export class SharedProjectCatalog {
               subtitle_tracks_snapshot, preset_snapshot,
               source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
               batch_item_id,
-              created_at, updated_at, rights_basis_version)
+              created_at, updated_at, rights_basis_version, target_worker_id)
          VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10,
-                   $11, $12, $13, $14, $15, $15, $16)`,
+                   $11, $12, $13, $14, $15, $15, $16, $17)`,
           [
             requestId,
             jobId,
@@ -8511,6 +8572,7 @@ export class SharedProjectCatalog {
             batchItemId,
             now,
             rightsBasisVersion,
+            resolved.input.targetWorkerId ?? null,
           ],
         );
         await this.database.query(
@@ -8797,14 +8859,14 @@ export class SharedProjectCatalog {
             subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, retry_of_request_id,
             retry_ordinal, retry_idempotency_key, request_origin, batch_item_id,
-            created_at, updated_at, rights_basis_version)
+            created_at, updated_at, rights_basis_version, target_worker_id)
          SELECT $1, $2, parent.clip_id, parent.project_id, parent.mode,
                 parent.video_snapshot, parent.selection_snapshot,
                 parent.source_language_class, parent.subtitle_tracks_snapshot,
                 parent.preset_snapshot, parent.source_rights_snapshot,
                 parent.resolved_settings_snapshot, $3, parent.id, $4, $5,
                 parent.request_origin, parent.batch_item_id, $6, $6,
-                parent.rights_basis_version
+                parent.rights_basis_version, parent.target_worker_id
          FROM export_requests parent
          WHERE parent.id = $7
          ON CONFLICT DO NOTHING
@@ -16136,6 +16198,7 @@ export class SharedProjectCatalog {
           },
           Boolean(input.chromeRequestId),
           input.paidStart?.requestId,
+          input.sourcePolicyInherited,
         );
         if (input.chromeRequestId && catalogVideoId)
           await recordSubmission(
@@ -23697,6 +23760,7 @@ export class SharedProjectCatalog {
     onSourceDisposition?: (value: "created" | "reused") => void,
     isChromeIntake = false,
     paidRequestId?: string,
+    sourcePolicyInherited = false,
   ): Promise<string | undefined> {
     let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
@@ -23724,7 +23788,9 @@ export class SharedProjectCatalog {
       item.status === "ready" &&
       catalogVideoId &&
       !trustVerifiedPreflight &&
-      (options.sourcePolicy !== "force-generate" || isChromeIntake)
+      (options.sourcePolicy !== "force-generate" ||
+        isChromeIntake ||
+        sourcePolicyInherited)
     ) {
       const active = await this.database.query<DbRow>(
         `SELECT active_transcript_version_id

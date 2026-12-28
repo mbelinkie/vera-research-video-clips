@@ -4395,6 +4395,13 @@ describe("shared contracts", () => {
     });
     expect(request.sourcePolicy).toBeUndefined();
     expect(
+      CreateTranscriptionBatchRequestSchema.parse({
+        name: "Reviewed default",
+        inputs,
+        reviewedSourcePolicy: "force-generate",
+      }),
+    ).toMatchObject({ reviewedSourcePolicy: "force-generate" });
+    expect(
       BatchPreflightRequestSchema.parse({ inputs }).sourcePolicy,
     ).toBeUndefined();
     expect(BatchOptionsSchema.parse({}).sourcePolicy).toBe("prefer-existing");

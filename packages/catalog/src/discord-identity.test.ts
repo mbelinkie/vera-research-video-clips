@@ -300,6 +300,86 @@ describe("canonical Discord identity", () => {
     ).rejects.toThrow("Discord identity ownership cannot change");
   });
 
+  it("projects only the canonical account's verified email even after 24 hours", async () => {
+    const { db, catalog } = await fixture();
+    const alice = actor("cognito:alice");
+    const bob = actor("cognito:bob");
+    const noEmail = actor("cognito:no-email");
+    await catalog.registerUser(alice, "Alice", "alice_handle");
+    await catalog.registerUser(bob, "Bob", "bob_handle");
+    await catalog.registerUser(noEmail, "No email", "no_email_handle");
+    for (const [account, email] of [
+      [alice, "alice@example.test"],
+      [bob, "bob@example.test"],
+    ] as const) {
+      await catalog.associateVerifiedMemberEmail(account.externalSubject, {
+        email,
+        observedAt: new Date(start),
+      });
+      expect(await catalog.readOwnSignInMethods(account, 0, digest)).toEqual({
+        emailPassword: true,
+        discordUsername: null,
+        verifiedEmail: email,
+      });
+    }
+    expect(await catalog.readOwnSignInMethods(alice, 0, digest)).toEqual({
+      emailPassword: true,
+      discordUsername: null,
+      verifiedEmail: "alice@example.test",
+    });
+    expect(await catalog.readOwnSignInMethods(bob, 0, digest)).toEqual({
+      emailPassword: true,
+      discordUsername: null,
+      verifiedEmail: "bob@example.test",
+    });
+    const withoutEmail = { emailPassword: true, discordUsername: null };
+    expect(await catalog.readOwnSignInMethods(noEmail, 0, digest)).toEqual(
+      withoutEmail,
+    );
+    await db.query(
+      "INSERT INTO verified_member_emails(user_id,email,observed_at) VALUES ($1,NULL,$2)",
+      [noEmail.userId, start],
+    );
+    expect(await catalog.readOwnSignInMethods(noEmail, 0, digest)).toEqual(
+      withoutEmail,
+    );
+    await db.query(
+      "UPDATE verified_member_emails SET observed_at=$2 WHERE user_id=$1",
+      [bob.userId, "2026-12-24T12:00:00.000Z"],
+    );
+    expect(await catalog.readOwnSignInMethods(bob, 0, digest)).toEqual({
+      emailPassword: true,
+      discordUsername: null,
+      verifiedEmail: "bob@example.test",
+    });
+    const standalone = await approved(db, "987");
+    await catalog.resolveDiscordIdentity(observation("987"), 0);
+    await db.query(
+      "INSERT INTO verified_member_emails(user_id,email,observed_at) VALUES ($1,$2,$3)",
+      [standalone.userId, "unexpected@example.test", start],
+    );
+    await expect(
+      catalog.readOwnSignInMethods(standalone, 0, digest),
+    ).resolves.toEqual({
+      emailPassword: false,
+      discordUsername: "jordan.okafor",
+    });
+    expect(
+      await catalog.readOwnSignInMethods(
+        { ...alice, userId: bob.userId },
+        0,
+        digest,
+      ),
+    ).toBeUndefined();
+    expect(
+      await catalog.readOwnSignInMethods(alice, 1, digest),
+    ).toBeUndefined();
+    await catalog.revokeBrowserSession(digest);
+    expect(
+      await catalog.readOwnSignInMethods(alice, 0, digest),
+    ).toBeUndefined();
+  });
+
   it("links only a current canonical Cognito account, with stable email, role and name", async () => {
     const { db, catalog } = await fixture();
     const owner = actor("cognito:linked-owner");
@@ -344,6 +424,7 @@ describe("canonical Discord identity", () => {
     expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toEqual({
       emailPassword: true,
       discordUsername: null,
+      verifiedEmail: "owner@example.test",
     });
     await catalog.linkDiscordIdentity(owner, 0, digest, proof);
     await catalog.linkDiscordIdentity(owner, 0, digest, proof);
@@ -396,6 +477,7 @@ describe("canonical Discord identity", () => {
     expect(await catalog.readOwnSignInMethods(owner, 0, digest)).toEqual({
       emailPassword: true,
       discordUsername: "changed",
+      verifiedEmail: "owner@example.test",
     });
     expect(
       (await catalog.listProjectMembers(owner, project.id, true))[0],

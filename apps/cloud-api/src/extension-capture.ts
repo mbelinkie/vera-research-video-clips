@@ -19,6 +19,7 @@ import {
 
 import type { CloudApiDependencies } from "./app.ts";
 import { registerSavedPageRoutes } from "./saved-pages.ts";
+import { extensionAudioLoader } from "./audio-import.ts";
 import type { mediaSlots } from "./usage-control.ts";
 
 export type CaptureSlots = {
@@ -145,6 +146,7 @@ export async function ingestChromeCapture(
   actor: AuthenticatedActor,
   projectId: string,
   parsed: ExtensionCaptureRequest,
+  loadAudio?: ReturnType<typeof extensionAudioLoader>,
 ) {
   const rasters = await decodeExtensionCaptureRasters(parsed);
   return catalog.library.createExtensionCapture(
@@ -152,6 +154,9 @@ export async function ingestChromeCapture(
     projectId,
     parsed,
     rasters,
+    parsed.kind === "audio" && loadAudio
+      ? () => loadAudio(parsed.url, actor.userId)
+      : undefined,
   );
 }
 
@@ -161,6 +166,7 @@ export function registerExtensionCaptureRoutes(
   slots: CaptureSlots,
 ) {
   const { catalog, authenticate } = dependencies;
+  const loadAudio = extensionAudioLoader(dependencies);
   registerSavedPageRoutes(app, dependencies, slots.savedPage);
   app.post(
     "/api/projects/:projectId/extension-captures",
@@ -186,6 +192,7 @@ export function registerExtensionCaptureRoutes(
         actor,
         projectId,
         parsed,
+        loadAudio,
       );
       // A new capture may reuse its source; preserve the catalog receipt rather
       // than deriving source disposition from the capture HTTP status.

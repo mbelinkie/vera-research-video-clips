@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  LocalArtifactLocatorRepository,
   LocalDesktopSetupRepository,
   clearVerifiedTranscriptCache,
   LocalTranscriptCacheAuthorizationRepository,
@@ -30,6 +31,7 @@ import type { MediaCommandRunner } from "@research-video/media";
 import {
   DesktopSetupValidationError,
   LocalDesktopSetupService,
+  managedExportsFolder,
   recommendedToolCandidates,
   type DesktopSetupStatfs,
   type RecommendedToolCandidate,
@@ -42,10 +44,127 @@ import {
   WorkingFilesUnavailableError,
 } from "./working-files.ts";
 import { createLocalAgent } from "./app.ts";
+import { LocalArtifactLocatorService } from "./artifact-locators.ts";
 import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 
 const directories = new Set<string>();
 const now = () => new Date("2026-08-23T12:00:00.000Z");
+
+it("refuses an output folder change during export and drains only after an idle activation", async () => {
+  const { root, database, repository, service } = fixture();
+  const runtime = new LocalRuntimeCoordinator(() => ({
+    pendingAcceptance: 0,
+    accepted: 0,
+    executing: 0,
+    complete: 0,
+    failed: 0,
+    canceled: 0,
+    needsAttention: 0,
+    recoveryRequired: 0,
+    activeSourceLifecycleCount: 0,
+  }));
+  const previous = join(root, "previous");
+  const next = join(root, "next");
+  mkdirSync(previous);
+  mkdirSync(next);
+  await service.selectRoot({ target: "output_root", absolutePath: previous });
+  const secret = "s".repeat(64);
+  const native = "n".repeat(64);
+  const app = createLocalAgent({
+    desktopSession: { secret, origin: "rvc://app" },
+    desktopNativeActionSecret: native,
+    desktopSetup: service,
+    runtime,
+  });
+  const choose = (path: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/desktop-setup/native-selection",
+      headers: {
+        origin: "rvc://app",
+        "x-research-video-session": secret,
+        "x-research-video-native-action": native,
+      },
+      payload: { target: "output_root", path },
+    });
+  try {
+    const exportWork = runtime.beginOperation("export");
+    const refused = await choose(next);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({
+      error: { code: "runtime_operation_conflict" },
+    });
+    expect(runtime.isDraining()).toBe(false);
+    expect(
+      repository.getTrustedActiveComponentReference("output_root")
+        ?.absolutePath,
+    ).toBe(previous);
+    exportWork.finish();
+
+    const missing = await choose(join(root, "missing"));
+    expect(missing.statusCode).toBe(400);
+    expect(runtime.isDraining()).toBe(false);
+
+    const selected = await choose(next);
+    expect(selected.statusCode).toBe(200);
+    expect(selected.body).not.toContain(root);
+    expect(
+      repository.getTrustedActiveComponentReference("output_root")
+        ?.absolutePath,
+    ).toBe(next);
+    expect(statSync(managedExportsFolder(next)).isDirectory()).toBe(true);
+    expect(runtime.getQuiescence()).toMatchObject({
+      draining: true,
+      safeToStop: true,
+    });
+    expect(() => runtime.beginOperation("export")).toThrow(/draining/);
+  } finally {
+    await app.close();
+    database.close();
+  }
+});
+
+it("refuses a recreated managed export folder before saving and keeps the prior artifact root", async () => {
+  const { root, database, repository } = fixture();
+  try {
+    const previous = join(root, "previous");
+    const selected = join(root, "selected");
+    mkdirSync(previous);
+    mkdirSync(selected);
+    const managed = managedExportsFolder(selected);
+    mkdirSync(managed);
+    const artifactRepository = new LocalArtifactLocatorRepository(database);
+    const locators = new LocalArtifactLocatorService(artifactRepository);
+    const platform = process.platform === "win32" ? "windows" : "posix";
+    const artifactRoot = await locators.configureRoot({
+      label: "Managed exports",
+      absolutePath: managed,
+      platform,
+    });
+    const service = new LocalDesktopSetupService(repository, {
+      checkManagedExportRoot: (absolutePath) =>
+        locators.checkRootCompatibility({ platform, absolutePath }),
+    });
+    await service.selectRoot({ target: "output_root", absolutePath: previous });
+    const before = artifactRepository.getRoot(artifactRoot.id);
+    renameSync(managed, managed + " moved");
+    mkdirSync(managed);
+
+    const activate = vi.fn();
+    await expect(
+      service.selectRoot(
+        { target: "output_root", absolutePath: selected },
+        activate,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_root", statusCode: 400 });
+    expect(activate).not.toHaveBeenCalled();
+    expect(service.getTrustedRuntimeConfig().outputRoot).toBe(previous);
+    expect(artifactRepository.getRoot(artifactRoot.id)).toEqual(before);
+    expect(locators.listRoots()).toEqual([artifactRoot]);
+  } finally {
+    database.close();
+  }
+});
 
 afterEach(() => {
   for (const directory of directories)

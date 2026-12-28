@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -18,11 +21,67 @@ import { createLocalAgent } from "./app.ts";
 import {
   ClipLibraryExportOperationError,
   ClipLibraryExportOperationService,
+  createFileSystemStorageCapacityProvider,
   createPostAcquisitionExportStorageGuard,
   estimateOutputPackageBytes,
+  type ExportStorageCapacityProvider,
 } from "./export-storage-preflight.ts";
 
 describe("Clip Library export storage preflight", () => {
+  it("requires a writable Desktop export directory and hides unavailable paths", async () => {
+    const directory = await realpath(
+      await mkdtemp(join(tmpdir(), "export-capacity-")),
+    );
+    const projectId = randomUUID();
+    const candidate = clip(projectId, "source-a", 1);
+    let capacity = createFileSystemStorageCapacityProvider(
+      directory,
+      undefined,
+      true,
+    );
+    const service = serviceFixture([candidate], {
+      availableBytes: 0,
+      capacity: {
+        availableBytes: () => capacity.availableBytes(),
+        activeCheckpointReserveBytes: () =>
+          capacity.activeCheckpointReserveBytes(),
+      },
+    });
+    const app = createLocalAgent({
+      prepareClipLibraryExport: (input) => service.prepare(input),
+    });
+    try {
+      const blocked = join(directory, "blocked");
+      await writeFile(blocked, "");
+      expect(await capacity.availableBytes()).toBeGreaterThanOrEqual(0);
+      for (const path of [undefined, join(directory, "missing"), blocked]) {
+        capacity = createFileSystemStorageCapacityProvider(
+          path,
+          undefined,
+          true,
+        );
+        const response = await app.inject({
+          method: "POST",
+          url: `/api/projects/${projectId}/clip-library/export-preflight`,
+          headers: { authorization: "Bearer test" },
+          payload: {
+            clipIds: [candidate.id],
+            settingsSelection: { base: "application_default", overrides: {} },
+          },
+        });
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error).toMatchObject({
+          code: "invalid_root",
+          message: "The selected folder is not a canonical writable folder.",
+        });
+        expect(response.body).not.toContain(directory);
+      }
+    } finally {
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("counts three clips from two sources, every output, active reserve, and the exact 2 GiB margin", async () => {
     const projectId = randomUUID();
     const clips = [
@@ -896,6 +955,7 @@ function serviceFixture(
   options: {
     availableBytes: number;
     activeReserve?: number;
+    capacity?: ExportStorageCapacityProvider;
     createIndividual?: (input: {
       projectId: string;
       clipId: string;
@@ -933,7 +993,7 @@ function serviceFixture(
       (async () => {
         throw new Error("createBatch is not configured");
       }),
-    capacity: {
+    capacity: options.capacity ?? {
       availableBytes: async () => options.availableBytes,
       activeCheckpointReserveBytes: async () => options.activeReserve ?? 0,
     },

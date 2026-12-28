@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { OwnSignInMethods } from "@research-video/contracts";
+import { useHelpScreen } from "./help/help-state.ts";
 import "./discord-settings.css";
 
 export type DiscordSettingsSource = {
@@ -11,13 +12,20 @@ export type DiscordSettingsSource = {
 export function DiscordSettings({
   source,
   name,
+  hideHelp,
   onClose,
 }: {
   source: DiscordSettingsSource;
   name: string;
+  hideHelp?: boolean;
   onClose(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  useHelpScreen(hideHelp ? undefined : "your-settings", 3, {
+    ref: dialog,
+    after: ".discord-settings-header span",
+    containPanel: true,
+  });
   const request = useRef<AbortController | undefined>(undefined);
   const latest = useRef(source);
   latest.current = source;
@@ -94,6 +102,9 @@ export function DiscordSettings({
             <div className="discord-settings-row">
               <div>
                 <strong>Email and password</strong>
+                {source.methods.verifiedEmail && (
+                  <span>{source.methods.verifiedEmail}</span>
+                )}
               </div>
               <span className="discord-settings-on">On</span>
             </div>
