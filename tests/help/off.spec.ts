@@ -22,8 +22,9 @@ test("a build with Help on holds no placeholder, and one with it off no help tex
 });
 
 test("the Help panel ships its styles only when Help is enabled", () => {
-  expect(assets("web-help", ".css")).toContain(".help-panel");
-  expect(assets("web", ".css")).not.toContain(".help-panel");
+  const panelRule = /\.help-panel\s*\{/u;
+  expect(assets("web-help", ".css")).toMatch(panelRule);
+  expect(assets("web", ".css")).not.toMatch(panelRule);
 });
 
 test("with the setting off, as it is by default, nothing of Help is on any screen", async ({
