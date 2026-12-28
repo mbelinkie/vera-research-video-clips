@@ -357,11 +357,16 @@ const walkthroughs = {
     const form = page.getByRole("form", { name: "Log PDF quote" });
     const chosen = form.locator("blockquote");
     const wanted = "The record includes the first finding.";
-    for (let words = 0; words < 12; words++) {
+    await page
+      .locator('.pdf-page[data-pdf-page="1"][data-pdf-ready="true"]')
+      .waitFor(WAIT);
+    // Every press must add one word, and the last one the full stop.
+    const steps = wanted.slice(0, -1).split(" ");
+    for (let words = 1; words <= steps.length; words++) {
       await page.keyboard.press("Shift+ArrowRight");
-      if ((await chosen.count()) && (await chosen.innerText()).includes(wanted))
-        break;
+      await expect(chosen).toHaveText(steps.slice(0, words).join(" "));
     }
+    await page.keyboard.press("Shift+ArrowRight");
     await expect(chosen).toContainText(wanted);
     await tabTo(page, page.getByRole("button", { name: "Copy with citation" }));
     const clipboard = await copied(page, app, () =>
@@ -649,7 +654,7 @@ const walkthroughs = {
     const quote = await page
       .locator(".research-quote-form blockquote")
       .innerText();
-    await page.getByLabel("Speaker", { exact: true }).fill("Priya Natarajan");
+    await page.getByLabel("Speaker", { exact: true }).fill("Rosa Delgado");
     await snap("article-log");
     await page.getByRole("button", { name: "Log quote" }).click();
     const rail = page.locator('[data-f="list"]');
@@ -691,7 +696,7 @@ const walkthroughs = {
     await page.keyboard.press("Escape");
     await thread.waitFor({ state: "detached" });
     const detail = await openLibraryItem(page, quote);
-    await visible(detail.getByText(/Priya Natarajan/));
+    await visible(detail.getByText(/Rosa Delgado/));
     await snap("article-library");
   },
   page: async ({ page, app, desktop, snap }) => {
@@ -852,7 +857,7 @@ const READS = {
     "The contract was cut by a third.",
     "The contract was cut by a third.",
   ],
-  article: [/Priya Natarajan/, "Priya Natarajan", "Priya Natarajan"],
+  article: [/Rosa Delgado/, "Rosa Delgado", "Rosa Delgado"],
 };
 async function viewerReads(kind, { page, app, desktop, snap }) {
   if (kind === "page") {
