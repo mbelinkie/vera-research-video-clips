@@ -5,6 +5,9 @@ import {
   rememberProject,
   captureBinding,
   sameCaptureAccount,
+  captureConnection,
+  captureProjects,
+  verifiedConnection,
   // @ts-expect-error Extension modules are plain JavaScript.
 } from "../connect.js";
 
@@ -95,9 +98,6 @@ it("says plainly when VERA can't be reached or the project is closed", async () 
 });
 
 it("uses only the last verified project list and identity when the server is unreachable", async () => {
-  // @ts-expect-error Extension modules are plain JavaScript.
-  const { captureConnection, captureProjects, verifiedConnection } =
-    await import("../connect.js");
   const paired = { origin: "https://vera.example", key: "original-key" };
   const store: Record<string, unknown> = { connection: paired };
   vi.stubGlobal("chrome", {
