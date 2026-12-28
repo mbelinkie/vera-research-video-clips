@@ -14,6 +14,7 @@ import {
   type TranscriptAlignmentProvider,
 } from "../../apps/worker/src/pipeline.ts";
 import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
+import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
 import {
@@ -182,7 +183,13 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       project.id,
       "OwnerVideo1",
     );
-    const writesBeforeTiming = writes;
+    const privateDetails = [
+      "/Users/fixture/private/audio.wav",
+      "https://private.example.test/audio",
+      "synthetic-private-token",
+    ];
+    const log: string[] = [];
+    let firstTimingAttempt = true;
     const timingWorker = new ClaimingWordTimingWorker({
       controlPlane: createPilotWordTimingAdapter(
         catalog,
@@ -194,10 +201,47 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
         120,
       ),
       media,
-      alignment: async () => alignment,
+      alignment: async () => {
+        if (firstTimingAttempt) {
+          firstTimingAttempt = false;
+          throw new Error(privateDetails.join(" "));
+        }
+        return alignment;
+      },
       scratchRoot,
       heartbeatIntervalMs: 40_000,
+      logFailure: createWorkerFailureLog((line) => log.push(line)).report,
     });
+    expect(await timingWorker.runOnce()).toBe("failed");
+    const stored = await database.query<{ id: string }>(
+      "SELECT id, state, payload FROM jobs WHERE kind = 'word_timing'",
+    );
+    expect(stored.rows).toEqual([
+      {
+        id: expect.any(String),
+        state: "queued",
+        payload: expect.objectContaining({
+          lastError: {
+            attempt: 1,
+            code: "word_timing_failed",
+            retryable: true,
+            failedAt: expect.any(String),
+          },
+        }),
+      },
+    ]);
+    expect(log).toHaveLength(1);
+    expect(JSON.parse(log[0]!)).toMatchObject({
+      jobId: stored.rows[0]!.id,
+      attempt: 1,
+      stage: "timing the words",
+      reason: "timing tool refused or crashed",
+    });
+    for (const detail of privateDetails) {
+      expect(log[0]).not.toContain(detail);
+      expect(JSON.stringify(stored.rows)).not.toContain(detail);
+    }
+    const writesBeforeTiming = writes;
     expect(await timingWorker.runOnce()).toBe("processed");
     expect(await timingWorker.runOnce()).toBe("idle");
     expect(writes).toBe(writesBeforeTiming + 3);

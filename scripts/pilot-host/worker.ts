@@ -25,6 +25,7 @@ import {
 } from "@research-video/providers/speech-whisper-cpp";
 import { pilotQueuePolicy, type loadConfig } from "@research-video/config";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
+import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import {
   createTranscriptPipelineExecutor,
   type TranscriptPublicationClient,
@@ -239,6 +240,7 @@ export async function runPilotWorker(
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  const failureLog = createWorkerFailureLog();
   let terminal = false;
   try {
     if (pool) await assertStandalonePilotCatalog(pool);
@@ -362,6 +364,7 @@ export async function runPilotWorker(
           scratchRoot,
           heartbeatIntervalMs,
           signal: shutdown.signal,
+          logFailure: failureLog.report,
         }),
       );
     }
@@ -372,14 +375,18 @@ export async function runPilotWorker(
           concurrency: 1,
           idlePollMs: config.workerPollIntervalMs,
           errorBackoffMs: config.workerErrorBackoffMs,
-          onUnexpectedError: () => {
-            process.stderr.write("Pilot worker error. Retrying.\n");
-          },
+          onUnexpectedError: (error) =>
+            failureLog.report(error, {
+              // A poll fails before we have audio or a claimed job.
+              stage: "getting the audio",
+              stopped: shutdown.signal.aborted,
+            }),
         }).run(shutdown.signal),
       ),
     );
     terminal = true;
   } finally {
+    failureLog.flush();
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
     if (shared) {
