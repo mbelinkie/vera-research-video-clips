@@ -1243,19 +1243,38 @@ const RESEARCH_CHANGES = `(
     GROUP BY 1
   UNION ALL SELECT created_by, max(created_at)
     FROM clip_candidates WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT editorial_actor_id, max(updated_at)
-    FROM clip_candidates WHERE project_id=p.id AND editorial_version=version GROUP BY 1
-  -- An export since the last edit: the edit's own event still has its time.
+  -- Starting an export can change updated_at without advancing the version.
   UNION ALL SELECT clip.editorial_actor_id, max(edit.created_at)
     FROM clip_candidates clip
     JOIN sync_events edit ON edit.project_id=clip.project_id AND edit.entity_id=clip.id
       AND edit.server_version=clip.editorial_version AND edit.event_type='clip_candidate.updated'
-    WHERE clip.project_id=p.id AND clip.editorial_version<clip.version GROUP BY 1
+    WHERE clip.project_id=p.id GROUP BY 1
+  -- A later manual edit replaces the earlier one; timing does not.
+  UNION ALL SELECT latest.actor, max(latest.created_at)
+    FROM (
+      SELECT DISTINCT ON (edit.entity_id)
+        (edit.payload->>'editorId')::uuid AS actor, edit.created_at
+      FROM sync_events edit WHERE edit.project_id=p.id
+        AND edit.event_type='clip_candidate.range_revised'
+        AND edit.payload->>'editorId' IS NOT NULL
+      ORDER BY edit.entity_id, edit.server_version DESC
+    ) latest GROUP BY 1
+  -- Older range events have no editorId. Only a completed timing job on
+  -- this video can have tightened a transcript range.
   UNION ALL SELECT range_revised_by, max(range_revised_at)
     FROM clip_candidates clip
-    WHERE project_id=p.id AND range_revised_by IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
-        AND timing.kind='word_timing' AND timing.updated_at=clip.range_revised_at)
+    WHERE clip.project_id=p.id AND range_revised_by IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM sync_events edit
+        WHERE edit.project_id=clip.project_id AND edit.entity_id=clip.id
+          AND edit.event_type='clip_candidate.range_revised'
+          AND edit.server_version=clip.range_revision_first_version
+          AND edit.payload ? 'editorId')
+      AND (clip.selection_kind <> 'transcript_range' OR NOT EXISTS (
+        SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
+          AND timing.kind='word_timing' AND timing.state='complete'
+          AND timing.payload->>'catalogVideoId'=clip.video_id::text
+          AND timing.updated_at=clip.range_revised_at))
     GROUP BY 1
   -- A Producer may delete somebody else's comment.
   UNION ALL SELECT COALESCE(deleted_by, author_id), max(updated_at)
@@ -6826,7 +6845,15 @@ export class SharedProjectCatalog {
               : undefined,
           )
         : undefined;
-      await this.saveClipRange(actor, projectId, row, selection, verified, now);
+      await this.saveClipRange(
+        actor,
+        projectId,
+        row,
+        selection,
+        verified,
+        now,
+        "manual",
+      );
     });
     return this.getClipCandidate(actor, projectId, clipId);
   }
@@ -6842,6 +6869,7 @@ export class SharedProjectCatalog {
       | { selection: TranscriptSelection; evidence: ClipLanguageEvidenceV2 }
       | undefined,
     now: string,
+    origin: "manual" | "word_timing",
   ): Promise<void> {
     const clipId = String(row.id);
     const [tags, evidence] = await Promise.all([
@@ -6982,6 +7010,7 @@ export class SharedProjectCatalog {
         JSON.stringify({
           clipId,
           rangeRevision: Number(updated.rows[0]!.range_revision),
+          editorId: origin === "manual" ? actor.userId : null,
         }),
         now,
       ],
@@ -7051,6 +7080,7 @@ export class SharedProjectCatalog {
               }),
             },
             now,
+            "word_timing",
           );
       } catch {
         await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");

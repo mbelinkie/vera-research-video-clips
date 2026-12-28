@@ -10480,6 +10480,172 @@ for (const viewport of [
   });
 }
 
+test("1103 Home project links work while activity is pending", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const name = "Pending activity " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const activityPath = "**/cloud-api/api/home";
+    await context.route(activityPath, async (route) => {
+      await hold;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.reload();
+    await pending;
+
+    const row = page.locator(`[data-prow="${project.id}"]`);
+    await expect(row.getByText("Loading your projects").first()).toBeVisible();
+    await expect(row.getByText("Last update unavailable")).toHaveCount(0);
+    await row.locator("[data-popen]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test("1103 Home loads activity for a newly joined project", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await signIn(owner, "shell306owner");
+    const page = await signIn(guest, "shell306editor");
+    const create = async (context: BrowserContext) =>
+      json<{ id: string }>(
+        await api(context, "/cloud-api/api/projects", "POST", {
+          name: "Invitation activity " + randomUUID(),
+        }),
+      );
+    const existing = await create(guest);
+    const invited = await create(owner);
+    await json(
+      await api(
+        owner,
+        `/cloud-api/api/projects/${invited.id}/members/by-email`,
+        "POST",
+        {
+          email: "shell306editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+
+    const activityPath = "**/cloud-api/api/home";
+    await page.reload();
+    const existingRow = page.locator(`[data-prow="${existing.id}"]`);
+    await expect(existingRow.getByText("Nothing logged yet")).toBeVisible();
+    await guest.route(activityPath, async (route) => {
+      await hold;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.getByRole("button", { name: "Accept", exact: true }).click();
+    await pending;
+
+    const joined = page.locator(`[data-prow="${invited.id}"]`);
+    // The cached project still shows its activity; only the new row is loading.
+    await expect(existingRow.getByText("Nothing logged yet")).toBeVisible();
+    await expect(joined.getByText("Loading your projects")).toBeVisible();
+    await expect(joined.getByText("Last update unavailable")).toHaveCount(0);
+    await expect(joined.getByText("Not available yet")).toBeVisible();
+    release();
+    await expect(joined.getByText("Nothing logged yet")).toBeVisible();
+    await expect(joined.getByText("Loading your projects")).toHaveCount(0);
+  } finally {
+    release();
+    await owner.close();
+    await guest.close();
+  }
+});
+
+test("1103 Home keeps loaded activity when a return to Home cannot refresh it", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const create = (label: string) =>
+      api(context, "/cloud-api/api/projects", "POST", {
+        name: label + " " + randomUUID(),
+      }).then(json<{ id: string; name: string }>);
+    const cached = await create("Loaded activity");
+    const uncached = await create("Missing activity");
+    const row = (id: string) => page.locator(`[data-prow="${id}"]`);
+    const activityPath = "**/cloud-api/api/home";
+    let refreshFails = false;
+    const at = new Date().toISOString();
+    await context.route(activityPath, (route) =>
+      refreshFails
+        ? route.abort()
+        : route.fulfill({
+            json: {
+              authoringGated: false,
+              ownProjectNames: [cached.name, uncached.name],
+              projects: [
+                {
+                  projectId: cached.id,
+                  lastMode: "authoring",
+                  opensIn: "authoring",
+                  researchUpdated: true,
+                  researchLastChange: { who: "member", name: "Researcher", at },
+                  authoringUpdated: true,
+                  authoringLastChange: { who: "member", name: "Writer", at },
+                },
+              ],
+            },
+          }),
+    );
+    await page.reload();
+    const cachedRow = row(cached.id);
+    const checkActivity = async () => {
+      await expect(cachedRow.locator("[data-rnew]")).toContainText(
+        "Researcher",
+      );
+      await expect(cachedRow.locator("[data-anew]")).toContainText("Writer");
+      await expect(cachedRow).toContainText("Opens in Authoring");
+      await expect(cachedRow.locator("[data-popen]")).toHaveAttribute(
+        "href",
+        `/p/${cached.id}/authoring`,
+      );
+    };
+    await checkActivity();
+    const uncachedRow = row(uncached.id);
+    await uncachedRow.locator("[data-popen]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(uncached.name);
+
+    refreshFails = true;
+    const failed = page.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/api/home"),
+    );
+    await page.locator("[data-vera-home]").click();
+    await failed;
+    // The row without activity settles to the unavailable state after failure.
+    await expect(
+      uncachedRow.getByText("Last update unavailable").first(),
+    ).toBeVisible();
+    await checkActivity();
+  } finally {
+    await context.close();
+  }
+});
+
 test("306 Home and the header say Authoring is gated, mark what is new to each person, and refuse a repeated name", async ({
   browser,
 }) => {
