@@ -10710,16 +10710,36 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     };
     requestAnimationFrame(tick);
   });
+  // While a trace is recorded, as it is in CI, Playwright copies the whole page
+  // around every page.mouse, page.evaluate and page.waitForTimeout call. With
+  // 16,000 words that stalled every frame, so the clock timed the copying.
+  // These are the browser commands page.mouse itself sends, without the copies.
+  const browser = await page.context().newCDPSession(page);
+  const mouse = (
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    at: { x: number; y: number },
+    held = type !== "mouseMoved",
+  ) =>
+    browser.send("Input.dispatchMouseEvent", {
+      type,
+      x: at.x,
+      y: at.y,
+      button: held ? "left" : "none",
+      buttons: held && type !== "mouseReleased" ? 1 : 0,
+      clickCount: type === "mouseMoved" ? 0 : 1,
+    });
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
   const quick = async (label: string, act: () => Promise<void>) => {
-    await page.evaluate(() => {
-      const state = Reflect.get(window, "quick") as { frames: number[] };
-      state.frames = [];
+    await browser.send("Runtime.evaluate", {
+      expression: "window.quick.frames = []",
     });
     await act();
-    const state = await page.evaluate(
-      () =>
-        Reflect.get(window, "quick") as { frames: number[]; redraws: number },
-    );
+    const { result } = await browser.send("Runtime.evaluate", {
+      expression: "window.quick",
+      returnByValue: true,
+    });
+    const state = result.value as { frames: number[]; redraws: number };
     const frames = state.frames.toSorted((a, b) => a - b);
     expect(frames.length, label).toBeGreaterThan(10);
     // Smooth is about 17 ms. This allows a slow test machine, not a stall.
@@ -10728,11 +10748,15 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     expect(state.redraws, label).toBe(0);
   };
   const drag = async (start: { x: number; y: number }, dx: number) => {
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
+    await mouse("mouseMoved", start);
+    await mouse("mousePressed", start);
     for (let step = 1; step <= 40; step++)
-      await page.mouse.move(start.x + (dx * step) / 40, start.y);
-    await page.mouse.up();
+      await mouse(
+        "mouseMoved",
+        { x: start.x + (dx * step) / 40, y: start.y },
+        true,
+      );
+    await mouse("mouseReleased", { x: start.x + dx, y: start.y });
   };
   const middle = (rect: {
     x: number;
@@ -10763,15 +10787,24 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   await quick("zoom", async () => {
     for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
       for (let press = 0; press < 4; press++) {
-        await page.mouse.click(at.x, at.y);
-        await page.waitForTimeout(50);
+        await mouse("mouseMoved", at);
+        await mouse("mousePressed", at);
+        await mouse("mouseReleased", at);
+        await pause(50);
       }
   });
   const list = middle(await box(words));
   await quick("scroll", async () => {
-    await page.mouse.move(list.x, list.y);
-    for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
-    await page.waitForTimeout(300);
+    await mouse("mouseMoved", list);
+    for (let turn = 0; turn < 20; turn++)
+      await browser.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: list.x,
+        y: list.y,
+        deltaX: 0,
+        deltaY: 300,
+      });
+    await pause(300);
   });
   await expect
     .poll(() => words.evaluate((element) => element.scrollTop))
