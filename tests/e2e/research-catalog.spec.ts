@@ -11124,6 +11124,200 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   expect(manifestRequests[0]).toMatch(/\/stills\/[^/]+\/assets$/u);
 });
 
+// The server changes only the source metadata; the item revision is unchanged.
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`#1030 collaborator rename refreshes Library rows and open detail at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sources, items } = await research(page);
+    const clip = items.find((item) => item.kind === "clip")!;
+    const duplicate = LibraryItemSchema.parse({
+      ...clip,
+      id: id(9301),
+      content: { startMs: 2000, endMs: 4000, text: "Another saved excerpt" },
+    });
+    items.push(duplicate);
+    const before = items.map((item) => ({ ...item }));
+    const nav = page.getByRole("navigation", { name: "Research", exact: true });
+    await nav.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const list = library.getByRole("listbox", { includeHidden: true });
+    const first = list.locator(`[data-row="${clip.id}"]`);
+    const second = list.locator(`[data-row="${duplicate.id}"]`);
+    await expect(first).toContainText("A fixture video");
+    await expect(second).toContainText("A fixture video");
+    await first.click();
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText("A fixture video");
+    if (viewport.width === 1024) await expect(list).toBeHidden();
+
+    const index = sources.findIndex((source) => source.id === videoId);
+    const original = sources[index]!;
+    sources[index] = LibrarySourceSchema.parse({
+      ...original,
+      version: original.version + 1,
+      bibliography: {
+        ...original.bibliography,
+        title: confirmed("Renamed source #1030"),
+      },
+    });
+    await expect(detail).toContainText("Renamed source #1030", {
+      timeout: 12_000,
+    });
+    await expect(detail).not.toContainText("A fixture video");
+    await expect(detail).toContainText("A clip excerpt");
+    await expect(detail.locator("dl")).toContainText("In0:00.0Out0:02.0");
+    await expect(first).toHaveAttribute("aria-selected", "true");
+    if (viewport.width === 1024) {
+      await detail.getByRole("button", { name: "← Back to Library" }).click();
+      await expect(list).toBeVisible();
+      await expect(first).toBeFocused();
+    }
+    for (const row of [first, second]) {
+      await expect(row).toContainText("Renamed source #1030");
+      await expect(row).not.toContainText("A fixture video");
+      await expect(row).toHaveAccessibleName(/From Renamed source #1030/);
+    }
+    expect(items).toEqual(before);
+  });
+}
+
+test("#1030 one exact source read per Library refresh for shared rows and detail", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { sources, items } = await research(page);
+  const clip = items.find((item) => item.kind === "clip")!;
+  items.push(
+    LibraryItemSchema.parse({
+      ...clip,
+      id: id(9302),
+      content: { startMs: 2000, endMs: 4000, text: "Second excerpt" },
+    }),
+  );
+  let reads = 0;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${videoId}`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return route.fulfill({
+        json: sources.find((source) => source.id === videoId),
+      });
+    },
+  );
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("option");
+  const first = rows.filter({ hasText: "A clip excerpt" });
+  await expect(first).toContainText("A fixture video");
+  await expect(rows.filter({ hasText: "Second excerpt" })).toContainText(
+    "A fixture video",
+  );
+  expect(reads).toBe(1);
+  await first.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("A fixture video");
+  expect(reads).toBe(1);
+  const index = sources.findIndex((source) => source.id === videoId);
+  const original = sources[index]!;
+  sources[index] = LibrarySourceSchema.parse({
+    ...original,
+    version: original.version + 1,
+    bibliography: {
+      ...original.bibliography,
+      title: confirmed("Next source title"),
+    },
+  });
+  await page.clock.fastForward(4_000);
+  await expect(detail).toContainText("Next source title");
+  await expect(first).toContainText("Next source title");
+  expect(reads).toBe(2);
+});
+
+test("#1030 source refresh retains transient title, clears refusal and ignores a closed view's late answer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { sources } = await research(page);
+  const original = sources.find((source) => source.id === videoId)!;
+  const renamed = (title: string) =>
+    LibrarySourceSchema.parse({
+      ...original,
+      version: original.version + 1,
+      bibliography: { ...original.bibliography, title: confirmed(title) },
+    });
+  let mode: "ok" | "temporary" | "refused" | "held" | "fresh" = "ok";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requests = 0;
+  let heldRequests = 0;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${videoId}`,
+    async (route) => {
+      requests++;
+      if (mode === "temporary") return route.fulfill({ status: 503, json: {} });
+      if (mode === "refused") return route.fulfill({ status: 403, json: {} });
+      if (mode === "held") {
+        heldRequests++;
+        await held;
+        // The client may have canceled this intercepted response.
+        await route
+          .fulfill({ json: renamed("Obsolete held title") })
+          .catch(() => {});
+        return;
+      }
+      return route.fulfill({
+        json: mode === "fresh" ? renamed("Current returned title") : original,
+      });
+    },
+  );
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  await nav.locator(LIBRARY_TAB).click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option").filter({ hasText: "A clip excerpt" });
+  const other = library
+    .getByRole("option")
+    .filter({ hasText: "Ambient audio" });
+  await expect(row).toContainText("A fixture video");
+  await expect(other).toContainText("Fixture audio");
+  await row.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("A fixture video");
+  mode = "temporary";
+  const before = requests;
+  await expect
+    .poll(() => requests, { timeout: 12_000 })
+    .toBeGreaterThan(before);
+  await expect(row).toContainText("A fixture video");
+  await expect(detail).toContainText("A fixture video");
+  mode = "refused";
+  await expect(row).not.toContainText("A fixture video", { timeout: 12_000 });
+  await expect(detail).not.toContainText("A fixture video");
+  await expect(other).toContainText("Fixture audio");
+  mode = "held";
+  await expect.poll(() => heldRequests, { timeout: 12_000 }).toBeGreaterThan(0);
+  await nav.locator(SOURCES_TAB).click();
+  mode = "fresh";
+  release();
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(row).toContainText("Current returned title", {
+    timeout: 12_000,
+  });
+  await expect(library).not.toContainText("Obsolete held title");
+});
+
 test("Library sort is global and starts the new order at page one", async ({
   page,
 }) => {

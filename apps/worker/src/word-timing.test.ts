@@ -3,12 +3,14 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CatalogConflictError } from "@research-video/catalog";
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import {
   applyAcousticAlignment,
   normalizeGeneratedTranscript,
 } from "@research-video/transcript";
 import type { TranscriptAlignmentProvider } from "./pipeline.ts";
+import { createWorkerFailureLog } from "./failure-log.ts";
 import {
   ClaimingWordTimingWorker,
   HttpWordTimingControlPlane,
@@ -71,6 +73,8 @@ async function fixture(
       };
     }),
   };
+  const log = vi.fn<(line: string) => void>();
+  const failureLog = createWorkerFailureLog(log);
   const worker = new ClaimingWordTimingWorker({
     controlPlane,
     media,
@@ -78,9 +82,10 @@ async function fixture(
     scratchRoot,
     heartbeatIntervalMs: 5,
     completionRetryMs: 1,
+    logFailure: failureLog.report,
     ...(signal ? { signal } : {}),
   });
-  return { job, controlPlane, media, worker };
+  return { job, controlPlane, media, worker, log, failureLog };
 }
 
 describe("word-timing worker", () => {
@@ -128,14 +133,106 @@ describe("word-timing worker", () => {
       code: "word_timing_failed",
       retryable: true,
     });
+    expect(JSON.parse(f.log.mock.calls[0]![0])).toEqual({
+      time: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u),
+      jobId: f.job.jobId,
+      attempt: 1,
+      stage: "timing the words",
+      reason: "timing tool refused or crashed",
+    });
     expect(await readdir(scratchRoot)).toEqual([]);
   });
 
-  it("stops aligning as soon as the lease is lost", async () => {
+  it("logs a timeout while getting the audio", async () => {
+    const f = await fixture();
+    f.media.acquireAuthorizedSource.mockRejectedValue(
+      new Error("Fixture media command error", {
+        cause: new DOMException("Fixture timeout", "TimeoutError"),
+      }),
+    );
+    await expect(f.worker.runOnce()).resolves.toBe("failed");
+    expect(f.log).toHaveBeenCalledOnce();
+    expect(JSON.parse(f.log.mock.calls[0]![0])).toMatchObject({
+      stage: "getting the audio",
+      reason: "timed out",
+    });
+  });
+
+  it("summarizes repeated job failures with the affected retry attempts", async () => {
+    const f = await fixture();
+    f.media.acquireAuthorizedSource.mockRejectedValue(
+      new DOMException("Fixture timeout", "TimeoutError"),
+    );
+    for (const attempt of [1, 2, 3]) {
+      f.job.attempt = attempt;
+      await expect(f.worker.runOnce()).resolves.toBe("failed");
+    }
+    expect(f.log).toHaveBeenCalledOnce();
+    f.failureLog.flush();
+    const entry = {
+      time: expect.any(String),
+      jobId: f.job.jobId,
+      stage: "getting the audio",
+      reason: "timed out",
+    };
+    expect(f.log.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      { ...entry, attempt: 1 },
+      { ...entry, attempts: [2, 3], repeated: 2 },
+    ]);
+    expect(f.controlPlane.fail).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [
+      new WorkerControlPlaneError("Fixture refusal", 409, "conflict", false),
+      "saving was refused",
+      1,
+    ],
+    [
+      new TypeError("Fixture fetch failed", {
+        cause: Object.assign(new Error("Connection dropped"), {
+          code: "ECONNRESET",
+        }),
+      }),
+      "lost contact with Research",
+      3,
+    ],
+  ])(
+    "logs a save failure as %s after the existing retries",
+    async (error, reason, tries) => {
+      const complete = vi
+        .fn<WordTimingControlPlane["complete"]>()
+        .mockRejectedValue(error);
+      const f = await fixture({ complete });
+      await expect(f.worker.runOnce()).resolves.toBe("failed");
+      expect(complete).toHaveBeenCalledTimes(tries);
+      expect(f.log).toHaveBeenCalledOnce();
+      expect(JSON.parse(f.log.mock.calls[0]![0])).toMatchObject({
+        stage: "saving the result",
+        reason,
+      });
+    },
+  );
+
+  it.each([
+    [
+      new WorkerControlPlaneError("gone", 409, "conflict", false),
+      "stopped on purpose",
+    ],
+    [new CatalogConflictError("Inactive job"), "stopped on purpose"],
+    [
+      new TypeError("Fixture fetch failed", {
+        cause: Object.assign(new Error("Connection dropped"), {
+          code: "ECONNRESET",
+        }),
+      }),
+      "lost contact with Research",
+    ],
+  ])("stops aligning after a heartbeat failure %s", async (error, reason) => {
     const f = await fixture(
       {
         heartbeat: async () => {
-          throw new WorkerControlPlaneError("gone", 409, "conflict", false);
+          throw error;
         },
         fail: async () => {
           throw new WorkerControlPlaneError("gone", 409, "conflict", false);
@@ -149,6 +246,10 @@ describe("word-timing worker", () => {
         ),
     );
     await expect(f.worker.runOnce()).resolves.toBe("lease-lost");
+    expect(JSON.parse(f.log.mock.calls[0]![0])).toMatchObject({
+      stage: "timing the words",
+      reason,
+    });
     expect(f.controlPlane.complete).not.toHaveBeenCalled();
     expect(await readdir(scratchRoot)).toEqual([]);
   });
@@ -167,6 +268,10 @@ describe("word-timing worker", () => {
       shutdown.signal,
     );
     await expect(f.worker.runOnce()).resolves.toBe("failed");
+    expect(JSON.parse(f.log.mock.calls[0]![0])).toMatchObject({
+      stage: "timing the words",
+      reason: "stopped on purpose",
+    });
     expect(f.controlPlane.fail).toHaveBeenCalledWith(
       f.job.jobId,
       expect.objectContaining({ retryable: true }),

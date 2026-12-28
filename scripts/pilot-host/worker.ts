@@ -25,6 +25,7 @@ import {
 } from "@research-video/providers/speech-whisper-cpp";
 import { pilotQueuePolicy, type loadConfig } from "@research-video/config";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
+import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import {
   createTranscriptPipelineExecutor,
   type TranscriptPublicationClient,
@@ -41,6 +42,7 @@ import {
   type WordTimingControlPlane,
 } from "../../apps/worker/src/word-timing.ts";
 import { sweepAbandonedTranscriptionScratch } from "../../apps/worker/src/transcription-scratch-sweeper.ts";
+import { pilotApiIsOrigin } from "./reachability.ts";
 import { withPilotWorkerWrite } from "./worker-gate.ts";
 
 type Config = ReturnType<typeof loadConfig>;
@@ -216,7 +218,7 @@ export async function runPilotWorker(
   config: Config,
   subject: string | undefined,
   home: string,
-  ready: () => Promise<boolean>,
+  allowedToClaim: () => Promise<boolean>,
   sharedInfrastructure?: SharedResearchInfrastructure,
 ) {
   const identity = pilotProducerSubject(config, subject);
@@ -239,6 +241,22 @@ export async function runPilotWorker(
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  const failureLog = createWorkerFailureLog();
+  const reportPollFailure = (error: unknown) =>
+    failureLog.report(error, {
+      // A poll fails before we have audio or a claimed job.
+      stage: "getting the audio",
+      stopped: shutdown.signal.aborted,
+    });
+  const ready = async () =>
+    (await allowedToClaim()) &&
+    (await pilotApiIsOrigin(
+      config.operatorPort,
+      config.browserPublicOrigin!,
+      config.cloudApiPort,
+      fetch,
+      reportPollFailure,
+    ));
   let terminal = false;
   try {
     if (pool) await assertStandalonePilotCatalog(pool);
@@ -362,6 +380,7 @@ export async function runPilotWorker(
           scratchRoot,
           heartbeatIntervalMs,
           signal: shutdown.signal,
+          logFailure: failureLog.report,
         }),
       );
     }
@@ -372,14 +391,13 @@ export async function runPilotWorker(
           concurrency: 1,
           idlePollMs: config.workerPollIntervalMs,
           errorBackoffMs: config.workerErrorBackoffMs,
-          onUnexpectedError: () => {
-            process.stderr.write("Pilot worker error. Retrying.\n");
-          },
+          onUnexpectedError: reportPollFailure,
         }).run(shutdown.signal),
       ),
     );
     terminal = true;
   } finally {
+    failureLog.flush();
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
     if (shared) {
