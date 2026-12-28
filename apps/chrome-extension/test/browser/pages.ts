@@ -156,6 +156,46 @@ const pages: Record<string, () => string> = {
       `${article(14)}<div id="bar">${span("Cookies")}</div>`,
       `#bar { position: fixed; left: 0; right: 0; bottom: 0; height: 90px; background: ${HEADER}; }`,
     ),
+  "short-bottombar": () =>
+    shell(
+      `${article(1)}<footer id="bar">${span("Cookies")}</footer>`,
+      `#bar { position: fixed; inset: auto 0 0; height: 90px; background: ${HEADER}; }`,
+    ),
+  "sparse-bottombar-ticker": () =>
+    shell(
+      `<p style="top:120px">${span("Harbor")}</p>
+       <p style="top:60vh">${span("Lights")}</p>
+       <p style="top:calc(100vh - 56px)">${span("Pier")}</p>
+       <div id="ticker" aria-hidden="true"></div>
+       <p style="top:calc(100vh + 185px)">${span("Boats")}</p>
+       <p style="top:calc(100vh + 285px)">${span("Tide")}</p>
+       <footer id="bar">Cookies</footer>
+       <script>
+       const ticker = document.getElementById("ticker");
+       function tick(time) {
+         ticker.style.backgroundPositionX = (time / 5 % 480) + "px";
+         requestAnimationFrame(tick);
+       }
+       requestAnimationFrame(tick);
+       </script>`,
+      `body { position: relative; max-width: none; padding: 0; height: calc(100vh + 360px); }
+       p, #ticker { position: absolute; left: 200px; }
+       #ticker { top: calc(100vh + 24px); width: 480px; height: 100px;
+         background: repeating-linear-gradient(90deg, #111 0 180px, #fff 180px 480px); }
+       #bar { position: fixed; inset: auto 0 0; height: 90px; background: ${HEADER}; }`,
+    ),
+  "sparse-sidebar": () =>
+    shell(
+      `<aside id="side"></aside><main>${Array.from(
+        { length: 16 },
+        (_, index) =>
+          `<section style="background:rgb(${wordColor(index).join(",")})">${span(`Pier${index}`)}</section>`,
+      ).join("")}</main>`,
+      `body { margin-left: 30%; max-width: 540px; }
+       #side { position: fixed; inset: 0 auto 0 0; width: 25vw;
+         background: repeating-linear-gradient(90deg, ${HEADER} 0 60px, #202020 60px 80px); }
+       section { height: 140px; width: 380px; margin-bottom: 10px; padding-left: 24px; }`,
+    ),
   // Everything a page can own that a capture could disturb.
   busy: () =>
     shell(

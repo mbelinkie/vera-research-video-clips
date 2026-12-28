@@ -226,6 +226,7 @@ export class WholePage {
     if (this.capturing || this.uploading || this.stopped) return;
     this.capturing = true;
     this.result = undefined;
+    this.timeLimited = false;
     this.stop.hidden = !this.save;
     this.say(this.save ? WORDS.sending : WORDS.saving, { progress: 0 });
     let opened;
@@ -244,6 +245,9 @@ export class WholePage {
         onProgress: (progress) => {
           if (!this.stopped)
             this.say(this.save ? WORDS.sending : WORDS.saving, { progress });
+        },
+        onTimeLimit: () => {
+          this.timeLimited = true;
         },
       });
       if (this.stopped) return;
@@ -308,7 +312,11 @@ export class WholePage {
   /** Says what was left out, if anything was. */
   report([title, detail], canRetry = true) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
-    const part = PARTS.find(([code]) => codes.has(code));
+    if (this.timeLimited) codes.delete("page_longer_than_capture");
+    const notice = PARTS.find(([code]) => codes.has(code));
+    const part = this.timeLimited
+      ? [null, "Part of the page", notice?.[2] ?? ""]
+      : notice;
     this.say(
       part
         ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]
