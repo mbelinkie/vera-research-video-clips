@@ -143,7 +143,7 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
   const url = new URL(
     link ? (await response.json()).authorizeUrl : response.headers().location!,
   );
-  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.origin).toBe("https://discord.com");
   expect(url.searchParams.get("scope")).toBe("identify");
   expect(url.searchParams.get("code_challenge_method")).toBe("S256");
   expect(url.searchParams.get("code_challenge")?.length).toBe(43);
@@ -152,6 +152,44 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
     "/cloud-api/auth/discord/callback?state=" +
     encodeURIComponent(url.searchParams.get("state")!)
   );
+}
+
+// Exercise the mounted button and the real server login/callback, without
+// following the external authorization redirect. The synthetic IdP is just
+// the selected callback result; preserve the server's browser-binding cookie.
+async function clickFakeDiscord(page: Page, result: string) {
+  const login = /\/cloud-api\/auth\/discord\/login(?:\?|$)/u;
+  await page
+    .context()
+    .route("https://discord.com/**", (route) => route.abort());
+  await page.route(login, async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    expect(response.status()).toBe(303);
+    const url = new URL(response.headers().location!);
+    expect(url.origin).toBe("https://discord.com");
+    expect(url.pathname).toBe("/oauth2/authorize");
+    expect(url.searchParams.get("scope")).toBe("identify");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(url.searchParams.get("state")?.length).toBe(43);
+    const callback = new URL(url.searchParams.get("redirect_uri")!);
+    expect(callback.origin).toBe("https://127.0.0.1:43177");
+    expect(callback.pathname).toBe("/cloud-api/auth/discord/callback");
+    callback.search = `state=${encodeURIComponent(url.searchParams.get("state")!)}&${result}`;
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), location: callback.href },
+    });
+  });
+  try {
+    const callback = page.waitForResponse((response) =>
+      response.url().includes("/cloud-api/auth/discord/callback?"),
+    );
+    await page.getByRole("button", { name: "Continue with Discord" }).click();
+    expect((await callback).status()).toBe(303);
+  } finally {
+    await page.unroute(login);
+  }
 }
 
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
@@ -177,13 +215,95 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
         expect(response.status()).toBe(404);
       }
     }
-    await signIn(context, "alice");
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(
+      page.getByRole("button", { name: "Continue with Discord" }),
+    ).toHaveCount(0);
+    const signedIn = await signIn(context, "alice");
+    await signedIn.locator("[data-acct-btn]").click();
+    await expect(
+      signedIn.getByRole("menuitem", { name: "Your settings" }),
+    ).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
-test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const options = {
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  };
+  const guest = await browser.newContext(options);
+  const owner = await browser.newContext(options);
+  async function capture(page: Page, screen: string) {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const path = testInfo.outputPath(`${screen}-1280x800.png`);
+    await page.screenshot({ path, animations: "disabled", caret: "hide" });
+    await testInfo.attach(`${screen} whole window (1280x800)`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  try {
+    const guestPage = await guest.newPage();
+    await guestPage.goto("/");
+    await expect(
+      guestPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      guestPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await capture(guestPage, "Discord-1");
+
+    await clickFakeDiscord(guestPage, "code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const ownerPage = await signIn(owner, "alice");
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(owner, "/cloud-api/api/projects"),
+    );
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    );
+    expect(shared).toBeDefined();
+    await openProjectInUi(ownerPage, shared!.id);
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    for (const name of ["Connect Discord", "Close Your settings"]) {
+      const button = settings.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS("background-color", "rgb(28, 32, 40)");
+      await expect(button).toHaveCSS("color", "rgb(231, 228, 221)");
+    }
+    await capture(ownerPage, "Discord-7");
+    await settings.getByRole("button", { name: "Close Your settings" }).click();
+
+    const members = await openMembers(ownerPage);
+    await expect(
+      members.getByText("approved.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(members.getByLabel("Role for approved.discord")).toBeVisible();
+    await capture(ownerPage, "Discord-6");
+  } finally {
+    await Promise.all([guest.close(), owner.close()]);
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking (#1045 screens)", async ({
   browser,
 }) => {
   test.skip(
@@ -195,8 +315,29 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
   const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
   const linked = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    // Never navigate to either synthetic IdP; the callback is a real HTTPS
-    // navigation using the browser's actual binding and session cookies.
+    // Test-only provider. No browser request may contact the real Discord site.
+    // The initial API login helper never follows the provider redirect.
+    const unknownPage = await unknown.newPage();
+    await unknownPage.goto("/");
+    await expect(
+      unknownPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      unknownPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await clickFakeDiscord(unknownPage, "error=access_denied");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in was cancelled.",
+    );
+    await clickFakeDiscord(unknownPage, "error=temporarily_unavailable");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in is unavailable. Try again later.",
+    );
+    await clickFakeDiscord(unknownPage, "code=unknown");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord account approval is required.",
+    );
+    await expect(unknownPage).not.toHaveURL(/signin=|state=|code=/u);
     const rejected = await unknown.request.get(
       (await beginFakeDiscord(unknown)) + "&code=unknown",
       { maxRedirects: 0, headers: { accept: "application/json" } },
@@ -214,8 +355,14 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
     ).toBe(401);
 
-    await signIn(owner, "alice");
+    const ownerPage = await signIn(owner, "alice");
     const ownerId = (await session(owner)).user!.id;
+    // A forged success query cannot establish a connection.
+    await ownerPage.goto("/?signin=discord_linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await expect(
+      ownerPage.getByText("Discord is connected.", { exact: true }),
+    ).toHaveCount(0);
     const projects = await json<
       Array<{ id: string; name: string; currentUserRole: string }>
     >(await api(owner, "/cloud-api/api/projects"));
@@ -229,7 +376,8 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
     expect(privateProject).toBeDefined();
 
     const guestPage = await guest.newPage();
-    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await guestPage.goto("/");
+    await clickFakeDiscord(guestPage, "code=approved");
     await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
     const identity = await session(guest);
     expect(identity).toMatchObject({
@@ -294,12 +442,116 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       role: "viewer",
     });
 
-    const link = await beginFakeDiscord(owner, true);
-    const result = await owner.request.get(link + "&code=linked", {
-      maxRedirects: 0,
-    });
-    expect(result.status()).toBe(303);
-    expect(result.headers().location).toBe("/?signin=discord_linked");
+    await guestPage.locator("[data-acct-btn]").click();
+    await guestPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const sole = guestPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      sole
+        .getByRole("region", { name: "How you sign in" })
+        .getByText("renamed.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      sole.getByText("Email and password", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      sole.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await sole.getByRole("button", { name: "Close Your settings" }).click();
+
+    await openProjectInUi(guestPage, shared.id);
+    const readerPanel = await openMembers(guestPage);
+    await expect(
+      readerPanel.getByText("renamed.discord (you)", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      readerPanel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      readerPanel.getByLabel("Role for renamed.discord"),
+    ).toHaveCount(0);
+    await guestPage.keyboard.press("Escape");
+
+    await openProjectInUi(ownerPage, shared.id);
+    const panel = await openMembers(ownerPage);
+    await expect(
+      panel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(panel.getByLabel("Role for renamed.discord")).toBeVisible();
+    await ownerPage.keyboard.press("Escape");
+
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    // The synthetic fixture emits the real allowlisted origin, but intercept
+    // every request before network access; never contact Discord.
+    await owner.route("https://discord.com/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<title>Synthetic Discord</title>",
+      }),
+    );
+    // Refused link initiation keeps the signed-in account and offers retry.
+    const linkRoute = "**/cloud-api/auth/discord/link";
+    await ownerPage.route(linkRoute, (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: "{}",
+      }),
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    await expect(settings.getByRole("alert")).toHaveText(
+      "That Discord account could not be connected.",
+    );
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    await ownerPage.unroute(linkRoute);
+    const started = ownerPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/cloud-api/auth/discord/link") &&
+        response.request().method() === "POST",
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    const start = await started;
+    expect(start.status()).toBe(200);
+    expect(start.request().headers()["x-vera-csrf"]).toBe(
+      (await session(owner)).csrfToken,
+    );
+    // Navigation may retire the POST response body before Playwright can
+    // read it. Check the actual intercepted provider navigation instead.
+    await ownerPage.waitForURL("https://discord.com/**");
+    const destination = new URL(ownerPage.url());
+    expect(destination.origin).toBe("https://discord.com");
+    expect(destination.pathname).toBe("/oauth2/authorize");
+    expect(destination.searchParams.get("scope")).toBe("identify");
+    expect(destination.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(destination.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(destination.searchParams.get("state")?.length).toBe(43);
+    const link =
+      "/cloud-api/auth/discord/callback?state=" +
+      encodeURIComponent(destination.searchParams.get("state")!);
+    await ownerPage.goto(link + "&code=linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const confirmed = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      confirmed.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await confirmed
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect((await session(owner)).user!.id).toBe(ownerId);
     expect(
       (
