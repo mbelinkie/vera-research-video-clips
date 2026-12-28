@@ -163,6 +163,26 @@ export const UserHandleSchema = z
     }
   });
 
+export const DiscordUsernameSchema = z
+  .string()
+  .min(1)
+  .max(160)
+  .refine(
+    (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+  );
+
+/** Only the admitted account's own available methods, never provider IDs. */
+export const OwnSignInMethodsSchema = z
+  .object({
+    emailPassword: z.boolean(),
+    discordUsername: DiscordUsernameSchema.nullable(),
+  })
+  .strict()
+  .refine(
+    (methods) => methods.emailPassword || methods.discordUsername !== null,
+  );
+export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
+
 /** Server-verified provider observation; never an HTTP-supplied identity. */
 export const DiscordIdentityObservationSchema = z
   .object({
@@ -173,13 +193,7 @@ export const DiscordIdentityObservationSchema = z
         const id = subject.slice("discord:".length);
         return id.length < 20 || id <= "18446744073709551615";
       }),
-    username: z
-      .string()
-      .min(1)
-      .max(160)
-      .refine(
-        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
-      ),
+    username: DiscordUsernameSchema,
     observedAt: z.iso.datetime(),
   })
   .strict();
@@ -1254,6 +1268,7 @@ export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
 export const ProjectMemberRosterEntrySchema = ProjectMemberDetailsSchema.extend(
   {
     user: ProjectMemberSummarySchema.shape.user,
+    discordUsername: DiscordUsernameSchema.optional(),
   },
 );
 

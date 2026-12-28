@@ -161,6 +161,8 @@ async function research(
     articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
+    /** Opt in to editing one synthetic web article quote by id. */
+    editableArticleQuoteId?: string;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -431,6 +433,11 @@ async function research(
   const libraryVisits = { count: 0, now: "2026-11-25T12:01:00.000Z" };
   const seenByProject = new Map<string, string>();
   const sent: unknown[] = [];
+  const articleQuotePatches: {
+    projectId: string;
+    itemId: string;
+    body: unknown;
+  }[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
   const offlineReadCount = { value: 0 };
@@ -791,7 +798,8 @@ async function research(
     if (offlineItem) {
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
-      // record is read this way); only offline quotes are editable here.
+      // record is read this way); offline quotes and an explicitly opted-in
+      // article quote are editable here.
       if (method === "GET" && query.get("locate") === "true") {
         if (!item || scope !== projectId || item.kind !== "quote")
           return route.fulfill({ status: 404, json: {} });
@@ -807,15 +815,30 @@ async function research(
       }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
+      const editableArticleQuote =
+        item?.kind === "quote" &&
+        item.id === options.editableArticleQuoteId &&
+        item.projectId === projectId &&
+        item.sourceId === articleId &&
+        url.pathname ===
+          `/cloud-api/api/projects/${projectId}/items/${item.id}`;
       if (
         item?.kind === "quote" &&
-        sources.some(
-          (source) => source.id === item.sourceId && source.kind === "offline",
-        )
+        (editableArticleQuote ||
+          sources.some(
+            (source) =>
+              source.id === item.sourceId && source.kind === "offline",
+          ))
       ) {
         if (method === "GET") return route.fulfill({ json: item });
         if (method === "PATCH") {
           const body = req.postDataJSON();
+          if (editableArticleQuote)
+            articleQuotePatches.push({
+              projectId: scope,
+              itemId: item.id,
+              body,
+            });
           if (body.expectedVersion !== item.version)
             return route.fulfill({
               status: 409,
@@ -1123,6 +1146,7 @@ async function research(
   ).toBeVisible();
   return {
     sent,
+    articleQuotePatches,
     sources,
     items,
     replies,
@@ -7084,6 +7108,91 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   ).toBeVisible();
 });
 
+test("RS-1039 editing a selected web quote uses the refreshed words and version", async ({
+  page,
+}) => {
+  const quoteId = id(9901);
+  const oldWords = "First saved words";
+  const currentWords = "Current saved words";
+  const { items, sent, articleQuotePatches } = await research(page, {
+    articleBody: `${oldWords}. ${currentWords}.`,
+    editableArticleQuoteId: quoteId,
+  });
+  const first = LibraryItemSchema.parse({
+    id: quoteId,
+    projectId,
+    sourceId: articleId,
+    kind: "quote",
+    content: { text: oldWords },
+    topics: ["Evidence"],
+    notes: "Old note",
+    createdBy: secondMemberId,
+    createdAt: now,
+    updatedAt: now,
+    version: 1,
+  });
+  items.push(first);
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  await expect(
+    page.getByRole("document", { name: /^Article text/ }),
+  ).toBeVisible();
+  const list = page.locator('[data-f="list"]');
+  const oldCard = list.getByRole("button", { name: new RegExp(oldWords) });
+  await oldCard.click();
+  const edit = page.getByRole("button", {
+    name: "Edit selected quote",
+    exact: true,
+  });
+  await expect(edit).toBeVisible();
+
+  // Another member saves while this selection remains open. Replace the
+  // record, rather than mutating the object that was selected.
+  const current = LibraryItemSchema.parse({
+    ...first,
+    content: { text: currentWords, speaker: "Current speaker" },
+    topics: ["Evidence", "Current"],
+    notes: "Teammate note",
+    updatedAt: "2026-11-25T12:01:00.000Z",
+    version: 2,
+  });
+  items[items.indexOf(first)] = current;
+  await expect(
+    list.getByRole("button", { name: new RegExp(currentWords) }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(oldCard).toHaveCount(0);
+  // Do not select the updated row; that would replace the stale snapshot.
+  await edit.click();
+  await expect(page.getByLabel("Quote text")).toHaveValue(currentWords);
+  const note = page.getByLabel("Quote note");
+  await expect(note).toHaveValue("Teammate note");
+  await note.fill("My added context");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  expect(articleQuotePatches).toEqual([
+    {
+      projectId,
+      itemId: quoteId,
+      body: expect.objectContaining({
+        expectedVersion: 2,
+        content: expect.objectContaining({
+          text: currentWords,
+          speaker: "Current speaker",
+        }),
+        topics: ["Evidence", "Current"],
+        notes: "My added context",
+      }),
+    },
+  ]);
+  expect(
+    items.filter(
+      (item) => item.sourceId === articleId && item.kind === "quote",
+    ),
+  ).toEqual([{ ...current, version: 3, notes: "My added context" }]);
+  expect(sent).toEqual([]);
+});
+
 for (const [name, viewport, zoom] of [
   ["760x768", { width: 760, height: 768 }, "1"],
   // As the whole-window check imitates zoom, and as browser zoom does it.
@@ -11671,6 +11780,168 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(rows).toHaveCount(3);
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
   await expect(library.locator('[data-f="search"]')).toBeFocused();
+});
+
+for (const compact of [false, true]) {
+  test(`Research #1031 delayed Library Hide preserves the next item and focus (${compact ? "compact" : "docked"})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(
+      compact ? { width: 1024, height: 768 } : { width: 1440, height: 900 },
+    );
+    const { items } = await research(page);
+    const a = items[2]!;
+    const b = items[1]!;
+    const path = `**/cloud-api/api/projects/${projectId}/items/${a.id}/hidden`;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const writes: unknown[] = [];
+    await page.route(path, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.hidden === true) {
+        entered();
+        await held;
+      }
+      return route.fallback();
+    });
+    try {
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const list = library.getByRole("listbox", { includeHidden: true });
+      const rows = list.getByRole("option", { includeHidden: true });
+      const rowA = rows.and(page.locator(`[data-row="${a.id}"]`));
+      const rowB = rows.and(page.locator(`[data-row="${b.id}"]`));
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      const more = detail.locator('[data-f="item-menu"]');
+      await expect(rows).toHaveCount(3);
+      await rowA.click();
+      await expect(detail).toBeVisible();
+      await more.click();
+      await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+      await started;
+      await expect(rowA).toBeAttached(); // still held, not applied
+      if (compact) {
+        await expect(list).toBeHidden();
+        await detail.getByRole("button", { name: "‹ Previous" }).click();
+      } else {
+        await expect(rowA).toBeVisible();
+        await rowB.click();
+      }
+      await expect(rowB).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toContainText("Ambient audio");
+      await more.focus();
+      await expect(more).toBeFocused();
+
+      release();
+      const undo = library.locator('[data-f="lib-undo"]');
+      await expect(undo).toBeVisible();
+      await expect(rowA).toHaveCount(0);
+      await expect(rows).toHaveCount(2);
+      await expect(rowB).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toContainText("Ambient audio");
+      await expect(more).toBeFocused();
+      await expect(undo).not.toBeFocused();
+      expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+
+      if (compact) {
+        await detail.getByRole("button", { name: "← Back to Library" }).click();
+        await expect(list).toBeVisible();
+      }
+      await undo.click();
+      await expect(rowA).toBeVisible();
+      await expect(rows).toHaveCount(3);
+      await expect(undo).toHaveCount(0);
+      await expect(rowA).toBeFocused();
+      expect(writes).toEqual([
+        { hidden: true, includeHideReceipt: true },
+        { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+      ]);
+    } finally {
+      release();
+    }
+  });
+}
+
+test("Research #1031 hiding an off-page notification clip closes it and focuses Undo", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { items } = await research(page, { desktop: true, countFixture: true });
+  const clip = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(2300),
+    content: { startMs: 1000, endMs: 2000, text: "Off-page notification clip" },
+  });
+  items.push(clip);
+  await page.evaluate(
+    (target) => {
+      const notify = Reflect.get(window, "desktopCatalogNotify");
+      if (typeof notify !== "function")
+        throw new Error("Notification listener not installed.");
+      notify(target);
+    },
+    {
+      kind: "logged_export",
+      projectId,
+      clipId: clip.id,
+      requestId: id(2301),
+    },
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(rows).toHaveCount(libraryPageSize);
+  await expect(rows.and(page.locator(`[data-row="${clip.id}"]`))).toHaveCount(
+    0,
+  );
+  await expect(detail).toContainText("Off-page notification clip");
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toBeVisible();
+  await detail.locator('[data-f="item-menu"]').click();
+  const hideRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  expect((await hideRequest).postDataJSON()).toEqual({
+    hidden: true,
+    includeHideReceipt: true,
+  });
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(detail).toHaveCount(0);
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toHaveCount(0);
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await undo.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
+  });
+  await expect(undo).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect.poll(() => clip.hidden).toBe(false);
 });
 
 test("the Library item menu closes on a press or a Tab outside it (#793)", async ({

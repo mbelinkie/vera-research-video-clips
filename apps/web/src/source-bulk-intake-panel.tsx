@@ -625,6 +625,7 @@ export function SourceBulkIntakePanel({
             {!paidStart.estimate.fits && " — exceeds available budget."}
           </p>
         )}
+        {paidStart?.notice && <p role="status">{paidStart.notice}</p>}
         {!searchOrigin && reviewed && (
           <div aria-label="Preflight results">
             <p role="status">

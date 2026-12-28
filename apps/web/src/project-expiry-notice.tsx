@@ -184,12 +184,14 @@ export function ProjectExpiryNotice({
   drafts,
   started,
   onSignIn,
+  onDiscordSignIn,
 }: {
   presentation: RetainedPresentation | undefined;
   displayName: string;
   drafts: readonly string[];
   started: boolean;
   onSignIn(): void;
+  onDiscordSignIn?: (() => void) | undefined;
 }) {
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -240,18 +242,40 @@ export function ProjectExpiryNotice({
         nBtns={[
           {
             k: "signin",
-            label: "Sign in again",
+            label: onDiscordSignIn ? "Use email and password" : "Sign in again",
             go: onSignIn,
             style:
               "height:30px;padding:0 14px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
           },
+          ...(onDiscordSignIn
+            ? [
+                {
+                  k: "discord",
+                  label: "Continue with Discord",
+                  go: onDiscordSignIn,
+                  style:
+                    "height:30px;padding:0 14px;border:1px solid #6f7af5;border-radius:6px;background:#4752c4;color:#fff;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+                },
+              ]
+            : []),
         ]}
         noticeKey={(event) => {
           if (event.key === "Tab" || event.key === "Escape") {
             event.preventDefault();
-            root.current
-              ?.querySelector<HTMLButtonElement>('[data-notice-btn="signin"]')
-              ?.focus();
+            const buttons = Array.from(
+              root.current?.querySelectorAll<HTMLButtonElement>(
+                "[data-notice-btn]",
+              ) ?? [],
+            );
+            const current = buttons.indexOf(
+              document.activeElement as HTMLButtonElement,
+            );
+            const next =
+              event.key === "Escape" || current < 0
+                ? 0
+                : (current + (event.shiftKey ? -1 : 1) + buttons.length) %
+                  buttons.length;
+            buttons[next]?.focus();
           }
         }}
       />

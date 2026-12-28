@@ -1088,6 +1088,7 @@ export function BatchWorkspace({
                   {paidStart?.estimate ? (
                     <PaidEstimateLine estimate={paidStart.estimate} />
                   ) : null}
+                  {paidStart?.notice && <p role="status">{paidStart.notice}</p>}
                   {preflight ? <PreflightTable preflight={preflight} /> : null}
                 </article>
 

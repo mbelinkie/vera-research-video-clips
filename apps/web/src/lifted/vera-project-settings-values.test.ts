@@ -45,7 +45,10 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
   it("renders a Discord-only member's name with truthful contact visibility", () => {
     const members = [
       ...HARBOR,
-      member("discord", "new.name", "researcher", null),
+      {
+        ...member("discord", "new.name", "researcher", null),
+        discordUsername: "verified.discord",
+      },
     ];
     const row = (selfUserId: string) =>
       projectSettingsValues(input({ members, selfUserId }))
@@ -53,7 +56,7 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
         .find((r) => r.k === "discord");
     expect(row("alex")).toMatchObject({
       n: "new.name",
-      e: "Verified email unavailable",
+      e: "verified.discord on Discord",
       roleAria: "Role for new.name",
     });
     expect(row("wren")).toMatchObject({ n: "new.name", e: "" });
@@ -116,6 +119,32 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
       expect(render(over)).not.toContain('aria-describedby="mem-conflict"');
     }
   });
+
+  it.each([
+    ["alex", false, "Turn on"],
+    ["alex", true, "Turn off"],
+    ["mira", true, "Turn off"],
+  ] as const)(
+    "labels the Open to join confirmation for %s (currently open: %s)",
+    (selfUserId, openToJoin, label) => {
+      const onUi = vi.fn();
+      const start = input({ selfUserId, openToJoin, onUi, projectVersion: 1 });
+      projectSettingsValues(start).otjToggle?.({} as never);
+      const markup = renderToStaticMarkup(
+        createElement(
+          LiftedVeraProjectMembers,
+          projectSettingsValues({
+            ...start,
+            ui: { ...start.ui, ...onUi.mock.calls[0]?.[0] },
+          }),
+        ),
+      );
+      const confirmButton = markup.match(
+        /data-otj-ok="1"[^>]*>(.*?)<\/button>/,
+      )?.[1];
+      expect(confirmButton).toContain(label);
+    },
+  );
 
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
