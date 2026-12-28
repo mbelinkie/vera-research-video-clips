@@ -483,6 +483,37 @@ test("closing with Chrome's own button during a retry still keeps the part", asy
   expect(codes(savedPages(real)[0]!.body as never)).toContain("page_covered");
 });
 
+test("closed while another account is connected: the part is still held", async ({
+  real,
+}) => {
+  const { page, window } = await savedPart(real);
+  // VERA's answer to an account that didn't make the save.
+  real.server.answer.savedPage = 404;
+  await window.close();
+  await expect.poll(() => savedPages(real).length).toBe(1);
+  // Long enough for the worker to act on the answer.
+  await page.waitForTimeout(1500);
+  const held = await real.worker.evaluate(
+    () =>
+      new Promise<number>((resolve, reject) => {
+        const open = indexedDB.open("vera.held-pages", 1);
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const count = open.result
+            .transaction("pages")
+            .objectStore("pages")
+            .count();
+          count.onerror = () => reject(count.error);
+          count.onsuccess = () => {
+            open.result.close();
+            resolve(count.result);
+          };
+        };
+      }),
+  );
+  expect(held).toBe(1);
+});
+
 for (const wait of [0, 500, 1000])
   test(`closed ${wait} ms after opening: the reader keeps their place`, async ({
     real,

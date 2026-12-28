@@ -124,8 +124,10 @@ async function sendHeldPage(db, id) {
     try {
       await sendPage({ ...held, key: paired.key }, held.page);
     } catch (error) {
-      // VERA can't be reached. It is tried again when Chrome next starts.
-      if (!isRefused(error)) return;
+      // It is tried again when Chrome next starts, for up to a day, if VERA
+      // can't be reached, or if this account can't add to the save: another
+      // account may be connected now, and the one that saved may come back.
+      if (!isRefused(error) || [403, 404].includes(error.status)) return;
     }
   await change(db, (pages) => pages.delete(id));
 }
