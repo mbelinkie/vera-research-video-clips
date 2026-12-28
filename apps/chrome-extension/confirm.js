@@ -159,7 +159,69 @@ const topicKey = (value) =>
   value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
 let recentTopics = [],
   searchTopics = [],
-  topicGeneration = 0;
+  topicGeneration = 0,
+  sourceTopicGeneration = 0,
+  activeTopicProject = "";
+const sourceTopicDrafts = new Map();
+const sourceTopicPrefilled = new Set();
+const sourceTopicKind = () => ["youtube", "page", "pdf"].includes(draft?.kind);
+
+function setSourceTopicProject(projectId, restored = false) {
+  if (!sourceTopicKind()) return;
+  if (activeTopicProject)
+    sourceTopicDrafts.set(activeTopicProject, selectedTopics());
+  if (restored && projectId && !sourceTopicDrafts.has(projectId))
+    sourceTopicDrafts.set(projectId, selectedTopics());
+  activeTopicProject = projectId;
+  sourceTopicGeneration++;
+  byId("topics").value = JSON.stringify(sourceTopicDrafts.get(projectId) ?? []);
+}
+
+function applySourceTopics(projectId, names) {
+  if (activeTopicProject !== projectId || sourceTopicPrefilled.has(projectId))
+    return;
+  if (!Array.isArray(names) || !names.every((name) => typeof name === "string"))
+    names = [];
+  const selected = new Map(
+    selectedTopics().map((name) => [topicKey(name), name]),
+  );
+  for (const name of names) {
+    if (!selected.has(topicKey(name))) selected.set(topicKey(name), name);
+  }
+  sourceTopicPrefilled.add(projectId);
+  byId("topics").value = JSON.stringify([...selected.values()]);
+  persistForm();
+  renderTopics();
+}
+
+async function prefillCaptureTopics(projectId) {
+  if (!projectId || !paired || !draft || !["page", "pdf"].includes(draft.kind))
+    return;
+  if (sourceTopicPrefilled.has(projectId)) return;
+  const generation = ++sourceTopicGeneration;
+  const connectionAtStart = paired;
+  try {
+    const result = await gateway(
+      paired.origin,
+      "projects/" + encodeURIComponent(projectId) + "/capture-source",
+      { kind: draft.kind, url: draft.url },
+      paired.key,
+    );
+    if (
+      generation !== sourceTopicGeneration ||
+      projects.value !== projectId ||
+      paired !== connectionAtStart ||
+      complete
+    )
+      return;
+    applySourceTopics(projectId, result?.topics);
+  } catch {
+    if (generation !== sourceTopicGeneration || complete) return;
+    status.textContent =
+      "Could not load saved topics. Refresh projects to try again. Saving adds topics without removing existing ones.";
+    byId("retry").hidden = false;
+  }
+}
 function selectedTopics() {
   try {
     const parsed = JSON.parse(byId("topics").value || "[]");
@@ -221,13 +283,7 @@ async function lookupTopics(search = "") {
   const generation = ++topicGeneration;
   const projectId = projects.value;
   const connectionAtStart = paired;
-  if (
-    !draft ||
-    !["quote", "still", "audio"].includes(draft.kind) ||
-    !projectId ||
-    !paired
-  )
-    return;
+  if (!draft || !projectId || !paired) return;
   byId("add-topic").disabled = true;
   try {
     const names = await gateway(
@@ -264,7 +320,7 @@ function resetTopicSearch() {
   byId("topic-search").value = "";
   byId("topic-search-panel").hidden = true;
   byId("topic-status").textContent = "";
-  if (draft && ["quote", "still", "audio"].includes(draft.kind)) renderTopics();
+  if (draft) renderTopics();
   void lookupTopics();
 }
 byId("more-topics").onclick = () => {
@@ -367,6 +423,7 @@ function youtubeMode(isMoment) {
   wholeVideo.checked = !isMoment;
   byId("video-reason").hidden = isMoment;
   byId("moment-note-field").hidden = !isMoment;
+  byId("source-topic-hint").hidden = isMoment;
   byId("submit").textContent = isMoment
     ? "Save moment at " + formatTime(sampledPlayheadMs)
     : "Save video";
@@ -407,11 +464,13 @@ async function prefillYouTubeReason(projectId) {
     if (
       complete ||
       generation !== prefillGeneration ||
-      projects.value !== projectId ||
-      reasonRevision !== revision ||
-      reasonDirty.get(projectId)
+      projects.value !== projectId
     )
       return;
+    // A Why edit is not a topic edit. Apply the independently additive topics
+    // even when the delayed Why response can no longer replace the draft.
+    applySourceTopics(projectId, result?.topics);
+    if (reasonRevision !== revision || reasonDirty.get(projectId)) return;
     if (
       !Number.isSafeInteger(result?.reasonVersion) ||
       result.reasonVersion < 0
@@ -566,12 +625,15 @@ note.oninput = () => {
 };
 projects.onchange = () => {
   if (paired && projects.value) void rememberProject(paired, projects.value);
+  setSourceTopicProject(projects.value);
   if (draft?.kind !== "youtube") {
     byId("submit").disabled = !projects.value;
     persistForm();
     resetTopicSearch();
+    void prefillCaptureTopics(projects.value);
     return;
   }
+  resetTopicSearch();
   rememberProjectDraft();
   setProjectDraft(projects.value);
   if (carried?.note && projects.value && !note.value) {
@@ -647,8 +709,9 @@ async function load() {
           void probeYouTubeTime();
         } else void watchForAds();
       }
-      if (["quote", "still", "audio"].includes(draft.kind))
-        byId("topic-fields").hidden = false;
+      byId("topic-fields").hidden = false;
+      if (draft.kind !== "youtube")
+        byId("source-topic-hint").hidden = !sourceTopicKind();
       if (draft.kind === "quote") {
         byId("quote-fields").hidden = false;
         byId("excerpt").hidden = false;
@@ -713,8 +776,11 @@ async function load() {
         ? ""
         : (await rememberedProject(paired, list)) ||
           (list.length === 1 ? list[0].id : "");
+    const restoredTopics =
+      restoredProjectId === preferred && Boolean(restoredProjectId);
     restoredProjectId = "";
     projects.value = preferred;
+    setSourceTopicProject(preferred, restoredTopics);
     if (draft.kind === "youtube") {
       setProjectDraft(preferred);
       if (previousProject === preferred && previousReason)
@@ -733,6 +799,7 @@ async function load() {
     syncYouTubeSubmit();
     void prefillYouTubeReason(preferred);
     resetTopicSearch();
+    void prefillCaptureTopics(preferred);
   } catch (error) {
     status.textContent = error.message;
     byId("retry").hidden = false;
@@ -852,6 +919,7 @@ byId("save").onsubmit = async (event) => {
         throw new Error(
           "The saved Why is not loaded yet. Retry the lookup before editing.",
         );
+      if (selectedTopics().length) details.topics = selectedTopics();
       const intent = JSON.stringify({ projectId, url: draft.url, details });
       if (!intentRequestIds.has(intent))
         intentRequestIds.set(
@@ -881,7 +949,10 @@ byId("save").onsubmit = async (event) => {
         notes: byId("notes").value,
       };
     }
-    if (draft.kind === "audio" && selectedTopics().length)
+    if (
+      ["audio", "page", "pdf"].includes(draft.kind) &&
+      selectedTopics().length
+    )
       body = { ...draft, topics: selectedTopics() };
     if (draft.kind === "still") {
       body = {
@@ -916,7 +987,11 @@ byId("save").onsubmit = async (event) => {
         encodeURIComponent(projectId) +
         (draft.kind === "pdf" ? "/pdf" : "/captures"),
       draft.kind === "pdf"
-        ? { url: body.url, requestId: body.requestId }
+        ? {
+            url: body.url,
+            requestId: body.requestId,
+            ...(body.topics?.length ? { topics: body.topics } : {}),
+          }
         : body,
       paired.key,
     );
