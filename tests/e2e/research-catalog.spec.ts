@@ -10621,7 +10621,6 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   const recording = generatedAudio(1800);
-  if (process.env.LOGM) page.on("console", (m) => m.text().startsWith("MEMO") && console.log(m.text()));
   await research(page, {
     speech: true,
     async beforeOpen() {
@@ -10711,19 +10710,37 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     };
     requestAnimationFrame(tick);
   });
+  // While a trace is recorded, as it is in CI, Playwright copies the whole page
+  // around every page.mouse, page.evaluate and page.waitForTimeout call. With
+  // 16,000 words that stalled every frame, so the clock timed the copying.
+  // These are the browser commands page.mouse itself sends, without the copies.
+  const browser = await page.context().newCDPSession(page);
+  const mouse = (
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    at: { x: number; y: number },
+    held = type !== "mouseMoved",
+  ) =>
+    browser.send("Input.dispatchMouseEvent", {
+      type,
+      x: at.x,
+      y: at.y,
+      button: held ? "left" : "none",
+      buttons: held && type !== "mouseReleased" ? 1 : 0,
+      clickCount: type === "mouseMoved" ? 0 : 1,
+    });
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
   const quick = async (label: string, act: () => Promise<void>) => {
-    await page.evaluate(() => {
-      const state = Reflect.get(window, "quick") as { frames: number[] };
-      state.frames = [];
+    await browser.send("Runtime.evaluate", {
+      expression: "window.quick.frames = []",
     });
     await act();
-    const state = await page.evaluate(
-      () =>
-        Reflect.get(window, "quick") as { frames: number[]; redraws: number },
-    );
+    const { result } = await browser.send("Runtime.evaluate", {
+      expression: "window.quick",
+      returnByValue: true,
+    });
+    const state = result.value as { frames: number[]; redraws: number };
     const frames = state.frames.toSorted((a, b) => a - b);
-    console.log("FR", label, frames.length, "p90", frames[Math.floor(frames.length * 0.9)]!.toFixed(1), state.frames.map((f) => Math.round(f)).join(" "));
-    if (process.env.PROBE) return;
     expect(frames.length, label).toBeGreaterThan(10);
     // Smooth is about 17 ms. This allows a slow test machine, not a stall.
     expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(100);
@@ -10731,11 +10748,15 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     expect(state.redraws, label).toBe(0);
   };
   const drag = async (start: { x: number; y: number }, dx: number) => {
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
+    await mouse("mouseMoved", start);
+    await mouse("mousePressed", start);
     for (let step = 1; step <= 40; step++)
-      await page.mouse.move(start.x + (dx * step) / 40, start.y);
-    await page.mouse.up();
+      await mouse(
+        "mouseMoved",
+        { x: start.x + (dx * step) / 40, y: start.y },
+        true,
+      );
+    await mouse("mouseReleased", { x: start.x + dx, y: start.y });
   };
   const middle = (rect: {
     x: number;
@@ -10746,13 +10767,7 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     x: rect.x + rect.width / 2,
     y: rect.y + rect.height / 2,
   });
-  const cdp = await page.context().newCDPSession(page);
-  if (process.env.THR) await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.THR) });
-  if (process.env.TR) await page.context().browser()!.startTracing(page, { path: process.env.TR, categories: ["devtools.timeline","disabled-by-default-devtools.timeline","blink","cc","toplevel","blink.user_timing","disabled-by-default-devtools.timeline.invalidationTracking"] });
-  if (process.env.CPU) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start"); }
   await quick("trim In", () => drag(middle(left), -2));
-  if (process.env.CPU) { const { profile } = await cdp.send("Profiler.stop"); (await import("node:fs")).writeFileSync(process.env.CPU, JSON.stringify(profile)); }
-  if (process.env.TR) await page.context().browser()!.stopTracing();
   await expect(from).not.toHaveValue("0:15.0");
   await expect(to).toHaveValue("0:16.4");
   // Finding an element among 16,000 words can stall a frame by itself, so look
@@ -10772,15 +10787,24 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   await quick("zoom", async () => {
     for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
       for (let press = 0; press < 4; press++) {
-        await page.mouse.click(at.x, at.y);
-        await page.waitForTimeout(50);
+        await mouse("mouseMoved", at);
+        await mouse("mousePressed", at);
+        await mouse("mouseReleased", at);
+        await pause(50);
       }
   });
   const list = middle(await box(words));
   await quick("scroll", async () => {
-    await page.mouse.move(list.x, list.y);
-    for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
-    await page.waitForTimeout(300);
+    await mouse("mouseMoved", list);
+    for (let turn = 0; turn < 20; turn++)
+      await browser.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: list.x,
+        y: list.y,
+        deltaX: 0,
+        deltaY: 300,
+      });
+    await pause(300);
   });
   await expect
     .poll(() => words.evaluate((element) => element.scrollTop))

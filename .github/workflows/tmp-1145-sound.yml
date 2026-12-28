@@ -19,7 +19,6 @@ jobs:
     env:
       VITE_BROWSER_AUTH: "false"
       VITE_MANAGED_RESEARCH: "false"
-      PROBE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,12 +32,10 @@ jobs:
       - run: npm ci
       - run: npx --no-install playwright install --with-deps chromium
       - run: lscpu | head -20
+      - name: Twenty in a row, no retries
+        run: npx --no-install playwright test tests/e2e/research-catalog.spec.ts --project=chromium -g "1006 a half-hour" --repeat-each=20 --retries=0 --max-failures=1 --reporter=list
       - name: Frame times
-        run: npx --no-install playwright test tests/e2e/research-catalog.spec.ts --project=chromium -g "1006 a half-hour" --repeat-each=6 --reporter=line
-      - name: Traced
-        run: TR=trace.json npx --no-install playwright test tests/e2e/research-catalog.spec.ts --project=chromium -g "1006 a half-hour" --reporter=line && gzip trace.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trace-${{ matrix.machine }}
-          path: trace.json.gz
-          retention-days: 3
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's|^    const frames = state.frames.toSorted((a, b) => a - b);|&\n    console.log("FR", label, frames.length, "p90", frames[Math.floor(frames.length * 0.9)]!.toFixed(1), "max", frames.at(-1)!.toFixed(1));|' tests/e2e/research-catalog.spec.ts
+          npx --no-install playwright test tests/e2e/research-catalog.spec.ts --project=chromium -g "1006 a half-hour" --repeat-each=5 --reporter=line
