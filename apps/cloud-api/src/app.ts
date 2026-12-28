@@ -260,6 +260,10 @@ import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
+  registerWebPageReading,
+  type PublicPageReader,
+} from "./web-page-reading.ts";
+import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
@@ -315,6 +319,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
+  publicPageReader?: PublicPageReader;
   publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
@@ -808,6 +813,7 @@ export function createCloudApi(
   registerChromeConnection(app, dependencies, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies);
   registerPageRoutes(app, dependencies);
+  registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)

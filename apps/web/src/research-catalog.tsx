@@ -3645,8 +3645,15 @@ export function useResearchImage(
     if (!path) return;
     const controller = new AbortController();
     let url: string | undefined;
-    void request(path, { signal: controller.signal, cache: "no-store" })
-      .then(async (response) => {
+    // StrictMode disposes its first mount before the microtask runs.
+    // Do not dispatch a request for that already-cancelled picture.
+    void Promise.resolve()
+      .then(async () => {
+        if (controller.signal.aborted) return;
+        const response = await request(path, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
         if (
           !response.ok ||
           !response.headers

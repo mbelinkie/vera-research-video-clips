@@ -7637,21 +7637,15 @@ for (const viewport of [
       const text = page.getByRole("document", { name: /^Article text/ });
       await expect(text).toBeVisible();
       const showImages = page.getByRole("checkbox", { name: "Show images" });
-      await expect(showImages).toHaveAttribute("aria-disabled", "true");
-      await expect(showImages).toHaveAccessibleDescription("Coming later");
+      await expect(showImages).toBeEnabled();
       await expect(showImages).not.toBeChecked();
-      await showImages.hover();
-      await expect(page.getByRole("tooltip")).toHaveText("Coming later");
       await showImages.focus();
       await showImages.press("Space");
-      await expect(showImages).not.toBeChecked();
-      expect(
-        await showImages.evaluate((input) =>
-          input.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(showImages).toBeChecked();
+      await expect(
+        page.getByText("No article images were saved."),
+      ).toBeVisible();
+      await showImages.press("Space");
       await expect(showImages).not.toBeChecked();
       await expect(text).toBeVisible();
       const selected = "line.\nLiteral <strong>markup</strong>";
@@ -7684,6 +7678,116 @@ for (const viewport of [
       );
     });
 
+    test("shows saved article images only while requested", async ({
+      page,
+    }) => {
+      await research(page, {
+        beforeOpen: async (sources) => {
+          const index = sources.findIndex((source) => source.id === articleId);
+          const source = sources[index]!;
+          sources[index] = LibrarySourceSchema.parse({
+            ...source,
+            details: {
+              extraction: {
+                status: "ready",
+                text: articleText,
+                images: Array.from({ length: 3 }, (_, index) => ({
+                  url: `https://fixture.example/picture-${index}.png`,
+                  caption: `Fixture picture ${index + 1}`,
+                  after: 11,
+                })),
+              },
+            },
+          });
+        },
+      });
+      const picture = await readFile(
+        new URL(
+          "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+          import.meta.url,
+        ),
+      );
+      let reads = 0;
+      let active = 0;
+      let peak = 0;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/article-images/1/*`,
+        async (route) => {
+          reads++;
+          active++;
+          peak = Math.max(peak, active);
+          if (active > 2) {
+            active--;
+            await route.fulfill({
+              status: 429,
+              body: "Other images are loading.",
+            });
+            return;
+          }
+          // Keep the two available server slots occupied while another image
+          // is requested; the third must wait rather than permanently fail.
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          active--;
+          await route.fulfill({
+            contentType: "image/png",
+            body: picture,
+          });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      const toggle = page.getByRole("checkbox", { name: "Show images (3)" });
+      expect(reads).toBe(0);
+      await toggle.press("Space");
+      for (let index = 1; index <= 3; index++) {
+        await expect(
+          page.getByRole("img", { name: `Fixture picture ${index}` }),
+        ).toBeVisible();
+      }
+      expect(reads).toBe(3);
+      expect(peak).toBeLessThanOrEqual(2);
+      await toggle.press("Space");
+      await expect(
+        page.getByRole("img", { name: /^Fixture picture / }),
+      ).toHaveCount(0);
+    });
+
+    test("retry reading replaces only the failed source in place", async ({
+      page,
+    }) => {
+      const { sources } = await research(page, { failedArticle: true });
+      const source = sources.find((item) => item.id === articleId)!;
+      let calls = 0;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/retry-reading`,
+        async (route) => {
+          expect(route.request().method()).toBe("POST");
+          expect(route.request().postDataJSON()).toEqual({
+            expectedVersion: source.version,
+          });
+          calls++;
+          const updated = LibrarySourceSchema.parse({
+            ...source,
+            version: source.version + 1,
+            details: { extraction: { status: "ready", text: articleText } },
+          });
+          sources[sources.indexOf(source)] = updated;
+          await route.fulfill({ json: updated });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Try reading it again" })
+        .press("Enter");
+      await expect(
+        page.getByRole("document", { name: /^Article text/ }),
+      ).toBeVisible();
+      expect(calls).toBe(1);
+    });
+
     test("failed article keeps manual quote bound and no unsupported action writes", async ({
       page,
     }) => {
@@ -7709,21 +7813,7 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
       const retry = page.getByRole("button", { name: "Try reading it again" });
-      // Preserve the approved control appearance while refusing an unmounted action.
-      await expect(retry).toHaveAttribute("aria-disabled", "true");
-      await retry.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        "No same-source extraction retry is available. Type a quote instead.",
-      );
-      await retry.press("Enter");
-      await retry.press("Space");
-      expect(
-        await retry.evaluate((button) =>
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(retry).toBeEnabled();
       const original = page.getByRole("button", { name: "Open original" });
       await expect(original).toBeEnabled();
       await original.focus();
@@ -17807,8 +17897,33 @@ test.describe("RS-DF-17 still Library and source operations", () => {
         stills.getByRole("button", { name: /A retained still/ }),
       ).toBeVisible();
       await expect(stills.getByText("Other source picture")).toHaveCount(0);
-      await stills.getByRole("button", { name: "Crop this still" }).click();
-      await stills.getByLabel("Width", { exact: true }).fill("0.5");
+      const cropButton = stills.getByRole("button", {
+        name: "Crop this still",
+      });
+      await cropButton.press("Enter");
+      await expect(
+        stills.getByRole("heading", { name: "Crop a saved still" }),
+      ).toBeFocused();
+      // Escape from the initial focus, without focusing a crop input first.
+      await page.keyboard.press("Escape");
+      await expect(
+        stills.getByRole("button", { name: "Save cropped still" }),
+      ).toHaveCount(0);
+      await expect(cropButton).toBeFocused();
+      expect(cropRequests).toHaveLength(0);
+      await cropButton.press("Enter");
+      const width = stills.getByLabel("Width", { exact: true });
+      await width.press("ArrowDown");
+      await expect(width).toHaveValue("0.99");
+      await width.press("Escape");
+      await expect(
+        stills.getByRole("button", { name: "Save cropped still" }),
+      ).toHaveCount(0);
+      await expect(cropButton).toBeFocused();
+      expect(cropRequests).toHaveLength(0);
+      await cropButton.press("Enter");
+      await expect(width).toHaveValue("1");
+      await width.fill("0.5");
       await stills.getByRole("button", { name: "Save cropped still" }).click();
       await expect(stills.getByRole("alert")).toContainText(
         "Item does not belong",
@@ -20023,23 +20138,26 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
+  const title = page.locator('[data-srow] [data-f="stitle"]').first();
+  await expect(title).toHaveCSS("font-size", "13px");
   const view = header.getByRole("button", { name: /View settings/ });
-  await expect(view).toHaveAttribute("aria-disabled", "true");
-  await expect(view).toHaveAccessibleDescription("Coming later");
-  await view.hover();
-  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
-  await view.focus();
   await view.press("Enter");
-  await view.press("Space");
-  expect(
-    await view.evaluate((button) =>
-      button.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      ),
-    ),
-  ).toBe(false);
-  await expect(view).toHaveAttribute("aria-expanded", "false");
-  await expect(header.locator("#tl-view")).toHaveCount(0);
+  const settings = header.getByRole("dialog", { name: "View settings" });
+  const size = settings.getByRole("slider");
+  await expect(size).toBeFocused();
+  await size.press("ArrowRight");
+  await expect(size).toHaveValue("105");
+  await expect(page.locator(".research-project")).toHaveCSS(
+    "--research-text-size",
+    "1.05rem",
+  );
+  await expect(title).toHaveCSS("font-size", "13.65px");
+  await size.dblclick();
+  await expect(size).toHaveValue("100");
+  await expect(title).toHaveCSS("font-size", "13px");
+  await size.press("Escape");
+  await expect(view).toBeFocused();
+  await expect(settings).toHaveCount(0);
   const home = header.getByRole("link", { name: "VERA home" });
   await home.click();
   await expect(
