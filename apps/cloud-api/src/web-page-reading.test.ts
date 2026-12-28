@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
 import { registerWebPageReading } from "./web-page-reading.ts";
 import type { CloudApiDependencies } from "./app.ts";
@@ -80,6 +81,79 @@ describe("same-source page retry route", () => {
           },
         },
       });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("version-bound article images", () => {
+  it("authorizes the saved reference before download and rechecks access and version before returning raster bytes", async () => {
+    const imageUrl = "https://fixture.example/picture.png";
+    const source = LibrarySourceSchema.parse({
+      projectId,
+      id: sourceId,
+      version: 2,
+      kind: "web_page",
+      bibliography: {},
+      details: {
+        extraction: {
+          status: "ready",
+          text: "Generated article text.",
+          images: [{ url: imageUrl, caption: "Fixture", after: 12 }],
+        },
+      },
+    });
+    const actor = { userId, externalSubject: "fixture" };
+    const denied = Object.assign(new Error("Denied"), { statusCode: 403 });
+    const getSource = vi.fn(async () => source);
+    const authenticate = vi.fn(async () => actor);
+    const bytes = await sharp({
+      create: { width: 4, height: 2, channels: 3, background: "#ffcc00" },
+    })
+      .png()
+      .toBuffer();
+    const publicStillReader = vi.fn(async () => ({
+      bytes,
+      finalUrl: imageUrl,
+    }));
+    const app = Fastify();
+    registerWebPageReading(app, {
+      authenticate,
+      catalog: { library: { getSource } },
+      publicStillReader,
+    } as unknown as CloudApiDependencies);
+    try {
+      const image = (version = 2, index = 0) =>
+        app.inject({
+          method: "GET",
+          url: base + "/article-images/" + version + "/" + index,
+        });
+      authenticate.mockRejectedValueOnce(denied);
+      expect((await image()).statusCode).toBe(403);
+      getSource.mockRejectedValueOnce(denied);
+      expect((await image()).statusCode).toBe(403);
+      expect((await image(1)).statusCode).toBe(404);
+      expect((await image(2, 1)).statusCode).toBe(404);
+      expect(publicStillReader).not.toHaveBeenCalled();
+      getSource.mockResolvedValueOnce(source).mockRejectedValueOnce(denied);
+      expect((await image()).statusCode).toBe(403);
+      getSource
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...source, version: 3 });
+      expect((await image()).statusCode).toBe(409);
+      const result = await image();
+      expect(result.statusCode).toBe(200);
+      expect(result.headers["cache-control"]).toBe("private, no-store");
+      expect(result.headers["x-content-type-options"]).toBe("nosniff");
+      expect(result.headers["content-type"]).toBe("image/webp");
+      expect(await sharp(result.rawPayload).metadata()).toMatchObject({
+        width: 4,
+        height: 2,
+        format: "webp",
+      });
+      expect(publicStillReader).toHaveBeenCalledWith(imageUrl, userId);
+      expect(getSource).toHaveBeenCalledWith(actor, projectId, sourceId);
     } finally {
       await app.close();
     }
