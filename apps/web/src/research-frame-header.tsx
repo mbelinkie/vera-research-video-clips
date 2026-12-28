@@ -1,3 +1,5 @@
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import "./discord-settings.css";
 import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
@@ -6,6 +8,8 @@ import { moveMenuFocus } from "./dialog-focus.ts";
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
 import {
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -41,6 +45,12 @@ import { useHelpScreen } from "./help/help-state.ts";
 import { useMedia } from "./help/work-width.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
+const DiscordSettings = lazy(() =>
+  import("./discord-settings.tsx").then(({ DiscordSettings }) => ({
+    default: DiscordSettings,
+  })),
+);
+
 /** Header controls that may be unavailable. */
 const HEADER_CONTROLS =
   '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear], [data-newp-btn]';
@@ -71,6 +81,7 @@ export type ResearchFrameHeaderProps = Readonly<{
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
+  discordSettings?: DiscordSettingsSource | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
   authoringGated?: boolean | undefined;
   /** Names the person's next project can't have; the server decides. */
@@ -141,6 +152,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (heading.parentElement) observer.observe(heading.parentElement);
     return () => observer.disconnect();
   }, [hasProjectSwitcher, compact, props.projectName]);
+  const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
+  useLayoutEffect(() => {
+    if (accountSettingsScope !== props.discordSettings?.scopeKey)
+      setAccountSettingsScope(undefined);
+  }, [accountSettingsScope, props.discordSettings?.scopeKey]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
@@ -387,6 +403,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.projectId,
                 props.settings.selfUserId,
                 props.role,
+                props.settings.discordContact,
                 props.settings.auth.authorization,
                 props.settings.auth.csrfToken,
               ])}
@@ -444,7 +461,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount ? (
+            props.nativeAccount || props.discordSettings ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -452,20 +469,46 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 className="native-frame-account-menu"
                 onKeyDown={moveInMenu}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={openNativeAccount}
-                >
-                  Account and local setup
-                  {props.nativeAccount.unreadCount
-                    ? ` · ${props.nativeAccount.unreadCount} unread`
-                    : ""}
-                </button>
+                {props.discordSettings && (
+                  <div className="discord-menu-identity">
+                    <strong>{values.who}</strong>
+                    <span>
+                      Signed in to VERA as{" "}
+                      {props.account.handle
+                        ? `@${props.account.handle}`
+                        : props.account.name}
+                    </span>
+                  </div>
+                )}
+                {props.discordSettings && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setUi({ open: null });
+                      setAccountSettingsScope(props.discordSettings?.scopeKey);
+                    }}
+                  >
+                    Your settings
+                  </button>
+                )}
+                {props.nativeAccount && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openNativeAccount}
+                  >
+                    Account and local setup
+                    {props.nativeAccount.unreadCount
+                      ? ` · ${props.nativeAccount.unreadCount} unread`
+                      : ""}
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
                   disabled={props.signOutBusy}
+                  data-acct-signout="1"
                   onClick={() => {
                     setUi({ open: null });
                     props.onSignOut();
@@ -497,6 +540,24 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
       />
       <HelpButton header={root} />
+      {props.discordSettings &&
+        accountSettingsScope === props.discordSettings.scopeKey && (
+          <Suspense fallback={null}>
+            <DiscordSettings
+              key={accountSettingsScope}
+              source={props.discordSettings}
+              name={props.account.name}
+              onClose={() => {
+                setAccountSettingsScope(undefined);
+                requestAnimationFrame(() =>
+                  root.current
+                    ?.querySelector<HTMLElement>("[data-acct-btn]")
+                    ?.focus(),
+                );
+              }}
+            />
+          </Suspense>
+        )}
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}

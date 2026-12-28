@@ -47,6 +47,7 @@ export type ProjectSettingsSource = Readonly<{
   projectDescription?: string | undefined;
   projectKind?: ProjectKind | undefined;
   selfUserId: string;
+  discordContact?: boolean | undefined;
   openToJoin: boolean;
   projectVersion?: number | undefined;
   /** Nobody changes an archived project, so each person sees a Viewer's panel. */
@@ -144,7 +145,12 @@ export function ResearchProjectSettings(
   }
   async function load(controller: AbortController) {
     const roster = ProjectMemberRosterEntrySchema.array()
-      .parse(await request(controller, "/members"))
+      .parse(
+        await request(
+          controller,
+          props.discordContact ? "/members?discordContact=1" : "/members",
+        ),
+      )
       .map((member) =>
         props.archived && member.userId === props.selfUserId
           ? { ...member, role: "viewer" as const }

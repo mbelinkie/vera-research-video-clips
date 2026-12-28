@@ -865,6 +865,22 @@
           "text": "[\"presets\", \"Render presets\""
         }
       ]
+    },
+    {
+      "id": "source-pdf.recognize-text",
+      "area": "source-pdf",
+      "control": "Recognize text",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1005",
+      "sites": [
+        {
+          "file": "pdf-reader-controls.tsx",
+          "text": "aria-disabled=\"true\""
+        },
+        {
+          "file": "pdf-reader-controls.tsx",
+          "text": "Not available yet"
+        }
+      ]
     }
   ]
 }

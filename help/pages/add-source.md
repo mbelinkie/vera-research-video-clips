@@ -10,6 +10,8 @@ related: log-clip, log-quote
 
 PLACEHOLDER. The approved text for this page comes from #841.
 
+If the Add a source window doesn’t open, choose **Try again**.
+
 Sound recordings do not need a role. When automatic processing is enabled,
 Research writes out the words by itself, one sound at a time, using local
 speech recognition in the Mac app or on the Research host.

@@ -597,17 +597,43 @@ export const StillAssetManifestSchema = z.strictObject({
     display: StillAssetSchema,
     thumbnail: StillAssetSchema,
   }),
-  provenance: z.strictObject({
-    kind: z.enum(["url", "file", "page_picture", "still_crop"]),
-    sourceUrl: StillProvenanceUrlSchema.optional(),
-    resolvedUrl: StillProvenanceUrlSchema.optional(),
-    pageUrl: StillProvenanceUrlSchema.optional(),
-    altText: TextSchema.max(2000).optional(),
-    parentItemId: IdSchema.optional(),
-    capturePicture: StillCapturePictureSchema.optional(),
-    crop: StillCropSchema.optional(),
-    inputSha256: Sha256Schema,
-  }),
+  provenance: z
+    .strictObject({
+      kind: z.enum([
+        "url",
+        "file",
+        "page_picture",
+        "still_crop",
+        "pdf_page_crop",
+      ]),
+      sourceUrl: StillProvenanceUrlSchema.optional(),
+      resolvedUrl: StillProvenanceUrlSchema.optional(),
+      pageUrl: StillProvenanceUrlSchema.optional(),
+      altText: TextSchema.max(2000).optional(),
+      parentItemId: IdSchema.optional(),
+      capturePicture: StillCapturePictureSchema.optional(),
+      pdfPage: z
+        .strictObject({
+          page: z.number().int().min(1).max(1000),
+          documentSha256: Sha256Schema,
+        })
+        .optional(),
+      crop: StillCropSchema.optional(),
+      inputSha256: Sha256Schema,
+    })
+    .refine(
+      (p) =>
+        p.kind === "pdf_page_crop"
+          ? !!p.pdfPage &&
+            !!p.crop &&
+            !p.capturePicture &&
+            !p.parentItemId &&
+            !p.sourceUrl &&
+            !p.resolvedUrl &&
+            !p.pageUrl
+          : !p.pdfPage,
+      "PDF crop provenance must name its retained page.",
+    ),
 });
 export type StillUpload = z.infer<typeof StillUploadSchema>;
 export type StillContent = z.infer<typeof StillContentSchema>;
@@ -713,6 +739,12 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
     ...ItemReadFields,
     content: QuoteContentSchema.extend({
       latestDisplayText: DisplayTextSchema.optional(),
+      pdfTypedPage: z
+        .strictObject({
+          page: z.number().int().min(1).max(1000),
+          label: TextSchema.max(256).nullable(),
+        })
+        .optional(),
     }),
   }),
   StillItemSchema.extend(ItemReadFields),

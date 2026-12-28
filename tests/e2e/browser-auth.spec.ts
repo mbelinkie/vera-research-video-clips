@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createPostgresDatabase } from "@research-video/db-cloud";
 import {
   reconcileLedger,
@@ -142,7 +143,7 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
   const url = new URL(
     link ? (await response.json()).authorizeUrl : response.headers().location!,
   );
-  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.origin).toBe("https://discord.com");
   expect(url.searchParams.get("scope")).toBe("identify");
   expect(url.searchParams.get("code_challenge_method")).toBe("S256");
   expect(url.searchParams.get("code_challenge")?.length).toBe(43);
@@ -151,6 +152,44 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
     "/cloud-api/auth/discord/callback?state=" +
     encodeURIComponent(url.searchParams.get("state")!)
   );
+}
+
+// Exercise the mounted button and the real server login/callback, without
+// following the external authorization redirect. The synthetic IdP is just
+// the selected callback result; preserve the server's browser-binding cookie.
+async function clickFakeDiscord(page: Page, result: string) {
+  const login = /\/cloud-api\/auth\/discord\/login(?:\?|$)/u;
+  await page
+    .context()
+    .route("https://discord.com/**", (route) => route.abort());
+  await page.route(login, async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    expect(response.status()).toBe(303);
+    const url = new URL(response.headers().location!);
+    expect(url.origin).toBe("https://discord.com");
+    expect(url.pathname).toBe("/oauth2/authorize");
+    expect(url.searchParams.get("scope")).toBe("identify");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(url.searchParams.get("state")?.length).toBe(43);
+    const callback = new URL(url.searchParams.get("redirect_uri")!);
+    expect(callback.origin).toBe("https://127.0.0.1:43177");
+    expect(callback.pathname).toBe("/cloud-api/auth/discord/callback");
+    callback.search = `state=${encodeURIComponent(url.searchParams.get("state")!)}&${result}`;
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), location: callback.href },
+    });
+  });
+  try {
+    const callback = page.waitForResponse((response) =>
+      response.url().includes("/cloud-api/auth/discord/callback?"),
+    );
+    await page.getByRole("button", { name: "Continue with Discord" }).click();
+    expect((await callback).status()).toBe(303);
+  } finally {
+    await page.unroute(login);
+  }
 }
 
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
@@ -176,13 +215,95 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
         expect(response.status()).toBe(404);
       }
     }
-    await signIn(context, "alice");
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(
+      page.getByRole("button", { name: "Continue with Discord" }),
+    ).toHaveCount(0);
+    const signedIn = await signIn(context, "alice");
+    await signedIn.locator("[data-acct-btn]").click();
+    await expect(
+      signedIn.getByRole("menuitem", { name: "Your settings" }),
+    ).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
-test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const options = {
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  };
+  const guest = await browser.newContext(options);
+  const owner = await browser.newContext(options);
+  async function capture(page: Page, screen: string) {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const path = testInfo.outputPath(`${screen}-1280x800.png`);
+    await page.screenshot({ path, animations: "disabled", caret: "hide" });
+    await testInfo.attach(`${screen} whole window (1280x800)`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  try {
+    const guestPage = await guest.newPage();
+    await guestPage.goto("/");
+    await expect(
+      guestPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      guestPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await capture(guestPage, "Discord-1");
+
+    await clickFakeDiscord(guestPage, "code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const ownerPage = await signIn(owner, "alice");
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(owner, "/cloud-api/api/projects"),
+    );
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    );
+    expect(shared).toBeDefined();
+    await openProjectInUi(ownerPage, shared!.id);
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    for (const name of ["Connect Discord", "Close Your settings"]) {
+      const button = settings.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS("background-color", "rgb(28, 32, 40)");
+      await expect(button).toHaveCSS("color", "rgb(231, 228, 221)");
+    }
+    await capture(ownerPage, "Discord-7");
+    await settings.getByRole("button", { name: "Close Your settings" }).click();
+
+    const members = await openMembers(ownerPage);
+    await expect(
+      members.getByText("approved.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(members.getByLabel("Role for approved.discord")).toBeVisible();
+    await capture(ownerPage, "Discord-6");
+  } finally {
+    await Promise.all([guest.close(), owner.close()]);
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking (#1045 screens)", async ({
   browser,
 }) => {
   test.skip(
@@ -194,8 +315,29 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
   const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
   const linked = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    // Never navigate to either synthetic IdP; the callback is a real HTTPS
-    // navigation using the browser's actual binding and session cookies.
+    // Test-only provider. No browser request may contact the real Discord site.
+    // The initial API login helper never follows the provider redirect.
+    const unknownPage = await unknown.newPage();
+    await unknownPage.goto("/");
+    await expect(
+      unknownPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      unknownPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await clickFakeDiscord(unknownPage, "error=access_denied");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in was cancelled.",
+    );
+    await clickFakeDiscord(unknownPage, "error=temporarily_unavailable");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in is unavailable. Try again later.",
+    );
+    await clickFakeDiscord(unknownPage, "code=unknown");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord account approval is required.",
+    );
+    await expect(unknownPage).not.toHaveURL(/signin=|state=|code=/u);
     const rejected = await unknown.request.get(
       (await beginFakeDiscord(unknown)) + "&code=unknown",
       { maxRedirects: 0, headers: { accept: "application/json" } },
@@ -213,8 +355,14 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
     ).toBe(401);
 
-    await signIn(owner, "alice");
+    const ownerPage = await signIn(owner, "alice");
     const ownerId = (await session(owner)).user!.id;
+    // A forged success query cannot establish a connection.
+    await ownerPage.goto("/?signin=discord_linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await expect(
+      ownerPage.getByText("Discord is connected.", { exact: true }),
+    ).toHaveCount(0);
     const projects = await json<
       Array<{ id: string; name: string; currentUserRole: string }>
     >(await api(owner, "/cloud-api/api/projects"));
@@ -228,7 +376,8 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
     expect(privateProject).toBeDefined();
 
     const guestPage = await guest.newPage();
-    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await guestPage.goto("/");
+    await clickFakeDiscord(guestPage, "code=approved");
     await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
     const identity = await session(guest);
     expect(identity).toMatchObject({
@@ -293,12 +442,116 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       role: "viewer",
     });
 
-    const link = await beginFakeDiscord(owner, true);
-    const result = await owner.request.get(link + "&code=linked", {
-      maxRedirects: 0,
-    });
-    expect(result.status()).toBe(303);
-    expect(result.headers().location).toBe("/?signin=discord_linked");
+    await guestPage.locator("[data-acct-btn]").click();
+    await guestPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const sole = guestPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      sole
+        .getByRole("region", { name: "How you sign in" })
+        .getByText("renamed.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      sole.getByText("Email and password", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      sole.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await sole.getByRole("button", { name: "Close Your settings" }).click();
+
+    await openProjectInUi(guestPage, shared.id);
+    const readerPanel = await openMembers(guestPage);
+    await expect(
+      readerPanel.getByText("renamed.discord (you)", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      readerPanel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      readerPanel.getByLabel("Role for renamed.discord"),
+    ).toHaveCount(0);
+    await guestPage.keyboard.press("Escape");
+
+    await openProjectInUi(ownerPage, shared.id);
+    const panel = await openMembers(ownerPage);
+    await expect(
+      panel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(panel.getByLabel("Role for renamed.discord")).toBeVisible();
+    await ownerPage.keyboard.press("Escape");
+
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    // The synthetic fixture emits the real allowlisted origin, but intercept
+    // every request before network access; never contact Discord.
+    await owner.route("https://discord.com/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<title>Synthetic Discord</title>",
+      }),
+    );
+    // Refused link initiation keeps the signed-in account and offers retry.
+    const linkRoute = "**/cloud-api/auth/discord/link";
+    await ownerPage.route(linkRoute, (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: "{}",
+      }),
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    await expect(settings.getByRole("alert")).toHaveText(
+      "That Discord account could not be connected.",
+    );
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    await ownerPage.unroute(linkRoute);
+    const started = ownerPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/cloud-api/auth/discord/link") &&
+        response.request().method() === "POST",
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    const start = await started;
+    expect(start.status()).toBe(200);
+    expect(start.request().headers()["x-vera-csrf"]).toBe(
+      (await session(owner)).csrfToken,
+    );
+    // Navigation may retire the POST response body before Playwright can
+    // read it. Check the actual intercepted provider navigation instead.
+    await ownerPage.waitForURL("https://discord.com/**");
+    const destination = new URL(ownerPage.url());
+    expect(destination.origin).toBe("https://discord.com");
+    expect(destination.pathname).toBe("/oauth2/authorize");
+    expect(destination.searchParams.get("scope")).toBe("identify");
+    expect(destination.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(destination.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(destination.searchParams.get("state")?.length).toBe(43);
+    const link =
+      "/cloud-api/auth/discord/callback?state=" +
+      encodeURIComponent(destination.searchParams.get("state")!);
+    await ownerPage.goto(link + "&code=linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const confirmed = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      confirmed.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await confirmed
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect((await session(owner)).user!.id).toBe(ownerId);
     expect(
       (
@@ -3532,7 +3785,7 @@ test("RS335 rights settings Escape cancels the draft and returns focus without w
   await change.focus();
   await project.page.keyboard.press("Enter");
   const proposed = card.getByRole("radio", { name: /^Permission on file/ });
-  // Opening moves focus to the first choice, a frame after the choices show.
+  // Opening moves focus to the first choice once the choices are drawn.
   await expect(
     card.getByRole("radio", { name: /^Licensed or public domain/ }),
   ).toBeFocused();
@@ -12876,6 +13129,327 @@ for (const scenario of [
     }
   });
 }
+
+async function createReaderFixture(context: BrowserContext) {
+  const title = "Web reader startup fixture";
+  const content = "The saved article opens with its reader controls.";
+  const project = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Deferred readers " + randomUUID(),
+    }),
+  );
+  const source = await json<{ id: string }>(
+    await api(
+      context,
+      `/cloud-api/api/projects/${project.id}/sources`,
+      "POST",
+      {
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: { title: { value: title, state: "confirmed" } },
+        details: { extraction: { status: "ready", text: content } },
+      },
+    ),
+  );
+  return { project, source, title, content };
+}
+
+const webReaderChunk = /\/assets\/web-page-workspace-[\w-]+\.js(?:\?|$)/;
+const addSourceChunk = /\/assets\/add-source-dialog-[\w-]+\.js(?:\?|$)/;
+
+async function watchFirstScreenFrame(page: Page, rules: [string, string][]) {
+  await page.addInitScript((rules) => {
+    // Read styles at the first visible commit, before the browser can paint.
+    const observer = new MutationObserver(() => {
+      const elements = rules.map(([selector]) =>
+        document.querySelector(selector),
+      );
+      if (!elements.every((element) => element?.getClientRects().length))
+        return;
+      const styles = rules.map(([, property], index) =>
+        getComputedStyle(elements[index]!).getPropertyValue(property),
+      );
+      observer.disconnect();
+      document.documentElement.dataset.firstScreenStyles =
+        JSON.stringify(styles);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  }, rules);
+}
+
+test("opens the saved web reader by link and retries a failed production chunk from Sources", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, source, title, content } =
+      await createReaderFixture(context);
+    const address = `/p/${project.id}/research`;
+    const sourceAddress = `${address}?sourceId=${source.id}`;
+    await watchFirstScreenFrame(page, [
+      [".web-page-body-frame", "display"],
+      ['.web-page-body-frame div:has(> [data-f="search"])', "flex-basis"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["grid", "150px"]),
+      );
+    await page.goto(sourceAddress);
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    await firstStyles();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(webReaderChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    const sourcesLoaded = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/cloud-api/api/projects/${project.id}/sources` &&
+        response.request().method() === "GET" &&
+        response.ok(),
+    );
+    await page.goto(address);
+    await sourcesLoaded;
+    const row = page.getByRole("button", { name: title, exact: true });
+    await expect(row).toBeVisible();
+    expect(requests).toBe(0);
+    await row.press("Enter");
+    await expect(
+      page.getByText("Loading web page…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await retry.press("Enter");
+    await expect(page).toHaveURL(
+      new RegExp(sourceAddress.replace("?", "\\?") + "$"),
+    );
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    expect(requests).toBe(2);
+    await firstStyles();
+    await expect(
+      page.locator('[aria-label="Source workspace"] h2[tabindex="-1"]'),
+    ).toBeFocused();
+    const find = page.locator('[data-f="search"]').filter({ visible: true });
+    await find.focus();
+    await expect(find).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+  } finally {
+    await context.close();
+  }
+});
+
+test("loads Add a source on demand and keeps Hide undo after a failed production chunk", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title } = await createReaderFixture(context);
+    await watchFirstScreenFrame(page, [
+      [".research-add-dialog", "position"],
+      [".research-add-dialog .research-add-actions", "display"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["fixed", "flex"]),
+      );
+    const address = `/p/${project.id}/research`;
+    const add = page.getByRole("button", { name: "+ Add source", exact: true });
+    const dialog = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const link = dialog.getByLabel("Link", { exact: true });
+    await page.goto(address);
+    await add.click();
+    await expect(link).toBeFocused();
+    await firstStyles();
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(addSourceChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    await page.goto(address);
+    await page.getByRole("button", { name: `Hide source: ${title}` }).click();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toBeVisible();
+    expect(requests).toBe(0);
+    await add.press("Enter");
+    await expect(
+      dialog.getByText("Loading Add source…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = dialog
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeFocused();
+    await retry.press("Enter");
+    await expect(link).toBeFocused();
+    expect(requests).toBe(2);
+    await firstStyles();
+    await expect(link).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+    await expect(undo).toBeVisible();
+    await undo.click();
+    await expect(
+      page.getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+for (const phase of ["loading", "error"] as const) {
+  test(`Escape cancels Add source during chunk ${phase} and returns focus`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const release = deferred();
+    try {
+      const page = await signIn(context, "alice");
+      const { project } = await createReaderFixture(context);
+      const requested = deferred();
+      await page.route(
+        addSourceChunk,
+        async (route) => {
+          requested.release();
+          if (phase === "error") await route.abort();
+          else {
+            await release.promise;
+            await route.continue();
+          }
+        },
+        { times: 1 },
+      );
+      await page.goto(`/p/${project.id}/research`);
+      const add = page.getByRole("button", {
+        name: "+ Add source",
+        exact: true,
+      });
+      const dialog = page.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      await add.press("Enter");
+      await requested.promise;
+      if (phase === "error")
+        await expect(
+          dialog.getByRole("button", { name: "Try again" }),
+        ).toBeFocused();
+      else
+        await expect(dialog.getByRole("status")).toHaveText(
+          "Loading Add source…",
+        );
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(add).toBeFocused();
+      if (phase === "loading") {
+        const download = page.waitForResponse(addSourceChunk);
+        release.release();
+        await (await download).finished();
+        await expect(dialog).toHaveCount(0);
+        await expect(add).toBeFocused();
+      }
+      await add.press("Enter");
+      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    } finally {
+      release.release();
+      await context.close();
+    }
+  });
+}
+
+test("retrying the web reader keeps a Why note whose save was refused", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project } = await createReaderFixture(context);
+    await page.route(
+      `**/cloud-api/api/projects/${project.id}/sources/*/reason`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") return route.continue();
+        await route.fulfill({
+          status: 403,
+          json: { error: "Forbidden", message: "The Why note was refused." },
+        });
+      },
+    );
+    await page.route(webReaderChunk, (route) => route.abort(), { times: 1 });
+    await page.goto(`/p/${project.id}/research`);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .press("Enter");
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://fixture.example.test/retry-why-note");
+    const note = "The researcher wants to retain this explanation.";
+    await add.getByLabel(/^Why this\?/).fill(note);
+    const denied = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/reason") &&
+        response.request().method() === "PATCH",
+    );
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    expect((await denied).status()).toBe(403);
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const why = page.getByRole("dialog", { name: "Why this source is here" });
+    await expect(why.getByRole("textbox")).toHaveValue(note);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Desktop stays on the selected web page after its production chunk fails", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title, content } = await createReaderFixture(context);
+    await page.addInitScript(
+      installDesktopCatalogBridge,
+      "2027-01-01T00:00:00.000Z",
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.route(webReaderChunk, (route) => route.abort(), {
+      times: 1,
+    });
+    await page.getByRole("button", { name: title, exact: true }).press("Enter");
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const reader = page.getByRole("region", { name: "Source workspace" });
+    await expect(reader.getByText(content, { exact: true })).toBeVisible();
+    await expect(reader.locator('h2[tabindex="-1"]')).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
 
 // Keep this list independent of the components and fidelity manifest. In
 // particular, a missing card or a live control replaced by a stub must fail.

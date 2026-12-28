@@ -161,6 +161,8 @@ async function research(
     articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
+    /** Opt in to editing one synthetic web article quote by id. */
+    editableArticleQuoteId?: string;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -431,6 +433,11 @@ async function research(
   const libraryVisits = { count: 0, now: "2026-11-25T12:01:00.000Z" };
   const seenByProject = new Map<string, string>();
   const sent: unknown[] = [];
+  const articleQuotePatches: {
+    projectId: string;
+    itemId: string;
+    body: unknown;
+  }[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
   const offlineReadCount = { value: 0 };
@@ -791,7 +798,8 @@ async function research(
     if (offlineItem) {
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
-      // record is read this way); only offline quotes are editable here.
+      // record is read this way); offline quotes and an explicitly opted-in
+      // article quote are editable here.
       if (method === "GET" && query.get("locate") === "true") {
         if (!item || scope !== projectId || item.kind !== "quote")
           return route.fulfill({ status: 404, json: {} });
@@ -807,15 +815,30 @@ async function research(
       }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
+      const editableArticleQuote =
+        item?.kind === "quote" &&
+        item.id === options.editableArticleQuoteId &&
+        item.projectId === projectId &&
+        item.sourceId === articleId &&
+        url.pathname ===
+          `/cloud-api/api/projects/${projectId}/items/${item.id}`;
       if (
         item?.kind === "quote" &&
-        sources.some(
-          (source) => source.id === item.sourceId && source.kind === "offline",
-        )
+        (editableArticleQuote ||
+          sources.some(
+            (source) =>
+              source.id === item.sourceId && source.kind === "offline",
+          ))
       ) {
         if (method === "GET") return route.fulfill({ json: item });
         if (method === "PATCH") {
           const body = req.postDataJSON();
+          if (editableArticleQuote)
+            articleQuotePatches.push({
+              projectId: scope,
+              itemId: item.id,
+              body,
+            });
           if (body.expectedVersion !== item.version)
             return route.fulfill({
               status: 409,
@@ -1123,6 +1146,7 @@ async function research(
   ).toBeVisible();
   return {
     sent,
+    articleQuotePatches,
     sources,
     items,
     replies,
@@ -7071,6 +7095,91 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   ).toBeVisible();
 });
 
+test("RS-1039 editing a selected web quote uses the refreshed words and version", async ({
+  page,
+}) => {
+  const quoteId = id(9901);
+  const oldWords = "First saved words";
+  const currentWords = "Current saved words";
+  const { items, sent, articleQuotePatches } = await research(page, {
+    articleBody: `${oldWords}. ${currentWords}.`,
+    editableArticleQuoteId: quoteId,
+  });
+  const first = LibraryItemSchema.parse({
+    id: quoteId,
+    projectId,
+    sourceId: articleId,
+    kind: "quote",
+    content: { text: oldWords },
+    topics: ["Evidence"],
+    notes: "Old note",
+    createdBy: secondMemberId,
+    createdAt: now,
+    updatedAt: now,
+    version: 1,
+  });
+  items.push(first);
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  await expect(
+    page.getByRole("document", { name: /^Article text/ }),
+  ).toBeVisible();
+  const list = page.locator('[data-f="list"]');
+  const oldCard = list.getByRole("button", { name: new RegExp(oldWords) });
+  await oldCard.click();
+  const edit = page.getByRole("button", {
+    name: "Edit selected quote",
+    exact: true,
+  });
+  await expect(edit).toBeVisible();
+
+  // Another member saves while this selection remains open. Replace the
+  // record, rather than mutating the object that was selected.
+  const current = LibraryItemSchema.parse({
+    ...first,
+    content: { text: currentWords, speaker: "Current speaker" },
+    topics: ["Evidence", "Current"],
+    notes: "Teammate note",
+    updatedAt: "2026-11-25T12:01:00.000Z",
+    version: 2,
+  });
+  items[items.indexOf(first)] = current;
+  await expect(
+    list.getByRole("button", { name: new RegExp(currentWords) }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(oldCard).toHaveCount(0);
+  // Do not select the updated row; that would replace the stale snapshot.
+  await edit.click();
+  await expect(page.getByLabel("Quote text")).toHaveValue(currentWords);
+  const note = page.getByLabel("Quote note");
+  await expect(note).toHaveValue("Teammate note");
+  await note.fill("My added context");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  expect(articleQuotePatches).toEqual([
+    {
+      projectId,
+      itemId: quoteId,
+      body: expect.objectContaining({
+        expectedVersion: 2,
+        content: expect.objectContaining({
+          text: currentWords,
+          speaker: "Current speaker",
+        }),
+        topics: ["Evidence", "Current"],
+        notes: "My added context",
+      }),
+    },
+  ]);
+  expect(
+    items.filter(
+      (item) => item.sourceId === articleId && item.kind === "quote",
+    ),
+  ).toEqual([{ ...current, version: 3, notes: "My added context" }]);
+  expect(sent).toEqual([]);
+});
+
 for (const [name, viewport, zoom] of [
   ["760x768", { width: 760, height: 768 }, "1"],
   // As the whole-window check imitates zoom, and as browser zoom does it.
@@ -10674,16 +10783,36 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     };
     requestAnimationFrame(tick);
   });
+  // While a trace is recorded, as it is in CI, Playwright copies the whole page
+  // around every page.mouse, page.evaluate and page.waitForTimeout call. With
+  // 16,000 words that stalled every frame, so the clock timed the copying.
+  // These are the browser commands page.mouse itself sends, without the copies.
+  const browser = await page.context().newCDPSession(page);
+  const mouse = (
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    at: { x: number; y: number },
+    held = type !== "mouseMoved",
+  ) =>
+    browser.send("Input.dispatchMouseEvent", {
+      type,
+      x: at.x,
+      y: at.y,
+      button: held ? "left" : "none",
+      buttons: held && type !== "mouseReleased" ? 1 : 0,
+      clickCount: type === "mouseMoved" ? 0 : 1,
+    });
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
   const quick = async (label: string, act: () => Promise<void>) => {
-    await page.evaluate(() => {
-      const state = Reflect.get(window, "quick") as { frames: number[] };
-      state.frames = [];
+    await browser.send("Runtime.evaluate", {
+      expression: "window.quick.frames = []",
     });
     await act();
-    const state = await page.evaluate(
-      () =>
-        Reflect.get(window, "quick") as { frames: number[]; redraws: number },
-    );
+    const { result } = await browser.send("Runtime.evaluate", {
+      expression: "window.quick",
+      returnByValue: true,
+    });
+    const state = result.value as { frames: number[]; redraws: number };
     const frames = state.frames.toSorted((a, b) => a - b);
     expect(frames.length, label).toBeGreaterThan(10);
     // Smooth is about 17 ms. This allows a slow test machine, not a stall.
@@ -10692,11 +10821,15 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
     expect(state.redraws, label).toBe(0);
   };
   const drag = async (start: { x: number; y: number }, dx: number) => {
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
+    await mouse("mouseMoved", start);
+    await mouse("mousePressed", start);
     for (let step = 1; step <= 40; step++)
-      await page.mouse.move(start.x + (dx * step) / 40, start.y);
-    await page.mouse.up();
+      await mouse(
+        "mouseMoved",
+        { x: start.x + (dx * step) / 40, y: start.y },
+        true,
+      );
+    await mouse("mouseReleased", { x: start.x + dx, y: start.y });
   };
   const middle = (rect: {
     x: number;
@@ -10727,15 +10860,24 @@ test("1006 a half-hour sound stays quick to trim, move, zoom and scroll, and bot
   await quick("zoom", async () => {
     for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
       for (let press = 0; press < 4; press++) {
-        await page.mouse.click(at.x, at.y);
-        await page.waitForTimeout(50);
+        await mouse("mouseMoved", at);
+        await mouse("mousePressed", at);
+        await mouse("mouseReleased", at);
+        await pause(50);
       }
   });
   const list = middle(await box(words));
   await quick("scroll", async () => {
-    await page.mouse.move(list.x, list.y);
-    for (let turn = 0; turn < 20; turn++) await page.mouse.wheel(0, 300);
-    await page.waitForTimeout(300);
+    await mouse("mouseMoved", list);
+    for (let turn = 0; turn < 20; turn++)
+      await browser.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: list.x,
+        y: list.y,
+        deltaX: 0,
+        deltaY: 300,
+      });
+    await pause(300);
   });
   await expect
     .poll(() => words.evaluate((element) => element.scrollTop))
