@@ -543,42 +543,6 @@
       ]
     },
     {
-      "id": "header.view-settings",
-      "area": "header",
-      "control": "View settings",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "lifted/vera-header-values.ts",
-          "text": "control === \"view\""
-        }
-      ]
-    },
-    {
-      "id": "source-article.show-images",
-      "area": "source-article",
-      "control": "Show images",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "web-page-body.tsx",
-          "text": "Coming later"
-        }
-      ]
-    },
-    {
-      "id": "source-failed.read-again",
-      "area": "source-failed",
-      "control": "Try reading it again",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "lifted/web-page-failed-values.ts",
-          "text": "No same-source extraction retry is available."
-        }
-      ]
-    },
-    {
       "id": "source-page.edit-text-region",
       "area": "source-page",
       "control": "Edit, on a region made of selected words",

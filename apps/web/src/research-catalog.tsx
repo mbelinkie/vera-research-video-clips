@@ -3649,6 +3649,7 @@ export function useResearchImage(
     let url: string | undefined;
     let retryTimer: number | undefined;
     const load = async (retries: number) => {
+      if (controller.signal.aborted) return;
       try {
         const response = await request(path, {
           signal: controller.signal,
@@ -3691,7 +3692,9 @@ export function useResearchImage(
         if (!controller.signal.aborted) setImage({ identity, path });
       }
     };
-    void load(0);
+    // StrictMode disposes its first mount before the microtask runs.
+    // Do not dispatch a request for that already-cancelled picture.
+    queueMicrotask(() => void load(0));
     return () => {
       window.clearTimeout(retryTimer);
       controller.abort();
