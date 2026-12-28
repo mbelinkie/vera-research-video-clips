@@ -3044,11 +3044,12 @@ describe("project Library API", () => {
     const unrelatedProject = await read("POST", "/api/projects", {
       name: "Unrelated project",
     });
-    // Today's export code needs a confirmed basis, which this old schema lacks.
+    // Temporarily add the columns used by today's export writer.
     await database.exec(`
       CREATE TABLE project_rights_bases (project_id uuid, version integer, basis text);
       ALTER TABLE projects ADD COLUMN rights_basis_version integer DEFAULT 1;
-      ALTER TABLE export_requests ADD COLUMN rights_basis_version integer;`);
+      ALTER TABLE export_requests ADD COLUMN rights_basis_version integer;
+      ALTER TABLE export_requests ADD COLUMN target_worker_id uuid;`);
     const exported = await read("POST", `${clipUrl}/exports`, {
       idempotencyKey: "fixture:legacy-library-export",
       sourceLanguageClass: "confirmed_english",
@@ -3078,7 +3079,8 @@ describe("project Library API", () => {
     await database.exec(`
       DROP TABLE project_rights_bases;
       ALTER TABLE projects DROP COLUMN rights_basis_version;
-      ALTER TABLE export_requests DROP COLUMN rights_basis_version;`);
+      ALTER TABLE export_requests DROP COLUMN rights_basis_version;
+      ALTER TABLE export_requests DROP COLUMN target_worker_id;`);
     const savedClip = await read("GET", clipUrl);
     const exportRows = () =>
       database.query(

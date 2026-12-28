@@ -593,6 +593,7 @@ describe("Library detail values (r14 detail panel)", () => {
 describe("Library detail Export values", () => {
   const onToggle = vi.fn();
   const onPresetPicker = vi.fn();
+  const onDestinationPicker = vi.fn();
   const onPreset = vi.fn();
   const onStart = vi.fn();
   const onCancel = vi.fn();
@@ -611,6 +612,7 @@ describe("Library detail Export values", () => {
     canStart: false,
     status: "Waiting",
     onToggle,
+    onDestinationPicker,
     onPresetPicker,
     onPreset,
     onStart,
@@ -630,6 +632,7 @@ describe("Library detail Export values", () => {
     d.exPickPreset();
     d.exPresets[1]!.pick();
     expect(onStart).not.toHaveBeenCalled();
+    expect(onDestinationPicker).not.toHaveBeenCalled();
     expect(onPresetPicker).not.toHaveBeenCalled();
     expect(onPreset).not.toHaveBeenCalled();
     d.exToggle();
@@ -644,11 +647,14 @@ describe("Library detail Export values", () => {
     });
     expect(d.exSummary).toBe("");
     expect(d.exPresetPicking).toBe(true);
+    expect(d.exDestDisabled).toBe(false);
+    d.exPickDest();
     expect(d.exPresets.map((o) => o.on)).toEqual(["true", "false"]);
     d.exPresets[1]!.pick();
     d.exportStart();
     d.exportCancel();
     expect(onPreset).toHaveBeenCalledWith("editing");
+    expect(onDestinationPicker).toHaveBeenCalledOnce();
     expect(onStart).toHaveBeenCalledOnce();
     expect(onCancel).toHaveBeenCalledOnce();
     const disabled = libraryDetailExportValues({
@@ -660,6 +666,24 @@ describe("Library detail Export values", () => {
     }).d;
     expect(disabled.exStartDisabled).toBe(true);
     expect(disabled.exPresetDisabled).toBe(true);
+  });
+
+  it("keeps Change destination inert while busy, refused or without a picker", () => {
+    onDestinationPicker.mockClear();
+    for (const override of [
+      { busy: true },
+      { unavailable: "Read-only" },
+      { onDestinationPicker: undefined },
+    ]) {
+      const { d } = libraryDetailExportValues({
+        ...state,
+        open: true,
+        ...override,
+      });
+      expect(d.exDestDisabled).toBe(true);
+      d.exPickDest();
+    }
+    expect(onDestinationPicker).not.toHaveBeenCalled();
   });
 });
 
