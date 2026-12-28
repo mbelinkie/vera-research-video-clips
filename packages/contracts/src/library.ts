@@ -983,6 +983,7 @@ const AudioCapture = z.strictObject({
   ...captureAction,
   pageUrl: CaptureUrl,
   title: TitleSchema.optional(),
+  topics: TopicsSchema.optional(),
 });
 export const ExtensionCaptureRequestSchema = z.discriminatedUnion("kind", [
   PageCapture,
@@ -1086,6 +1087,7 @@ export const ExtensionDraftSchema = z.discriminatedUnion("kind", [
     title: TitleSchema,
     altText: TextSchema.max(2000).optional(),
     credit: BibliographyFields.credit.shape.value.optional(),
+    topics: TopicsSchema.optional(),
     data: encodedBytes(20 * 1024 * 1024),
     mimeType: StillImageMimeSchema,
   }),

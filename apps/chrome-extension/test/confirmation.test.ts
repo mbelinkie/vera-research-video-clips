@@ -9,6 +9,9 @@ type FakeElement = {
   checked: boolean;
   textContent: string;
   href?: string;
+  children: FakeElement[];
+  attributes: Record<string, string>;
+  setAttribute(name: string, value: string): void;
   selectedOptions: Array<{ text: string }>;
   focus(): void;
   replaceChildren(...children: unknown[]): void;
@@ -29,9 +32,18 @@ function element(): FakeElement {
     textContent: "",
     selectedOptions: [{ text: "Editorial" }],
     focus() {},
-    replaceChildren() {},
+    children: [],
+    attributes: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
+    replaceChildren(...children) {
+      this.children = children as FakeElement[];
+    },
     add() {},
-    append() {},
+    append(...children) {
+      this.children.push(...(children as FakeElement[]));
+    },
   };
 }
 
@@ -46,6 +58,17 @@ async function runConfirmation(
     captureResponses?: Array<unknown | Error>;
     formStore?: Map<string, string>;
     freshId?: string;
+    lastProject?: string;
+    topics?: string[];
+    repairPayload?: Record<string, unknown>;
+    accountMatches?: (binding: unknown, verified: unknown) => Promise<boolean>;
+    accountBinding?: Record<string, unknown>;
+    discard?: boolean;
+    /** Answers to "is an ad playing?", in turn. */
+    ads?: boolean[];
+    /** Whether an ad stops each reading of the time, in turn. */
+    playheadAds?: boolean[];
+    expectedStatus?: string;
   } = {},
 ) {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
@@ -55,10 +78,18 @@ async function runConfirmation(
     url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
   };
   const paired = { origin: "https://vera.example", key: "fixture" };
+  let currentPairing = paired;
   const elements = new Map<string, FakeElement>();
   const captures: unknown[] = [];
   const formStore = options.formStore ?? new Map<string, string>();
   const close = vi.fn();
+  const wait = vi.fn();
+  const confirm = vi.fn(() => options.discard ?? false);
+  const document: any = {
+    getElementById: (id: string) => byId(id),
+    createElement: () => element(),
+  };
+  const rememberProject = vi.fn(async () => {});
   const byId = (id: string) => {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id)!;
@@ -73,6 +104,7 @@ async function runConfirmation(
             { id: "11111111-1111-4111-8111-111111111111", name: "Editorial" },
           ]
         );
+      if (path.endsWith("/capture-topics")) return options.topics ?? [];
       if (path.endsWith("/youtube-source")) {
         if (options.lookupForProject) return options.lookupForProject(path);
         await options.delayReason;
@@ -110,8 +142,14 @@ async function runConfirmation(
   );
   const sendMessage = vi.fn(async (message: { type: string }) => {
     if (message.type === "vera.capture.read") return { ...draft };
+    if (message.type === "vera.capture.repair-pictures")
+      return { ok: true, payload: options.repairPayload };
+    if (message.type === "vera.capture.youtube-ad")
+      return { adPlaying: options.ads?.shift() ?? false };
     if (message.type === "vera.capture.youtube-playhead")
-      return { ok: true, playheadMs: 193001 };
+      return options.playheadAds?.shift()
+        ? { ok: false, adPlaying: true }
+        : { ok: true, playheadMs: 193001 };
     return undefined;
   });
   const script = await readFile(
@@ -120,12 +158,12 @@ async function runConfirmation(
   );
   await runInNewContext(
     script
-      .replace(/^import .*?;\s*/u, "")
+      .replace(/^import [\s\S]*?;\s*/u, "")
       .replace("void load();\n", "load();\n"),
     {
-      document: { getElementById: byId, createElement: () => element() },
-      window: { close },
-      setTimeout: vi.fn(),
+      document,
+      window: { close, confirm },
+      setTimeout: wait,
       setInterval: vi.fn(),
       clearInterval: vi.fn(),
       sessionStorage: {
@@ -144,14 +182,43 @@ async function runConfirmation(
           openOptionsPage: vi.fn(),
         },
       },
-      connection: async () => paired,
+      connection: async () => currentPairing,
+      verifiedConnection: async () => currentPairing,
+      captureBinding: async () => options.accountBinding ?? null,
+      sameCaptureAccount: options.accountMatches ?? (async () => true),
+      rememberedProject: async (
+        _paired: unknown,
+        list: Array<{ id: string }>,
+      ) =>
+        list.some((p) => p.id === options.lastProject)
+          ? options.lastProject
+          : "",
+      rememberProject,
       gateway,
     },
   );
   await vi.waitFor(() =>
-    expect(byId("status").textContent).toContain("Connected"),
+    expect(byId("status").textContent).toContain(
+      options.expectedStatus ?? "Connected",
+    ),
   );
-  return { byId, gateway, captures, sendMessage, requestId, formStore, close };
+  return {
+    byId,
+    gateway,
+    captures,
+    sendMessage,
+    requestId,
+    formStore,
+    close,
+    confirm,
+    wait,
+    press: (key: string, modifiers = {}) =>
+      document.onkeydown({ key, preventDefault() {}, ...modifiers }),
+    rememberProject,
+    replacePairing(next: typeof paired) {
+      currentPairing = next;
+    },
+  };
 }
 
 it("prefills and explicitly clears a general YouTube reason", async () => {
@@ -182,6 +249,54 @@ it("prefills and explicitly clears a general YouTube reason", async () => {
   });
 });
 
+it("retains the draft but never lists projects or saves after reconnecting another account", async () => {
+  const binding = { origin: "https://vera.example", accountId: "original" };
+  const accountMatches = vi.fn(async () => false);
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "quote",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/article",
+      metadata: {},
+      quote: { text: "Original passage" },
+      captureBinding: binding,
+    },
+    accountBinding: binding,
+    accountMatches,
+    expectedStatus: "different account",
+  });
+  expect(accountMatches).toHaveBeenCalledWith(binding, expect.anything());
+  expect(fixture.byId("excerpt").textContent).toBe("Original passage");
+  expect(fixture.byId("fields").disabled).toBe(true);
+  expect(fixture.byId("submit").disabled).toBe(true);
+  expect(fixture.gateway).not.toHaveBeenCalled();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toEqual([]);
+
+  accountMatches.mockResolvedValue(true);
+  fixture.byId("retry").onclick!();
+  await vi.waitFor(() => expect(fixture.byId("fields").disabled).toBe(false));
+  expect(accountMatches).toHaveBeenLastCalledWith(binding, expect.anything());
+  fixture.byId("notes").value = "Draft note";
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({
+    kind: "quote",
+    quote: { text: "Original passage" },
+    notes: "Draft note",
+  });
+});
+
+it("refuses to submit when the installation pairing changes after project admission", async () => {
+  const fixture = await runConfirmation();
+  fixture.byId("reason").value = "Keep this draft";
+  fixture.byId("reason").oninput!();
+  fixture.replacePairing({ origin: "https://vera.example", key: "new-key" });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toEqual([]);
+  expect(fixture.byId("status").textContent).toContain("connection changed");
+  expect(fixture.byId("reason").value).toBe("Keep this draft");
+});
+
 it("waits for the selected project's reason before enabling an untouched general save", async () => {
   let finishLookup!: () => void;
   const delayReason = new Promise<void>((resolve) => {
@@ -202,11 +317,11 @@ it("waits for the selected project's reason before enabling an untouched general
 it("samples a frozen time once and sends a separate moment note", async () => {
   const fixture = await runConfirmation({ sourceReason: null });
   expect(fixture.byId("time").checked).toBe(false);
-  expect(fixture.byId("time-text").textContent).toBe("Capture current time");
+  expect(fixture.byId("time-text").textContent).toBe("Moment");
   fixture.byId("time").checked = true;
   await fixture.byId("time").onchange!();
   await vi.waitFor(() =>
-    expect(fixture.byId("time-text").textContent).toBe("Include 3:13"),
+    expect(fixture.byId("time-text").textContent).toBe("Moment at 3:13"),
   );
   expect(fixture.byId("video-reason").hidden).toBe(true);
   expect(fixture.byId("moment-note-field").hidden).toBe(false);
@@ -498,7 +613,7 @@ it.each([
   );
 });
 
-it("retains quote draft and repair instructions on reuse, with a verified source link", async () => {
+it("retains quote draft and offers automatic repair on reuse, with a verified source link", async () => {
   const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
   const sourceId = "22222222-2222-4222-8222-222222222222";
   const fixture = await runConfirmation({
@@ -530,7 +645,8 @@ it("retains quote draft and repair instructions on reuse, with a verified source
   expect(fixture.byId("status").textContent).toContain(
     "existing source citation retained",
   );
-  expect(fixture.byId("status").textContent).toContain(requestId);
+  expect(fixture.byId("status").textContent).not.toContain(requestId);
+  expect(fixture.byId("repair-pictures").hidden).toBe(false);
   expect(fixture.byId("open-source").href).toContain(sourceId);
 });
 
@@ -595,7 +711,7 @@ it.each(["created", "reused"])(
     });
     expect(fixture.byId("heading").textContent).toBe("Save PDF");
     expect(fixture.byId("source").textContent).toBe(
-      "report.pdf — example.test",
+      "report.pdf · example.test",
     );
     expect(fixture.byId("quote-fields").hidden).toBe(true);
     expect(fixture.byId("video-reason").hidden).toBe(true);
@@ -685,7 +801,6 @@ it("restores the selected project and every quote field, including failed-save r
     "speaker-title": "Author",
     topics: "news, editorial",
     notes: "First draft",
-    "repair-code": "22222222-2222-4222-8222-222222222222",
   };
   for (const [id, value] of Object.entries(fields)) {
     first.byId(id).value = value;
@@ -725,8 +840,7 @@ it("clears a pending form and explicitly discards the capture before closing on 
   const fixture = await runConfirmation({
     draft: { kind: "page", requestId, url: "https://example.test/article" },
   });
-  fixture.byId("repair-code").value = "22222222-2222-4222-8222-222222222222";
-  fixture.byId("repair-code").oninput!();
+  fixture.byId("project").onchange!();
   expect(fixture.formStore.size).toBe(1);
   await fixture.byId("cancel").onclick!();
   expect(fixture.sendMessage).toHaveBeenCalledWith({
@@ -737,3 +851,304 @@ it("clears a pending form and explicitly discards the capture before closing on 
   expect(fixture.close).toHaveBeenCalledOnce();
   expect(fixture.captures).toHaveLength(0);
 });
+
+it("preselects the remembered writable project but permits changing it", async () => {
+  const projects = [
+    { id: "one", name: "One" },
+    { id: "two", name: "Two" },
+  ];
+  const fixture = await runConfirmation({ projects, lastProject: "two" });
+  expect(fixture.byId("project").value).toBe("two");
+  fixture.byId("project").value = "one";
+  fixture.byId("project").onchange!();
+  expect(fixture.rememberProject).toHaveBeenCalledWith(
+    expect.objectContaining({ origin: "https://vera.example" }),
+    "one",
+  );
+});
+
+it("selects a matching existing topic rather than creating a differently cased duplicate, and sends the selection for stills", async () => {
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "still",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/still.png",
+      pageUrl: "https://example.test",
+      title: "Picture",
+      mimeType: "image/png",
+      data: "aGVsbG8=",
+    },
+    topics: ["News", "Editorial", "Archive", "Local", "Fifth"],
+  });
+  await vi.waitFor(() =>
+    expect(
+      fixture
+        .byId("topic-buttons")
+        .children.map((button) => button.textContent),
+    ).toEqual(["News", "Editorial", "Archive", "Local"]),
+  );
+  fixture.byId("more-topics").onclick!();
+  fixture.byId("topic-search").value = "NEWS";
+  fixture.byId("topic-search").oninput!();
+  await vi.waitFor(() =>
+    expect(fixture.byId("topic-results").children.length).toBe(5),
+  );
+  expect(fixture.byId("add-topic").disabled).toBe(false);
+  expect(fixture.byId("add-topic").textContent).toBe("Use News");
+  fixture.byId("add-topic").onclick!();
+  expect(
+    fixture.byId("topic-buttons").children[0]?.attributes["aria-pressed"],
+  ).toBe("true");
+  fixture.byId("still-credit").value = "Photographer";
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({
+    kind: "still",
+    topics: ["News"],
+    credit: "Photographer",
+  });
+});
+it("repairs the acknowledged capture in its original project without entering a code", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const payload = {
+    kind: "page",
+    requestId: "33333333-3333-4333-8333-333333333333",
+    url: "https://example.test/article",
+    metadata: {},
+    top: { data: "aGVsbG8=", width: 1, height: 1 },
+  };
+  const accountMatches = vi.fn(async () => true);
+  const fixture = await runConfirmation({
+    accountMatches,
+    draft: { kind: "page", requestId, url: payload.url, metadata: {} },
+    captureResponses: [
+      { captureId: requestId, missingPictures: ["top"] },
+      { captureId: requestId, missingPictures: [] },
+    ],
+    repairPayload: payload,
+  });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.sendMessage).not.toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
+  accountMatches.mockResolvedValue(false);
+  await fixture.byId("repair-pictures").onclick!();
+  expect(fixture.captures).toHaveLength(1);
+  expect(fixture.sendMessage).not.toHaveBeenCalledWith({
+    type: "vera.capture.repair-pictures",
+    requestId,
+  });
+  accountMatches.mockResolvedValue(true);
+  await fixture.byId("repair-pictures").onclick!();
+  expect(fixture.captures[1]).toEqual({
+    ...payload,
+    repairCaptureId: requestId,
+  });
+  expect(fixture.byId("repair-pictures").hidden).toBe(true);
+  expect(fixture.sendMessage).toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId,
+  });
+});
+
+it("keeps audio link-only unless topics are selected, and sends chosen topics only on Save", async () => {
+  const draft = {
+    kind: "audio",
+    requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+    url: "https://example.test/pier-interview.mp3",
+    pageUrl: "https://example.test/story",
+  };
+  const fixture = await runConfirmation({ draft, topics: ["News"] });
+  await vi.waitFor(() =>
+    expect(fixture.byId("topic-buttons").children).toHaveLength(1),
+  );
+  expect(fixture.captures).toHaveLength(0);
+  fixture.byId("topic-buttons").children[0]!.onclick!();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({ ...draft, topics: ["News"] });
+  const linkOnly = await runConfirmation({ draft });
+  await linkOnly.byId("save").onsubmit!({ preventDefault() {} });
+  expect(linkOnly.captures[0]).toEqual(draft);
+});
+
+it("cancels on Escape, asking first only when something was typed", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const draft = {
+    kind: "still",
+    requestId,
+    url: "https://example.test/picture.png",
+    title: "Picture",
+    credit: "Fixture archive",
+    mimeType: "image/png",
+    data: "YQ==",
+  };
+  const untouched = await runConfirmation({ draft });
+  expect(untouched.byId("still-credit").value).toBe("Fixture archive");
+  untouched.press("Escape");
+  await vi.waitFor(() => expect(untouched.close).toHaveBeenCalledOnce());
+  expect(untouched.confirm).not.toHaveBeenCalled();
+
+  const typed = await runConfirmation({ draft });
+  typed.byId("still-credit").value = "Someone else";
+  typed.press("Escape");
+  expect(typed.confirm).toHaveBeenCalledOnce();
+  expect(typed.close).not.toHaveBeenCalled();
+  typed.confirm.mockReturnValue(true);
+  typed.press("Escape");
+  await vi.waitFor(() => expect(typed.close).toHaveBeenCalledOnce());
+});
+
+it("saves on Command-Return and Control-Enter, but only when Save is on", async () => {
+  const fixture = await runConfirmation();
+  const requestSubmit = vi.fn();
+  Object.assign(fixture.byId("save"), { requestSubmit });
+  fixture.byId("submit").disabled = false;
+  fixture.press("Enter");
+  expect(requestSubmit).not.toHaveBeenCalled();
+  fixture.press("Enter", { metaKey: true });
+  fixture.press("Enter", { ctrlKey: true });
+  expect(requestSubmit).toHaveBeenCalledTimes(2);
+  fixture.byId("submit").disabled = true;
+  fixture.press("Enter", { metaKey: true });
+  expect(requestSubmit).toHaveBeenCalledTimes(2);
+});
+
+it("carries a typed Why to the project picked after the first one closed", async () => {
+  const projects = [
+    { id: "one", name: "One" },
+    { id: "two", name: "Two" },
+  ];
+  const open = [...projects];
+  const fixture = await runConfirmation({
+    projects: open,
+    lastProject: "one",
+    sourceReason: null,
+    captureResponses: [Object.assign(new Error("closed"), { status: 403 })],
+  });
+  await vi.waitFor(() => expect(fixture.byId("submit").disabled).toBe(false));
+  fixture.byId("reason").value = "Worth a look";
+  fixture.byId("reason").oninput!();
+  open.shift();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.byId("status").textContent).toBe(
+    "Pick another project for this capture.",
+  );
+  expect(fixture.byId("project").value).toBe("");
+  fixture.byId("project").value = "two";
+  fixture.byId("project").onchange!();
+  await vi.waitFor(() =>
+    expect(fixture.byId("reason").value).toBe("Worth a look"),
+  );
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures.at(-1)).toMatchObject({
+    youtubeDetails: { kind: "author-reason", reason: "Worth a look" },
+  });
+});
+
+it("asks before Escape discards a topic name that was typed but not added", async () => {
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "quote",
+      requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+      url: "https://example.test/article",
+      metadata: {},
+      quote: { text: "Words" },
+    },
+  });
+  fixture.byId("topic-search").value = "Harbor";
+  fixture.press("Escape");
+  expect(fixture.confirm).toHaveBeenCalledOnce();
+  expect(fixture.close).not.toHaveBeenCalled();
+});
+
+it("turns Moment off while an ad plays, says why, and turns it on afterwards", async () => {
+  const fixture = await runConfirmation({ ads: [true, false] });
+  const time = fixture.byId("time");
+  await vi.waitFor(() => expect(time.disabled).toBe(true));
+  expect(fixture.byId("time-text").textContent).toBe(
+    "Moment unavailable while an ad is playing.",
+  );
+  fixture.wait.mock.calls.find(([, ms]) => ms === 1_500)![0]();
+  await vi.waitFor(() => expect(time.disabled).toBe(false));
+  expect(fixture.byId("time-text").textContent).toBe("Moment");
+});
+
+it("turns Moment off when a mid-roll starts later, and on again when it ends", async () => {
+  const fixture = await runConfirmation({ ads: [false, false, true, false] });
+  const time = fixture.byId("time");
+  const text = fixture.byId("time-text");
+  const checks = () =>
+    fixture.sendMessage.mock.calls.filter(
+      ([message]) => message.type === "vera.capture.youtube-ad",
+    ).length;
+  const waits = () => fixture.wait.mock.calls.filter(([, ms]) => ms === 1_500);
+  /** Lets the wait before check number `count` end, and that check finish. */
+  const check = async (count: number) => {
+    await vi.waitFor(() => expect(waits()).toHaveLength(count - 1));
+    waits().at(-1)![0]();
+    await vi.waitFor(() => expect(waits()).toHaveLength(count));
+    // One check at a time.
+    expect(checks()).toBe(count);
+  };
+  await vi.waitFor(() => expect(waits()).toHaveLength(1));
+  await check(2);
+  expect(time.disabled).toBe(false);
+  expect(text.textContent).toBe("Moment");
+  await check(3);
+  expect(time.disabled).toBe(true);
+  expect(text.textContent).toBe("Moment unavailable while an ad is playing.");
+  await check(4);
+  expect(time.disabled).toBe(false);
+  expect(text.textContent).toBe("Moment");
+
+  time.checked = true;
+  await time.onchange!();
+  expect(text.textContent).toBe("Moment at 3:13");
+  waits().at(-1)![0]();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(checks()).toBe(4);
+  expect(waits()).toHaveLength(4);
+  expect(text.textContent).toBe("Moment at 3:13");
+});
+
+it("shows the ad reason at once when Moment is chosen, without a second round of checks", async () => {
+  const fixture = await runConfirmation({ playheadAds: [true] });
+  const time = fixture.byId("time");
+  const waits = () => fixture.wait.mock.calls.filter(([, ms]) => ms === 1_500);
+  await vi.waitFor(() => expect(waits()).toHaveLength(1));
+  time.checked = true;
+  await time.onchange!();
+  expect(time.checked).toBe(false);
+  expect(time.disabled).toBe(true);
+  expect(fixture.byId("time-text").textContent).toBe(
+    "Moment unavailable while an ad is playing.",
+  );
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(waits()).toHaveLength(1);
+  waits()[0]![0]();
+  await vi.waitFor(() => expect(time.disabled).toBe(false));
+  expect(fixture.byId("time-text").textContent).toBe("Moment");
+});
+
+it.each(["Cancel", "Save"] as const)(
+  "stops checking for ads after %s",
+  async (how) => {
+    const fixture = await runConfirmation({ sourceReason: null });
+    const waits = () =>
+      fixture.wait.mock.calls.filter(([, ms]) => ms === 1_500);
+    await vi.waitFor(() => expect(waits()).toHaveLength(1));
+    if (how === "Cancel") await fixture.byId("cancel").onclick!();
+    else {
+      await vi.waitFor(() =>
+        expect(fixture.byId("submit").disabled).toBe(false),
+      );
+      await fixture.byId("save").onsubmit!({ preventDefault() {} });
+      expect(fixture.captures).toHaveLength(1);
+    }
+    fixture.sendMessage.mockClear();
+    waits()[0]![0]();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(fixture.sendMessage).not.toHaveBeenCalled();
+    expect(waits()).toHaveLength(1);
+  },
+);

@@ -2349,26 +2349,61 @@ h1 {
 }
 
 .chrome-pair {
-  max-width: 38rem;
+  width: min(460px, calc(100% - 24px));
   margin: 8vh auto;
-  padding: 1.5rem;
+  padding: 17px;
+  background: #131519;
+  border: 1px solid #3f4753;
+  border-radius: 10px;
+  color: #e7e4dd;
+  font:
+    13.5px/1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+.chrome-pair h1 {
+  font-size: 15px;
+  color: #f2efe8;
 }
 .chrome-pair form {
   display: grid;
-  gap: 1rem;
+  gap: 14px;
 }
 .chrome-pair label {
   display: grid;
-  gap: 0.4rem;
+  gap: 5px;
+  font-size: 12px;
+  color: #c3c8d0;
 }
 .chrome-pair input {
-  max-width: 13rem;
-  font-variant-numeric: tabular-nums;
-  padding: 0.6rem;
+  min-width: 0;
+  width: 100%;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid #2f3540;
+  background: #0c0e12;
+  color: #f2efe8;
+  font:
+    600 32px ui-monospace,
+    Menlo,
+    monospace;
+  letter-spacing: 0.1em;
+  text-align: center;
 }
 .chrome-pair button {
   width: fit-content;
-  padding: 0.6rem 1rem;
+  min-height: 34px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 6px;
+  background: #c49b50;
+  color: #17120a;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.chrome-pair :focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
 }
 
 .source-moment {

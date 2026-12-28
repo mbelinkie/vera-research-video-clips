@@ -514,14 +514,28 @@ export async function servePages(): Promise<PageServer> {
         };
         if (path === "projects")
           reply(200, [{ id: project, name: "Harbor Lights" }]);
-        else if (path.endsWith("/saved-page")) reply(answer.savedPage, {});
-        else
+        else if (path === "connection-info")
+          reply(200, {
+            accountId: "44444444-4444-4444-8444-444444444444",
+            account: "Synthetic account",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+          });
+        else if (path === `projects/${project}/capture-source`)
+          reply(200, { sourceId: null, quoteCount: 0 });
+        else if (path === `projects/${project}/capture-topics`) reply(200, []);
+        else if (
+          path ===
+          `projects/${project}/captures/22222222-2222-4222-8222-222222222222/saved-page`
+        )
+          reply(answer.savedPage, {});
+        else if (path === `projects/${project}/captures`)
           reply(201, {
             captureId: "22222222-2222-4222-8222-222222222222",
             sourceId: "33333333-3333-4333-8333-333333333333",
             sourceDisposition: "created",
             missingPictures: [],
           });
+        else reply(404, {});
       });
       return;
     }

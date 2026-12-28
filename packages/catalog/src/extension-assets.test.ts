@@ -231,6 +231,29 @@ it("inserts and reads real scoped receipts, pins bytes and fails closed on broke
   await catalog.registerUser(actor, "Capture Assets");
   const a = await catalog.createProject(actor, { name: "Capture A" });
   const b = await catalog.createProject(actor, { name: "Capture B" });
+  const pdfUrl = "https://example.test/scope.pdf";
+  const keptPdf = await catalog.library.publishPdf(
+    actor,
+    a.id,
+    {
+      kind: "pdf",
+      idempotencyKey: randomUUID(),
+      bibliography: {
+        title: { value: "Fixture PDF", state: "automatic" },
+        url: { value: pdfUrl, state: "automatic" },
+      },
+      details: { pageCount: 1 },
+    },
+    1,
+    new TextEncoder().encode("%PDF-1.4\nfixture\n%%EOF"),
+  );
+  expect(
+    await catalog.library.lookupCaptureSource(actor, a.id, "pdf", pdfUrl),
+  ).toEqual({ sourceId: keptPdf.id, quoteCount: 0 });
+  expect(
+    await catalog.library.lookupCaptureSource(actor, b.id, "pdf", pdfUrl),
+  ).toEqual({ sourceId: null, quoteCount: 0 });
+
   const receipt = await catalog.library.createExtensionCapture(
     actor,
     a.id,
@@ -308,6 +331,63 @@ it("inserts and reads real scoped receipts, pins bytes and fails closed on broke
   expect(audio.assets).toEqual([]);
   expect(audio.missingPictures).toEqual([]);
   expect(audio.itemId).toBeUndefined();
+  const tagged = ExtensionCaptureRequestSchema.parse({
+    kind: "audio",
+    requestId: randomUUID(),
+    url: "https://example.test/tagged.mp3",
+    pageUrl: url,
+    title: "Tagged audio",
+    topics: ["News", "Editorial"],
+  });
+  const load = vi.fn(async () => ({
+    bytes: Uint8Array.of(5, 6, 7),
+    analysis: {
+      durationMs: 3000,
+      playbackDurationMs: 3000,
+      peaks: Array(256).fill(0),
+      mimeType: "audio/mpeg" as const,
+      origin: { kind: "url" as const },
+    },
+  }));
+  const taggedReceipt = await catalog.library.createExtensionCapture(
+    actor,
+    a.id,
+    tagged,
+    {},
+    load,
+  );
+  const keptAudio = await catalog.library.getAudioManifest(
+    actor,
+    a.id,
+    taggedReceipt.sourceId,
+  );
+  expect(keptAudio.durationMs).toBe(3000);
+  const { rows: items } = await db.query<{ id: string }>(
+    "SELECT id FROM library_items WHERE project_id=$1 AND source_id=$2 AND kind='audio'",
+    [a.id, taggedReceipt.sourceId],
+  );
+  expect(items).toHaveLength(1);
+  expect(
+    await catalog.library.getItem(actor, a.id, items[0]!.id),
+  ).toMatchObject({
+    kind: "audio",
+    content: { title: "Tagged audio", startMs: 0, endMs: 3000 },
+    topics: ["Editorial", "News"],
+  });
+  expect(
+    await catalog.library.createExtensionCapture(actor, a.id, tagged, {}, load),
+  ).toEqual(taggedReceipt);
+  expect(load).toHaveBeenCalledOnce();
+  await expect(
+    catalog.library.createExtensionCapture(
+      actor,
+      a.id,
+      { ...tagged, topics: ["Different"] } as typeof tagged,
+      {},
+      load,
+    ),
+  ).rejects.toThrow("already in use");
+  expect(load).toHaveBeenCalledOnce();
   for (const ref of kept) {
     const asset = full.assets.find((x) => x.role === ref.role)!;
     expect(asset).toEqual({
