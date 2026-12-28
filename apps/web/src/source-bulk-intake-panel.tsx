@@ -3,14 +3,16 @@ import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useLayoutEffect,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   BatchInputListSchema,
-  BatchOptionsSchema,
+  type BatchSourcePolicy,
   type BatchPreflightItem,
   type BatchPreflightResponse,
   type SourceSearchCandidate,
@@ -21,6 +23,10 @@ import {
 } from "@research-video/contracts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
+import {
   extractCsvInputs,
   MAX_CSV_BYTES,
   parseCsvImport,
@@ -28,6 +34,7 @@ import {
 } from "./csv-import.ts";
 import {
   bulkInputs,
+  BatchRequestOptionsSchema,
   bulkAdmissionAction,
   createBulkSources,
   isDefiniteBulkRefusal,
@@ -52,14 +59,13 @@ export type BulkIntakePolicy = {
 export type SearchReviewDraft = {
   /** Unset until renamed, so the name follows the latest search. */
   name?: string;
-  sourcePolicy: string;
+  sourcePolicy?: BatchSourcePolicy;
   worker: string;
   priority: string;
   showOptions: boolean;
 };
 
 export const defaultSearchReviewDraft: SearchReviewDraft = {
-  sourcePolicy: "prefer-existing",
   worker: "local",
   priority: "normal",
   showOptions: false,
@@ -73,6 +79,7 @@ export function SourceBulkIntakePanel({
   policy,
   onDraftChange,
   onClose,
+  escapeRef,
   onCreated,
   singleReasonDraft,
   openDirectVideo = false,
@@ -85,6 +92,7 @@ export function SourceBulkIntakePanel({
   policy?: BulkIntakePolicy;
   onDraftChange?(text: string): void;
   onClose(): void;
+  escapeRef?: Ref<() => boolean>;
   onCreated(
     response: CreateTranscriptionBatchResponse,
     signal: AbortSignal,
@@ -144,7 +152,7 @@ export function SourceBulkIntakePanel({
     inputs: string[];
   }>();
   const inputs = useMemo(() => bulkInputs(text), [text]);
-  const options = BatchOptionsSchema.parse({
+  const options = BatchRequestOptionsSchema.parse({
     sourcePolicy,
     executionLocation: worker,
     priority,
@@ -266,11 +274,14 @@ export function SourceBulkIntakePanel({
             ? `Batch created. ${detail} ${singleReasonDraft ? "Retry linking the Why note" : "Retry opening the source"} without creating another batch.`
             : detail,
         );
-        // Named batch creation is not server-idempotent. A lost receipt must
-        // not be retried automatically or via the same confirmation.
-        if (action === "create" && !accepted && !isDefiniteBulkRefusal(error)) {
-          setUncertain(true);
-          setReview(undefined);
+        if (action === "create" && !accepted) {
+          if (batchSourcePolicyChanged(error)) {
+            setReview(undefined);
+          } else if (!isDefiniteBulkRefusal(error)) {
+            // A lost receipt must not be retried via the same confirmation.
+            setUncertain(true);
+            setReview(undefined);
+          }
         }
       }
     } finally {
@@ -371,26 +382,17 @@ export function SourceBulkIntakePanel({
     if (searchOrigin && canWrite) setLeaving(true);
     else onClose();
   }
+  // Add a source also receives Escape from its portaled Help button.
+  useImperativeHandle(escapeRef, () => () => {
+    if (searchOrigin) {
+      if (leaving) setLeaving(false);
+      else requestClose();
+      return true;
+    }
+    return !closeAllowed || Boolean(admission && singleReasonDraft);
+  });
   return (
-    <div
-      className="research-bulk-overlay"
-      onKeyDown={(event) => {
-        if (
-          event.key === "Escape" &&
-          (searchOrigin ||
-            busy === "create" ||
-            busy === "handoff" ||
-            (admission && singleReasonDraft))
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (searchOrigin && closeAllowed) {
-            if (leaving) setLeaving(false);
-            else requestClose();
-          }
-        }
-      }}
-    >
+    <div className="research-bulk-overlay">
       <section
         role="dialog"
         aria-modal="true"
@@ -556,21 +558,13 @@ export function SourceBulkIntakePanel({
           {(!searchOrigin || showOptions) && (
             <>
               <div className="option-grid">
-                <label>
-                  Source policy
-                  <select
-                    value={sourcePolicy}
-                    onChange={(event) =>
-                      edit({ sourcePolicy: event.target.value })
-                    }
-                  >
-                    <option value="prefer-existing">Prefer existing</option>
-                    <option value="captions-then-generate">
-                      Captions, then generate
-                    </option>
-                    <option value="force-generate">Force generation</option>
-                  </select>
-                </label>
+                <BatchSourcePolicyField
+                  projectId={projectId}
+                  request={request}
+                  value={sourcePolicy}
+                  reviewedSourcePolicy={reviewed?.options.sourcePolicy}
+                  onChange={(sourcePolicy) => edit({ sourcePolicy })}
+                />
                 <label>
                   Worker
                   <select

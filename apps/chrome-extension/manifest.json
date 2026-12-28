@@ -1,11 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "VERA Research Capture",
+  "name": "VERA",
   "version": "0.1.0",
   "description": "Send deliberately selected research captures to a signed-in VERA project.",
   "action": {
     "default_title": "Capture in VERA",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/vera-16.png",
+      "32": "icons/vera-32.png",
+      "48": "icons/vera-48.png",
+      "128": "icons/vera-128.png"
+    }
   },
   "background": {
     "service_worker": "background.js",
@@ -33,5 +39,11 @@
     "https://*/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
-  ]
+  ],
+  "icons": {
+    "16": "icons/vera-16.png",
+    "32": "icons/vera-32.png",
+    "48": "icons/vera-48.png",
+    "128": "icons/vera-128.png"
+  }
 }

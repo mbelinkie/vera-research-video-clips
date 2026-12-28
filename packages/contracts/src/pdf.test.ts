@@ -5,7 +5,12 @@ import {
   PdfDocumentManifestSchema,
   PdfFileImportSchema,
   PdfPageManifestSchema,
+  PdfPreparationActionSchema,
+  PdfPreparationStatusSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfCropRequestSchema,
+  PdfRemoveRequestSchema,
   PdfUrlImportSchema,
 } from "./index.ts";
 import { CreateItemRequestSchema } from "./library.ts";
@@ -111,4 +116,84 @@ describe("PDF contracts", () => {
       }).success,
     ).toBe(true);
   });
+});
+
+it("accepts only scoped preparation actions and bounded public status", () => {
+  const action = { documentSha256: sha256, action: "retry" };
+  expect(PdfPreparationActionSchema.parse(action)).toEqual(action);
+  for (const input of [
+    { ...action, action: "ready-text" },
+    { ...action, documentSha256: "bad" },
+    { ...action, claimToken: "spoof" },
+  ])
+    expect(PdfPreparationActionSchema.safeParse(input).success).toBe(false);
+  const status = {
+    documentSha256: sha256,
+    pages: [{ page: 1, state: "ready-no-text", label: "iv" }],
+    ready: 1,
+    skipped: 0,
+    failed: 0,
+    open: true,
+    stalled: false,
+    thumbnailSha256: sha256,
+  };
+  expect(PdfPreparationStatusSchema.parse(status)).toEqual(status);
+  expect(
+    PdfPreparationStatusSchema.safeParse({
+      ...status,
+      pages: [{ page: 0, state: "queued", label: null }],
+    }).success,
+  ).toBe(false);
+  expect(
+    PdfPreparationStatusSchema.safeParse({ ...status, objectKey: "private" })
+      .success,
+  ).toBe(false);
+});
+
+it("separates typed PDF quotes and crop inputs from selected quote and generic bindings", () => {
+  const typed = {
+    idempotencyKey: "typed",
+    documentSha256: sha256,
+    page: 2,
+    content: { text: "Entered text" },
+  };
+  expect(PdfTypedQuoteRequestSchema.parse(typed)).toMatchObject(typed);
+  expect(
+    PdfTypedQuoteRequestSchema.safeParse({ ...typed, content }).success,
+  ).toBe(false);
+  expect(
+    PdfTypedQuoteRequestSchema.safeParse({ ...typed, page: 1001 }).success,
+  ).toBe(false);
+  expect(PdfQuoteRequestSchema.safeParse(typed).success).toBe(false);
+  expect(
+    CreateItemRequestSchema.safeParse({
+      kind: "quote",
+      sourceId: "019fbb95-cd76-7920-93fa-e23ba755ee77",
+      content: { text: "Entered text", pdfTypedPage: { page: 2, label: null } },
+    }).success,
+  ).toBe(false);
+  const crop = {
+    idempotencyKey: "crop",
+    title: "Caption",
+    documentSha256: sha256,
+    page: 2,
+    crop: rectangle,
+  };
+  expect(PdfCropRequestSchema.safeParse(crop).success).toBe(true);
+  expect(
+    PdfCropRequestSchema.safeParse({ ...crop, picture: "forged" }).success,
+  ).toBe(false);
+  expect(
+    PdfCropRequestSchema.safeParse({
+      ...crop,
+      crop: { ...rectangle, width: 1 },
+    }).success,
+  ).toBe(false);
+  expect(
+    PdfRemoveRequestSchema.safeParse({
+      documentSha256: sha256,
+      expectedVersion: 1,
+      confirmed: false,
+    }).success,
+  ).toBe(false);
 });

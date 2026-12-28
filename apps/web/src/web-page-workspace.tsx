@@ -28,7 +28,6 @@ import {
   CreateItemRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
-  UpdateSourceRequestSchema,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -52,6 +51,7 @@ import {
   useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
 import { findExactQuoteSpan, selectionQuote } from "./quote-spans.ts";
 import { articleWords, spanOf } from "./lifted/web-page-body-values.ts";
 import {
@@ -140,6 +140,8 @@ function FailedArticle({
       !!data.onViewInLibrary,
       originalUrl,
       desktop,
+      !!data.onRetry,
+      data.retryBusy,
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
@@ -494,6 +496,69 @@ export function WebPageWorkspace({
       setStartedPicture({ request, projectId, sourceId, userId });
   }, [view, request, projectId, sourceId, userId]);
   const write = useResearchMutation();
+  const retryWrite = useResearchMutation();
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryNote, setRetryNote] = useState("");
+  useEffect(() => {
+    setRetryBusy(false);
+    setRetryNote("");
+    return () => {
+      retryWrite.current?.abort();
+      retryWrite.current = null;
+    };
+  }, [request, projectId, sourceId, userId, retryWrite]);
+  const retryUrl = safeFailedArticleUrl(
+    source.bibliography.url?.value ??
+      ("submittedUrl" in source.details
+        ? source.details.submittedUrl
+        : undefined),
+  );
+  async function retryReading() {
+    if (
+      !canWrite ||
+      retryWrite.current ||
+      !retryUrl ||
+      extraction?.status !== "failed"
+    )
+      return;
+    const controller = new AbortController();
+    retryWrite.current = controller;
+    setRetryBusy(true);
+    setRetryNote("Reading this page…");
+    try {
+      const updated = verifySource(
+        await readResearch(
+          request,
+          `${projectPath(source.projectId)}/sources/${source.id}/retry-reading`,
+          LibrarySourceSchema,
+          {
+            ...jsonWrite("POST", { expectedVersion: source.version }),
+            signal: controller.signal,
+          },
+        ),
+        source.projectId,
+        source.id,
+      );
+      if (controller.signal.aborted) return;
+      if (updated.kind !== "web_page" || updated.version !== source.version + 1)
+        throw new Error("Unexpected source returned.");
+      onSourceChange(updated);
+      setRetryNote(
+        "extraction" in updated.details &&
+          updated.details.extraction?.status === "ready"
+          ? ""
+          : "Still could not read this page. You can try again or type a quote.",
+      );
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setRetryNote(researchError(caught, "Could not read this page again."));
+    } finally {
+      if (retryWrite.current === controller) {
+        retryWrite.current = null;
+        if (!controller.signal.aborted) setRetryBusy(false);
+      }
+    }
+  }
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
   const [keywordNotice, setKeywordNotice] = useState("");
@@ -1159,6 +1224,7 @@ export function WebPageWorkspace({
           >
             {text ? (
               <WebPageBody
+                request={request}
                 source={source}
                 hidden={view !== "text"}
                 revealWord={revealWord}
@@ -1191,6 +1257,11 @@ export function WebPageWorkspace({
                 quotes={quotes.data ?? []}
                 quotesLoaded={!!quotes.data}
                 canWrite={canWrite && !quotes.refused}
+                {...(retryUrl && extraction?.status === "failed"
+                  ? { onRetry: retryReading }
+                  : {})}
+                retryBusy={retryBusy}
+                retryNote={retryNote}
                 userId={userId}
                 memberName={memberName}
                 onTypeQuote={() => {
@@ -1418,11 +1489,8 @@ export function WebPageWorkspace({
                 New quote
               </button>
             )}
-            {canWrite && selectedQuote && (
-              <button
-                type="button"
-                onClick={() => onManualQuote(selectedQuote)}
-              >
+            {canWrite && openQuote && (
+              <button type="button" onClick={() => onManualQuote(openQuote)}>
                 Edit selected quote
               </button>
             )}
@@ -1500,313 +1568,5 @@ function NoWords({
         </button>
       )}
     </>
-  );
-}
-
-const fields = {
-  title: "Title",
-  authors: "Authors",
-  publication: "Publication",
-  publisher: "Publisher",
-  date: "Publication date",
-  url: "URL",
-  credit: "Credit",
-} as const;
-const fieldNames = Object.keys(fields) as (keyof typeof fields)[];
-
-function fieldText(source: LibrarySource, field: keyof typeof fields) {
-  const value = source.bibliography[field]?.value;
-  return Array.isArray(value) ? value.join("\n") : (value ?? "");
-}
-
-/**
- * r14's one-line citation (`citeOf`, line 342) and its detail wording (line
- * 519): what is known, then what a full citation still lacks.
- */
-export function citationLine(source: LibrarySource): string {
-  const { bibliography: b, details } = source;
-  const authors = b.authors?.value?.join(", ");
-  const title = b.title?.value;
-  const article = "subtype" in details && details.subtype === "print_article";
-  const parts = article
-    ? [
-        authors,
-        title && `“${title}”`,
-        b.publication?.value,
-        b.date?.value,
-        b.url?.value,
-      ]
-    : [authors, title, b.publisher?.value, b.date?.value];
-  const needed = article
-    ? { byline: authors, publication: b.publication, date: b.date, URL: b.url }
-    : { author: authors, publisher: b.publisher, year: b.date };
-  const missing = Object.entries(needed)
-    .filter(([, value]) => !value)
-    .map(([name]) => name);
-  const known = parts.filter(Boolean).join(", ");
-  if (!missing.length) return known;
-  return `${known ? `${known}. ` : ""}Incomplete: no ${missing.join(", ")}.`;
-}
-
-type CitationProps = {
-  request: ResearchRequest;
-  source: LibrarySource;
-  canWrite: boolean;
-  onSourceChange(source: LibrarySource): void;
-};
-
-/**
- * A picture or a typed source opens on its content, so its citation is one
- * line that opens the fields (#805). The form stays mounted while closed, so
- * closing it keeps what was typed. Other sources show the form as it is.
- */
-export function CitationEditor(props: CitationProps) {
-  const { source, canWrite } = props;
-  if (source.kind !== "image" && source.kind !== "offline")
-    return <CitationForm {...props} />;
-  const filled = fieldNames.filter((field) => fieldText(source, field));
-  return (
-    <details className="research-citation-line">
-      <summary>
-        <strong>Citation</strong> {citationLine(source)}
-      </summary>
-      {canWrite ? (
-        <CitationForm {...props} />
-      ) : (
-        <dl>
-          {filled.map((field) => (
-            <div key={field}>
-              <dt>{fields[field]}</dt>
-              <dd>{fieldText(source, field)}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </details>
-  );
-}
-
-function CitationForm({
-  request,
-  source,
-  canWrite,
-  onSourceChange,
-}: CitationProps) {
-  const [draft, setDraft] = useExpiryField<
-    Partial<Record<keyof typeof fields, string>>
-  >(
-    `citation:${source.id}:${source.version}:draft`,
-    {},
-    canWrite,
-    "Source citation",
-  );
-  const [version, setVersion] = useState(source.version);
-  const [conflict, setConflict] = useState(false);
-  const [review, setReview] = useState<LibrarySource>();
-  const [error, setError] = useState<string>();
-  const [message, setMessage] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const write = useResearchMutation();
-  const path = `${projectPath(source.projectId)}/sources/${source.id}`;
-  function change(field: keyof typeof fields, value: string) {
-    if (!Object.keys(draft).length) setVersion(source.version);
-    setDraft((current) => ({ ...current, [field]: value }));
-    setMessage(undefined);
-  }
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (!canWrite || write.current || conflict || !Object.keys(draft).length)
-      return;
-    const bibliography = Object.fromEntries(
-      Object.entries(draft).map(([field, input]) => {
-        const value = input.trim();
-        return [
-          field,
-          value
-            ? {
-                value:
-                  field === "authors"
-                    ? value
-                        .split("\n")
-                        .map((author) => author.trim())
-                        .filter(Boolean)
-                    : value,
-                state: "confirmed",
-              }
-            : null,
-        ];
-      }),
-    );
-    const body = UpdateSourceRequestSchema.safeParse({
-      expectedVersion: version,
-      bibliography,
-    });
-    if (!body.success) {
-      setError(body.error.issues[0]?.message ?? "Check citation fields.");
-      return;
-    }
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const updated = verifySource(
-        await readResearch(request, path, LibrarySourceSchema, {
-          ...jsonWrite("PATCH", body.data),
-          signal: controller.signal,
-        }),
-        source.projectId,
-        source.id,
-      );
-      if (controller.signal.aborted) return;
-      onSourceChange(updated);
-      setDraft({});
-      setMessage("Citation saved.");
-    } catch (caught) {
-      if (controller.signal.aborted) return;
-      if (caught instanceof ResearchRequestError && caught.status === 409) {
-        try {
-          const latest = verifySource(
-            await readResearch(request, path, LibrarySourceSchema, {
-              signal: controller.signal,
-            }),
-            source.projectId,
-            source.id,
-          );
-          if (controller.signal.aborted) return;
-          onSourceChange(latest);
-          setReview(latest);
-        } catch {
-          if (controller.signal.aborted) return;
-        }
-        setConflict(true);
-        setError(
-          caught.message +
-            " Your citation draft is retained. Review the saved fields before retrying.",
-        );
-      } else
-        setError(researchError(caught, "The citation could not be saved."));
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  async function reloadCitation() {
-    if (write.current) return;
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    try {
-      const latest = verifySource(
-        await readResearch(request, path, LibrarySourceSchema, {
-          signal: controller.signal,
-        }),
-        source.projectId,
-        source.id,
-      );
-      if (!controller.signal.aborted) {
-        onSourceChange(latest);
-        setReview(latest);
-      }
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(researchError(caught, "Could not reload citation."));
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  return (
-    <form className="research-citation" onSubmit={(event) => void save(event)}>
-      {fieldNames.map((field) => {
-        const value = draft[field] ?? fieldText(source, field);
-        const state = source.bibliography[field]?.state;
-        return (
-          <div key={field}>
-            <label>
-              {fields[field]}
-              {field === "authors" ? (
-                <textarea
-                  placeholder="One author per line"
-                  value={value}
-                  readOnly={!canWrite}
-                  disabled={busy}
-                  onChange={(event) => change(field, event.target.value)}
-                />
-              ) : (
-                <input
-                  value={value}
-                  type={field === "url" ? "url" : "text"}
-                  readOnly={!canWrite}
-                  disabled={busy}
-                  onChange={(event) => change(field, event.target.value)}
-                />
-              )}
-            </label>
-            {conflict && review && draft[field] !== undefined && (
-              <p>
-                Saved {fields[field]}: {fieldText(review, field) || "(empty)"}
-              </p>
-            )}
-            {draft[field] === undefined && state && (
-              <small>
-                {state === "automatic" ? "Found automatically" : "Confirmed"}
-              </small>
-            )}
-            {canWrite &&
-              state === "automatic" &&
-              draft[field] === undefined && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => change(field, value)}
-                >
-                  Confirm {fields[field].toLowerCase()}
-                </button>
-              )}
-          </div>
-        );
-      })}
-      {canWrite && (
-        <button
-          type="submit"
-          disabled={busy || conflict || !Object.keys(draft).length}
-          aria-description={offReason(
-            [busy, waitReason],
-            [conflict, "Resolve the conflicting change first."],
-            [!Object.keys(draft).length, "Change a citation field first."],
-          )}
-        >
-          Save citation
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {conflict && canWrite && (
-        <div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void reloadCitation()}
-          >
-            Reload saved citation
-          </button>
-          {review && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setVersion(review.version);
-                setConflict(false);
-                setReview(undefined);
-                setError(undefined);
-              }}
-            >
-              Keep my draft and edit reviewed version
-            </button>
-          )}
-        </div>
-      )}
-      {message && <p role="status">{message}</p>}
-    </form>
   );
 }

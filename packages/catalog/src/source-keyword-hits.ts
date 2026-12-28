@@ -19,6 +19,7 @@ import {
   mapSource,
   sourceListPredicates,
   sourceLoggedCountsSql,
+  sourceTopics,
 } from "./library-queries.ts";
 import { SourceTextMatcherVersion } from "./source-keyword-text-cache.ts";
 import { normalizeTagName } from "./topics.ts";
@@ -122,7 +123,7 @@ export async function readSourceKeywordHits(
        WHERE ${sourceListPredicates("$7", "$8")}
          AND (cardinality($5::uuid[])=0 OR h.selected_total > 0)
      ), page AS (
-       SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+       SELECT s.*, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
               record.hidden_at IS NOT NULL AS hidden, m.pos,
               h.state, h.selected_total, h.selected_counts, h.transcript_id, h.scan_id, h.text_kind, h.content_key, h.matcher_version
        FROM (SELECT * FROM matched ORDER BY pos LIMIT $9 OFFSET $10) m

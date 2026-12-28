@@ -344,6 +344,9 @@ export function desktopPreferredEvidencePolicy(
     : { state: "not_required" };
 }
 
+/** One list, so a render without keywords does not mark a transcript again. */
+const noPhrases: readonly ProjectKeywordPhrase[] = [];
+
 /** Enabled labels and alternate phrases with their language, in the project's
  * order. `keywordPhrasesFor` picks the ones for the text on screen. */
 export function useProjectKeywords(
@@ -354,7 +357,7 @@ export function useProjectKeywords(
 ): readonly ProjectKeywordPhrase[] {
   return (
     useProjectKeywordRead(request, projectId, enabled, refresh).data?.phrases ??
-    []
+    noPhrases
   );
 }
 

@@ -78,6 +78,7 @@ function setup(
 ) {
   const transport = vi.fn(async () => json(preflight(decision)));
   const refresh = vi.fn(async () => {});
+  const chooseDestination = vi.fn(async (): Promise<unknown> => ({}));
   const controller = createLibraryDetailExportController({
     candidate,
     projectId: id(1),
@@ -87,9 +88,10 @@ function setup(
     unavailable,
     presets,
     transport,
+    chooseDestination,
     refresh,
   });
-  return { controller, transport, refresh };
+  return { controller, transport, refresh, chooseDestination };
 }
 describe("Library detail Export controller", () => {
   it("requires both confirmations, resets on preset change, closes without submission", async () => {
@@ -142,11 +144,12 @@ describe("Library detail Export controller", () => {
     expect(c.getSnapshot().canStart).toBe(false);
   });
   it("sends only one explicit submission and refreshes even on ambiguous receipt", async () => {
-    const { controller: c, transport, refresh } = setup();
+    const { controller: c, transport, refresh, chooseDestination } = setup();
     await c.open();
     c.confirmRights(true);
     transport.mockResolvedValueOnce(json({ unrecognized: true }));
     const first = c.start();
+    await c.changeDestination?.();
     await c.start();
     await first;
     expect(transport).toHaveBeenCalledTimes(2);
@@ -178,7 +181,75 @@ describe("Library detail Export controller", () => {
       "auth",
     );
     expect(refresh).toHaveBeenCalledOnce();
+    expect(chooseDestination).not.toHaveBeenCalled();
     expect(c.getSnapshot().canStart).toBe(false);
+  });
+
+  it.each(["selection", "cancel"])(
+    "clears the old review and preflights again after native %s",
+    async (outcome) => {
+      const {
+        controller: c,
+        transport,
+        chooseDestination,
+      } = setup("confirmation_required");
+      let finish!: (receipt: unknown) => void;
+      chooseDestination.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      await c.open();
+      c.confirmRights(true);
+      c.confirmUnknown(true);
+      const change = c.changeDestination?.();
+      await c.changeDestination?.();
+      await c.start();
+      expect(chooseDestination).toHaveBeenCalledOnce();
+      expect(transport).toHaveBeenCalledOnce();
+      expect(c.getSnapshot()).toMatchObject({
+        busy: true,
+        review: null,
+        canStart: false,
+        rights: false,
+        unknown: false,
+      });
+      transport.mockResolvedValueOnce(json(preflight("insufficient")));
+      finish({
+        activeComponents:
+          outcome === "cancel" ? [] : [{ target: "output_root" }],
+      });
+      await change;
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(c.getSnapshot()).toMatchObject({
+        open: true,
+        busy: false,
+        canStart: false,
+        review: { preflight: { decision: "insufficient" } },
+      });
+    },
+  );
+
+  it("reports native folder validation failures and permits another selection", async () => {
+    const { controller: c, chooseDestination, transport } = setup();
+    const message = "The selected folder is not a canonical writable folder.";
+    chooseDestination.mockRejectedValueOnce(new Error(message));
+    await c.open();
+    c.confirmRights(true);
+    await c.changeDestination?.();
+    expect(c.getSnapshot()).toMatchObject({
+      open: true,
+      busy: false,
+      message,
+      canStart: false,
+      review: null,
+    });
+    await c.start();
+    expect(transport).toHaveBeenCalledOnce();
+    await c.changeDestination?.();
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(c.getSnapshot().message).toBe("");
   });
 });
 

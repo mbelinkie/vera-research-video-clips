@@ -19,7 +19,13 @@ import {
 
 import type { CloudApiDependencies } from "./app.ts";
 import { registerSavedPageRoutes } from "./saved-pages.ts";
-import { mediaSlots } from "./usage-control.ts";
+import { extensionAudioLoader } from "./audio-import.ts";
+import type { mediaSlots } from "./usage-control.ts";
+
+export type CaptureSlots = {
+  picture: ReturnType<typeof mediaSlots>;
+  savedPage: ReturnType<typeof mediaSlots>;
+};
 
 const ProjectCaptureParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectCaptureParams.extend({ captureId: z.uuid() });
@@ -140,6 +146,7 @@ export async function ingestChromeCapture(
   actor: AuthenticatedActor,
   projectId: string,
   parsed: ExtensionCaptureRequest,
+  loadAudio?: ReturnType<typeof extensionAudioLoader>,
 ) {
   const rasters = await decodeExtensionCaptureRasters(parsed);
   return catalog.library.createExtensionCapture(
@@ -147,16 +154,20 @@ export async function ingestChromeCapture(
     projectId,
     parsed,
     rasters,
+    parsed.kind === "audio" && loadAudio
+      ? () => loadAudio(parsed.url, actor.userId)
+      : undefined,
   );
 }
 
 export function registerExtensionCaptureRoutes(
   app: FastifyInstance,
   dependencies: CloudApiDependencies,
+  slots: CaptureSlots,
 ) {
   const { catalog, authenticate } = dependencies;
-  registerSavedPageRoutes(app, dependencies);
-  const enterSlot = mediaSlots();
+  const loadAudio = extensionAudioLoader(dependencies);
+  registerSavedPageRoutes(app, dependencies, slots.savedPage);
   app.post(
     "/api/projects/:projectId/extension-captures",
     {
@@ -165,7 +176,7 @@ export function registerExtensionCaptureRoutes(
         const { projectId } = ProjectCaptureParams.parse(request.params);
         const actor = await authenticate(request);
         await catalog.authorizeSourceWrite(actor, projectId);
-        if (!enterSlot(request, actor.userId, projectId))
+        if (!slots.picture(request, actor.userId, projectId))
           throw Object.assign(
             new Error("Other captures are saving. Try again shortly."),
             { statusCode: 429, code: "captures_busy" },
@@ -181,6 +192,7 @@ export function registerExtensionCaptureRoutes(
         actor,
         projectId,
         parsed,
+        loadAudio,
       );
       // A new capture may reuse its source; preserve the catalog receipt rather
       // than deriving source disposition from the capture HTTP status.

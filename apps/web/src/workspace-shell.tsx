@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import {
   formatLanguageLabel,
@@ -6,6 +6,8 @@ import {
   type User,
 } from "@research-video/contracts";
 
+import { HelpButton } from "./help/help-button.tsx";
+import { useHelpScreen } from "./help/help-state.ts";
 import { VeraLogo } from "./vera-logo.tsx";
 
 export type ProjectDestination = "videos" | "clips" | "project_settings";
@@ -45,6 +47,9 @@ export function WorkspaceShell({
 }: WorkspaceShellProps) {
   const activeProject = projects.find((project) => project.id === projectId);
   const canViewProject = Boolean(activeProject);
+  const header = useRef<HTMLElement>(null);
+  const projectsHelp = Boolean(user && !frameHeader && !canViewProject);
+  useHelpScreen(projectsHelp ? "projects" : undefined, 0);
   const personalProjects = projects.filter(
     (project) => project.kind === "personal",
   );
@@ -63,7 +68,7 @@ export function WorkspaceShell({
       aria-label="VERA application shell"
     >
       {frameHeader ?? (
-        <header className="vera-header">
+        <header className="vera-header" ref={header}>
           <div className="vera-project-control">
             <div className="vera-brand">
               <VeraLogo size={26} />
@@ -113,40 +118,43 @@ export function WorkspaceShell({
             )}
           </div>
 
-          <details className="account-menu">
-            <summary>
-              <span>{user?.displayName ?? "Account"}</span>
-              {unreadCount ? (
-                <span
-                  className="count-badge"
-                  aria-label={`${unreadCount} unread`}
-                >
-                  {unreadCount}
-                </span>
-              ) : null}
-            </summary>
-            <div className="account-menu-panel">
-              {user ? (
-                <p>
-                  <strong>{user.displayName}</strong>
-                  <br />@{user.handle} ·{" "}
-                  {formatLanguageLabel(user.preferredLanguage)}
-                </p>
-              ) : (
-                <p>Connect or sign in to load account settings.</p>
-              )}
-              {accountSettings}
-              <details className="local-setup-menu">
-                <summary>Personal and local setup</summary>
-                {setup}
-              </details>
-              <button type="button" disabled={!user} onClick={onSignOut}>
-                Sign out
-              </button>
-            </div>
-          </details>
+          <div className="vera-header-account">
+            <details className="account-menu">
+              <summary>
+                <span>{user?.displayName ?? "Account"}</span>
+                {unreadCount ? (
+                  <span
+                    className="count-badge"
+                    aria-label={`${unreadCount} unread`}
+                  >
+                    {unreadCount}
+                  </span>
+                ) : null}
+              </summary>
+              <div className="account-menu-panel">
+                {user ? (
+                  <p>
+                    <strong>{user.displayName}</strong>
+                    <br />@{user.handle} ·{" "}
+                    {formatLanguageLabel(user.preferredLanguage)}
+                  </p>
+                ) : (
+                  <p>Connect or sign in to load account settings.</p>
+                )}
+                {accountSettings}
+                <details className="local-setup-menu">
+                  <summary>Personal and local setup</summary>
+                  {setup}
+                </details>
+                <button type="button" disabled={!user} onClick={onSignOut}>
+                  Sign out
+                </button>
+              </div>
+            </details>
+          </div>
         </header>
       )}
+      {projectsHelp && <HelpButton header={header} beside=".account-menu" />}
 
       {!frameHeader && (
         <nav className="research-tabs" aria-label="Research">

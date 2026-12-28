@@ -54,12 +54,30 @@ export function completeCaptureRange(
   return { startMs: inMs, endMs: outMs };
 }
 
-/** The same Topics parsing as the existing log-only command. */
+/** Commas/newlines separate names; an escaped comma or backslash is literal.
+ * This keeps prefilled extension topic names intact and editable. */
 export function captureTopics(value: string): string[] {
-  return value
-    .split(/[,\n]/u)
-    .map((tag) => tag.trim())
-    .filter(Boolean);
+  const result: string[] = [];
+  let tag = "";
+  for (let i = 0; i < value.length; i++) {
+    const character = value[i]!;
+    const next = value[i + 1];
+    if (character === "\\" && (next === "," || next === "\\")) {
+      tag += next;
+      i++;
+    } else if (character === "," || character === "\n") {
+      if (tag.trim()) result.push(tag.trim());
+      tag = "";
+    } else tag += character;
+  }
+  if (tag.trim()) result.push(tag.trim());
+  return result;
+}
+
+export function formatCaptureTopics(names: readonly string[]): string {
+  return names
+    .map((name) => name.replaceAll("\\", "\\\\").replaceAll(",", "\\,"))
+    .join(", ");
 }
 
 /** The word a bound sits on (the design's `wordHint`, r13 line 353). Caption

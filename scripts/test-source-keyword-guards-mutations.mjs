@@ -166,7 +166,7 @@ const cases = [
   ],
   [
     "archive-trigger",
-    "packages/db-cloud/migrations/0122_source_keyword_text_hits.sql",
+    "packages/db-cloud/migrations/0126_source_keyword_text_hits.sql",
     "CREATE TRIGGER a05_project_active BEFORE INSERT OR UPDATE OR DELETE ON source_keyword_text_hits\n  FOR EACH ROW EXECUTE FUNCTION guard_project_content();",
     "-- intentionally omitted derived-cache write guard",
     text,

@@ -19,7 +19,10 @@ import {
   PublicEgressGuard,
   type TransportResponse,
 } from "@research-video/providers/public-egress";
-import { pdfProcessor } from "@research-video/media/pdf-documents";
+import {
+  pdfProcessor,
+  preparePdfPage,
+} from "@research-video/media/pdf-documents";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   pdfFixture,
@@ -66,12 +69,14 @@ const store = new MemoryTranscriptObjectStore();
 const usage = new UsageControl();
 let database: PGlite;
 let cloud: ReturnType<typeof createCloudApi>;
+let catalog: SharedProjectCatalog;
 
 beforeAll(async () => {
   database = new PGlite();
   await runCloudMigrations(database);
+  catalog = new SharedProjectCatalog(database, store);
   cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(database, store),
+    catalog,
     authenticate: authenticateDevBearer,
     publicPdfReader,
     pdfProcessor: processor,
@@ -141,6 +146,164 @@ async function upload(
     payload: Buffer.from(await request.arrayBuffer()),
   });
 }
+
+it("persists actual preparation, per-page failures, authorized retry/skip and a separate verified thumbnail", async () => {
+  const owner = await user("Preparation owner");
+  const viewer = await user("Preparation viewer");
+  const outsider = await user("Preparation outsider");
+  const base = await project(owner);
+  const other = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const uploaded = await upload(base, owner, "preparation-report");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const { id: sourceId } = uploaded.json<{ id: string }>();
+  const path = `${base}/pdfs/${sourceId}`;
+  const digest = createHash("sha256").update(pdf).digest("hex");
+  const status = async (actor = viewer) => {
+    const response = await cloud.inject({
+      url: path + "/preparation",
+      headers: auth(actor),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  };
+  const action = (actor: string, page: number, choice: string, sha = digest) =>
+    cloud.inject({
+      method: "POST",
+      url: `${path}/pages/${page}/preparation`,
+      headers: auth(actor),
+      payload: { documentSha256: sha, action: choice },
+    });
+  const thumbnail = (actor: string) =>
+    cloud.inject({ url: path + "/thumbnail", headers: auth(actor) });
+  expect(await status()).toMatchObject({
+    documentSha256: digest,
+    ready: 0,
+    skipped: 0,
+    failed: 0,
+    open: false,
+    stalled: false,
+    thumbnailSha256: null,
+    pages: [
+      { page: 1, state: "queued" },
+      { page: 2, state: "queued" },
+      { page: 3, state: "queued" },
+    ],
+  });
+  expect((await thumbnail(viewer)).statusCode).toBe(404);
+  expect(
+    (
+      await cloud.inject({
+        url: path + "/preparation",
+        headers: auth(outsider),
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect(
+    (
+      await cloud.inject({
+        url: `${other}/pdfs/${sourceId}/preparation`,
+        headers: auth(owner),
+      })
+    ).statusCode,
+  ).toBe(404);
+  expect((await action(viewer, 1, "skip")).statusCode).toBe(403);
+  expect((await action(owner, 1, "skip")).statusCode).toBe(409);
+  await database.query(
+    "UPDATE library_pdf_preparation SET queued_at=clock_timestamp()-interval '61 seconds' WHERE source_id=$1",
+    [sourceId],
+  );
+  expect(await status()).toMatchObject({ ready: 0, stalled: true });
+  const render = vi.fn(async (bytes: Uint8Array, page: number) => {
+    expect(Buffer.from(bytes)).toEqual(pdf);
+    if (page === 2) throw new Error("Synthetic transient page render failure");
+    return preparePdfPage(bytes, page);
+  });
+  expect(await catalog.library.runPdfPreparationOnce(render)).toBe(true);
+  const first = await status();
+  expect(first).toMatchObject({
+    ready: 1,
+    failed: 0,
+    stalled: false,
+    open: false,
+    pages: [
+      { page: 1, state: "ready-text" },
+      { page: 2, state: "queued" },
+      { page: 3, state: "queued" },
+    ],
+  });
+  const preview = await thumbnail(viewer);
+  expect(preview.statusCode, preview.body).toBe(200);
+  expect(preview.headers).toMatchObject({
+    "content-type": "image/png",
+    "cache-control": "private, no-store",
+    etag: `"${first.thumbnailSha256}"`,
+  });
+  expect(createHash("sha256").update(preview.rawPayload).digest("hex")).toBe(
+    first.thumbnailSha256,
+  );
+  expect(preview.rawPayload.readUInt32BE(20)).toBeLessThanOrEqual(192);
+  expect((await thumbnail(outsider)).statusCode).toBe(403);
+  // Never pre-insert an unqualified canonical page picture.
+  expect(
+    (
+      await database.query(
+        "SELECT 1 FROM library_pdf_pages WHERE source_id=$1",
+        [sourceId],
+      )
+    ).rows,
+  ).toEqual([]);
+  expect(await catalog.library.runPdfPreparationOnce(render)).toBe(true);
+  expect(await status()).toMatchObject({
+    ready: 1,
+    failed: 1,
+    open: false,
+    stalled: false,
+  });
+  expect((await action(owner, 2, "skip", "0".repeat(64))).statusCode).toBe(409);
+  expect((await action(viewer, 2, "skip")).statusCode).toBe(403);
+  expect((await action(owner, 2, "skip")).json()).toMatchObject({
+    ready: 1,
+    failed: 0,
+    skipped: 1,
+    open: false,
+  });
+  // A new catalog instance is able to resume work, not merely a browser timer.
+  const restarted = new SharedProjectCatalog(database, store);
+  expect(await restarted.library.runPdfPreparationOnce(render)).toBe(true);
+  expect(await status()).toMatchObject({
+    ready: 2,
+    skipped: 1,
+    open: true,
+    pages: [
+      { page: 1, state: "ready-text" },
+      { page: 2, state: "skipped" },
+      { page: 3, state: "ready-no-text" },
+    ],
+  });
+  expect((await action(owner, 2, "retry")).json()).toMatchObject({
+    ready: 2,
+    skipped: 0,
+    open: false,
+  });
+  expect(await restarted.library.runPdfPreparationOnce(preparePdfPage)).toBe(
+    true,
+  );
+  expect(await status()).toMatchObject({
+    ready: 3,
+    skipped: 0,
+    failed: 0,
+    open: true,
+    stalled: false,
+  });
+  expect(await restarted.library.runPdfPreparationOnce(render)).toBe(false);
+  expect((await thumbnail(viewer)).rawPayload).toEqual(preview.rawPayload);
+}, 60_000);
 
 it("retains exact file bytes, verified page count, and scoped reads; rejects unsafe imports and replays", async () => {
   const owner = await user("PDF owner");
@@ -832,12 +995,13 @@ function savePdf(
   headers: Record<string, string>,
   url: string,
   requestId = randomUUID(),
+  topics?: string[],
 ) {
   return cloud.inject({
     method: "POST",
     url: base.replace("/api/", "/extension/v1/") + "/pdf",
     headers,
-    payload: { url, requestId },
+    payload: { url, requestId, ...(topics ? { topics } : {}) },
   });
 }
 
@@ -850,7 +1014,9 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
   const admission = vi.spyOn(usage, "admit");
   publicPdfReader.mockClear();
   try {
-    const first = await savePdf(base, headers, url + "#page=2", requestId);
+    const first = await savePdf(base, headers, url + "#page=2", requestId, [
+      "PDF topic",
+    ]);
     expect(first.statusCode, first.body).toBe(201);
     const { sourceId } = first.json<{ sourceId: string }>();
     expect(first.json()).toEqual({ sourceId, sourceDisposition: "created" });
@@ -862,21 +1028,44 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
         project: base.split("/").pop(),
       }),
     );
-    const replay = await savePdf(base, headers, url, requestId);
+    const replay = await savePdf(base, headers, url, requestId, ["PDF topic"]);
     expect(replay.statusCode, replay.body).toBe(201);
     expect(replay.json()).toEqual(first.json());
     const reuseKey = randomUUID();
-    const reused = await savePdf(base, headers, url, reuseKey);
+    const reused = await savePdf(base, headers, url, reuseKey, ["Added PDF"]);
     expect(reused.statusCode, reused.body).toBe(200);
     expect(reused.json()).toEqual({ sourceId, sourceDisposition: "reused" });
-    expect((await savePdf(base, headers, url, reuseKey)).json()).toEqual(
-      reused.json(),
-    );
+    expect(
+      (await savePdf(base, headers, url, reuseKey, ["Added PDF"])).json(),
+    ).toEqual(reused.json());
     expect(
       (await savePdf(base, headers, url + "&different=1", requestId))
         .statusCode,
     ).toBe(409);
+    expect(
+      (await savePdf(base, headers, url, requestId, ["Changed"])).statusCode,
+    ).toBe(409);
     expect(publicPdfReader).toHaveBeenCalledExactlyOnceWith(url, owner);
+    const lookup = await cloud.inject({
+      method: "POST",
+      url: base.replace("/api/", "/extension/v1/") + "/capture-source",
+      headers,
+      payload: { kind: "pdf", url: url + "#page=2" },
+    });
+    expect(lookup.json()).toMatchObject({
+      sourceId,
+      topics: ["Added PDF", "PDF topic"],
+    });
+    const filtered = await cloud.inject({
+      url: base + "/sources?topic=PDF%20topic",
+      headers: auth(owner),
+    });
+    expect(filtered.json()).toEqual([
+      expect.objectContaining({
+        id: sourceId,
+        topics: ["Added PDF", "PDF topic"],
+      }),
+    ]);
     const document = await cloud.inject({
       url: `${base}/pdfs/${sourceId}/document`,
       headers: auth(owner),
@@ -944,7 +1133,10 @@ it("refuses non-writers and ended connections before PDF download or usage admis
   const admission = vi.spyOn(usage, "admit");
   try {
     const url = "https://example.org/report.pdf";
-    expect((await savePdf(base, viewerHeaders, url)).statusCode).toBe(403);
+    expect(
+      (await savePdf(base, viewerHeaders, url, randomUUID(), ["Forbidden"]))
+        .statusCode,
+    ).toBe(403);
     const disconnected = await cloud.inject({
       method: "POST",
       url: "/extension/v1/disconnect",
@@ -1626,4 +1818,328 @@ it("does not attach a PDF representation retroactively to a legacy page picture"
       )
     ).rows,
   ).toEqual([]);
+}, 30_000);
+
+it("cites a selected quote's page as it is printed (#1005)", async () => {
+  const owner = await user("PDF label owner");
+  const base = await project(owner);
+  const bytes = pdfFixture(
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  const uploaded = await upload(base, owner, "labelled-report", bytes);
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json<{ id: string }>().id;
+  while (await catalog.library.runPdfPreparationOnce(preparePdfPage));
+  const payload = quoteRequest("labelled");
+  const result = await capture(`${base}/pdfs/${sourceId}`, owner, {
+    ...payload,
+    documentSha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  expect(result.statusCode, result.body).toBe(201);
+  expect(result.json()).toMatchObject({
+    version: 1,
+    content: { location: "p. iv (PDF page 1)" },
+  });
+}, 30_000);
+
+it("retains typed quote evidence without fabricated highlights, replays, and qualifies later selected text", async () => {
+  const owner = await user("Typed PDF owner");
+  const viewer = await user("Typed PDF viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const bytes = pdfFixture(undefined, false, undefined, undefined, "qualified");
+  const uploaded = await upload(base, owner, "typed-report", bytes);
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json().id;
+  const path = base + "/pdfs/" + sourceId;
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const payload = {
+    idempotencyKey: "typed",
+    documentSha256: sha,
+    page: 1,
+    content: { text: "Transcribed from the page" },
+  };
+  const submit = (actor = owner, body: unknown = payload) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/typed-quotes",
+      headers: auth(actor),
+      payload: body as object,
+    });
+  expect((await submit(viewer)).statusCode).toBe(403);
+  expect(
+    (await submit(owner, { ...payload, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await submit(owner, {
+        ...payload,
+        content: { ...payload.content, highlight: { page: 1, rectangles } },
+      })
+    ).statusCode,
+  ).toBe(400);
+  await database.exec(`
+    CREATE FUNCTION reject_typed_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic typed quote failure'; END $$;
+    CREATE TRIGGER reject_typed_binding BEFORE UPDATE OF pdf_typed_page_number ON library_items
+    FOR EACH ROW EXECUTE FUNCTION reject_typed_binding();
+  `);
+  try {
+    expect((await submit()).statusCode).toBe(500);
+    expect(await pageRows(sourceId)).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await database.exec(
+      "DROP TRIGGER reject_typed_binding ON library_items; DROP FUNCTION reject_typed_binding()",
+    );
+  }
+  const saved = await submit();
+  expect(saved.statusCode, saved.body).toBe(201);
+  const item = saved.json();
+  expect(item.content).toMatchObject({
+    ...payload.content,
+    pdfTypedPage: { page: 1, label: null },
+  });
+  expect(item.content.highlight).toBeUndefined();
+  expect((await submit()).json().id).toBe(item.id);
+  expect(
+    (await submit(owner, { ...payload, content: { text: "Different text" } }))
+      .statusCode,
+  ).toBe(409);
+  expect((await picture(path, viewer)).statusCode).toBe(200);
+  expect(
+    (
+      await cloud.inject({
+        url: path + "/quotes/" + item.id + "/pdf-representation",
+        headers: auth(owner),
+      })
+    ).statusCode,
+  ).toBe(404);
+  const edit = await cloud.inject({
+    method: "PATCH",
+    url: base + "/items/" + item.id,
+    headers: auth(owner),
+    payload: {
+      expectedVersion: item.version,
+      content: { text: "Corrected transcription" },
+    },
+  });
+  expect(edit.statusCode, edit.body).toBe(200);
+  expect(edit.json().content).toMatchObject({
+    text: "Corrected transcription",
+    pdfTypedPage: { page: 1, label: null },
+  });
+  const selected = await capture(path, owner, {
+    ...quoteRequest("selected-after-typed"),
+    documentSha256: sha,
+  });
+  expect(selected.statusCode, selected.body).toBe(201);
+  // Both quote kinds contribute exactly once per physical page. Viewer
+  // readers receive the same bounded map, never another project's rows.
+  const second = await capture(path, owner, {
+    ...quoteRequest("strip-second-page", 2),
+    documentSha256: sha,
+  });
+  expect(second.statusCode, second.body).toBe(201);
+  const summary = (actor: string, root = path) =>
+    cloud.inject({
+      url: root + "/quote-pages",
+      headers: auth(actor),
+    });
+  for (const actor of [owner, viewer]) {
+    const result = await summary(actor);
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toEqual({
+      documentSha256: sha,
+      pages: [1, 2],
+      ownPages: actor === owner ? [1, 2] : [],
+    });
+  }
+  const outsider = await user("PDF strip outsider");
+  expect((await summary(outsider)).statusCode).toBe(403);
+  const other = await project(owner);
+  expect((await summary(owner, other + "/pdfs/" + sourceId)).statusCode).toBe(
+    404,
+  );
+  expect(
+    (
+      await cloud.inject({
+        url: path + "/quotes/" + selected.json().id + "/pdf-representation",
+        headers: auth(owner),
+      })
+    ).statusCode,
+  ).toBe(200);
+}, 30_000);
+
+it("publishes scoped PDF stills from canonical page bytes and rejects tampered or mismatched requests", async () => {
+  const owner = await user("PDF still owner");
+  const viewer = await user("PDF still viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const uploaded = await upload(base, owner, "still-report");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json().id;
+  const path = base + "/pdfs/" + sourceId;
+  const payload = {
+    idempotencyKey: "pdf-still",
+    documentSha256,
+    page: 1,
+    title: "Caption",
+    credit: "Credit",
+    crop: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+  };
+  const submit = (actor = owner, body: unknown = payload) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/stills",
+      headers: auth(actor),
+      payload: body as object,
+    });
+  expect((await submit(viewer)).statusCode).toBe(403);
+  expect(
+    (await submit(owner, { ...payload, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  expect((await submit(owner, { ...payload, page: 4 })).statusCode).toBe(409);
+  expect(
+    (await submit(owner, { ...payload, bytes: "forged" })).statusCode,
+  ).toBe(400);
+  await database.exec(`
+    CREATE FUNCTION reject_pdf_still_asset() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'reject still asset'; END;
+    $$;
+    CREATE TRIGGER reject_pdf_still_asset BEFORE INSERT ON library_still_assets
+      FOR EACH ROW EXECUTE FUNCTION reject_pdf_still_asset();
+  `);
+  try {
+    expect((await submit()).statusCode).toBe(500);
+    expect(await pageRows(sourceId)).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await database.exec(
+      "DROP TRIGGER reject_pdf_still_asset ON library_still_assets; DROP FUNCTION reject_pdf_still_asset()",
+    );
+  }
+  const saved = await submit();
+  expect(saved.statusCode, saved.body).toBe(201);
+  const item = saved.json();
+  expect(item).toMatchObject({
+    sourceId,
+    kind: "still",
+    content: { title: "Caption", credit: "Credit" },
+  });
+  expect((await submit()).json().id).toBe(item.id);
+  expect((await submit(owner, { ...payload, page: 2 })).statusCode).toBe(409);
+  expect(await pageRows(sourceId)).toHaveLength(1);
+  const manifest = await cloud.inject({
+    url: base + "/stills/" + item.id + "/assets",
+    headers: auth(viewer),
+  });
+  expect(manifest.statusCode, manifest.body).toBe(200);
+  const page = (await pageRows(sourceId))[0]!;
+  expect(manifest.json().provenance).toMatchObject({
+    kind: "pdf_page_crop",
+    pdfPage: { page: 1, documentSha256 },
+    inputSha256: page.sha256,
+    crop: payload.crop,
+  });
+}, 30_000);
+
+it("removes only confirmed unused stalled PDFs, retaining shared or captured evidence", async () => {
+  const owner = await user("Remove PDF owner");
+  const viewer = await user("Remove PDF viewer");
+  const base = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const created = await upload(base, owner, "remove-pdf");
+  expect(created.statusCode, created.body).toBe(201);
+  const id = created.json().id;
+  const path = base + "/pdfs/" + id;
+  const body = { confirmed: true, documentSha256, expectedVersion: 1 };
+  const remove = (actor = owner, payload: unknown = body) =>
+    cloud.inject({
+      method: "POST",
+      url: path + "/remove-unused",
+      headers: auth(actor),
+      payload: payload as object,
+    });
+  expect((await remove()).statusCode).toBe(409);
+  await database.query(
+    "UPDATE library_pdf_preparation SET queued_at=clock_timestamp()-interval '61 seconds' WHERE source_id=$1",
+    [id],
+  );
+  expect((await remove(viewer)).statusCode).toBe(403);
+  expect((await remove(owner, { ...body, confirmed: false })).statusCode).toBe(
+    400,
+  );
+  expect(
+    (await remove(owner, { ...body, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  const saved = await remove();
+  expect(saved.statusCode, saved.body).toBe(200);
+  expect(saved.json()).toEqual({ sourceId: id });
+  expect(
+    (
+      await database.query(
+        "SELECT 1 FROM library_pdf_preparation WHERE source_id=$1",
+        [id],
+      )
+    ).rows,
+  ).toEqual([]);
+  const used = await upload(base, owner, "used-pdf");
+  const usedId = used.json().id;
+  const usedPath = base + "/pdfs/" + usedId;
+  expect(
+    (await capture(usedPath, owner, quoteRequest("kept-quote"))).statusCode,
+  ).toBe(201);
+  await database.query(
+    "UPDATE library_pdf_preparation SET queued_at=clock_timestamp()-interval '61 seconds' WHERE source_id=$1",
+    [usedId],
+  );
+  expect(
+    (
+      await cloud.inject({
+        method: "POST",
+        url: usedPath + "/remove-unused",
+        headers: auth(owner),
+        payload: body,
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect((await picture(usedPath, owner)).statusCode).toBe(200);
 }, 30_000);

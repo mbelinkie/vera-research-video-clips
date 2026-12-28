@@ -17,6 +17,8 @@ import {
   ProjectInvitationSchema,
   ProjectSummarySchema,
   type ProjectInvitation,
+  type ProjectKind,
+  type ProjectSummary,
 } from "@research-video/contracts";
 
 import {
@@ -44,7 +46,9 @@ export type ProjectSettingsSource = Readonly<{
   projectName: string;
   initialKeywords?: boolean | undefined;
   projectDescription?: string | undefined;
+  projectKind?: ProjectKind | undefined;
   selfUserId: string;
+  discordContact?: boolean | undefined;
   openToJoin: boolean;
   projectVersion?: number | undefined;
   /** Nobody changes an archived project, so each person sees a Viewer's panel. */
@@ -92,14 +96,33 @@ export function ResearchProjectSettings(
   const [status, setStatus] = useState<string>();
   const [inviteError, setInviteError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [visibility, setVisibility] = useState<{
-    version: number;
-    open: boolean;
-  }>();
+  const [savedSummary, setSavedSummary] = useState<ProjectSummary>();
+  // Members and General write the same project version. Share each save
+  // response while the project list is catching up.
+  const source =
+    savedSummary?.id === props.projectId &&
+    savedSummary.version > (props.projectVersion ?? 0)
+      ? {
+          ...props,
+          projectName: savedSummary.name,
+          projectDescription: savedSummary.description,
+          projectKind: savedSummary.kind,
+          openToJoin: savedSummary.visibility === "open_to_join",
+          projectVersion: savedSummary.version,
+        }
+      : props;
   const operation = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  const rememberSummary = (summary: ProjectSummary) => {
+    if (summary.id !== latest.current.projectId) return;
+    setSavedSummary((previous) =>
+      previous?.id === summary.id && previous.version > summary.version
+        ? previous
+        : summary,
+    );
+  };
   const active = (controller: AbortController) =>
     lifetime.current === controller &&
     !controller.signal.aborted &&
@@ -123,7 +146,12 @@ export function ResearchProjectSettings(
   }
   async function load(controller: AbortController) {
     const roster = ProjectMemberRosterEntrySchema.array()
-      .parse(await request(controller, "/members"))
+      .parse(
+        await request(
+          controller,
+          props.discordContact ? "/members?discordContact=1" : "/members",
+        ),
+      )
       .map((member) =>
         props.archived && member.userId === props.selfUserId
           ? { ...member, role: "viewer" as const }
@@ -187,13 +215,8 @@ export function ResearchProjectSettings(
         method: req.method,
         body: JSON.stringify(req.body),
       });
-      if (command.kind === "visibility") {
-        const project = ProjectSummarySchema.parse(payload);
-        setVisibility({
-          version: project.version,
-          open: project.visibility === "open_to_join",
-        });
-      }
+      if (command.kind === "visibility")
+        rememberSummary(ProjectSummarySchema.parse(payload));
       if (command.kind === "invite") {
         ProjectInvitationSchema.parse(payload);
         setUiState((current) =>
@@ -287,17 +310,12 @@ export function ResearchProjectSettings(
   };
 
   const values = projectSettingsValues({
-    projectName: props.projectName,
+    projectName: source.projectName,
+    projectKind: source.projectKind,
     selfUserId: props.selfUserId,
     members: members ?? [],
-    openToJoin:
-      visibility && visibility.version >= (props.projectVersion ?? 0)
-        ? visibility.open
-        : props.openToJoin,
-    projectVersion: Math.max(
-      visibility?.version ?? 0,
-      props.projectVersion ?? 0,
-    ),
+    openToJoin: source.openToJoin,
+    projectVersion: source.projectVersion,
     invitations,
     busy,
     status,
@@ -313,7 +331,7 @@ export function ResearchProjectSettings(
   return (
     <ResearchSettingsR7
       source={{
-        ...props,
+        ...source,
         onKeywordPermissionDenied: () => {
           const controller = lifetime.current;
           if (!controller || !active(controller)) return;
@@ -325,6 +343,7 @@ export function ResearchProjectSettings(
           });
         },
       }}
+      onProjectSaved={rememberSummary}
       role={members?.find((member) => member.userId === props.selfUserId)?.role}
       onClose={props.onClose}
       onEscape={closeMemberMenu}

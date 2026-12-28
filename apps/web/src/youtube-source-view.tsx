@@ -33,6 +33,7 @@ import {
   captureWordHint,
   completeCaptureRange,
   formatCaptureTime,
+  formatCaptureTopics,
   parseCaptureTime,
   type CaptureMarks,
   type CaptureBound,
@@ -790,7 +791,15 @@ function ScopedYouTubeSourceView({
     previewRef.current?.();
     setCaptureNotice("");
     setDraft(next);
-    setRecoveredMetadata(undefined);
+    setRecoveredMetadata(
+      moment.topics?.length
+        ? {
+            description: "",
+            topics: formatCaptureTopics(moment.topics),
+            requiresSelection: false,
+          }
+        : undefined,
+    );
     // A new moment also starts fresh speech/context state, even if the
     // researcher later chooses the same Out as a previous draft.
     setMomentDraftRevision((revision) => revision + 1);
@@ -1298,6 +1307,9 @@ function ScopedYouTubeSourceView({
                         <span>
                           {moment.note ?? "No note"}
                           <small>Saved by {moment.authorName}</small>
+                          {!!moment.topics?.length && (
+                            <small>{moment.topics.join(" · ")}</small>
+                          )}
                         </span>
                       </button>
                     ))}

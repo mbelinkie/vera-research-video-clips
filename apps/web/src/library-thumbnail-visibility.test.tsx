@@ -1,4 +1,4 @@
-import { act, useState } from "react";
+import { act, StrictMode, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   observeLibraryThumbnailRows,
@@ -152,6 +152,28 @@ afterEach(async () => {
   await panel?.unmount();
   panel = undefined;
   vi.unstubAllGlobals();
+});
+
+test("StrictMode requests each mounted picture once and reauthorizes after hiding", async () => {
+  instrument();
+  const request = vi.fn<ResearchRequest>(async () => response());
+  const picture = (visible: boolean) => (
+    <StrictMode>
+      {visible && <PictureRow id="0" request={request} revision={1} visible />}
+    </StrictMode>
+  );
+  panel = await renderPanel(picture(false));
+  expect(request).not.toHaveBeenCalled();
+  await panel.rerender(picture(true));
+  expect(request).toHaveBeenCalledTimes(1);
+  const firstUrl = panel.find("img").getAttribute("src");
+  await panel.rerender(picture(false));
+  expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  expect(revoke).toHaveBeenCalledWith(firstUrl);
+  expect(panel.host.querySelector("img")).toBeNull();
+  await panel.rerender(picture(true));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(panel.find("img").getAttribute("src")).not.toBe(firstUrl);
 });
 
 test("generated workload: 30 eager transfers/decodes vs only visible rows; scroll, hide and reopen reauthorize", async () => {

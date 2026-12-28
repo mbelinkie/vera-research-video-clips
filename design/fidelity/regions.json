@@ -61,7 +61,8 @@
     {
       "id": "research.sources.row",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
+      "note": "Not compared for now (#1046). The approved keyword row and Hits column replace what this picture shows. Matthew, December 28, 2026, 1:37 pm, answering To Do rs1046-sources-picture-checks: \"Yes, accept the recommendation.\" The recommendation was to stop comparing exactly three pictures: research.sources.list, research.sources.row and research.sources.hidden-row. A ticket in the polish pass locks them again with the new look. Recorded in https://github.com/mbelinkie/vera-research-video-clips/issues/1046#issuecomment-8161617704",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -146,7 +147,8 @@
     {
       "id": "research.sources.list",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
+      "note": "Not compared for now (#1046). The approved keyword row and Hits column replace what this picture shows. Matthew, December 28, 2026, 1:37 pm, answering To Do rs1046-sources-picture-checks: \"Yes, accept the recommendation.\" The recommendation was to stop comparing exactly three pictures: research.sources.list, research.sources.row and research.sources.hidden-row. A ticket in the polish pass locks them again with the new look. Recorded in https://github.com/mbelinkie/vera-research-video-clips/issues/1046#issuecomment-8161617704",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -2115,7 +2117,8 @@
     {
       "id": "research.sources.hidden-row",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
+      "note": "Not compared for now (#1046). The approved keyword row and Hits column replace what this picture shows. Matthew, December 28, 2026, 1:37 pm, answering To Do rs1046-sources-picture-checks: \"Yes, accept the recommendation.\" The recommendation was to stop comparing exactly three pictures: research.sources.list, research.sources.row and research.sources.hidden-row. A ticket in the polish pass locks them again with the new look. Recorded in https://github.com/mbelinkie/vera-research-video-clips/issues/1046#issuecomment-8161617704",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",

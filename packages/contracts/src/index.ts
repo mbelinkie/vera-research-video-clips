@@ -163,6 +163,30 @@ export const UserHandleSchema = z
     }
   });
 
+export const DiscordUsernameSchema = z
+  .string()
+  .min(1)
+  .max(160)
+  .refine(
+    (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+  );
+
+/** Only the admitted account's own available methods, never provider IDs. */
+export const OwnSignInMethodsSchema = z
+  .object({
+    emailPassword: z.boolean(),
+    discordUsername: DiscordUsernameSchema.nullable(),
+    verifiedEmail: z.lazy(() => MemberEmailSchema).optional(),
+  })
+  .strict()
+  .refine(
+    (methods) => methods.emailPassword || methods.discordUsername !== null,
+  )
+  .refine(
+    (methods) => methods.emailPassword || methods.verifiedEmail === undefined,
+  );
+export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
+
 /** Server-verified provider observation; never an HTTP-supplied identity. */
 export const DiscordIdentityObservationSchema = z
   .object({
@@ -173,13 +197,7 @@ export const DiscordIdentityObservationSchema = z
         const id = subject.slice("discord:".length);
         return id.length < 20 || id <= "18446744073709551615";
       }),
-    username: z
-      .string()
-      .min(1)
-      .max(160)
-      .refine(
-        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
-      ),
+    username: DiscordUsernameSchema,
     observedAt: z.iso.datetime(),
   })
   .strict();
@@ -281,7 +299,7 @@ const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
 const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2})$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/(?:pages\/[1-9]\d*\/picture|thumbnail)|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2}|sources\/[a-f0-9-]{36}\/article-images\/[1-9]\d*\/[0-7])$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -951,8 +969,22 @@ export const RegisterUserRequestSchema = z.strictObject({
 });
 
 /** One rule for a project's name, whether it is being created or renamed. */
-export const ProjectNameSchema = z.string().trim().min(1).max(160);
-const ProjectDescriptionSchema = z.string().trim().max(2_000);
+export const ProjectNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  // Keep the UTF-16 limit used by the form and its maxlength attribute.
+  .refine(
+    (name) => name.length <= 160,
+    "Enter a name of 160 characters or fewer.",
+  );
+const ProjectDescriptionSchema = z
+  .string()
+  .trim()
+  .refine(
+    (description) => description.length <= 2_000,
+    "Enter a description of 2,000 characters or fewer.",
+  );
 
 export const CreateProjectRequestSchema = z
   .object({
@@ -1032,7 +1064,7 @@ export const TransferProjectOwnershipRequestSchema = z.object({
 const ProjectShape = {
   id: IdSchema,
   name: ProjectNameSchema,
-  description: z.string().trim().max(2_000).default(""),
+  description: ProjectDescriptionSchema.default(""),
   kind: ProjectKindSchema,
   visibility: ProjectVisibilitySchema,
   version: z.number().int().positive(),
@@ -1254,6 +1286,7 @@ export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
 export const ProjectMemberRosterEntrySchema = ProjectMemberDetailsSchema.extend(
   {
     user: ProjectMemberSummarySchema.shape.user,
+    discordUsername: DiscordUsernameSchema.optional(),
   },
 );
 
@@ -5465,7 +5498,10 @@ function requireSourceRightsSnapshot(
 }
 
 export const CreateClipExportRequestSchema = createExportRequestBaseSchema
-  .safeExtend({ sourceRights: ExportSourceRightsSnapshotSchema })
+  .safeExtend({
+    sourceRights: ExportSourceRightsSnapshotSchema,
+    targetWorkerId: IdSchema.optional(),
+  })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
 export const ReexportArtifactVersionRequestSchema =
@@ -7879,6 +7915,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The resolved policy shown in preflight, independent of an override. */
+    reviewedSourcePolicy: BatchSourcePolicySchema.optional(),
     /** Stable for retries of one explicit batch submission. */
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */

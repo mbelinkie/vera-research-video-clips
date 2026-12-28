@@ -49,3 +49,14 @@ Review how many exports keep the earlier basis before selecting **Change basis**
 If another export is requested while you review, check the updated count and
 select **Change basis** again. Press Escape to cancel the draft and stay in
 Project settings.
+
+## Connect Discord
+
+When Discord sign-in is enabled, open your account menu and choose **Your
+settings**. Under **How you sign in**, choose **Connect Discord** while signed
+in with email and password. Confirm at Discord and return to VERA. Your
+projects, history and handle stay the same. You can use either connected
+method. The screen shows only methods VERA has confirmed; it cannot disconnect
+a sign-in method. If VERA knows your verified email address, it appears under
+**Email and password**, even if you last signed in with email and password
+more than a day ago. You do not need an email address to use VERA.

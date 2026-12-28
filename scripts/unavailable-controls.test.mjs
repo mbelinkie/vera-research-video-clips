@@ -91,8 +91,6 @@ test("each switched-off settings card needs its own entry", () => {
 
 test("no entry can be dropped while its control is still off", () => {
   for (const { id } of manifest.unavailableControls) {
-    // One line of code covers both this and header.authoring.
-    if (id === "header.view-settings") continue;
     const fewer = structuredClone(manifest);
     fewer.unavailableControls = fewer.unavailableControls.filter(
       (entry) => entry.id !== id,
@@ -104,11 +102,11 @@ test("no entry can be dropped while its control is still off", () => {
 test("an entry goes once its control works, and needs a ticket and an area", () => {
   const wired = files.map(({ file, text }) => ({
     file,
-    text: text.replaceAll("Coming later", ""),
+    text: text.replaceAll("Text regions cannot be edited with Draw box.", ""),
   }));
   assert.match(
     unavailableProblems(manifest, wired).join("\n"),
-    /header\.view-settings: .* remove or correct the entry/u,
+    /source-page\.edit-text-region: .* remove or correct the entry/u,
   );
   for (const [change, problem] of [
     [{ issue: "" }, /no ticket/u],

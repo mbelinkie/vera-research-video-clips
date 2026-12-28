@@ -23,7 +23,7 @@ const files = async () =>
   );
 
 it("makes no web page while Help is off, and removes an earlier copy", async () => {
-  expect(await buildHelpPages(loadHelp("on", samples), folder)).toBe(8);
+  expect(await buildHelpPages(loadHelp("on", samples), folder)).toBe(19);
   expect(await buildHelpPages(loadHelp(undefined, samples), folder)).toBe(0);
   expect(await readdir(parent)).toEqual([]);
 });
@@ -32,7 +32,7 @@ it("asks search engines not to list any page, and leaves out what is not public"
   await buildHelpPages(loadHelp("on", samples), folder);
   const names = await files();
   const pages = names.filter((name) => name.endsWith(".html"));
-  expect(pages).toHaveLength(9);
+  expect(pages).toHaveLength(20);
   for (const name of names) {
     const text = await readFile(join(folder, name), "utf8");
     if (name.endsWith(".html"))

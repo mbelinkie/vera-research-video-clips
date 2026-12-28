@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(122);
+    expect(applied).toHaveLength(126);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -280,7 +280,11 @@ describe("cloud migrations", () => {
           "0119_role_change_member_version",
           "0119_translation_estimate_acceptance",
           "0121_project_creation_permission",
-          "0122_source_keyword_text_hits",
+          "0122_pdf_preparation",
+          "0123_pdf_typed_quote",
+          "0124_export_target_worker",
+          "0125_capture_topics",
+          "0126_source_keyword_text_hits",
         ]);
         expect(
           (
@@ -318,7 +322,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(122);
+        expect(results.flat()).toHaveLength(126);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -654,7 +658,11 @@ describe("cloud migrations", () => {
       "0119_role_change_member_version",
       "0119_translation_estimate_acceptance",
       "0121_project_creation_permission",
-      "0122_source_keyword_text_hits",
+      "0122_pdf_preparation",
+      "0123_pdf_typed_quote",
+      "0124_export_target_worker",
+      "0125_capture_topics",
+      "0126_source_keyword_text_hits",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

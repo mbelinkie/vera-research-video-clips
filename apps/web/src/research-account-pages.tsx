@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
@@ -132,6 +139,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  discordSettings,
   canStartProjects = true,
 }: {
   name: string;
@@ -151,6 +159,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
   const compact = useCompact();
@@ -225,20 +234,24 @@ export function FirstProjectPage({
     await onRefresh();
     if (releaseAlive.current) setArchivedRevision((n) => n + 1);
   };
-  const closeClosure = () => {
+  const closureFocus = useRef<"opener" | "archived" | null>(null);
+  const closeClosure = (focus: "opener" | "archived" = "opener") => {
+    closureFocus.current = focus;
     setClosure(null);
-    requestAnimationFrame(() => {
-      if (!releaseAlive.current) return;
-      const opener = releaseOpener.current;
-      (opener?.isConnected
-        ? opener
-        : (root.current?.querySelector<HTMLElement>("[data-archived-link]") ??
-          root.current?.querySelector<HTMLElement>(
-            "[data-release-menu-trigger], [data-newp-btn]",
-          ))
-      )?.focus();
-    });
   };
+  useLayoutEffect(() => {
+    const focus = closureFocus.current;
+    if (!focus || closure || status === "loading") return;
+    closureFocus.current = null;
+    const opener = releaseOpener.current;
+    (focus === "opener" && opener?.isConnected
+      ? opener
+      : (root.current?.querySelector<HTMLElement>("[data-archived-link]") ??
+        root.current?.querySelector<HTMLElement>(
+          "[data-release-menu-trigger], [data-newp-btn]",
+        ))
+    )?.focus();
+  }, [closure, status]);
   const closureDone = async (left: ProjectLeft, version?: number) => {
     if (!closure || !releaseAlive.current) return;
     const { project } = closure;
@@ -268,7 +281,8 @@ export function FirstProjectPage({
       }
     } finally {
       closureBusy.current = false;
-      if (releaseAlive.current) closeClosure();
+      if (releaseAlive.current)
+        closeClosure(left.kind === "archived" ? "archived" : "opener");
     }
   };
   const undoArchive = async (
@@ -487,6 +501,7 @@ export function FirstProjectPage({
         projectName=""
         role="viewer"
         account={{ name }}
+        discordSettings={discordSettings}
         tab="sources"
         counts={{}}
         sync="synced"
