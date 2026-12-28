@@ -5852,6 +5852,116 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
   expect(writes).toEqual([]);
 });
 
+test("#1032 Undo after hiding a clip opened from a desktop notification focuses its restored row", async ({
+  page,
+}) => {
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Notification source",
+  );
+  const clip = LibraryItemSchema.parse({
+    id: liveItem,
+    projectId: liveProject,
+    sourceId: catalogVideo,
+    createdBy: desktopUserId,
+    kind: "clip",
+    version: 1,
+    content: { startMs: 1000, endMs: 2000, text: "Exact notification passage" },
+    notes: "",
+    topics: [],
+    createdAt: liveTime,
+    updatedAt: liveTime,
+  });
+  const unrelated = LibraryItemSchema.parse({
+    ...clip,
+    id: liveVersion,
+    content: { startMs: 1000, endMs: 2000, text: "Unrelated passage" },
+  });
+  const hideId = "019fbb95-cd76-7920-93fa-e23ba755ee69";
+  const itemPath = `/api/projects/${liveProject}/items/${liveItem}`;
+  let hidden = false;
+  const writes: unknown[] = [];
+  await installDesktopWorkspaceBridge(
+    page,
+    {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:rs1032-notification",
+            handle: "notification_fixture",
+            displayName: "Notification Fixture",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.target === "cloud" && path === `${itemPath}/hidden`) {
+          const body = JSON.parse(request.body ?? "") as { hidden: boolean };
+          writes.push({ method: request.method, body });
+          hidden = body.hidden;
+          return desktopFixtureReply(200, {
+            item: { ...clip, hidden },
+            hideId: hidden ? hideId : null,
+          });
+        }
+        if (
+          request.target === "cloud" &&
+          request.method === "GET" &&
+          path === itemPath
+        )
+          return desktopFixtureReply(200, { ...clip, hidden });
+        return (
+          desktopCatalogRead(
+            request,
+            liveProject,
+            [source],
+            hidden ? [unrelated] : [unrelated, clip],
+          ) ??
+          desktopFixtureReply(404, {
+            error: {
+              code: "not_found",
+              message: "Notification fixture unavailable.",
+              retryable: false,
+            },
+          })
+        );
+      },
+    },
+    [liveProject],
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const row = library.locator(`[data-row="${liveItem}"]`);
+  await emitDesktopNotification(page, {
+    kind: "logged_export",
+    projectId: liveProject,
+    clipId: liveItem,
+    requestId: "019fbb95-cd76-7920-93fa-e23ba755ee67",
+  });
+  await expect(detail).toContainText("Exact notification passage");
+  // The wide layout keeps the list beside the detail.
+  await expect(row).toBeVisible();
+  await detail.locator('[data-f="item-menu"]').click();
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  await expect(row).toHaveCount(0);
+  const undo = library.locator('[data-f="lib-undo"]');
+  await undo.press("Enter");
+  await expect(undo).toHaveCount(0);
+  await expect(row).toBeFocused();
+  expect(writes).toEqual([
+    { method: "PUT", body: { hidden: true, includeHideReceipt: true } },
+    {
+      method: "PUT",
+      body: { hidden: false, includeHideReceipt: true, undoHideId: hideId },
+    },
+  ]);
+});
+
 for (const scenario of [
   "legacy",
   "rebuilt",

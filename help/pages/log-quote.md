@@ -9,3 +9,5 @@ related: library, add-source
 ---
 
 PLACEHOLDER. The approved text for this page comes from #841.
+
+If a saved web page doesn’t open, choose **Try again**.

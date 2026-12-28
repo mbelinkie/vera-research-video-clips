@@ -82,6 +82,23 @@ describe("a step that never answers", () => {
     expect(await outcome).toBe("slow");
   });
 
+  it("bounds an in-flight call by the whole-capture time left", async () => {
+    const photograph = vi.fn(never);
+    const outcome = captureLongPage({
+      page: {
+        call: async (name) => {
+          if (name === "wake") return never();
+          vi.setSystemTime(Date.now() + TIMES.whole! - 100);
+          return start;
+        },
+      },
+      photograph,
+    }).catch((error: LongPageStopped) => error.reason);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await outcome).toBe("slow");
+    expect(photograph).not.toHaveBeenCalled();
+  });
+
   it("stops when Chrome never returns a photograph", async () => {
     const outcome = captureLongPage({
       page: { call: async () => ({ ...start, words: [], moving: [] }) },
@@ -89,6 +106,21 @@ describe("a step that never answers", () => {
     }).catch((error: LongPageStopped) => error.reason);
     await vi.advanceTimersByTimeAsync(TIMES.photo! + 1000);
     expect(await outcome).toBe("slow");
+  });
+
+  it("keeps only the quick picture when the whole-capture deadline passes before the first screen", async () => {
+    const photograph = vi.fn(never);
+    const outcome = captureLongPage({
+      page: {
+        call: async (name) => {
+          if (name === "wake") vi.setSystemTime(Date.now() + TIMES.whole! + 1);
+          return start;
+        },
+      },
+      photograph,
+    });
+    await expect(outcome).rejects.toMatchObject({ reason: "slow" });
+    expect(photograph).not.toHaveBeenCalled();
   });
 });
 

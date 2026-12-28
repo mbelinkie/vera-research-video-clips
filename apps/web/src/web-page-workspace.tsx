@@ -1,4 +1,4 @@
-import { CitationEditor } from "./citation-editor.tsx";
+import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
   useExpiryField,
@@ -43,6 +43,7 @@ import {
   useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
 import { findExactQuoteSpan, selectionQuote } from "./quote-spans.ts";
 import { articleWords, spanOf } from "./lifted/web-page-body-values.ts";
 import {
@@ -1325,11 +1326,8 @@ export function WebPageWorkspace({
                 New quote
               </button>
             )}
-            {canWrite && selectedQuote && (
-              <button
-                type="button"
-                onClick={() => onManualQuote(selectedQuote)}
-              >
+            {canWrite && openQuote && (
+              <button type="button" onClick={() => onManualQuote(openQuote)}>
                 Edit selected quote
               </button>
             )}
