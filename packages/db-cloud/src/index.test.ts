@@ -282,6 +282,7 @@ describe("cloud migrations", () => {
           "0121_project_creation_permission",
           "0122_pdf_preparation",
           "0123_pdf_typed_quote",
+          "0124_capture_topics",
         ]);
         expect(
           (
@@ -657,6 +658,7 @@ describe("cloud migrations", () => {
       "0121_project_creation_permission",
       "0122_pdf_preparation",
       "0123_pdf_typed_quote",
+      "0124_capture_topics",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

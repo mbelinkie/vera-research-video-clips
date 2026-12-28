@@ -366,6 +366,7 @@ it("restricts keys to the originating extension and writable projects, refusing 
         kind: "youtube",
         requestId: randomUUID(),
         url,
+        youtubeDetails: { kind: "author-reason", topics: ["Forbidden"] },
       }),
       403,
       projectDenied,
@@ -454,6 +455,131 @@ it("restricts keys to the originating extension and writable projects, refusing 
       "project_access_denied",
     );
   }
+});
+
+it("stores source and moment topics independently, merges repeat saves and filters sources", async () => {
+  const alice = await user("Topic Alice");
+  const owned = await project(alice.headers, "Topic project");
+  const other = await project(alice.headers, "Other topic project");
+  const { client } = await connect(alice.headers);
+  const base = gateway + "/projects/" + owned.id;
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const save = (payload: object) => post(base + "/captures", client, payload);
+  const whole = {
+    kind: "youtube",
+    requestId: randomUUID(),
+    url,
+    youtubeDetails: { kind: "author-reason", topics: ["Video topic"] },
+  };
+  const first = await save(whole);
+  expect(first.statusCode, first.body).toBe(201);
+  const sourceId = first.json().sourceId;
+  const lookup = () =>
+    post(base + "/youtube-source", client, { url, reasonScope: "author" });
+  expect((await lookup()).json()).toMatchObject({
+    sourceId,
+    topics: ["Video topic"],
+  });
+  const second = await save({
+    ...whole,
+    requestId: randomUUID(),
+    youtubeDetails: { kind: "author-reason", topics: ["Added topic"] },
+  });
+  expect(second.statusCode, second.body).toBe(201);
+  expect((await lookup()).json().topics).toEqual([
+    "Added topic",
+    "Video topic",
+  ]);
+  const moment = {
+    ...whole,
+    requestId: randomUUID(),
+    youtubeDetails: {
+      kind: "moment",
+      timecodeMs: 1200,
+      note: "A point",
+      topics: ["Moment topic"],
+    },
+  };
+  const saved = await save(moment);
+  expect(saved.statusCode, saved.body).toBe(201);
+  expect((await save(moment)).statusCode).toBe(201);
+  expect(
+    (
+      await save({
+        ...moment,
+        youtubeDetails: { ...moment.youtubeDetails, topics: ["Changed"] },
+      })
+    ).statusCode,
+  ).toBe(409);
+  const details = await app.inject({
+    url:
+      "/api/projects/" + owned.id + "/sources/" + sourceId + "/youtube-details",
+    headers: alice.headers,
+  });
+  expect(details.statusCode, details.body).toBe(200);
+  expect(details.json().moments).toEqual([
+    expect.objectContaining({ timecodeMs: 1200, topics: ["Moment topic"] }),
+  ]);
+  expect((await lookup()).json().topics).toEqual([
+    "Added topic",
+    "Video topic",
+  ]);
+  const page = {
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://fixture.example/topics",
+    metadata: {},
+    topics: ["Page topic"],
+  };
+  const savedPage = await save(page);
+  expect(savedPage.statusCode, savedPage.body).toBe(201);
+  const pageId = savedPage.json().sourceId;
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: page.url,
+      })
+    ).json(),
+  ).toMatchObject({ sourceId: pageId, topics: ["Page topic"] });
+  const quote = await save({
+    kind: "quote",
+    requestId: randomUUID(),
+    url: page.url,
+    metadata: {},
+    quote: { text: "Separate quote" },
+  });
+  expect(quote.statusCode, quote.body).toBe(201);
+  const associations = await db.query(
+    "SELECT * FROM library_item_topics WHERE project_id=$1",
+    [owned.id],
+  );
+  expect(associations.rows).toEqual([]);
+  for (const [topic, id] of [
+    ["Video topic", sourceId],
+    ["Moment topic", sourceId],
+    ["Page topic", pageId],
+  ]) {
+    const filtered = await app.inject({
+      url:
+        "/api/projects/" +
+        owned.id +
+        "/sources?topic=" +
+        encodeURIComponent(topic!),
+      headers: alice.headers,
+    });
+    expect(filtered.statusCode, filtered.body).toBe(200);
+    expect(filtered.json()).toEqual([expect.objectContaining({ id })]);
+  }
+  expect(
+    (
+      await post(
+        gateway + "/projects/" + other.id + "/capture-topics",
+        client,
+        { search: "topic" },
+      )
+    ).json(),
+  ).toEqual([]);
 });
 
 it("revokes only the current key on extension disconnect, then all of one account on browser revoke", async () => {
