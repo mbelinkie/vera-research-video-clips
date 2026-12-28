@@ -5,6 +5,7 @@ import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
 import { LiftedVeraHome } from "./lifted/vera-home.generated.tsx";
 import {
+  loadingProjects,
   veraHomeValues,
   type HomeProject,
   type HomeRoster,
@@ -128,6 +129,7 @@ export function FirstProjectPage({
   status = "ready",
   rosters,
   own,
+  activityPending,
   ownProjectNames = projects.map((project) => project.name),
   onOpen = () => {},
   onBeginCreate,
@@ -148,6 +150,7 @@ export function FirstProjectPage({
   rosters?: ReadonlyMap<string, HomeRoster>;
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
+  activityPending?: boolean | undefined;
   ownProjectNames?: readonly string[];
   onOpen?(id: string): void;
   onBeginCreate?(): void;
@@ -518,6 +521,7 @@ export function FirstProjectPage({
           sort,
           ...(rosters ? { rosters } : {}),
           own,
+          activityPending,
           userId,
           tooltip,
           renderMenu: (project) => (
@@ -543,7 +547,7 @@ export function FirstProjectPage({
         })}
         firstProject={
           hasArchived === undefined ? (
-            <div role="status">Loading your projects</div>
+            <div role="status">{loadingProjects}</div>
           ) : (
             // Preserve the archived-project empty state and account permission.
             <LiftedVeraFirstProject
@@ -591,7 +595,7 @@ export function FirstProjectPage({
               />
             </>
           ) : status === "loading" ? (
-            <div role="status">Loading your projects</div>
+            <div role="status">{loadingProjects}</div>
           ) : null
         }
       />

@@ -1114,6 +1114,7 @@ function App() {
   const [homeState, setHomeState] = useState<{
     generation: number;
     own: OwnHomeState | null;
+    settledFor: typeof projects | undefined;
   }>();
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
@@ -1201,9 +1202,9 @@ function App() {
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
-  const homeResult =
-    homeState?.generation === generation ? homeState.own : undefined;
-  const own = homeResult ?? undefined;
+  const currentHome =
+    homeState?.generation === generation ? homeState : undefined;
+  const own = currentHome?.own ?? undefined;
   const ownProjectNames =
     own?.ownProjectNames ??
     projects
@@ -1225,15 +1226,22 @@ function App() {
     )
       return;
     const controller = new AbortController();
-    setHomeState((current) => (current?.own === null ? undefined : current));
+    setHomeState((current) =>
+      current ? { ...current, settledFor: undefined } : current,
+    );
     // `true`: losing only this request must not take the page away.
     void accountRequest("/api/home", { signal: controller.signal }, true)
       .then((payload) => {
         if (!controller.signal.aborted)
-          setHomeState({ generation, own: OwnHomeStateSchema.parse(payload) });
+          setHomeState({
+            generation,
+            own: OwnHomeStateSchema.parse(payload),
+            settledFor: projects,
+          });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setHomeState({ generation, own: null });
+        if (!controller.signal.aborted)
+          setHomeState({ generation, own: null, settledFor: projects });
       });
     return () => controller.abort();
   }, [
@@ -3165,12 +3173,6 @@ function App() {
         ? "ready"
         : "failed"
       : "loading";
-  const homePageStatus =
-    homeStatus === "ready" &&
-    homeProjects.length > 0 &&
-    homeResult === undefined
-      ? "loading"
-      : homeStatus;
   const atHome =
     browserMode &&
     !explicitFixture &&
@@ -3759,7 +3761,8 @@ function App() {
         request={accountRequest}
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
-        status={homePageStatus}
+        status={homeStatus}
+        activityPending={currentHome?.settledFor !== projects}
         rosters={rosters}
         own={own}
         ownProjectNames={ownProjectNames}

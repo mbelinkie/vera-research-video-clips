@@ -10479,6 +10479,101 @@ for (const viewport of [
   });
 }
 
+test("1103 Home project links work while activity is pending", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const name = "Pending activity " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const activityPath = "**/cloud-api/api/home";
+    await context.route(activityPath, async (route) => {
+      await hold;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.reload();
+    await pending;
+
+    const row = page.locator(`[data-prow="${project.id}"]`);
+    await expect(row.getByText("Loading your projects").first()).toBeVisible();
+    await expect(row.getByText("Last update unavailable")).toHaveCount(0);
+    await row.locator("[data-popen]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test("1103 Home loads activity for a newly joined project", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await signIn(owner, "shell306owner");
+    const page = await signIn(guest, "shell306editor");
+    const create = async (context: BrowserContext) =>
+      json<{ id: string }>(
+        await api(context, "/cloud-api/api/projects", "POST", {
+          name: "Invitation activity " + randomUUID(),
+        }),
+      );
+    const existing = await create(guest);
+    const invited = await create(owner);
+    await json(
+      await api(
+        owner,
+        `/cloud-api/api/projects/${invited.id}/members/by-email`,
+        "POST",
+        {
+          email: "shell306editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+
+    const activityPath = "**/cloud-api/api/home";
+    await page.reload();
+    const existingRow = page.locator(`[data-prow="${existing.id}"]`);
+    await expect(existingRow.getByText("Nothing logged yet")).toBeVisible();
+    await guest.route(activityPath, async (route) => {
+      await hold;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.getByRole("button", { name: "Accept", exact: true }).click();
+    await pending;
+
+    const joined = page.locator(`[data-prow="${invited.id}"]`);
+    // The cached project still shows its activity; only the new row is loading.
+    await expect(existingRow.getByText("Nothing logged yet")).toBeVisible();
+    await expect(joined.getByText("Loading your projects")).toBeVisible();
+    await expect(joined.getByText("Last update unavailable")).toHaveCount(0);
+    await expect(joined.getByText("Not available yet")).toBeVisible();
+    release();
+    await expect(joined.getByText("Nothing logged yet")).toBeVisible();
+    await expect(joined.getByText("Loading your projects")).toHaveCount(0);
+  } finally {
+    release();
+    await owner.close();
+    await guest.close();
+  }
+});
+
 test("306 Home and the header say Authoring is gated, mark what is new to each person, and refuse a repeated name", async ({
   browser,
 }) => {
@@ -10543,32 +10638,6 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
     await expect(row(alice)).toContainText(
       /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
-    );
-
-    // A pending Home response is a loading state, even with projects loaded.
-    let releaseHome!: () => void;
-    const holdHome = new Promise<void>((resolve) => {
-      releaseHome = resolve;
-    });
-    const homePath = "**/cloud-api/api/home";
-    await b!.route(homePath, async (route) => {
-      await holdHome;
-      await route.continue();
-    });
-    try {
-      const pending = bob.waitForRequest(homePath);
-      await bob.reload();
-      await pending;
-      await expect(
-        bob.getByRole("status").filter({ hasText: "Loading your projects" }),
-      ).toBeVisible();
-      await expect(bob.getByText("Last update unavailable")).toHaveCount(0);
-    } finally {
-      releaseHome();
-      await b!.unroute(homePath);
-    }
-    await expect(row(bob).locator("[data-rnew]")).toContainText(
-      "shell306owner",
     );
 
     const opened = bob.waitForResponse((response) =>
