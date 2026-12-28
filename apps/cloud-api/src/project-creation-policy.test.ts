@@ -216,6 +216,16 @@ test("Research access distinguishes configured Administrator from actual members
         updatedBy: { userId: administrator.userId },
       },
     });
+    const administratorAttribution = {
+      userId: administrator.userId,
+      displayName: "Administrator",
+    };
+    expect(
+      await hosted.getProjectSourceCaptions(owner, project.id),
+    ).toMatchObject({ updatedBy: administratorAttribution });
+    expect(
+      await hosted.getProjectLocalProcessingStatus(owner, project.id),
+    ).toMatchObject({ policy: { updatedBy: administratorAttribution } });
     const keywordInput = {
       label: "Synthetic keyword",
       idempotencyKey: randomUUID(),

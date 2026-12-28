@@ -23168,9 +23168,10 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = p.id
         AND updater_member.user_id = p.source_captions_updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = p.source_captions_updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE p.id = $1`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const row = project.rows[0];
     if (!row) throw new CatalogNotFoundError("Project not found.");
@@ -23248,9 +23249,10 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = p.id
         AND updater_member.user_id = p.local_processing_updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = p.local_processing_updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE p.id = $1`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const row = project.rows[0];
     if (!row) throw new CatalogNotFoundError("Project not found.");
