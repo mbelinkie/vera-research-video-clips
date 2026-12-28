@@ -156,7 +156,9 @@ export function ResearchProject({
   readAgain = 0,
   keywordSources,
   onClearKeywordSources,
+  viewSettings,
 }: {
+  viewSettings?: { size: number; onSize(size: number): void } | undefined;
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
@@ -231,10 +233,12 @@ export function ResearchProject({
     )
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
-  const [textSize, setTextSize] = useExpiryField(
+  const [localTextSize, setLocalTextSize] = useExpiryField(
     "project:text-size",
-    "standard",
+    100,
   );
+  const textSize = viewSettings?.size ?? localTextSize;
+  const setTextSize = viewSettings?.onSize ?? setLocalTextSize;
   // The typed quote editor below the list: an existing source, or an offline
   // type the window does not offer.
   const [typedQuotes, setTypedQuotes] = useState(false);
@@ -890,11 +894,28 @@ export function ResearchProject({
     <label className="research-text-size">
       Text size
       <select
-        value={textSize}
-        onChange={(event) => setTextSize(event.target.value)}
+        value={
+          textSize === 100
+            ? "standard"
+            : textSize === 115
+              ? "large"
+              : String(textSize)
+        }
+        onChange={(event) =>
+          setTextSize(
+            event.target.value === "standard"
+              ? 100
+              : event.target.value === "large"
+                ? 115
+                : Number(event.target.value),
+          )
+        }
       >
         <option value="standard">Standard</option>
         <option value="large">Large</option>
+        {textSize !== 100 && textSize !== 115 && (
+          <option value={textSize}>{textSize}%</option>
+        )}
       </select>
     </label>
   );
@@ -904,7 +925,8 @@ export function ResearchProject({
       className="research-project"
       style={
         {
-          "--research-text-size": textSize === "large" ? "1.15rem" : "1rem",
+          "--research-text-size": `${textSize / 100}rem`,
+          "--research-text-scale": textSize / 100,
         } as CSSProperties
       }
     >

@@ -225,6 +225,7 @@ type ExpiredClipDraft = MembershipAdmission & {
 };
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
   const [tabCounts, setTabCounts] = useState<{
     projectId: string;
@@ -3217,6 +3218,7 @@ function App() {
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         projectName={activeProject.name}
         projectSwitcher={{
           currentId: activeProject.id,
@@ -3867,6 +3869,10 @@ function App() {
       {activeProject && (!hosted || activeAdmission) && (
         <ProjectDraftContext.Provider value={projectDraftRegistry}>
           <ResearchProject
+            viewSettings={{
+              size: researchTextSize,
+              onSize: setResearchTextSize,
+            }}
             key={JSON.stringify([
               generation,
               projectId,

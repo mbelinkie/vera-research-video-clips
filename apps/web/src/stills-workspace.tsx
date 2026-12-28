@@ -411,6 +411,7 @@ function StillWorkspaceSession({
   });
   const captureHeading = useRef<HTMLHeadingElement>(null);
   const [captureRetry, setCaptureRetry] = useState(0);
+  const cropTrigger = useRef<HTMLButtonElement>(null);
   const cropPreviewRef = useRef<HTMLDivElement>(null);
   const cropImageRef = useRef<HTMLImageElement>(null);
   const cropSurfaceRef = useRef<HTMLDivElement>(null);
@@ -1142,6 +1143,7 @@ function StillWorkspaceSession({
   }
 
   function resetForm() {
+    if (cropTargetId) cropTrigger.current?.focus();
     if (captureTarget) {
       captureHeading.current?.focus();
       onCaptureFinished?.();
@@ -1743,6 +1745,7 @@ function StillWorkspaceSession({
                       {!assetState.byReference && (
                         <button
                           type="button"
+                          ref={cropTrigger}
                           onClick={() => openCrop(selectedItem)}
                           disabled={
                             !canCropStill(
@@ -2026,6 +2029,19 @@ function StillWorkspaceSession({
               <form
                 className="stills-import-panel"
                 onSubmit={(event) => void saveNewStill(event)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "Escape" ||
+                    !cropping ||
+                    formBusy ||
+                    editBusy ||
+                    event.defaultPrevented
+                  )
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  resetForm();
+                }}
               >
                 <div className="section-heading">
                   <div>

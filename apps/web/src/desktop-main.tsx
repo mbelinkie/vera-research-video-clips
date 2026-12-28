@@ -47,6 +47,7 @@ import {
 } from "./language-service-panels.tsx";
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const recentProjectValidation = useRef<string | undefined>(undefined);
   const explicitHomeUser = useRef<string | undefined>(undefined);
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
@@ -769,6 +770,7 @@ function App() {
   const frameHeader =
     activeProject && user && desktopBridge() && authorization ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         key={user.id}
         projectName={activeProject.name}
         projectSwitcher={{
@@ -887,6 +889,10 @@ function App() {
           {activeProject &&
             (destination === "videos" || destination === "clips") && (
               <ResearchProject
+                viewSettings={{
+                  size: researchTextSize,
+                  onSize: setResearchTextSize,
+                }}
                 key={JSON.stringify([
                   projectId,
                   authorization,
