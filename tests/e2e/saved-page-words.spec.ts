@@ -21,7 +21,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../fixtures/project-membership.ts";
-import { stripPicture } from "../fixtures/saved-page.ts";
+import { savedPageRequest, stripPicture } from "../fixtures/saved-page.ts";
 import {
   articleHtml,
   captureWebPage,
@@ -31,7 +31,11 @@ import {
 // One real API and one saved page for each worker. Every test has its own
 // project, so tests can run in any order and side by side.
 type Cloud = ReturnType<typeof createCloudApi>;
-type Shared = { cloud: Cloud; article: SavedPageRequest };
+type Shared = {
+  cloud: Cloud;
+  article: SavedPageRequest;
+  holdDownloads(): { started: Promise<void>; release(): void };
+};
 const test = base.extend<{ sources: Sources }, { shared: Shared }>({
   shared: [
     async ({ browser }, use) => {
@@ -46,7 +50,27 @@ const test = base.extend<{ sources: Sources }, { shared: Shared }>({
         ),
         authenticate: authenticateDevBearer,
       });
-      await use({ cloud, article });
+      let hold: (() => Promise<void>) | undefined;
+      cloud.addHook("onSend", async (request, reply) => {
+        if (request.headers["x-test-hold-download"] && reply.statusCode === 200)
+          await hold?.();
+      });
+      await use({
+        cloud,
+        article,
+        holdDownloads() {
+          let release!: () => void;
+          const held = new Promise<void>((resolve) => (release = resolve));
+          let ready!: () => void;
+          const started = new Promise<void>((resolve) => (ready = resolve));
+          let count = 0;
+          hold = () => {
+            if (++count === 2) ready();
+            return held;
+          };
+          return { started, release };
+        },
+      });
       await cloud.close();
       await database.close();
     },
@@ -95,6 +119,9 @@ async function openProject(page: Page, cloud: Cloud) {
       .fulfill({
         status: response.statusCode,
         body: response.rawPayload,
+        headers: response.headers["retry-after"]
+          ? { "retry-after": String(response.headers["retry-after"]) }
+          : undefined,
         contentType: String(
           response.headers["content-type"] ?? "application/json",
         ),
@@ -105,6 +132,7 @@ async function openProject(page: Page, cloud: Cloud) {
     api,
     send,
     projectId,
+    authorization,
     /** A page saved from Chrome, with its words when `saved` is given. */
     async add(title: string, saved?: SavedPageRequest) {
       const url = `https://fixture.example/${randomUUID()}`;
@@ -287,6 +315,66 @@ async function covers(
 }
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
+
+test("all nearby strips load after a busy download without a manual retry", async ({
+  page,
+  shared: { cloud, holdDownloads },
+  sources,
+}) => {
+  // Three short strips fit together in the reader's first view.
+  const capture = await savedPageRequest();
+  capture.viewportWidth = 500;
+  capture.raster.width = 1000;
+  for (const strip of capture.strips)
+    strip.data = await stripPicture(capture.raster.width, strip.height);
+  const { savedPageId } = await sources.add("Three strips", capture);
+  const paths = `${sources.api}/saved-pages/${savedPageId}/strips/`;
+  const requested: string[] = [];
+  const hold = holdDownloads();
+  const background: PromiseLike<unknown>[] = [];
+  await page.route(`**${paths}*`, async (route) => {
+    if (!requested.length) {
+      for (const index of [0, 1])
+        background.push(
+          Promise.resolve(
+            cloud.inject({
+              method: "GET",
+              url: paths + index,
+              headers: {
+                authorization: sources.authorization,
+                "x-test-hold-download": "1",
+              },
+            }),
+          ),
+        );
+    }
+    requested.push(new URL(route.request().url()).pathname);
+    await hold.started;
+    await route.fallback();
+  });
+  try {
+    const busy = page.waitForResponse(
+      (response) => response.url().includes(paths) && response.status() === 429,
+    );
+    const sheet = await sources.open("Three strips");
+    expect((await busy).headers()["retry-after"]).toBe("5");
+    hold.release();
+
+    await expect(sheet.locator("img")).toHaveCount(3, { timeout: 12_000 });
+    await expect(sheet.getByRole("button", { name: "Try again" })).toHaveCount(
+      0,
+    );
+    expect(requested.map((path) => path.split("/").at(-1))).toEqual([
+      "0",
+      "0",
+      "1",
+      "2",
+    ]);
+  } finally {
+    hold.release();
+    await Promise.all(background);
+  }
+});
 
 test("a drag across a join is copied exactly, logged, and found again after reopening", async ({
   page,

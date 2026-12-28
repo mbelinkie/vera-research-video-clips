@@ -3603,6 +3603,7 @@ export function useResearchImage(
   path: string | undefined,
   revision?: number,
   scope?: string,
+  { retryBusy = false }: { retryBusy?: boolean } = {},
 ) {
   const identity = useMemo(
     () => ({ request, path, revision, scope }),
@@ -3617,8 +3618,24 @@ export function useResearchImage(
     if (!path) return;
     const controller = new AbortController();
     let url: string | undefined;
-    void request(path, { signal: controller.signal, cache: "no-store" })
-      .then(async (response) => {
+    let retryTimer: number | undefined;
+    const load = async (retries: number) => {
+      try {
+        const response = await request(path, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (controller.signal.aborted) return;
+        if (retryBusy && response.status === 429 && retries < 3) {
+          // The saved-page API sends Retry-After in seconds.
+          const seconds = Number(response.headers.get("retry-after") ?? "5");
+          const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds : 5;
+          retryTimer = window.setTimeout(
+            () => void load(retries + 1),
+            delay * 1000,
+          );
+          return;
+        }
         if (
           !response.ok ||
           !response.headers
@@ -3633,20 +3650,22 @@ export function useResearchImage(
         raster.src = url;
         await raster.decode();
         if (!controller.signal.aborted) setImage({ identity, path, url });
-      })
-      .catch(() => {
+      } catch {
         if (url) {
           URL.revokeObjectURL(url);
           url = undefined;
         }
         if (!controller.signal.aborted) setImage({ identity, path });
-      });
+      }
+    };
+    void load(0);
     return () => {
+      window.clearTimeout(retryTimer);
       controller.abort();
       if (url) URL.revokeObjectURL(url);
       url = undefined;
     };
-  }, [identity, path, request]);
+  }, [identity, path, request, retryBusy]);
   return image?.identity === identity ? image : undefined;
 }
 
