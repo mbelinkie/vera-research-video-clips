@@ -1,8 +1,14 @@
 import { expect, it, vi } from "vitest";
 import type { PdfQuoteRequest } from "@research-video/contracts";
-import { copyPdfCitation, pdfCitationText } from "./pdf-clipboard.ts";
+import {
+  copyPdfCitation,
+  isPdfCopyShortcut,
+  pdfCitationText,
+} from "./pdf-clipboard.ts";
 import {
   pdfQuoteRailSelection,
+  pdfCrossPageIntentIsCurrent,
+  type PdfCrossPageIntent,
   restorePdfQuoteDraft,
 } from "./pdf-quote-rail-model.ts";
 
@@ -102,4 +108,87 @@ it("freezes a staged quote only for an admitted writer and retains read-only sel
       selection: { ...selection, highlight: { page: 0, rectangles: [] } },
     }),
   ).toBeUndefined();
+});
+
+it("confirms only the current exact range, role and document/render scope", () => {
+  const anchor = {} as Node;
+  const focus = {} as Node;
+  const intent: PdfCrossPageIntent = {
+    action: "log",
+    content: selection,
+    scope: "scope",
+    lastPage: 3,
+    anchor,
+    focus,
+    anchorOffset: 4,
+    focusOffset: 2,
+  };
+  const actual = {
+    kind: "cross-page" as const,
+    content: selection,
+    lastPage: 3,
+  };
+  const native = {
+    anchorNode: anchor,
+    focusNode: focus,
+    anchorOffset: 4,
+    focusOffset: 2,
+  };
+  expect(
+    pdfCrossPageIntentIsCurrent(intent, "scope", true, actual, native),
+  ).toBe(true);
+  expect(
+    pdfCrossPageIntentIsCurrent(intent, "scope", false, actual, native),
+  ).toBe(false);
+  expect(
+    pdfCrossPageIntentIsCurrent(
+      { ...intent, action: "copy" },
+      "scope",
+      false,
+      actual,
+      native,
+    ),
+  ).toBe(true);
+  expect(
+    pdfCrossPageIntentIsCurrent(intent, "different", true, actual, native),
+  ).toBe(false);
+  expect(
+    pdfCrossPageIntentIsCurrent(
+      intent,
+      "scope",
+      true,
+      { kind: "empty" },
+      native,
+    ),
+  ).toBe(false);
+  expect(
+    pdfCrossPageIntentIsCurrent(intent, "scope", true, actual, {
+      ...native,
+      focusOffset: 3,
+    }),
+  ).toBe(false);
+  expect(
+    pdfCrossPageIntentIsCurrent(intent, "scope", true, actual, {
+      ...native,
+      anchorNode: {} as Node,
+    }),
+  ).toBe(false);
+});
+
+it("does not intercept ordinary editable, composing or non-copy keys", () => {
+  const event = {
+    key: "c",
+    ctrlKey: true,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+    repeat: false,
+  };
+  expect(isPdfCopyShortcut(event, false)).toBe(true);
+  expect(
+    isPdfCopyShortcut({ ...event, ctrlKey: false, metaKey: true }, false),
+  ).toBe(true);
+  expect(isPdfCopyShortcut(event, true)).toBe(false);
+  expect(isPdfCopyShortcut({ ...event, isComposing: true }, false)).toBe(false);
+  expect(isPdfCopyShortcut({ ...event, key: "v" }, false)).toBe(false);
 });
