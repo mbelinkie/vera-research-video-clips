@@ -14,6 +14,10 @@ decides who can. Everyone else is added to a project by one of its Producers.
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 
+Home shows who last changed Research and when. This includes notes and tags
+changed while an export is queued, and clip ranges you set by hand while word
+timing is pending.
+
 Open the gear in Research and choose General to see the project description.
 Producers can edit it and select **Save description**. The saved description
 appears under the project name on the home page.

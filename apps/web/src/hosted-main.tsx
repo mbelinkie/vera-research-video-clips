@@ -1113,7 +1113,7 @@ function App() {
   // it the page works as before, and the server decides about a name anyway.
   const [homeState, setHomeState] = useState<{
     generation: number;
-    own: OwnHomeState;
+    own: OwnHomeState | null;
   }>();
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
@@ -1201,7 +1201,9 @@ function App() {
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
-  const own = homeState?.generation === generation ? homeState.own : undefined;
+  const homeResult =
+    homeState?.generation === generation ? homeState.own : undefined;
+  const own = homeResult ?? undefined;
   const ownProjectNames =
     own?.ownProjectNames ??
     projects
@@ -1223,13 +1225,16 @@ function App() {
     )
       return;
     const controller = new AbortController();
+    setHomeState((current) => (current?.own === null ? undefined : current));
     // `true`: losing only this request must not take the page away.
     void accountRequest("/api/home", { signal: controller.signal }, true)
       .then((payload) => {
         if (!controller.signal.aborted)
           setHomeState({ generation, own: OwnHomeStateSchema.parse(payload) });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setHomeState({ generation, own: null });
+      });
     return () => controller.abort();
   }, [
     accountRequest,
@@ -3160,6 +3165,12 @@ function App() {
         ? "ready"
         : "failed"
       : "loading";
+  const homePageStatus =
+    homeStatus === "ready" &&
+    homeProjects.length > 0 &&
+    homeResult === undefined
+      ? "loading"
+      : homeStatus;
   const atHome =
     browserMode &&
     !explicitFixture &&
@@ -3748,7 +3759,7 @@ function App() {
         request={accountRequest}
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
-        status={homeStatus}
+        status={homePageStatus}
         rosters={rosters}
         own={own}
         ownProjectNames={ownProjectNames}

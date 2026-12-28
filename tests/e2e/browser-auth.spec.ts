@@ -10545,6 +10545,32 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
       /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
     );
 
+    // A pending Home response is a loading state, even with projects loaded.
+    let releaseHome!: () => void;
+    const holdHome = new Promise<void>((resolve) => {
+      releaseHome = resolve;
+    });
+    const homePath = "**/cloud-api/api/home";
+    await b!.route(homePath, async (route) => {
+      await holdHome;
+      await route.continue();
+    });
+    try {
+      const pending = bob.waitForRequest(homePath);
+      await bob.reload();
+      await pending;
+      await expect(
+        bob.getByRole("status").filter({ hasText: "Loading your projects" }),
+      ).toBeVisible();
+      await expect(bob.getByText("Last update unavailable")).toHaveCount(0);
+    } finally {
+      releaseHome();
+      await b!.unroute(homePath);
+    }
+    await expect(row(bob).locator("[data-rnew]")).toContainText(
+      "shell306owner",
+    );
+
     const opened = bob.waitForResponse((response) =>
       response.url().endsWith(`/api/projects/${project.id}/opened`),
     );
