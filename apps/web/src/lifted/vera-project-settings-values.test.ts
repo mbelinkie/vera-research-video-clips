@@ -1190,7 +1190,12 @@ it("973 Administrator manages real members and transfers the actual owner's memb
 
 it("keeps Administrator visibility controls within the shared-project rule", () => {
   const onUi = vi.fn();
-  const base = { selfUserId: "nonmember", veraAdministrator: true, onUi };
+  const base = {
+    selfUserId: "nonmember",
+    veraAdministrator: true,
+    onUi,
+    projectVersion: 1,
+  };
   const personal = projectSettingsValues(
     input({ ...base, projectKind: "personal" }),
   );
