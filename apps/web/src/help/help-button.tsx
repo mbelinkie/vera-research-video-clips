@@ -11,9 +11,11 @@ import { createPortal } from "react-dom";
 import { help, helpText, useHelp } from "./help-state.ts";
 import "./help-entry.css";
 
-const HelpPanel = lazy(() =>
-  import("./help-panel.tsx").then(({ HelpPanel }) => ({ default: HelpPanel })),
-);
+const HelpPanel = import.meta.env.VERA_HELP_ENABLED
+  ? lazy(() =>
+      import("./help-panel.tsx").then(({ HelpPanel }) => ({ default: HelpPanel })),
+    )
+  : null;
 
 /**
  * The header's markup is generated from its approved design, which has no
@@ -112,6 +114,7 @@ function Button({
         slot,
       )}
       {open &&
+        HelpPanel &&
         createPortal(
           <Suspense fallback={null}>
             <HelpPanel />

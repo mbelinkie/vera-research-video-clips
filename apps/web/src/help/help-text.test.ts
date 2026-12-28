@@ -40,7 +40,10 @@ it("builds the app without any help text while the setting is off", () => {
   for (const target of ["hosted", "desktop"] as const)
     expect(
       webConfig(target, "build", false, loadHelp(undefined)).define,
-    ).toEqual({ __VERA_HELP__: "null" });
+    ).toEqual({
+      __VERA_HELP__: "null",
+      "import.meta.env.VERA_HELP_ENABLED": "false",
+    });
 });
 
 it("reads every real help file", () => {

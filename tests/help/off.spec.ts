@@ -6,19 +6,24 @@ import { helpButton, openSources, panel, test } from "./app.ts";
 // The ordinary build: Help is off unless someone sets it.
 test.use({ build: "web" });
 
-const code = (build: string) =>
+const assets = (build: string, ext: ".js" | ".css") =>
   readdirSync(`dist/${build}/assets`)
-    .filter((file) => file.endsWith(".js"))
+    .filter((file) => file.endsWith(ext))
     .map((file) => readFileSync(`dist/${build}/assets/${file}`, "utf8"))
     .join("\n");
 
 test("a build with Help on holds no placeholder, and one with it off no help text", () => {
-  const on = code("web-help");
+  const on = assets("web-help", ".js");
   expect(on).toContain("Sample page: save a clip");
   expect(on).not.toContain("PLACEHOLDER");
-  const off = code("web");
+  const off = assets("web", ".js");
   expect(off).not.toContain("PLACEHOLDER");
   expect(off).not.toContain("Sample page: save a clip");
+});
+
+test("the Help panel ships its styles only when Help is enabled", () => {
+  expect(assets("web-help", ".css")).toContain(".help-panel");
+  expect(assets("web", ".css")).not.toContain(".help-panel");
 });
 
 test("with the setting off, as it is by default, nothing of Help is on any screen", async ({
