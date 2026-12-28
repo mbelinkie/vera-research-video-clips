@@ -82,7 +82,8 @@ async function pdfWorkspaceScenario(
   followup?: "characters" | "rectangles" | "historical" | "restricted",
   viewerCopy = false,
   longReport = false,
-  readerCheck?: "keyboard" | "review" | "cross-page" | "preparing",
+  readerCheck?:
+    "keyboard" | "review" | "cross-page" | "preparing" | "first-hit",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const catalog = new SharedProjectCatalog(
@@ -142,6 +143,17 @@ async function pdfWorkspaceScenario(
                 }
               : {}),
           },
+        });
+        expect(keyword.statusCode, keyword.body).toBe(201);
+      }
+    }
+    if (readerCheck === "first-hit") {
+      for (const label of ["verdict", "section 29"]) {
+        const keyword = await cloud.inject({
+          method: "POST",
+          url: `/api/projects/${research}/keywords`,
+          headers,
+          payload: { label, idempotencyKey: randomUUID() },
         });
         expect(keyword.statusCode, keyword.body).toBe(201);
       }
@@ -357,7 +369,9 @@ async function pdfWorkspaceScenario(
       mimeType: "application/pdf",
       buffer: longReport
         ? longPdfFixture()
-        : readerCheck === "keyboard" || readerCheck === "review"
+        : readerCheck === "keyboard" ||
+            readerCheck === "review" ||
+            readerCheck === "first-hit"
           ? longPdfFixture(4, readerCheck === "review")
           : followup === "restricted"
             ? restrictedPdfFixture()
@@ -373,6 +387,65 @@ async function pdfWorkspaceScenario(
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    if (readerCheck === "first-hit") {
+      // Counted from the retained PDF by the real server: "verdict" is on
+      // page 3 only, and "Section 29" is at the foot of page 1.
+      await expect(page1).toBeVisible();
+      const row = page.locator("[data-srow]", { hasText: "Public record.pdf" });
+      const opened = workspace.getByText("Opened first keyword hit.", {
+        exact: true,
+      });
+      for (const { label, hits, pdfPage, words } of [
+        { label: "verdict", hits: 1, pdfPage: 3, words: "Report page 3" },
+        { label: "section 29", hits: 4, pdfPage: 1, words: "Section 29 " },
+      ]) {
+        await page
+          .getByRole("button", { name: "Back to Sources", exact: true })
+          .click();
+        const clear = page.getByRole("button", { name: "Clear", exact: true });
+        if (await clear.isVisible()) await clear.click();
+        await page
+          .locator(".source-keyword-chip")
+          .filter({ hasText: label })
+          .click({ timeout: 30_000 });
+        await row
+          .getByRole("button", { name: `Open first of ${hits} keyword hits` })
+          .click();
+        await expect(opened).toBeVisible();
+        await expect(
+          workspace
+            .getByRole("group", { name: `PDF page ${pdfPage}`, exact: true })
+            .locator(".pdf-text-layer span", { hasText: words }),
+        ).toBeInViewport();
+      }
+      // Reading on past the hit's page, then finding a word back on it, goes
+      // where the reader asked and not back to the hit.
+      const reader = workspace.getByLabel("PDF page reader", { exact: true });
+      await expect(async () => {
+        await reader.evaluate((el) => el.scrollBy(0, 400));
+        await expect(page1).toHaveCount(0, { timeout: 200 });
+      }).toPass({ timeout: 15_000 });
+      await workspace
+        .getByRole("textbox", { name: "Find in this PDF" })
+        .fill("Report page 1");
+      const top = page1.locator(".pdf-text-layer span", {
+        hasText: "Report page 1",
+      });
+      await expect(top).toBeInViewport();
+      await page.waitForTimeout(500);
+      await expect(top).toBeInViewport();
+      // Opening by title is an ordinary opening.
+      await page
+        .getByRole("button", { name: "Back to Sources", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Public record.pdf", exact: true })
+        .click();
+      await expect(page1).toBeVisible();
+      await expect(opened).toHaveCount(0);
+      expect(quotePosts).toBe(0);
+      return;
+    }
     if (readerCheck === "preparing") {
       const preparing = workspace.getByRole("region", {
         name: "Preparing PDF pages",
@@ -2175,5 +2248,20 @@ test("a PDF shows real page progress, opens without a failed page and tries that
     false,
     false,
     "preparing",
+  );
+});
+
+test("RS-1046 a PDF opens at its first keyword hit, on the right page and words", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "first-hit",
   );
 });

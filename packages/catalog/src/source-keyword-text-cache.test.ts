@@ -17,6 +17,7 @@ import {
   discoverSourceTextInputs,
   publishSourceTextHits,
 } from "./source-keyword-text-cache.ts";
+import { addSourceTopics } from "./topics.ts";
 
 it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses stale results and retries errors", async () => {
   const db = await createSourceKeywordGuardDatabase();
@@ -196,6 +197,16 @@ it("#1046 counts exact retained web, saved-page, PDF and speech text; refuses st
     expect(settled.totals).toEqual([
       { keywordId, label: "Finding", occurrenceCount: 8, sourceCount: 3 },
     ]);
+    // A source keeps its own topics in this list, and the topic filter finds it.
+    await addSourceTopics(db, id, web.id, ["Shade"], new Date().toISOString());
+    const byTopic = await catalog.listSourceKeywordHits(
+      owner,
+      id,
+      SourceKeywordHitsQuerySchema.parse({ topic: "shade" }),
+    );
+    expect(
+      byTopic.rows.map(({ source }) => [source.id, source.topics]),
+    ).toEqual([[web.id, ["Shade"]]]);
     const resolveInput = (
       page: Awaited<ReturnType<typeof read>>,
       sourceId: string,

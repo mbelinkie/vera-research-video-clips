@@ -725,6 +725,7 @@ export function PdfWorkspace({
     )
       return;
     clearTransientSelection();
+    setPdfHit(undefined);
     setJump(undefined);
     setSaved(undefined);
     setSavedStill(undefined);
@@ -873,6 +874,7 @@ export function PdfWorkspace({
       const match = list[position];
       if (!match || pending || activeCapture) return;
       setSearchMode(mode);
+      setPdfHit(undefined);
       clearTransientSelection();
       setSaved(undefined);
       setPage(match.page);
