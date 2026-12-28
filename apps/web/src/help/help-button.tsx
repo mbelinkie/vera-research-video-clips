@@ -11,38 +11,72 @@ import { createPortal } from "react-dom";
 import { help, helpText, useHelp } from "./help-state.ts";
 import "./help-entry.css";
 
-const HelpPanel = lazy(() =>
-  import("./help-panel.tsx").then(({ HelpPanel }) => ({ default: HelpPanel })),
-);
+const HelpPanel = import.meta.env.VERA_HELP_ENABLED
+  ? lazy(() =>
+      import("./help-panel.tsx").then(({ HelpPanel }) => ({
+        default: HelpPanel,
+      })),
+    )
+  : null;
 
 /**
  * The header's markup is generated from its approved design, which has no
- * place for the button. It goes in beside the gear, or New project on
- * Projects. The bug button, once Research has one, goes between them.
+ * place for the button. It goes beside the gear, or beside New project on
+ * Projects. When New project is hidden, use the account menu as the anchor.
  */
 const BESIDE = '[data-popwrap="settings"], [data-newp-btn]';
 
 export function HelpButton({
   header,
+  beside = BESIDE,
 }: {
   header: RefObject<HTMLElement | null>;
+  beside?: string;
 }) {
-  return helpText ? <Button header={header} /> : null;
+  return helpText ? <Button header={header} beside={beside} /> : null;
 }
 
-function Button({ header }: { header: RefObject<HTMLElement | null> }) {
-  const { open } = useHelp();
+function Button({
+  header,
+  beside,
+}: {
+  header: RefObject<HTMLElement | null>;
+  beside: string;
+}) {
+  const { open, panelParent, buttonAnchor } = useHelp();
   const [tipDismissed, setTipDismissed] = useState(false);
   const [slot] = useState(() => {
     const span = document.createElement("span");
     span.className = "help-slot";
     return span;
   });
-  useLayoutEffect(() => {
-    const beside = header.current?.querySelector(BESIDE);
-    if (beside && beside.previousSibling !== slot) beside.before(slot);
+  // Keep the panel mounted when a dialog opens or closes so it keeps the
+  // current article, search and scroll position.
+  const [panelHost] = useState(() => {
+    const host = document.createElement("div");
+    host.dataset.helpHost = "";
+    return host;
   });
-  useLayoutEffect(() => () => slot.remove(), [slot]);
+  useLayoutEffect(() => {
+    (panelParent ?? document.body).append(panelHost);
+  }, [panelParent, panelHost]);
+  useLayoutEffect(() => {
+    if (buttonAnchor) {
+      if (buttonAnchor.nextSibling !== slot) buttonAnchor.after(slot);
+      return;
+    }
+    const anchor =
+      header.current?.querySelector(beside) ??
+      header.current?.querySelector('[data-popwrap="acct"]');
+    if (anchor && anchor.previousSibling !== slot) anchor.before(slot);
+  });
+  useLayoutEffect(
+    () => () => {
+      slot.remove();
+      panelHost.remove();
+    },
+    [slot, panelHost],
+  );
   return (
     <>
       {createPortal(
@@ -81,11 +115,12 @@ function Button({ header }: { header: RefObject<HTMLElement | null> }) {
         slot,
       )}
       {open &&
+        HelpPanel &&
         createPortal(
           <Suspense fallback={null}>
             <HelpPanel />
           </Suspense>,
-          document.body,
+          panelHost,
         )}
     </>
   );

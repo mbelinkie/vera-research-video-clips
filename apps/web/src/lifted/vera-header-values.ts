@@ -28,7 +28,7 @@ export type ResearchTabKey = "sources" | "library";
 
 export type VeraHeaderUi = {
   /** Which header popover is open. */
-  open: "acct" | "settings" | null;
+  open: "acct" | "settings" | "vs" | null;
   /** The Authoring switch's "Coming later" tooltip. */
   naTip: boolean;
   /** The gear's "Project settings" tooltip. */
@@ -60,6 +60,7 @@ export type VeraHeaderInput = {
   home?: { onNew(): void; canStartProjects?: boolean } | undefined;
   /** The gear opens Project settings (only once the app can fill it). */
   settings?: boolean | undefined;
+  viewSettings?: boolean | undefined;
 };
 
 export type VeraHeaderValues = Omit<
@@ -97,7 +98,11 @@ export function headerControlReason(
   authoringGated = false,
 ): string | undefined {
   if (control === "authoring" && authoringGated) return "Not available yet";
-  if (control === "authoring" || control === "view") return "Coming later";
+  if (control === "authoring") return "Coming later";
+  if (control === "view")
+    return mounted
+      ? undefined
+      : "View settings are unavailable in this context.";
   if (mounted) return undefined;
   return control === "gear"
     ? "Project settings are unavailable in this context."
@@ -199,8 +204,15 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
             gearTip: false,
           })
       : undefined,
-    vsExp: "false",
-    vsToggle: undefined,
+    vsExp: ui.open === "vs" ? "true" : "false",
+    vsToggle: input.viewSettings
+      ? () =>
+          setUi({
+            open: ui.open === "vs" ? null : "vs",
+            gearTip: false,
+            naTip: false,
+          })
+      : undefined,
     acctExp: ui.open === "acct" ? "true" : "false",
     acctToggle: () => setUi({ open: ui.open === "acct" ? null : "acct" }),
     acctAria: "Account: " + who.join(", "),

@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import type {
   DesktopApiRequest,
   DesktopApiResponse,
+  SetupSelectionTarget,
+  SetupSnapshot,
 } from "@research-video/contracts";
 import {
   LibraryItemSchema,
@@ -16,11 +18,17 @@ import "../../../apps/web/src/styles.css";
 const fixture = window as unknown as {
   fixtureRequest(request: DesktopApiRequest): Promise<DesktopApiResponse>;
   fixtureCompleted: string[];
+  fixtureChooseSetupTarget(
+    target: SetupSelectionTarget,
+  ): Promise<SetupSnapshot>;
 };
 
 fixture.fixtureCompleted = [];
 Object.defineProperty(window, "researchVideoDesktop", {
   value: {
+    chooseSetupTarget(target: SetupSelectionTarget) {
+      return fixture.fixtureChooseSetupTarget(target);
+    },
     async request(request: DesktopApiRequest) {
       const response = await fixture.fixtureRequest(request);
       fixture.fixtureCompleted.push(request.path);

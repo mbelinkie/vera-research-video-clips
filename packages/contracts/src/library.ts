@@ -144,8 +144,17 @@ export const AudioRoleSchema = z.enum([
   "music",
   "speech",
 ]);
+export const WebPageArticleImageSchema = z.strictObject({
+  url: WebUrlSchema,
+  caption: TextSchema.max(500),
+  after: z.number().int().min(0).max(100_000),
+});
 export const WebPageExtractionSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("ready"), text: ExcerptSchema }),
+  z.strictObject({
+    status: z.literal("ready"),
+    text: ExcerptSchema,
+    images: z.array(WebPageArticleImageSchema).max(8).optional(),
+  }),
   z.strictObject({
     status: z.literal("failed"),
     reason: z.enum([
@@ -159,6 +168,9 @@ export const WebPageExtractionSchema = z.discriminatedUnion("status", [
   }),
 ]);
 export type WebPageExtraction = z.infer<typeof WebPageExtractionSchema>;
+export const RetryWebPageRequestSchema = z.strictObject({
+  expectedVersion: VersionSchema,
+});
 
 export const webPageExtractionMessages = {
   blocked:
@@ -336,6 +348,8 @@ export const LibrarySourceSchema = z
     addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
+    /** Topics on the source itself, independent of logged items. */
+    topics: TopicsSchema.optional(),
     /** Returned only on opted-in list reads; [] means no logged items. */
     loggedCounts: SourceLoggedCountsSchema.optional(),
   })
@@ -959,7 +973,11 @@ const webCapture = {
   top: CapturePicture.optional(),
   passage: CapturePicture.optional(),
 };
-const PageCapture = z.strictObject({ kind: z.literal("page"), ...webCapture });
+const PageCapture = z.strictObject({
+  kind: z.literal("page"),
+  ...webCapture,
+  topics: TopicsSchema.optional(),
+});
 const QuoteCapture = z
   .strictObject({
     kind: z.literal("quote"),
@@ -983,6 +1001,7 @@ const AudioCapture = z.strictObject({
   ...captureAction,
   pageUrl: CaptureUrl,
   title: TitleSchema.optional(),
+  topics: TopicsSchema.optional(),
 });
 export const ExtensionCaptureRequestSchema = z.discriminatedUnion("kind", [
   PageCapture,
@@ -999,12 +1018,14 @@ export type SourceDisposition = z.infer<typeof SourceDispositionSchema>;
 export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("general"),
+    topics: TopicsSchema.optional(),
     reason: TextSchema.trim().max(200).optional(),
     expectedReasonVersion: z.int().nonnegative().optional(),
   }),
   z
     .strictObject({
       kind: z.literal("author-reason"),
+      topics: TopicsSchema.optional(),
       reason: TextSchema.trim().max(200).optional(),
       expectedReasonVersion: z.int().nonnegative().optional(),
     })
@@ -1015,6 +1036,7 @@ export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
     ),
   z.strictObject({
     kind: z.literal("moment"),
+    topics: TopicsSchema.optional(),
     timecodeMs: z.int().nonnegative(),
     note: TextSchema.trim().max(2000).default(""),
   }),
@@ -1067,6 +1089,7 @@ export const YouTubeSourceDetailsSchema = z.strictObject({
       id: IdSchema,
       timecodeMs: z.int().nonnegative(),
       note: TextSchema.min(1).max(2000).nullable(),
+      topics: TopicsSchema.optional(),
       authorId: IdSchema,
       authorName: z.string(),
       createdAt: TimestampSchema,
@@ -1086,6 +1109,7 @@ export const ExtensionDraftSchema = z.discriminatedUnion("kind", [
     title: TitleSchema,
     altText: TextSchema.max(2000).optional(),
     credit: BibliographyFields.credit.shape.value.optional(),
+    topics: TopicsSchema.optional(),
     data: encodedBytes(20 * 1024 * 1024),
     mimeType: StillImageMimeSchema,
   }),

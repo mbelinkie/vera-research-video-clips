@@ -5,6 +5,7 @@ import {
 } from "@research-video/contracts";
 import {
   bulkInputs,
+  BatchRequestOptionsSchema,
   searchReviewStatus,
   searchReviewAddable,
   searchReviewName,
@@ -278,6 +279,7 @@ describe("canonical bulk intake", () => {
       ...options,
       name: "Research batch",
       inputs: [picks[1]],
+      reviewedSourcePolicy: "prefer-existing",
       reviewId: finalReviewId,
     });
   });
@@ -473,7 +475,13 @@ describe("canonical bulk intake", () => {
       request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
     ).toEqual([
       { ...options, inputs: picks },
-      { ...options, inputs: picks, name: "Research batch", reviewId },
+      {
+        ...options,
+        inputs: picks,
+        name: "Research batch",
+        reviewedSourcePolicy: "prefer-existing",
+        reviewId,
+      },
     ]);
     expect(admitted.items[0]).toMatchObject({
       input: picks[0],
@@ -548,13 +556,37 @@ describe("canonical bulk intake", () => {
       "abcdefghijk",
     ]);
   });
-  it.each([undefined, "019fbb95-cd76-7920-93fa-e23ba755ee44"])(
-    "posts exact reviewed options and inputs, with optional review ID %s",
-    async (reviewId) => {
+  const reviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+  it.each([
+    {
+      id: undefined,
+      requested: "prefer-existing",
+      resolved: "prefer-existing",
+    },
+    { id: reviewId, requested: "prefer-existing", resolved: "prefer-existing" },
+    { id: reviewId, requested: undefined, resolved: "prefer-existing" },
+    { id: reviewId, requested: undefined, resolved: "force-generate" },
+  ] as const)(
+    "posts the requested options with policy $requested resolved to $resolved and review ID $id",
+    async ({ id, requested, resolved }) => {
+      const options = BatchRequestOptionsSchema.parse(
+        requested ? { sourcePolicy: requested } : {},
+      );
       const request = vi
         .fn<ResearchRequest>()
-        .mockResolvedValueOnce(Response.json({ ...reviewed, reviewId }))
-        .mockResolvedValueOnce(Response.json(receipt));
+        .mockResolvedValueOnce(
+          Response.json({
+            ...reviewed,
+            reviewId: id,
+            options: { ...options, sourcePolicy: resolved },
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...receipt,
+            batch: { ...receipt.batch, sourcePolicy: resolved },
+          }),
+        );
       const result = await preflightBulkSources(
         request,
         projectId,
@@ -563,6 +595,7 @@ describe("canonical bulk intake", () => {
         signal(),
       );
       expect(request).toHaveBeenCalledTimes(1);
+      expect(result.options.sourcePolicy).toBe(resolved);
       expect(request.mock.calls[0]?.[0]).toBe(
         `/api/projects/${projectId}/videos/preflight`,
       );
@@ -580,7 +613,9 @@ describe("canonical bulk intake", () => {
           result,
           signal(),
         ),
-      ).toMatchObject({ batch: { id: batchId, projectId } });
+      ).toMatchObject({
+        batch: { id: batchId, projectId, sourcePolicy: resolved },
+      });
       expect(request.mock.calls[1]?.[0]).toBe(
         `/api/projects/${projectId}/transcription-batches`,
       );
@@ -588,7 +623,8 @@ describe("canonical bulk intake", () => {
         ...options,
         inputs,
         name: "Research batch",
-        ...(reviewId ? { reviewId } : {}),
+        reviewedSourcePolicy: resolved,
+        ...(id ? { reviewId: id } : {}),
       });
     },
   );
@@ -597,6 +633,7 @@ describe("canonical bulk intake", () => {
     { ...reviewed, items: [] },
     { ...reviewed, items: [{ ...reviewed.items[0]!, input: "lmnopqrstuv" }] },
     { ...reviewed, options: { ...options, priority: "high" } },
+    { ...reviewed, options: { ...options, sourcePolicy: "force-generate" } },
   ])("refuses mismatched preflight receipt %#", async (payload) => {
     const request = vi
       .fn<ResearchRequest>()
@@ -948,7 +985,7 @@ describe("canonical bulk intake", () => {
 
 describe("ordinary single-link admission", () => {
   const url = "https://www.youtube.com/watch?v=abcdefghijk";
-  const directOptions = BatchOptionsSchema.parse({
+  const directOptions = BatchRequestOptionsSchema.parse({
     transcriptionExecutionPolicy: {
       schemaVersion: 1,
       execution: "local",
@@ -968,30 +1005,36 @@ describe("ordinary single-link admission", () => {
       },
     ],
   };
-  it("posts exactly once without client preflight or review ID", async () => {
-    const request = vi
-      .fn<ResearchRequest>()
-      .mockResolvedValue(Response.json(directReceipt));
-    await expect(
-      submitOrdinaryYouTube(
-        request,
-        projectId,
-        "abcdefghijk",
-        directOptions,
-        signal(),
-      ),
-    ).resolves.toMatchObject({ batch: { id: batchId } });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]?.[0]).toBe(
-      `/api/projects/${projectId}/transcription-batches`,
-    );
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
-      ...directOptions,
-      name: "Immediate review",
-      inputs: [url],
-      directAdd: true,
-    });
-  });
+  it.each(["prefer-existing", "force-generate"] as const)(
+    "posts exactly once without a policy or preflight and accepts %s",
+    async (sourcePolicy) => {
+      const request = vi.fn<ResearchRequest>().mockResolvedValue(
+        Response.json({
+          ...directReceipt,
+          batch: { ...directReceipt.batch, sourcePolicy },
+        }),
+      );
+      await expect(
+        submitOrdinaryYouTube(
+          request,
+          projectId,
+          "abcdefghijk",
+          directOptions,
+          signal(),
+        ),
+      ).resolves.toMatchObject({ batch: { id: batchId, sourcePolicy } });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toBe(
+        `/api/projects/${projectId}/transcription-batches`,
+      );
+      expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+        ...directOptions,
+        name: "Immediate review",
+        inputs: [url],
+        directAdd: true,
+      });
+    },
+  );
   it.each([
     [422, "direct_youtube_metadata_unavailable", true],
     [422, "metadata_lookup_failed", false],

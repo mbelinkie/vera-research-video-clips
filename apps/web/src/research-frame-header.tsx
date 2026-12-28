@@ -62,7 +62,11 @@ const HEADER_CONTROLS =
 const BEFORE_SWITCHER = "[data-vera-home]";
 const AFTER_SWITCHER = '[data-mode="research"]';
 /** Each popover's button, where focus returns when it closes. */
-const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
+const POPOVER_BUTTON = {
+  acct: "[data-acct-btn]",
+  settings: "[data-gear]",
+  vs: "[data-vs-btn]",
+};
 
 /** The account menu's keys: arrows wrap; Home and End go to the ends. */
 function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
@@ -106,11 +110,13 @@ export type ResearchFrameHeaderProps = Readonly<{
         newProjectUnavailableReason?: string | undefined;
       }
     | undefined;
+  hideHelp?: boolean;
   /**
    * Project settings for the gear. Without it the gear is not wired yet. The
    * server lets all project members read a scoped roster.
    */
   settings?: ProjectSettingsSource | undefined;
+  viewSettings?: { size: number; onSize(size: number): void } | undefined;
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
@@ -118,6 +124,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
+  const [nativeAccountOpen, setNativeAccountOpen] = useState(false);
   const projectControl = useRef<HTMLDivElement>(null);
   const hasProjectSwitcher = Boolean(props.projectSwitcher && !props.home);
   // The approved switcher uses the existing title as its visible label. Keep
@@ -200,14 +207,20 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     newProject: boolean;
   }>();
   useHelpScreen(
-    props.home
-      ? "projects"
-      : props.tab === "library"
-        ? "library"
-        : props.tab && "sources",
+    props.hideHelp
+      ? undefined
+      : props.home
+        ? "projects"
+        : props.tab === "library"
+          ? "library"
+          : props.tab && "sources",
     0,
   );
-  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
+  useHelpScreen(nativeAccountOpen ? "your-settings" : undefined, 3, {
+    ref: nativeAccountDialog,
+    after: ".section-heading > h2",
+    containPanel: true,
+  });
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
@@ -241,6 +254,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const openNativeAccount = () => {
     setUiState((current) => ({ ...current, open: null }));
     nativeAccountDialog.current?.showModal();
+    setNativeAccountOpen(true);
   };
 
   const closeSettings = () => {
@@ -264,6 +278,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // Opening the account menu focuses its first item, as the design's toggle
   // does.
   useEffect(() => {
+    if (ui.open === "vs") {
+      root.current?.querySelector<HTMLElement>("[data-textsize]")?.focus();
+      return;
+    }
     if (ui.open !== "acct") return;
     root.current
       ?.querySelector<HTMLElement>('[data-pop="acct"] [role="menuitem"]')
@@ -288,7 +306,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     return control.matches('[data-mode="authoring"]')
       ? headerControlReason("authoring", false, props.authoringGated)
       : control.matches("[data-vs-btn]")
-        ? headerControlReason("view", false)
+        ? headerControlReason("view", !!props.viewSettings)
         : control.matches("[data-gear]")
           ? headerControlReason("gear", !!props.settings)
           : headerControlReason("home", !!props.onGoHome || !!props.home);
@@ -357,6 +375,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     ui,
     onUi: setUi,
     settings: Boolean(props.settings),
+    viewSettings: Boolean(props.viewSettings),
   });
   return (
     <div
@@ -411,7 +430,45 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             />
           ) : null
         }
-        viewSettingsPanel={null}
+        viewSettingsPanel={
+          ui.open === "vs" && props.viewSettings ? (
+            <div
+              id="tl-view"
+              role="dialog"
+              aria-label="View settings"
+              data-pop="vs"
+              className="research-view-settings"
+            >
+              <span>Only changes your view. Others don’t see it.</span>
+              <label>
+                <strong>
+                  Text size <output>{props.viewSettings.size}%</output>
+                </strong>
+                <input
+                  type="range"
+                  data-textsize="1"
+                  min={80}
+                  max={150}
+                  step={5}
+                  value={props.viewSettings.size}
+                  aria-label="Text size, percent of default"
+                  onChange={(event) =>
+                    props.viewSettings?.onSize(
+                      Number(event.currentTarget.value),
+                    )
+                  }
+                  onDoubleClick={() => props.viewSettings?.onSize(100)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Tab") {
+                      event.preventDefault();
+                    }
+                  }}
+                />
+                <span>Sources, Library and capture. Double-click resets.</span>
+              </label>
+            </div>
+          ) : null
+        }
         accountMenu={
           ui.open === "acct" ? (
             props.nativeAccount || props.discordSettings ? (
@@ -492,7 +549,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
-      <HelpButton header={root} />
+      {!props.hideHelp && <HelpButton header={root} />}
       {props.discordSettings &&
         accountSettingsScope === props.discordSettings.scopeKey && (
           <Suspense fallback={null}>
@@ -500,6 +557,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
               key={accountSettingsScope}
               source={props.discordSettings}
               name={props.account.name}
+              hideHelp={props.hideHelp === true}
               onClose={() => {
                 setAccountSettingsScope(undefined);
                 requestAnimationFrame(() =>
@@ -516,9 +574,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ref={nativeAccountDialog}
           aria-label="Account and local setup"
           className="research-project-access-dialog native-frame-account-dialog"
-          onClose={() =>
-            root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus()
-          }
+          onClose={() => {
+            setNativeAccountOpen(false);
+            root.current
+              ?.querySelector<HTMLElement>("[data-acct-btn]")
+              ?.focus();
+          }}
         >
           <div className="section-heading">
             <h2>Account and local setup</h2>

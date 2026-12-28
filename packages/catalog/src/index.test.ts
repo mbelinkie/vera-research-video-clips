@@ -14154,6 +14154,97 @@ describe("registered local export workers", () => {
 });
 
 describe("logged export delivery", () => {
+  it("dispatches Desktop Library exports only to their requesting worker and shares web exports", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-20T12:00:00.000Z"),
+    );
+    const owner = fixtureActor("target-worker-owner");
+    const collaborator = fixtureActor("target-worker-collaborator");
+    await catalog.registerUser(owner, "Requesting owner");
+    await catalog.registerUser(collaborator, "Export collaborator");
+    const advertisement = currentExportWorkerAdvertisement({
+      ffmpegVersion: "8.1.2",
+      encoders: ["libx264", "mov_text"],
+      muxers: ["mp4"],
+      filters: ["scale", "fps"],
+    });
+    const register = async (actor: typeof owner) => {
+      const workerId = randomUUID();
+      await catalog.registerExportWorker(actor, {
+        workerId,
+        epoch: 1,
+        ...advertisement,
+      });
+      return { workerId, workerEpoch: 1 };
+    };
+    const desktop = await register(owner);
+    const otherDesktop = await register(owner);
+    const collaboratorDesktop = await register(collaborator);
+    const { projectId, clipId, request } = await createLoggedExportFixture(
+      catalog,
+      owner,
+      "bound",
+      "h264",
+      "confirmed_english",
+      { targetWorkerId: desktop.workerId },
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      collaborator.userId,
+      "researcher",
+    );
+    await expect(
+      catalog.claimLoggedExportDelivery(collaborator, collaboratorDesktop),
+    ).resolves.toEqual({});
+    await expect(
+      catalog.claimLoggedExportDelivery(owner, otherDesktop),
+    ).resolves.toEqual({});
+    await expect(
+      createLoggedExportFromClip(
+        catalog,
+        owner,
+        projectId,
+        clipId,
+        "foreign-worker",
+        "h264",
+        "confirmed_english",
+        "clip_library",
+        collaboratorDesktop.workerId,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.claimLoggedExportDelivery(owner, desktop),
+    ).resolves.toMatchObject({
+      delivery: { request: { id: request.id } },
+    });
+
+    const web = await createLoggedExportFixture(
+      catalog,
+      owner,
+      "shared-web",
+      "h264",
+      "confirmed_english",
+      {},
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      web.projectId,
+      collaborator.userId,
+      "researcher",
+    );
+    await expect(
+      catalog.claimLoggedExportDelivery(collaborator, collaboratorDesktop),
+    ).resolves.toMatchObject({
+      delivery: { request: { id: web.request.id } },
+    });
+  });
+
   it("does not reserve or replay legacy queued work without exact source rights", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -17813,6 +17904,7 @@ async function createLoggedExportFixture(
   idempotencyKey: string,
   family: "h264" | "hevc" = "h264",
   sourceLanguageClass: "confirmed_english" | "foreign" = "confirmed_english",
+  library?: { targetWorkerId?: string },
 ) {
   const project = await catalog.createProject(actor, {
     name: `Delivery ${idempotencyKey}`,
@@ -17870,6 +17962,8 @@ async function createLoggedExportFixture(
     idempotencyKey,
     family,
     sourceLanguageClass,
+    library ? "clip_library" : undefined,
+    library?.targetWorkerId,
   );
   return { projectId: project.id, clipId: clip.id, request };
 }
@@ -17886,6 +17980,7 @@ async function createLoggedExportFromClip(
     | "selection_action"
     | "clip_library"
     | "authoring_build" = "selection_action",
+  targetWorkerId?: string,
 ) {
   const overrides =
     family === "hevc"
@@ -17911,6 +18006,7 @@ async function createLoggedExportFromClip(
   return catalog.createClipExport(actor, projectId, clipId, {
     idempotencyKey,
     requestOrigin,
+    targetWorkerId,
     sourceLanguageClass,
     ...(subtitleTracks ? { subtitleTracks } : {}),
     sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),

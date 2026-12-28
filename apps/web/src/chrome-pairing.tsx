@@ -54,7 +54,10 @@ export function ChromePairing() {
           : {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ requestId: requestId.data, code }),
+              body: JSON.stringify({
+                requestId: requestId.data,
+                code: code.replace(/ /g, ""),
+              }),
             },
         current,
       );
@@ -79,9 +82,7 @@ export function ChromePairing() {
   if (window.top !== window.self) return null;
   return (
     <main className="chrome-pair">
-      <h1>
-        {manage ? "Disconnect Chrome extensions" : "Connect Chrome to VERA"}
-      </h1>
+      <h1>{manage ? "Disconnect Chrome extensions" : "Connect Chrome"}</h1>
       {!done && (
         <>
           {session ? (
@@ -102,13 +103,13 @@ export function ChromePairing() {
                     can edit for 30 days.
                   </p>
                   <label>
-                    Connection code
+                    Code from Chrome
                     <input
                       required
                       autoFocus
                       inputMode="numeric"
-                      pattern="[0-9]{8}"
-                      maxLength={8}
+                      pattern="[0-9]{4} ?[0-9]{4}"
+                      maxLength={9}
                       autoComplete="off"
                       value={code}
                       onChange={(e) => setCode(e.target.value)}
@@ -118,10 +119,12 @@ export function ChromePairing() {
               )}
               <button
                 disabled={
-                  busy || (!manage && (!requestId.success || code.length !== 8))
+                  busy ||
+                  (!manage &&
+                    (!requestId.success || !/^\d{4} ?\d{4}$/u.test(code)))
                 }
               >
-                {manage ? "Disconnect all extensions" : "Connect extension"}
+                {manage ? "Disconnect all extensions" : "Connect"}
               </button>
             </form>
           ) : (

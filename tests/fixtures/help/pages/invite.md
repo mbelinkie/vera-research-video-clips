@@ -4,7 +4,7 @@ summary: Test words for Project settings
 status: approved
 kind: page
 order: 6
-screens: settings 1, sources-empty 3
+screens: settings-members 2, sources-empty 3
 related: projects
 search: member role
 ---

@@ -26,6 +26,8 @@ import {
   type WriteLimits,
 } from "./usage-limits.ts";
 
+export const libraryImportRoute = "/api/projects/:projectId/library/imports";
+
 const changes = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export class UsageLimitError extends Error {
@@ -88,6 +90,7 @@ type Charge = {
   /** Body bytes already charged that stored bytes may still use. */
   credit: number;
   refusal?: UsageLimitError;
+  deferredImport?: boolean;
 };
 
 export class UsageControl {
@@ -96,6 +99,7 @@ export class UsageControl {
   private readonly counts: Record<"person" | "project", RollingLimit>;
   private readonly bytes: Record<"person" | "project", RollingLimit>;
   private readonly typing: RollingLimit;
+  private readonly importLookups: RollingLimit;
 
   /** A person's key is the account's `externalSubject`: the one name for them
    * that the front door knows before it asks the database anything (#890). */
@@ -109,6 +113,11 @@ export class UsageControl {
     });
     this.counts = pair(limits.count);
     this.bytes = pair(limits.bytes);
+    this.importLookups = new RollingLimit(
+      limits.count.perPerson,
+      limits.count.windowMs,
+      now,
+    );
     const { perPerson, windowMs } = limits.typing;
     this.typing = new RollingLimit(perPerson, windowMs, now);
   }
@@ -161,14 +170,30 @@ export class UsageControl {
   /** Admits one change. `project` must already be proven writable. */
   admit(
     request: FastifyRequest,
-    input: { person: string; project?: string | undefined; bytes?: number },
+    input: {
+      person: string;
+      project?: string | undefined;
+      bytes?: number;
+      deferredImport?: boolean;
+    },
   ) {
+    const { person, project, deferredImport = false } = input;
     const bytes = input.bytes ?? 0;
     const scopes: (readonly ["person" | "project", string])[] = [
-      ["person", input.person],
-      ...(input.project ? [["project", input.project] as const] : []),
+      ["person", person],
+      ...(project ? [["project", project] as const] : []),
     ];
-    for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
+    if (deferredImport) {
+      const wait = this.importLookups.waitMs(person);
+      if (wait > 0)
+        throw new UsageLimitError(
+          "library_import_lookup_limit",
+          `Too many Library copy requests. Try again in ${describeWait(wait)}.`,
+          Math.ceil(wait / 1000),
+        );
+    } else {
+      for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
+    }
     this.enter(
       request,
       scopes.filter(
@@ -176,16 +201,19 @@ export class UsageControl {
           scope !== "person" || requestPersonPlace(request) !== key,
       ),
     );
-    for (const [scope, key] of scopes) {
-      this.counts[scope].add(key);
-      this.bytes[scope].add(key, bytes);
-    }
+    if (deferredImport) this.importLookups.add(person);
+    else
+      for (const [scope, key] of scopes) {
+        this.counts[scope].add(key);
+        this.bytes[scope].add(key, bytes);
+      }
     this.charges.set(request, {
-      person: input.person,
-      ...(input.project ? { project: input.project } : {}),
-      writes: 1,
+      person,
+      ...(project ? { project } : {}),
+      writes: deferredImport ? 0 : 1,
       bodyBytes: bytes,
-      credit: bytes,
+      credit: deferredImport ? 0 : bytes,
+      deferredImport,
     });
   }
 
@@ -292,9 +320,29 @@ export class UsageControl {
   receivedBody(request: FastifyRequest, bytes: number) {
     const charge = this.charges.get(request);
     if (!charge) return;
+    if (charge.deferredImport) {
+      charge.bodyBytes += bytes;
+      return;
+    }
     this.addBytes(charge, bytes);
     charge.bodyBytes += bytes;
     charge.credit += bytes;
+  }
+
+  /** Charges new copies after receipt lookup, then any dependent capture rows. */
+  chargeLibraryImport(request: FastifyRequest, records: number) {
+    const charge = this.charges.get(request);
+    if (!charge) return;
+    const bytes = charge.deferredImport ? charge.bodyBytes : 0;
+    this.check("person", charge.person, records, bytes);
+    if (charge.project) this.check("project", charge.project, records, bytes);
+    this.counts.person.add(charge.person, records);
+    this.bytes.person.add(charge.person, bytes);
+    if (charge.project) {
+      this.counts.project.add(charge.project, records);
+      this.bytes.project.add(charge.project, bytes);
+    }
+    charge.deferredImport = false;
   }
 
   /** Runs a handler so that everything it stores is charged to its request. */
@@ -477,6 +525,7 @@ export function installUsageLimits(
       person: actor.externalSubject,
       project,
       bytes: declaredBytes(request) ?? 0,
+      deferredImport: route === libraryImportRoute,
     });
   });
   const counted = new WeakMap<FastifyRequest, { bytes: number }>();
