@@ -189,6 +189,7 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  TranscriptWorkspaceResponseSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -452,6 +453,20 @@ export async function authenticateDevBearer(
     );
   }
   return { userId: match[1], externalSubject: match[2] };
+}
+
+/** Encodes the legacy media identity in the transcript workspace wire format. */
+export function transcriptWorkspaceResponse(
+  providerMediaId: string,
+  workspace: Omit<
+    z.input<typeof TranscriptWorkspaceResponseSchema>,
+    "youtubeVideoId"
+  >,
+) {
+  return TranscriptWorkspaceResponseSchema.parse({
+    ...workspace,
+    youtubeVideoId: providerMediaId,
+  });
 }
 
 export function createCloudApi(

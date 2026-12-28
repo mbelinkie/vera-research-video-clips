@@ -6,8 +6,8 @@ import {
 } from "@research-video/catalog";
 import type { AppConfig } from "@research-video/config";
 import {
+  clipExportProviderMediaId,
   languagesEquivalent,
-  TranscriptWorkspaceResponseSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import type { CloudDatabase } from "@research-video/db-cloud";
@@ -23,7 +23,11 @@ import {
   type ClipCutterDependencies,
 } from "../../local-agent/src/clip-cutter.ts";
 import { ClipSourceDisabledError } from "../../local-agent/src/clip-cut-runtime.ts";
-import { createCloudApi, type CloudApiDependencies } from "./app.ts";
+import {
+  createCloudApi,
+  transcriptWorkspaceResponse,
+  type CloudApiDependencies,
+} from "./app.ts";
 
 const credentialPath = "/internal/authoring/v1/credential";
 const project = "/api/projects/:projectId";
@@ -107,17 +111,17 @@ async function activeTracks(
   videoId: string,
 ) {
   const bundle = await catalog.getActiveTranscript(actor, projectId, videoId);
-  const youtubeVideoId = bundle.manifest.videoId;
+  const providerMediaId = bundle.manifest.videoId;
   const tracks = await catalog.readPublishedClipEvidenceTracks(
     actor,
     projectId,
-    youtubeVideoId,
+    providerMediaId,
   );
   if (bundle.transcriptVersionId !== tracks.transcriptVersionId)
     throw new CatalogConflictError(
       "The active transcript changed during the read.",
     );
-  return { bundle, youtubeVideoId, tracks };
+  return { bundle, providerMediaId, tracks };
 }
 
 export function createAuthoringResearchApi({
@@ -280,18 +284,17 @@ export function createAuthoringResearchApi({
       bearer(request.headers.authorization),
       projectId,
     );
-    const { bundle, youtubeVideoId, tracks } = await activeTracks(
+    const { bundle, providerMediaId, tracks } = await activeTracks(
       catalog,
       actor,
       projectId,
       videoId,
     );
     return reply.send(
-      TranscriptWorkspaceResponseSchema.parse({
+      transcriptWorkspaceResponse(providerMediaId, {
         schemaVersion: 1,
         projectId,
         catalogVideoId: videoId,
-        youtubeVideoId,
         transcriptVersionId: tracks.transcriptVersionId,
         source: "shared-store",
         catalogState: "active_verified",
@@ -346,14 +349,14 @@ export function createAuthoringResearchApi({
           },
           transcripts: {
             async getVerifiedTracks({ clip, sourceLanguageClass }) {
-              const { bundle, youtubeVideoId, tracks } = await activeTracks(
+              const { bundle, providerMediaId, tracks } = await activeTracks(
                 catalog,
                 actor,
                 projectId,
                 clip.catalogVideoId,
               );
               if (
-                youtubeVideoId !== clip.video.youtubeVideoId ||
+                providerMediaId !== clipExportProviderMediaId(clip.video) ||
                 bundle.manifest.version !== clip.selection.transcriptVersion ||
                 (clip.video.sourceLanguage &&
                   bundle.manifest.sourceLanguage.toLowerCase() !==
