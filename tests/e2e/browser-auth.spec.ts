@@ -6369,6 +6369,13 @@ for (const view of ["Sources", "Library"] as const) {
         libraryPageSize,
       );
 
+      // The fixture writes directly to the API while the empty project is
+      // already mounted. Start with a fresh read of the completed fixture
+      // instead of depending on the background polling phase. The separate
+      // instrumented reload below still measures every read of the full page.
+      await page.reload();
+      await openProjectInUi(page, p.id);
+
       const sources = view === "Sources";
       if (!sources)
         await page
@@ -6427,14 +6434,24 @@ for (const view of ["Sources", "Library"] as const) {
       await expect(rows).toHaveCount(libraryPageSize);
       await page.waitForLoadState("networkidle");
 
-      const { pending, peak, reads } = await page.evaluate(
-        () =>
-          (
-            window as typeof window & {
-              researchReadMeasurement: ResearchReadMeasurement;
-            }
-          ).researchReadMeasurement,
-      );
+      // networkidle is a browser lifecycle signal, not a receipt for every
+      // measured fetch. Snapshot the same completed batch that proves zero
+      // pending reads, so a later background poll cannot race the assertion.
+      let settledMeasurement: ResearchReadMeasurement | undefined;
+      await expect
+        .poll(async () => {
+          settledMeasurement = await page.evaluate(
+            () =>
+              (
+                window as typeof window & {
+                  researchReadMeasurement: ResearchReadMeasurement;
+                }
+              ).researchReadMeasurement,
+          );
+          return settledMeasurement.pending;
+        })
+        .toBe(0);
+      const { pending, peak, reads } = settledMeasurement!;
       const urls = reads.map(({ url }) => new URL(url));
       const rowReads = new Set(
         urls.flatMap(({ pathname, searchParams }) => {
