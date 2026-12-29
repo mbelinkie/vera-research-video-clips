@@ -10,6 +10,10 @@ import "./youtube-comment-card.css";
 type Request = (path: string, init?: RequestInit) => Promise<unknown>;
 const endpoint = "/api/session/youtube-comments";
 const HOUR = 3600000;
+/** The server checks a video hourly, so asking more often finds nothing new. */
+const CLAIM_EVERY = 5 * 60000;
+/** Leaves a page's own reads alone while it opens. */
+const FIRST_CLAIM_AFTER = 10000;
 export function commentIsFresh(card: YouTubeCommentCard, now: number) {
   const age = now - Date.parse(card.comment.publishedAt);
   return age >= 0 && age < HOUR;
@@ -180,6 +184,32 @@ export function CommentCard({
   );
 }
 
+function CommentSetting({
+  enabled,
+  busy,
+  read,
+  onChange,
+}: {
+  enabled: boolean | undefined;
+  busy: boolean;
+  read(): Promise<void>;
+  onChange(next: boolean): void;
+}) {
+  useEffect(() => void read(), [read]);
+  return (
+    <label className="yt-comment-setting">
+      YouTube comments{" "}
+      <input
+        type="checkbox"
+        role="switch"
+        checked={enabled ?? true}
+        disabled={enabled === undefined || busy}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+    </label>
+  );
+}
+
 // One account-scoped controller, mounted at the app root (not per project).
 export function useYouTubeComments(
   userId: string | undefined,
@@ -189,6 +219,8 @@ export function useYouTubeComments(
   currentRequest.current = request;
   const activeUser = useRef(userId);
   activeUser.current = userId;
+  // Known once Your settings has read or changed it. Until then the server
+  // alone decides, so opening a page costs no extra read.
   const [state, setState] = useState<{ userId: string; enabled: boolean }>();
   const [shown, setShown] = useState<{
     userId: string;
@@ -232,35 +264,19 @@ export function useYouTubeComments(
     setGuidance(undefined);
     setBusy(false);
     lastKey.current = 0;
-    lastAttempt.current = 0;
+    lastAttempt.current = Date.now() - CLAIM_EVERY + FIRST_CLAIM_AFTER;
     if (!userId) return;
-    let active = true;
-    const refresh = async () => {
-      try {
-        const value = YouTubeCommentPreferencesSchema.parse(
-          await currentRequest.current(endpoint),
-        );
-        if (active && activeUser.current === userId)
-          setState({ userId, enabled: value.enabled });
-      } catch {
-        /* silently unavailable */
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 30000);
     const key = () => {
       lastKey.current = Date.now();
     };
     document.addEventListener("keydown", key, true);
     return () => {
-      active = false;
-      window.clearInterval(timer);
       window.clearTimeout(guideTimer.current);
       document.removeEventListener("keydown", key, true);
     };
   }, [userId]);
   useEffect(() => {
-    if (!userId || !enabled) {
+    if (!userId || enabled === false) {
       setPending(undefined);
       setShown(undefined);
       return;
@@ -315,7 +331,7 @@ export function useYouTubeComments(
         showGuidance ||
         waiting ||
         inFlight.current ||
-        now - lastAttempt.current < 30000
+        now - lastAttempt.current < CLAIM_EVERY
       )
         return;
       lastAttempt.current = now;
@@ -345,6 +361,19 @@ export function useYouTubeComments(
       window.clearInterval(timer);
     };
   }, [userId, enabled, pending, visible, showGuidance]);
+  const readSetting = useRef(async () => {
+    if (!activeUser.current) return;
+    const reader = activeUser.current;
+    try {
+      const value = YouTubeCommentPreferencesSchema.parse(
+        await currentRequest.current(endpoint),
+      );
+      if (activeUser.current === reader)
+        setState({ userId: reader, enabled: value.enabled });
+    } catch {
+      /* the switch stays disabled */
+    }
+  }).current;
   const update = async (next: boolean) => {
     if (!userId || busy) return;
     setBusy(true);
@@ -372,19 +401,16 @@ export function useYouTubeComments(
   };
   return {
     settings: userId ? (
-      <label className="yt-comment-setting">
-        YouTube comments{" "}
-        <input
-          type="checkbox"
-          role="switch"
-          checked={enabled ?? true}
-          disabled={enabled === undefined || busy}
-          onChange={(event) => void update(event.target.checked)}
-        />
-      </label>
+      <CommentSetting
+        key={userId}
+        enabled={enabled}
+        busy={busy}
+        read={readSetting}
+        onChange={(next) => void update(next)}
+      />
     ) : null,
     overlay:
-      userId && enabled ? (
+      userId && enabled !== false ? (
         <>
           {visible && (
             <CommentCard

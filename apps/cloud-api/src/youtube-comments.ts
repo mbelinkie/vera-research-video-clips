@@ -82,6 +82,11 @@ export class YouTubeComments {
     private readonly clock = () => new Date(),
   ) {}
 
+  /** Without a YouTube key nothing is ever checked, so nothing is offered. */
+  get available() {
+    return this.reader !== undefined;
+  }
+
   async preference(userId: string) {
     const { rows } = await this.db.query<{ enabled: boolean }>(
       "SELECT enabled FROM youtube_comment_preferences WHERE user_id=$1",

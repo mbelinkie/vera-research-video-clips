@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { act, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { YouTubeCommentCard } from "@research-video/contracts";
 import {
@@ -6,7 +7,10 @@ import {
   commentIsFresh,
   CommentCard,
   moreCommentsLabel,
+  useYouTubeComments,
 } from "./youtube-comment-card.tsx";
+
+import { renderPanel } from "./test-support/render-panel.ts";
 
 const now = Date.parse("2026-12-25T12:00:00Z");
 const card: YouTubeCommentCard = {
@@ -52,5 +56,126 @@ describe("YouTube comment card", () => {
         <CommentCard card={{ ...card, more: 0 }} close={() => {}} />,
       ),
     ).not.toContain("in the past hour");
+  });
+});
+
+describe("YouTube comments controller", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  function Host({
+    request,
+    settingsOpen = false,
+    userId = "alex",
+  }: {
+    request: (path: string, init?: RequestInit) => Promise<unknown>;
+    settingsOpen?: boolean;
+    userId?: string | undefined;
+  }): ReactNode {
+    const comments = useYouTubeComments(userId, request);
+    return (
+      <>
+        {comments.overlay}
+        {settingsOpen && comments.settings}
+      </>
+    );
+  }
+  const endpoint = "/api/session/youtube-comments";
+  function server(enabled = true) {
+    const calls: string[] = [];
+    const request = async (path: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${path.slice(endpoint.length)}`);
+      if (init?.method === "PATCH") {
+        enabled = JSON.parse(String(init.body)).enabled;
+        return { enabled };
+      }
+      if (!init?.method) return { enabled };
+      return { card: enabled ? card : null };
+    };
+    return { calls, request };
+  }
+  async function open(element: ReactNode) {
+    vi.useFakeTimers({ now });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    return renderPanel(element);
+  }
+  // One second at a time, as React renders between the controller's ticks.
+  const wait = async (ms: number) => {
+    for (let left = ms; left >= 0; left -= 1000)
+      await act(
+        async () =>
+          void (await vi.advanceTimersByTimeAsync(Math.min(left, 1000))),
+      );
+  };
+
+  it("adds no read to a page that is opening, then asks once and shows the card", async () => {
+    const { calls, request } = server();
+    const panel = await open(<Host request={request} />);
+    try {
+      await wait(9000);
+      expect(calls).toEqual([]);
+      await wait(4000);
+      expect(calls).toEqual(["POST /claim", "POST /present"]);
+      expect(panel.find(".yt-comment-title").textContent).toContain(
+        "Long title",
+      );
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("asks again only every five minutes", async () => {
+    const { calls, request } = server(false);
+    const panel = await open(<Host request={request} />);
+    try {
+      await wait(12000);
+      expect(calls).toEqual(["POST /claim"]);
+      await wait(4 * 60000);
+      expect(calls).toHaveLength(1);
+      await wait(60000);
+      expect(calls).toEqual(["POST /claim", "POST /claim"]);
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("reads the switch only when Your settings opens, and turning it off stops asking", async () => {
+    const { calls, request } = server();
+    const panel = await open(<Host request={request} settingsOpen />);
+    try {
+      await wait(0);
+      expect(calls).toEqual(["GET "]);
+      const box = panel.find<HTMLInputElement>('input[role="switch"]');
+      expect(box.disabled).toBe(false);
+      await act(async () => {
+        box.checked = false;
+        panel.click(box);
+      });
+      expect(calls).toEqual(["GET ", "PATCH "]);
+      await wait(20 * 60000);
+      expect(calls).toHaveLength(2);
+      expect(panel.host.querySelector(".yt-comment-card")).toBeNull();
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("does nothing where VERA doesn't check comments", async () => {
+    const { calls, request } = server();
+    const panel = await open(<Host request={request} userId="" settingsOpen />);
+    try {
+      await wait(20 * 60000);
+      expect(calls).toEqual([]);
+      expect(panel.host.textContent).toBe("");
+    } finally {
+      await panel.unmount();
+    }
   });
 });

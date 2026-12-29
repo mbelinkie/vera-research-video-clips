@@ -583,8 +583,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 <button
                   type="button"
                   role="menuitem"
-                  data-acct-signout="1"
                   disabled={props.signOutBusy}
+                  data-acct-signout="1"
                   onClick={() => {
                     setUi({ open: null });
                     props.onSignOut();
@@ -665,7 +665,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             </button>
           </div>
           {props.nativeAccount?.content}
-          {!props.discordSettings && props.personalSettings}
+          {/* Mounted only while open: it reads the saved choice then. */}
+          {!props.discordSettings &&
+            nativeAccountOpen &&
+            props.personalSettings}
         </dialog>
       )}
       {hasProjectSwitcher && props.projectSwitcher && (

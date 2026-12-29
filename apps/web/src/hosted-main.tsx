@@ -1213,7 +1213,10 @@ function App() {
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
   const youtubeComments = useYouTubeComments(
-    browserMode && session?.authenticated && session.registered
+    browserMode &&
+      session?.authenticated &&
+      session.registered &&
+      session.youtubeComments
       ? sessionUserId
       : undefined,
     // A failed optional notification read must not take the signed-in

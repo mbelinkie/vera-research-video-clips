@@ -16,7 +16,6 @@ import {
   SourceDiscussionPageSchema,
   TranscriptionBatchListResponseSchema,
   ReviewInboxResponseSchema,
-  YouTubeCommentPreferencesSchema,
 } from "@research-video/contracts";
 import {
   buildLargeProject,
@@ -43,16 +42,6 @@ function json(path: string): unknown {
   return result.json;
 }
 describe("offline production fixture route model", () => {
-  it("serves an opted-out comment preference without allowing writes or other scopes", () => {
-    const path = "/cloud-api/api/session/youtube-comments";
-    expect(YouTubeCommentPreferencesSchema.parse(json(path))).toEqual({
-      enabled: false,
-    });
-    expect(get(path + "?user=other").kind).toBe("blocked");
-    expect(get(path + "/claim").kind).toBe("blocked");
-    expect(route({ url: origin + path, method: "PATCH" }).kind).toBe("blocked");
-  });
-
   it("serves the production signed-in project, roster and whole-project totals", () => {
     expect(
       BrowserSessionSchema.parse(json("/cloud-api/api/session")),

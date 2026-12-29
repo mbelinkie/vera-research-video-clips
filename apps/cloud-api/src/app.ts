@@ -649,6 +649,7 @@ export function createCloudApi(
     dependencies.plannedDowntime,
     authoringGated,
     researchSessions && signOut,
+    dependencies.youtubeComments?.available === true,
   );
 
   if (dependencies.localArtifacts) {

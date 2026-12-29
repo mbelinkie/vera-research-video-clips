@@ -384,10 +384,6 @@ export function createRouteModel(
     )
       return { kind: "asset" };
     if (path === "/cloud-api/api/session" && !url.search) return reply(session);
-    // The synthetic account opts out of comment notifications: these
-    // measurements exercise Research, not the notification service.
-    if (path === "/cloud-api/api/session/youtube-comments" && !url.search)
-      return reply({ enabled: false });
     if (path === "/cloud-api/api/projects" && !url.search)
       return reply(projects);
     if (path === "/cloud-api/api/home" && !url.search)
