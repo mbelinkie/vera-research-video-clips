@@ -15,6 +15,7 @@ import type { TranscriptTimingSample } from "./transcript-timing.ts";
 import {
   ClaimingTranscriptionWorker,
   ActionableLanguageGateError,
+  SpeechLaneRequiredError,
   HttpTranscriptionWorkerControlPlane,
   TranscriptionWorkerService,
   Worker,
@@ -125,6 +126,27 @@ describe("claiming transcription worker", () => {
     await expect(worker.runOnce()).resolves.toBe("idle");
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["sent-to-speech", async (): Promise<void> => {}],
+    [
+      "lease-lost",
+      async (): Promise<void> => {
+        throw new Error("canceling");
+      },
+    ],
+  ] as const)(
+    "hands a job that needs audio to the speech lane without failing it: %s",
+    async (outcome, send) => {
+      const plane = controlPlane({ sendToSpeechLane: vi.fn(send) });
+      const worker = new ClaimingTranscriptionWorker(plane, async () => {
+        throw new SpeechLaneRequiredError();
+      });
+      await expect(worker.runOnce()).resolves.toBe(outcome);
+      expect(plane.sendToSpeechLane).toHaveBeenCalledExactlyOnceWith(job.id, 1);
+      expect(plane.fail).not.toHaveBeenCalled();
+    },
+  );
 
   it("sends speech progress right away and keeps its time running", async () => {
     vi.useFakeTimers();
