@@ -226,15 +226,14 @@ test("references must name the handoff, the Producer's acceptance and locked ent
 test("region map enforces scope of authority and never locks an overview", () => {
   const { references, regions } = inputs;
   assert.ok(regions.regions.length >= 3);
-  // The Sources row is the first locked region (RS-DF-03, #251); every
-  // overview stays pending.
+  // Every overview stays pending. So do the Sources list, row and hidden row
+  // for now: Matthew, December 28, 2026, "Yes, accept the recommendation."
+  // (#1046; each region's note has the details).
   assert.deepEqual(
     regions.regions
       .filter((region) => region.status === "locked")
       .map((region) => region.id),
     [
-      "research.sources.row",
-      "research.sources.list",
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
@@ -242,7 +241,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.local-files.web",
       "research.source.web-page.article",
       "research.source.web-page.failed",
-      "research.sources.hidden-row",
       "research.frame.row1",
       "research.frame.row2",
       "research.frame.row1.home",
@@ -270,6 +268,18 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.members-owner-protected",
       "research.account.members-hand-ownership",
       "research.account.members-first-invite",
+    ],
+  );
+  assert.deepEqual(
+    regions.regions
+      .filter((region) =>
+        region.note?.includes("rs1046-sources-picture-checks"),
+      )
+      .map((region) => region.id),
+    [
+      "research.sources.row",
+      "research.sources.list",
+      "research.sources.hidden-row",
     ],
   );
   for (const region of regions.regions)

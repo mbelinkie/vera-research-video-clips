@@ -861,6 +861,26 @@ describe("backup retry", () => {
     }
   });
 
+  it("gives a probe that times out three tries in each backup attempt", async () => {
+    const settings = await prepareBackup();
+    const probe = vi.fn(async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    vi.stubGlobal("fetch", probe);
+    try {
+      await expect(
+        runBackup(settings, now, {
+          waitForRetry: async () => {},
+          sendNotification: async () => {},
+          reportMonitor: async () => {},
+        }),
+      ).rejects.toThrow("Pilot API drain status unreachable (timed out)");
+      expect(probe).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("records only a verified success when the second attempt recovers", async () => {
     const settings = await prepareBackup();
     const snapshot = vi

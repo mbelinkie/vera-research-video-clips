@@ -1,3 +1,4 @@
+import { isKeywordRead } from "../fixtures/keyword-page-delta.ts";
 /**
  * Archive, restore and delete on screen (#286): the built website, signed in as
  * each role, against the real API. Set VERA_286_SHOTS to a folder to keep a
@@ -490,7 +491,11 @@ for (const size of sizes) {
       const writes: string[] = [];
       page.on("request", (request) => {
         // Opening a project notes the person's own last mode (#306).
-        if (request.method() !== "GET" && !request.url().endsWith("/opened"))
+        if (
+          request.method() !== "GET" &&
+          !isKeywordRead(request.url()) &&
+          !request.url().endsWith("/opened")
+        )
           writes.push(request.method() + " " + request.url());
       });
       expect((await change("owner", id, command)).status).toBe(200);
@@ -945,7 +950,8 @@ test("#286 everyone can read an archived project, and nobody can change it", asy
     page.on("request", (request) => {
       if (
         request.url().includes("/api/projects/" + id) &&
-        !["GET", "HEAD"].includes(request.method())
+        !["GET", "HEAD"].includes(request.method()) &&
+        !isKeywordRead(request.url())
       )
         writes.push(request.method() + " " + request.url());
     });

@@ -59,6 +59,35 @@ describe("performance measurement receipt", () => {
       expect(isSourcePageRequest(wrong, "p", "latefixture")).toBe(false);
   });
 
+  it("identifies the exact first-page keyword projection POST", () => {
+    const url =
+      "http://127.0.0.1:43118/cloud-api/api/projects/p/sources/keyword-hits";
+    const body = JSON.stringify({ offset: 0, limit: 30, q: "latefixture" });
+    expect(isSourcePageRequest(url, "p", "latefixture", body)).toBe(true);
+    expect(isSourcePageRequest(url, "p", "latefixture", null)).toBe(false);
+    expect(
+      isSourcePageRequest(
+        url,
+        "p",
+        "latefixture",
+        JSON.stringify({ offset: 30, limit: 30, q: "latefixture" }),
+      ),
+    ).toBe(false);
+    expect(
+      isSourcePageRequest(
+        url,
+        "p",
+        "latefixture",
+        JSON.stringify({
+          offset: 0,
+          limit: 30,
+          q: "latefixture",
+          hidden: "only",
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it("maps independent fixture word positions to character offsets", () => {
     expect(wordOffsets(["first", "abc", "last"])).toEqual([0, 6, 10]);
     expect(wordOffsets([])).toEqual([]);

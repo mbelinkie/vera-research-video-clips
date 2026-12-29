@@ -1,3 +1,4 @@
+import { SourceKeywordHitsReadRequestSchema } from "@research-video/contracts";
 import { FIXTURE_SEED, FIXTURE_VERSION } from "./fixtures/large-project.ts";
 
 export const TIMING_KEYS = [
@@ -44,9 +45,32 @@ export function isSourcePageRequest(
   url: string,
   projectId: string,
   query: string,
+  body?: string | null,
 ): boolean {
   const parsed = new URL(url);
   const params = parsed.searchParams;
+  if (
+    parsed.origin === PERF_ORIGIN &&
+    parsed.pathname ===
+      `/cloud-api/api/projects/${projectId}/sources/keyword-hits` &&
+    !parsed.search &&
+    body
+  ) {
+    try {
+      const result = SourceKeywordHitsReadRequestSchema.parse(JSON.parse(body));
+      return (
+        (result.q ?? "") === query &&
+        result.offset === 0 &&
+        result.limit === 30 &&
+        result.hidden === "exclude" &&
+        result.sort === "date" &&
+        result.direction === "desc" &&
+        result.selectedKeywordIds.length === 0
+      );
+    } catch {
+      return false;
+    }
+  }
   return (
     parsed.origin === PERF_ORIGIN &&
     parsed.pathname === `/cloud-api/api/projects/${projectId}/sources` &&

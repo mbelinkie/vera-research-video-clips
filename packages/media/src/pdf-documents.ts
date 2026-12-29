@@ -32,13 +32,14 @@ type PdfResult =
   | { preparation: PreparedPdfPage }
   | { pageCount: number }
   | { picture: Uint8Array }
+  | { textPages: string[] }
   | { geometry: QualifiedPdfPageGeometry | null }
   | { pageBox: PdfPageRepresentationV1["pageBox"] };
 
 async function processPdf(
   bytes: Uint8Array,
   page?: number,
-  inspection?: "native-page" | "capture" | "prepare",
+  inspection?: "native-page" | "capture" | "text" | "prepare",
 ): Promise<PdfResult> {
   if (
     bytes.byteLength > MaxPdfBytes ||
@@ -114,3 +115,10 @@ export const pdfProcessor: PdfProcessor = {
   inspectPage: inspectPdfPage,
   preparePage: preparePdfPage,
 };
+
+/** Read only retained text, in page order; no OCR, rendering or live fetch. */
+export async function extractPdfText(bytes: Uint8Array): Promise<string[]> {
+  const result = await processPdf(bytes, undefined, "text");
+  if (!("textPages" in result)) throw new Error("Missing PDF text result.");
+  return result.textPages;
+}
