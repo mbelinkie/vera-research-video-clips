@@ -108,3 +108,12 @@ before active-state check, leaf role schema, and shape-separated fingerprints.
 All are specified above; the focused tests exercise the phase-1 guards.
 The independent design fix check and final independent code review are
 distinct; do not treat this record as an acceptance verdict.
+
+Independent Opus design fix check (2026-12-29) **APPROVE** on
+`8172dfab72e5d031e3c4d5861fb9b5842ebe8188`: all 12 prior findings
+resolved in the design and phase-1 code. Read/search-only review; the reviewer
+relied on the clean worktree snapshot and builder's r3 hash verification and
+did not rerun tests. Nonblocking final-code-review follow-ups: legacy blank
+logger-name fallback, contract-level exclusion of historical provenance as
+additional defense, and explicit tests for simultaneous current/older copies
+and a reverse-origin import. These are not final acceptance evidence.
