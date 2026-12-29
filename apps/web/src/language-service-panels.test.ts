@@ -234,6 +234,7 @@ describe("dynamic language-service UI seams", () => {
           transcriptionExecutionPolicy: localTranscriptionPolicy,
           transcriptionConsent: undefined,
           translationConsent: undefined,
+          savedTranslation: undefined,
           choose: vi.fn(),
         },
       }),

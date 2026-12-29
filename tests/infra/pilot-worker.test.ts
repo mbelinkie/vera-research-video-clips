@@ -8,16 +8,23 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { loadConfig } from "@research-video/config";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
-import { applyAcousticAlignment } from "@research-video/transcript";
 import {
-  createTranscriptPipelineExecutor,
-  type TranscriptAlignmentProvider,
-} from "../../apps/worker/src/pipeline.ts";
+  applyAcousticAlignment,
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
+} from "@research-video/transcript";
+import { createTranscriptPipelineExecutor } from "../../apps/worker/src/pipeline.ts";
 import { ClaimingProjectKeywordScanWorker } from "../../apps/worker/src/keyword-scan.ts";
-import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
+import {
+  ClaimingWordTimingWorker,
+  type TranscriptAlignmentProvider,
+} from "../../apps/worker/src/word-timing.ts";
 import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
-import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
+import {
+  ClaimingTranscriptionWorker,
+  SpeechLaneRequiredError,
+} from "../../apps/worker/src/worker.ts";
 import * as maintenance from "../../packages/db-cloud/src/maintenance.ts";
 import {
   createPilotKeywordScanAdapter,
@@ -207,16 +214,17 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
     );
     const alignment: TranscriptAlignmentProvider = {
-      supports: () => true,
-      align: async ({ transcript }) =>
+      align: async ({ transcript, segmentIds }) =>
         applyAcousticAlignment(transcript, {
           artifactId: `sha256:${"a".repeat(64)}`,
-          tokens: transcript.tokens.map(({ id }, index) => ({
-            tokenId: id,
-            status: "acoustic",
-            startMs: index * 200,
-            endMs: index * 200 + 150,
-          })),
+          tokens: transcript.tokens
+            .filter(({ segmentId }) => segmentIds.includes(segmentId))
+            .map(({ id, startMs = 0 }) => ({
+              tokenId: id,
+              status: "acoustic",
+              startMs: startMs + 20,
+              endMs: startMs + 150,
+            })),
         }),
     };
     const media = {
@@ -239,7 +247,6 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
         scratchRoot,
         publication: adapter,
         media,
-        alignment,
         captions: {
           discover: async () => [
             {
@@ -276,13 +283,43 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       (await database.query("SELECT video_id FROM transcript_versions")).rows,
     ).toEqual([{ video_id: video.id }]);
 
-    // Captions are live and the transcription lane is free; timing follows
-    // through the same fenced, in-process catalog.
-    const captions = await catalog.readPublishedEnglishTranscript(
+    // Captions are live. A clip logged from them is timed later, through the
+    // same fenced, in-process catalog.
+    const captions = await catalog.readPublishedClipEvidenceTracks(
       owner,
       project.id,
       "OwnerVideo1",
     );
+    const line = captions.english.segments[0]!;
+    const words = captions.english.tokens.filter(
+      ({ segmentId }) => segmentId === line.id,
+    );
+    const selection = deriveTranscriptSelection({
+      transcript: captions.english,
+      anchor: { segmentId: line.id, tokenId: words[0]!.id },
+      focus: { segmentId: line.id, tokenId: words.at(-1)!.id },
+    });
+    const logClip = () =>
+      catalog.createHostedClipCandidate(owner, project.id, {
+        transcriptVersionId: captions.transcriptVersionId,
+        clip: {
+          idempotencyKey: "queue:pilot-timing",
+          video: {
+            youtubeVideoId: "OwnerVideo1",
+            canonicalUrl: "https://www.youtube.com/watch?v=OwnerVideo1",
+            title: "Fixture",
+          },
+          selection,
+          languageEvidence: buildClipLanguageEvidence({
+            original: captions.original!,
+            english: captions.english,
+            startMs: selection.transcriptStartMs,
+            endMs: selection.transcriptEndMs,
+          }),
+          notes: "",
+          tags: [],
+        },
+      });
     const privateDetails = [
       "/Users/fixture/private/audio.wav",
       "https://private.example.test/audio",
@@ -312,6 +349,8 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       heartbeatIntervalMs: 40_000,
       logFailure: createWorkerFailureLog((line) => log.push(line)).report,
     });
+    expect(await timingWorker.runOnce()).toBe("idle");
+    const logged = await logClip();
     expect(await timingWorker.runOnce()).toBe("failed");
     const stored = await database.query<{ id: string }>(
       "SELECT id, state, payload FROM jobs WHERE kind = 'word_timing'",
@@ -346,13 +385,22 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     expect(await timingWorker.runOnce()).toBe("idle");
     expect(writes).toBe(writesBeforeTiming + 3);
     expect(await readdir(scratchRoot)).toEqual([]);
-    const timed = await catalog.readPublishedEnglishTranscript(
-      owner,
-      project.id,
-      "OwnerVideo1",
-    );
-    expect(timed.transcriptVersionId).not.toBe(captions.transcriptVersionId);
-    expect(timed.transcript.track.timingPrecision).toBe("word");
+    expect(
+      (await catalog.getClipCandidate(owner, project.id, logged.id)).selection,
+    ).toMatchObject({
+      timingPrecision: "word",
+      exportStartMs: selection.exportStartMs + 20,
+    });
+    // The video's own transcript is untouched.
+    expect(
+      (
+        await catalog.readPublishedEnglishTranscript(
+          owner,
+          project.id,
+          "OwnerVideo1",
+        )
+      ).transcriptVersionId,
+    ).toBe(captions.transcriptVersionId);
 
     // Queued scans are claimed and finished without any HTTP object URL.
     await catalog.createProjectKeyword(owner, project.id, {
@@ -425,6 +473,122 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     expect(
       (await catalog.claimTranscriptionJob(owner, "local", 120))?.job,
     ).toBeDefined();
+  } finally {
+    await database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("publishes captioned videos while one without captions waits for speech", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-1179-lanes-"));
+  const database = await createMigratedCloudTestDatabase();
+  try {
+    const catalog = new SharedProjectCatalog(
+      database,
+      new LocalTranscriptObjectStore(join(root, "objects")),
+    );
+    const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
+    await catalog.registerUser(owner, "Pilot Owner", "pilot_owner");
+    const project = await catalog.createProject(owner, { name: "Lanes" });
+    for (const id of ["NoCaptions1", "HasCaption1", "HasCaption2"])
+      await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: id,
+          title: id,
+          canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+          sourceLanguage: "en",
+          durationMs: 60000,
+        },
+        { automaticLocalProcessing: true },
+      );
+    const vtt = await readFile(
+      new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
+    );
+    const adapter = createPilotWorkerAdapter(
+      catalog,
+      owner,
+      (action) => action(),
+      120,
+      "captions",
+    );
+    const listened = vi.fn(() => Promise.reject(new SpeechLaneRequiredError()));
+    const captionsLane = new ClaimingTranscriptionWorker(
+      adapter,
+      createTranscriptPipelineExecutor({
+        scratchRoot: join(root, "scratch"),
+        publication: adapter,
+        media: { acquireAuthorizedSource: listened },
+        speechToText: {
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: "fixture",
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+          }),
+          detectLanguage: async () => "en",
+          transcribe: async () => {
+            throw new Error("The captions lane must not transcribe.");
+          },
+        },
+        captions: {
+          discover: async (id) =>
+            id === "NoCaptions1"
+              ? []
+              : [
+                  {
+                    id: "english:auto",
+                    language: "en",
+                    kind: "automatic",
+                    translatable: false,
+                    downloadAccess: "available",
+                  },
+                ],
+          acquire: async (videoId, track, scratch) => {
+            const path = join(scratch, "captions.vtt");
+            await writeFile(path, vtt);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: vtt.length,
+              provider: "fixture",
+            };
+          },
+        },
+      }),
+    );
+    // The first video in line has no captions. It goes back once, unfailed.
+    expect(await captionsLane.runOnce()).toBe("sent-to-speech");
+    expect(listened).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await database.query(
+          `SELECT bi.state, j.state AS job, j.payload->'speechLane' AS lane,
+             (SELECT count(*)::int FROM worker_leases) AS leases
+           FROM jobs j JOIN transcription_batch_items bi ON bi.job_id = j.id
+           WHERE j.payload->>'youtubeVideoId' = 'NoCaptions1'`,
+        )
+      ).rows,
+    ).toEqual([{ state: "queued", job: "queued", lane: true, leases: 0 }]);
+    expect(await captionsLane.runOnce()).toBe("processed");
+    expect(await captionsLane.runOnce()).toBe("processed");
+    expect(await captionsLane.runOnce()).toBe("idle");
+
+    const speech = createPilotWorkerAdapter(
+      catalog,
+      owner,
+      (action) => action(),
+      120,
+      "speech",
+    );
+    const claim = await speech.claim();
+    expect(claim?.job.payload).toMatchObject({ youtubeVideoId: "NoCaptions1" });
+    expect(claim?.lease.attempt).toBe(2);
+    expect(await speech.claim()).toBeUndefined();
+    expect(speech.sendToSpeechLane).toBeUndefined();
   } finally {
     await database.close();
     await rm(root, { recursive: true, force: true });

@@ -1,4 +1,10 @@
-type Save = { origin: string; projectId: string; captureId: string };
+type Save = {
+  origin: string;
+  projectId: string;
+  captureId: string;
+  accountId?: string;
+  parentIntent?: { body: unknown; savedAt: string; projectName?: string };
+};
 export type Holder = {
   hold(save: Save, page: unknown): Promise<unknown>;
   drop(save: Save): Promise<unknown>;
@@ -15,6 +21,7 @@ export function sendPage(
       body: unknown,
       key: string,
     ) => Promise<unknown>;
+    foreground?: boolean;
     pause?: (ms: number) => Promise<unknown>;
   },
 ): Promise<unknown>;

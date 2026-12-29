@@ -44,6 +44,13 @@ export async function runCancelableAlignment(
     const child = spawn(executable, [...args, "--cancel-file", cancelPath], {
       shell: false,
       stdio: ["ignore", "pipe", "ignore"],
+      // One core: the aligner's math libraries otherwise take all of them.
+      env: {
+        ...process.env,
+        OMP_NUM_THREADS: "1",
+        OPENBLAS_NUM_THREADS: "1",
+        MKL_NUM_THREADS: "1",
+      },
     });
     let settled = false;
     let stdout = "";

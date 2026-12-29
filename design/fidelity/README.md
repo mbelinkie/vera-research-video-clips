@@ -317,6 +317,8 @@ Since #848, `tl1104-shell-r2-research-848` owns `research.frame.row1` and
 full-page sign-in regions (the logo and full name). It starts from the #802
 file, so it also holds the #631 and #802 words. Those three earlier files stay
 locked. `design/logo/` holds the logo itself.
+Since #1170, `tl1104-shell-r2-research-1170` owns
+`research.frame.account-menu`: the #848 file plus the "Your settings" entry.
 The refusal page, Project settings and New project are separate `pending`
 regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both

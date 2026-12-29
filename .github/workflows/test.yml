@@ -167,7 +167,7 @@ jobs:
         env:
           VERA1047_BROWSER_DISCORD: "1"
           PLAYWRIGHT_HTML_REPORT: out/discord-screens-report
-        run: npx --no-install playwright test -c playwright.auth.config.ts --workers=1 --grep '1045 Discord-1, Discord-6 and Discord-7 whole-window evidence' --output=out/discord-screens --reporter=line,html
+        run: npx --no-install playwright test -c playwright.auth.config.ts --workers=1 --grep '1045 Discord-1, Discord-6 and Discord-7 whole-window evidence|1170 Reading settings' --output=out/discord-screens --reporter=line,html
       - name: Upload Discord whole-window evidence (#1045)
         if: ${{ always() && steps.discord-screens.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -176,6 +176,22 @@ jobs:
           path: |
             out/discord-screens
             out/discord-screens-report
+          if-no-files-found: error
+          retention-days: 30
+      - name: Downtime account menu evidence (#1171)
+        id: downtime-screens
+        timeout-minutes: 8
+        run: |
+          for mode in default discord; do
+            if [ "$mode" = discord ]; then export VERA1047_BROWSER_DISCORD=1; else unset VERA1047_BROWSER_DISCORD; fi
+            PLAYWRIGHT_HTML_REPORT="out/downtime-$mode-report" npx --no-install playwright test -c playwright.auth.config.ts --workers=1 --grep '1171 host admin opens downtime|host admin can publish a global notice' --output="out/downtime-$mode" --reporter=line,html
+          done
+      - name: Upload downtime account menu evidence (#1171)
+        if: ${{ always() && steps.downtime-screens.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: research-downtime-screens
+          path: out/downtime-*
           if-no-files-found: error
           retention-days: 30
       - name: Concurrent contributor adds and source navigation (#275)

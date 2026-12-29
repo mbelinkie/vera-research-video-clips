@@ -1149,6 +1149,13 @@ export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
 export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
 export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
 
+/** Who VERA's one Administrator is, told to everyone who can open a project.
+ * Absent when no Administrator is configured or their account is disabled. */
+export const VeraAdministratorSchema = z.strictObject({
+  userId: IdSchema,
+  displayName: UserSchema.shape.displayName,
+});
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
@@ -1161,6 +1168,13 @@ export const ProjectSummarySchema = z
     archivedByDisplayName: UserSchema.shape.displayName.optional(),
     archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
+    /** Present only for the configured VERA Administrator. The effective
+     * role above governs project actions; this is their real membership. */
+    administratorAccess: z
+      .strictObject({ membershipRole: ProjectRoleSchema.nullable() })
+      .optional(),
+    /** Names their work in a project whose member list they aren't on. */
+    veraAdministrator: VeraAdministratorSchema.optional(),
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);
@@ -1256,6 +1270,48 @@ export const OwnProjectAccessSchema = z.object({
     state: z.enum(["active", "archived"]),
   }),
 });
+
+/** Research project access is not the same thing as project membership.
+ * In particular, the configured VERA Administrator has no admission epoch
+ * or member version when visiting a project they have never joined. Keep the
+ * membership-only contract above for callers that require a real admission. */
+export const ResearchProjectAccessSchema = z
+  .discriminatedUnion("kind", [
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("member"),
+      userId: IdSchema,
+      effectiveRole: ProjectRoleSchema,
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("vera-administrator"),
+      userId: IdSchema,
+      membership: OwnProjectMembershipSchema.nullable(),
+      effectiveRole: z.literal("owner"),
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+  ])
+  .superRefine((access, ctx) => {
+    if (
+      access.membership &&
+      (access.membership.projectId !== access.project.id ||
+        access.membership.userId !== access.userId)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["membership"],
+        message: "Membership must belong to this project and person.",
+      });
+    if (
+      access.kind === "member" &&
+      access.effectiveRole !== access.membership.role
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["effectiveRole"],
+        message: "Member authority must match the stored role.",
+      });
+  });
 
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
@@ -4638,6 +4694,9 @@ export const CreateTranscriptClipItemRequestSchema = z.strictObject({
     clip: true,
   }).optional(),
 });
+/** `settled` is final for the range, whether or not its words were found. */
+export const ClipWordTimingSchema = z.enum(["waiting", "running", "settled"]);
+export type ClipWordTiming = z.infer<typeof ClipWordTimingSchema>;
 export const ClipCandidateSchema = z.object({
   id: IdSchema,
   projectId: IdSchema,
@@ -4655,12 +4714,16 @@ export const ClipCandidateSchema = z.object({
   version: z.number().int().positive(),
   /** Saved-range counter; absent on pre-revision payloads (read as 1). */
   rangeRevision: z.number().int().positive().optional(),
+  /** Where timing the words of this saved range stands, on the single-clip
+   * read. Absent until a night has looked at it. */
+  wordTiming: ClipWordTimingSchema.optional(),
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
 /** Compact, authorized Authoring read; immutable detail is fetched separately. */
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
+  wordTiming: true,
 }).strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()
@@ -5919,8 +5982,6 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
-  /** This worker can measure word timing for the transcript once it is live. */
-  wordTiming: z.boolean().optional(),
 });
 
 const WordTimingTokenSchema = z.discriminatedUnion("status", [
@@ -5953,33 +6014,31 @@ export const FailWordTimingRequestSchema = z.strictObject({
   retryable: z.boolean(),
 });
 
+const WordTimingLeaseSecondsSchema = z.number().int().min(15).max(900);
+
 export const ClaimWordTimingRequestSchema = z.strictObject({
-  leaseSeconds: z.number().int().min(15).max(900),
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  /** Only clips last saved by then: the worker times yesterday's at night. */
+  savedBefore: UtcTimestampSchema.optional(),
 });
 
-export const HeartbeatWordTimingRequestSchema =
-  ClaimWordTimingRequestSchema.extend({
-    attempt: z.number().int().positive(),
-  });
+export const HeartbeatWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  attempt: z.number().int().positive(),
+});
 
 export const ClaimedWordTimingJobSchema = z.strictObject({
   jobId: IdSchema,
   attempt: z.number().int().positive(),
   providerMediaId: z.string().min(1).max(64),
   transcript: NormalizedTranscriptSchema,
+  /** The lines logged clips use. Only their words are measured. */
+  segmentIds: z.array(IdSchema).min(1),
 });
 
 export const WordTimingOutcomeSchema = z.strictObject({
-  /** `superseded`: another transcript became active first and was left alone. */
+  /** `superseded`: the job was dropped before its result came in. */
   outcome: z.enum(["published", "superseded"]),
-});
-
-/** Cheap enough to poll: it never carries the transcript itself. */
-export const TranscriptWordTimingStatusSchema = z.strictObject({
-  transcriptVersionId: IdSchema,
-  state: z.enum(["none", "pending", "ready", "unavailable"]),
-  /** How long the current attempt has run; absent while a job waits. */
-  runningMs: z.number().int().nonnegative().optional(),
 });
 
 /** A foreign video's own transcript, saved before anyone asks for English. */
@@ -10781,6 +10840,8 @@ export type UpdateSessionProfileRequest = z.infer<
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
 export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
+export type ResearchProjectAccess = z.infer<typeof ResearchProjectAccessSchema>;
+export type VeraAdministrator = z.infer<typeof VeraAdministratorSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
@@ -11303,9 +11364,6 @@ export type VideoTranslationStatus = z.infer<
 >;
 export type AddEnglishSubtitlesRequest = z.infer<
   typeof AddEnglishSubtitlesRequestSchema
->;
-export type TranscriptWordTimingStatus = z.infer<
-  typeof TranscriptWordTimingStatusSchema
 >;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema

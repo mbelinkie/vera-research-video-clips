@@ -381,15 +381,12 @@ export async function submitOrdinaryYouTube(
     inputs: [canonicalUrl],
     directAdd: true,
   });
-  let response: CreateTranscriptionBatchResponse;
-  try {
-    response = await readResearch(
-      request,
-      projectPath(projectId) + "/transcription-batches",
-      CreateTranscriptionBatchResponseSchema,
-      { ...jsonWrite("POST", body), signal },
-    );
-  } catch (cause) {
+  const response = await readResearch(
+    request,
+    projectPath(projectId) + "/transcription-batches",
+    CreateTranscriptionBatchResponseSchema,
+    { ...jsonWrite("POST", body), signal },
+  ).catch((cause: unknown) => {
     signal.throwIfAborted();
     if (
       cause instanceof ResearchRequestError &&
@@ -398,7 +395,7 @@ export async function submitOrdinaryYouTube(
     )
       throw new VideoNotFoundError();
     throw cause;
-  }
+  });
   signal.throwIfAborted();
   if (
     response.batch.name !== body.name ||

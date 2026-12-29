@@ -157,6 +157,7 @@ export function createPdfImporter({
       url,
       reuseUrl = false,
       topics = [],
+      savedAt,
     }: {
       title?: string;
       idempotencyKey: string;
@@ -164,6 +165,7 @@ export function createPdfImporter({
       url?: string;
       reuseUrl?: boolean;
       topics?: readonly string[];
+      savedAt?: string;
     },
   ) {
     if (bytes.byteLength > MaxPdfBytes)
@@ -183,6 +185,7 @@ export function createPdfImporter({
         bytes,
         reuseUrl,
         topics,
+        savedAt,
       );
     const source = CreateSourceRequestSchema.parse({
       kind: "pdf",
@@ -210,6 +213,7 @@ export function createPdfImporter({
     input: unknown,
     reuseUrl = false,
     topics: readonly string[] = [],
+    savedAt?: string,
   ) {
     const { url, idempotencyKey } = PdfUrlImportSchema.parse(input);
     const address = new URL(url);
@@ -241,6 +245,7 @@ export function createPdfImporter({
       bytes,
       reuseUrl,
       topics,
+      ...(savedAt && { savedAt }),
     });
   }
   return { publish, fromUrl, enterSlot };

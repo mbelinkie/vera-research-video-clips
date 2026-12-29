@@ -1,5 +1,11 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import "./discord-settings.css";
+import {
+  PlannedDowntimeDialog,
+  useDowntimeMenuSubtitle,
+  type PlannedDowntimeSource,
+} from "./planned-downtime.tsx";
 import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
@@ -76,12 +82,15 @@ function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
   role: ProjectRole;
+  veraAdministrator?: boolean;
   account: { name: string; handle?: string | undefined };
   tab: ResearchTabKey | undefined;
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
+  plannedDowntime?: PlannedDowntimeSource | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
   authoringGated?: boolean | undefined;
   /** Names the person's next project can't have; the server decides. */
@@ -156,11 +165,24 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (heading.parentElement) observer.observe(heading.parentElement);
     return () => observer.disconnect();
   }, [hasProjectSwitcher, compact, props.projectName]);
-  const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
+  const downtimeSubtitle = useDowntimeMenuSubtitle(
+    props.plannedDowntime?.projection,
+  );
+  const downtimeSource =
+    props.plannedDowntime?.projection.canManage === true
+      ? props.plannedDowntime
+      : undefined;
+  const [downtimeScope, setDowntimeScope] = useState<string>();
   useLayoutEffect(() => {
-    if (accountSettingsScope !== props.discordSettings?.scopeKey)
+    if (downtimeScope !== downtimeSource?.scopeKey) setDowntimeScope(undefined);
+  }, [downtimeScope, downtimeSource?.scopeKey]);
+  const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
+  const accountSettingsKey =
+    props.accountReading?.scopeKey ?? props.discordSettings?.scopeKey;
+  useLayoutEffect(() => {
+    if (accountSettingsScope !== accountSettingsKey)
       setAccountSettingsScope(undefined);
-  }, [accountSettingsScope, props.discordSettings?.scopeKey]);
+  }, [accountSettingsScope, accountSettingsKey]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
@@ -264,6 +286,16 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       keywordReturnFocus.current = undefined;
     }
     setUiState((current) => ({ ...current, ...next }));
+  };
+
+  const openAccountSettings = () => {
+    setUi({ open: null });
+    setAccountSettingsScope(accountSettingsKey);
+  };
+  const openDowntime = () => {
+    if (!downtimeSource) return;
+    setUi({ open: null });
+    setDowntimeScope(downtimeSource.scopeKey);
   };
 
   // An open popover closes on Escape (focus returns to its button) and on a
@@ -548,14 +580,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     </span>
                   </div>
                 )}
-                {props.discordSettings && (
+                {accountSettingsKey && (
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setUi({ open: null });
-                      setAccountSettingsScope(props.discordSettings?.scopeKey);
-                    }}
+                    onClick={openAccountSettings}
                   >
                     Your settings
                   </button>
@@ -570,6 +599,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     {props.nativeAccount.unreadCount
                       ? ` · ${props.nativeAccount.unreadCount} unread`
                       : ""}
+                  </button>
+                )}
+                {downtimeSubtitle !== undefined && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-acct-downtime="1"
+                    onClick={openDowntime}
+                  >
+                    <strong>Planned downtime notice…</strong>
+                    <span>{downtimeSubtitle}</span>
                   </button>
                 )}
                 <button
@@ -593,9 +633,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     ? `@${props.account.handle}`
                     : props.account.name
                 }
-                isAdmin={false}
-                dtMenuSub=""
-                openDowntime={undefined}
+                isAdmin={downtimeSubtitle !== undefined}
+                dtMenuSub={downtimeSubtitle ?? ""}
+                openDowntime={openDowntime}
+                hasSettings={accountSettingsKey !== undefined}
+                openYs={openAccountSettings}
                 acctKey={moveInMenu}
                 signOut={() => {
                   if (props.signOutBusy) return;
@@ -608,25 +650,38 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
       />
       {!props.hideHelp && <HelpButton header={root} />}
-      {props.discordSettings &&
-        accountSettingsScope === props.discordSettings.scopeKey && (
-          <Suspense fallback={null}>
-            <DiscordSettings
-              key={accountSettingsScope}
-              source={props.discordSettings}
-              name={props.account.name}
-              hideHelp={props.hideHelp === true}
-              onClose={() => {
-                setAccountSettingsScope(undefined);
-                requestAnimationFrame(() =>
-                  root.current
-                    ?.querySelector<HTMLElement>("[data-acct-btn]")
-                    ?.focus(),
-                );
-              }}
-            />
-          </Suspense>
-        )}
+      {downtimeSource && downtimeScope === downtimeSource.scopeKey && (
+        <PlannedDowntimeDialog
+          key={downtimeScope}
+          projection={downtimeSource.projection}
+          save={downtimeSource.save}
+          onClose={() => {
+            setDowntimeScope(undefined);
+            root.current
+              ?.querySelector<HTMLElement>(POPOVER_BUTTON.acct)
+              ?.focus();
+          }}
+        />
+      )}
+      {accountSettingsKey && accountSettingsScope === accountSettingsKey && (
+        <Suspense fallback={null}>
+          <DiscordSettings
+            key={accountSettingsScope}
+            source={props.discordSettings}
+            reading={props.accountReading}
+            name={props.account.name}
+            hideHelp={props.hideHelp === true}
+            onClose={() => {
+              setAccountSettingsScope(undefined);
+              requestAnimationFrame(() =>
+                root.current
+                  ?.querySelector<HTMLElement>("[data-acct-btn]")
+                  ?.focus(),
+              );
+            }}
+          />
+        </Suspense>
+      )}
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}
