@@ -533,7 +533,59 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount || accountSettingsKey ? (
+            props.accountReading &&
+            !props.discordSettings &&
+            !props.nativeAccount ? (
+              <div
+                role="menu"
+                aria-label="Account"
+                data-pop="acct"
+                className="native-frame-account-menu reading-account-menu"
+                onKeyDown={moveInMenu}
+              >
+                <div className="reading-account-menu-identity">
+                  <span data-trunc="1" title={values.who}>
+                    {values.who}
+                  </span>
+                  <span
+                    data-trunc="1"
+                    title={
+                      props.account.handle
+                        ? `@${props.account.handle}`
+                        : props.account.name
+                    }
+                  >
+                    Signed in to VERA as{" "}
+                    {props.account.handle
+                      ? `@${props.account.handle}`
+                      : props.account.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setUi({ open: null });
+                    setAccountSettingsScope(accountSettingsKey);
+                  }}
+                >
+                  <span>Your settings</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={props.signOutBusy}
+                  data-acct-signout="1"
+                  onClick={() => {
+                    setUi({ open: null });
+                    props.onSignOut();
+                  }}
+                >
+                  <span>Sign out</span>
+                  <span>Signs you out of VERA in this browser.</span>
+                </button>
+              </div>
+            ) : props.nativeAccount || accountSettingsKey ? (
               <div
                 role="menu"
                 aria-label="Account"

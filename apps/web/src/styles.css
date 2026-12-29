@@ -4935,6 +4935,45 @@ h1 {
 .research-frame-header .native-frame-account-menu button:hover {
   background: #262b33;
 }
+/* The website Reading entry extends the existing lifted sign-out menu rather
+   than replacing its identity, sign-out explanation or keyboard focus style. */
+.reading-account-menu {
+  white-space: normal;
+}
+.reading-account-menu-identity {
+  display: grid;
+  gap: 2px;
+  padding: 8px 8px 10px;
+  border-bottom: 1px solid #262b33;
+}
+.reading-account-menu-identity span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.research-frame-header .reading-account-menu button {
+  display: grid;
+  gap: 2px;
+  color: #f2efe8;
+}
+.reading-account-menu span:first-child {
+  font:
+    600 13px/1.3 Inter,
+    sans-serif;
+}
+.reading-account-menu span + span {
+  font:
+    400 11.5px/1.4 Inter,
+    sans-serif;
+  color: #9aa1ab;
+}
+.research-frame-header .reading-account-menu button:hover {
+  background: #232833;
+}
+.research-frame-header .reading-account-menu button:focus {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
 .native-frame-account-dialog {
   width: min(620px, calc(100% - 36px));
 }

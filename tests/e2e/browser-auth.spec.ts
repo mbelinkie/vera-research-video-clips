@@ -3336,14 +3336,31 @@ test("the account menu closes when Tab leaves it, and arrows stay in it (#791)",
   const button = page.locator("[data-acct-btn]");
   const menu = page.getByRole("menu", { name: "Account" });
   const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
+  const settings = menu.getByRole("menuitem", { name: "Your settings" });
   await button.press("Enter");
-  await expect(signOut).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await expect(
+    menu.getByText("Signed in to VERA as", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    signOut.getByText("Signs you out of VERA in this browser."),
+  ).toBeVisible();
+  await expect(settings).toBeFocused();
   const scrolled = await page.evaluate(() => scrollY);
-  for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+  for (const [key, item] of [
+    ["ArrowDown", signOut],
+    ["ArrowDown", settings],
+    ["ArrowUp", signOut],
+    ["ArrowUp", settings],
+    ["End", signOut],
+    ["Home", settings],
+  ] as const) {
     await page.keyboard.press(key);
-    await expect(signOut).toBeFocused();
+    await expect(item).toBeFocused();
   }
   expect(await page.evaluate(() => scrollY)).toBe(scrolled);
+  await page.keyboard.press("Tab");
+  await expect(signOut).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   await expect(button).toHaveAttribute("aria-expanded", "false");
@@ -7885,10 +7902,13 @@ test("an admin's planned downtime control stays below the VERA header", async ({
     expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
     await page.locator("[data-acct-btn]").click();
     const menu = page.getByRole("menu", { name: "Account" });
-    await expect(menu.getByRole("menuitem")).toHaveCount(1);
+    await expect(menu.getByRole("menuitem")).toHaveCount(2);
+    await expect(
+      menu.getByRole("menuitem", { name: "Your settings" }),
+    ).toBeFocused();
     await expect(
       menu.getByRole("menuitem", { name: /^Sign out/ }),
-    ).toBeFocused();
+    ).toBeVisible();
     await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
   } finally {
     await context.close();
